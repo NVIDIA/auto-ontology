@@ -11,8 +11,12 @@ import time
 import uuid
 
 import pandas as pd
+from sqlglot import exp
+from sqlglot.optimizer.normalize_identifiers import normalize_identifiers
 from tqdm import tqdm
 
+from auto_ontology.catalog.constants import Props
+from auto_ontology.catalog.model import Query, Schema
 from auto_ontology.catalog.normalize import chunks
 from auto_ontology.catalog.store.queries import (
     add_query,
@@ -21,12 +25,7 @@ from auto_ontology.catalog.store.queries import (
     load_sqls_to_tables,
     update_counters_and_timestamps_for_query_and_affected_data,
 )
-
-
-from auto_ontology.catalog.model.query import Query
-from auto_ontology.catalog.constants import Props
 from auto_ontology.catalog.parsers.sqlglot_extractor import (
-    CatalogCheck,
     ExtractionResult,
     extract_tables_and_columns,
 )
@@ -34,8 +33,82 @@ from auto_ontology.catalog.parsers.query_comparator import (
     compare_queries,
     normalize_sql,
 )
+from auto_ontology.connectors import get_connectors
 
 logger = logging.getLogger(__name__)
+
+
+def _check_catalog(
+    table: exp.Table, schema: Schema | None, dialects: list[str]
+) -> None:
+    """Verify the physical source before a folded key can select a cached node."""
+    message = f"Cannot verify the source of {exp.table_name(table)}"
+    tables = getattr(schema, "tables_df", None)
+    rows = (
+        tables.loc[tables["table_name_lower"] == table.name.lower()]
+        if tables is not None
+        else None
+    )
+    if rows is None or len(rows) == 0:
+        if table.catalog:
+            raise ValueError(message)
+        return
+
+    # Both the table and column caches use lower-case table names. Multiple
+    # owners or case-distinct physical tables would bind to the first row.
+    if len(rows) > 1:
+        raise ValueError(f"{message}. Ambiguous table name.")
+    row = rows.iloc[0]
+
+    # The first dialect that parses the SQL may belong to a different
+    # connection in a full-catalog query. Use the referenced table's owner.
+    connector = None
+    if table.catalog or len(set(dialects)) > 1:
+        # Only single-database ingest frames omit the per-table owner.
+        owner = (
+            row["database_name"]
+            if "database_name" in row
+            else schema.get_database_name()
+        )
+        matches = [c for c in get_connectors() if c.database_name == owner]
+        if len(matches) == 1:
+            connector = matches[0]
+
+    dialect = connector.dialect if connector else dialects[0]
+    physical = exp.table_(row["table_name"], db=row["table_schema"], quoted=True)
+    if table.catalog:
+        # A schema.table key cannot represent extra parts or embedded dots.
+        if (
+            connector is None
+            or len(table.parts) != 3
+            or "." in table.db
+            or "." in table.name
+        ):
+            raise ValueError(message)
+
+        # BigQuery datasets may live in different projects. Ask for the
+        # physical dataset's owner without triggering a wildcard shard lookup.
+        reference = exp.to_table(connector.qualify(physical.db, "_"), dialect=dialect)
+        if reference.catalog:
+            physical.set("catalog", reference.args["catalog"])
+        elif dialect in ("snowflake", "fabric", "tsql", "postgres", "duckdb"):
+            # These connectors bind a database but only emit schema.table.
+            physical.set(
+                "catalog", exp.to_identifier(connector.database_name, quoted=True)
+            )
+        else:
+            raise ValueError(message)
+
+    # Normalize the SQL as written, but treat names in metadata as literal.
+    # For example PostgreSQL folds Orders to orders and preserves "Orders".
+    expected = normalize_identifiers(physical, dialect=dialect)
+    actual = normalize_identifiers(table.copy(), dialect=dialect)
+    if actual.catalog != expected.catalog:
+        raise ValueError(
+            f"{message}. The selected source uses catalog {expected.catalog!r}."
+        )
+    if actual.name != expected.name or (actual.db and actual.db != expected.db):
+        raise ValueError(message)
 
 
 def parse_query_slim(
@@ -43,8 +116,6 @@ def parse_query_slim(
     query_obj: Query,
     schemas: dict,
     dialects: list[str],
-    *,
-    check_catalog: CatalogCheck | None = None,
 ) -> bool:
     """Parse a SQL query using sqlglot extraction.
 
@@ -59,7 +130,7 @@ def parse_query_slim(
         sql=sql_text,
         dialects=dialects,
         all_schemas=schemas,
-        check_catalog=check_catalog,
+        check_catalog=_check_catalog,
     )
 
     query_obj.ast_node_count = extraction.ast_node_count
@@ -180,8 +251,6 @@ def parse_query_single(
     sql: str,
     schemas: dict,
     dialects: list[str],
-    *,
-    check_catalog: CatalogCheck | None = None,
 ) -> Query | None:
     """Parse a single SQL string and return a populated :class:`Query`, or ``None`` if no
     recognised tables were found."""
@@ -199,7 +268,6 @@ def parse_query_single(
         query_obj=query_obj,
         schemas=schemas,
         dialects=dialects,
-        check_catalog=check_catalog,
     )
     if not is_parsed:
         return None

@@ -36,11 +36,13 @@ from sqlglot.errors import OptimizeError, ParseError, TokenError
 from sqlglot.optimizer.qualify import qualify
 from sqlglot.optimizer.scope import traverse_scope, walk_in_scope
 
+from auto_ontology.catalog.model import Schema
+
 logger = logging.getLogger(__name__)
 
 
 # The caller owns the source snapshot and its connector's naming rules.
-CatalogCheck = Callable[[exp.Table, str], None]
+CatalogCheck = Callable[[exp.Table, Schema | None, list[str]], None]
 
 
 class SQLSyntaxError(ValueError):
@@ -715,8 +717,8 @@ def extract_tables_and_columns(
         ``{schema_name: Schema}`` dict from the catalog.  Pass ``{}`` (default) to
         skip schema-assisted resolution and rely solely on ``qualify()``.
     check_catalog:
-        Validate each explicit catalog against its schema owner before
-        collapsing references to the catalog's schema/table keys.
+        Check each physical reference against its resolved schema before
+        qualification rewrites names or binding uses a shared table key.
 
     Returns
     -------
@@ -761,7 +763,16 @@ def extract_tables_and_columns(
 
     dialect = dialect_used
 
-    for table in statement.find_all(exp.Table):
+    # CTE names are virtual — not real source tables.
+    cte_names: set[str] = {cte.alias.lower() for cte in statement.find_all(exp.CTE)}
+
+    # Real (non-CTE) table names referenced anywhere in the query.
+    # Uses qualified names (``schema.table``) when the SQL includes a schema prefix,
+    # so that same-named tables from different schemas are kept distinct.
+    sources = [
+        t for t in statement.find_all(exp.Table) if not _is_cte_reference(t, cte_names)
+    ]
+    for table in sources:
         if not table.db and not table.catalog:
             continue
         candidates = (
@@ -770,24 +781,12 @@ def extract_tables_and_columns(
             else [key for key in all_schemas if key.casefold() == table.db.casefold()]
         )
         schema_name = candidates[0] if len(candidates) == 1 else table.db
-        if table.catalog and check_catalog is not None:
-            check_catalog(table, schema_name)
         if all_schemas:
             table.meta["catalog_schema"] = schema_name
 
     ast_node_count = sum(1 for _ in statement.walk())
 
-    # CTE names are virtual — not real source tables.
-    cte_names: set[str] = {cte.alias.lower() for cte in statement.find_all(exp.CTE)}
-
-    # Real (non-CTE) table names referenced anywhere in the query.
-    # Uses qualified names (``schema.table``) when the SQL includes a schema prefix,
-    # so that same-named tables from different schemas are kept distinct.
-    source_table_names: set[str] = {
-        _qualified_table_name(t)
-        for t in statement.find_all(exp.Table)
-        if not _is_cte_reference(t, cte_names)
-    }
+    source_table_names = {_qualified_table_name(t) for t in sources}
 
     if not source_table_names:
         return ExtractionResult(
@@ -821,6 +820,13 @@ def extract_tables_and_columns(
             if s.table_exists(tbl):
                 table_to_schema[tbl] = schema_key
                 bare_tables.discard(tbl)
+
+    if check_catalog is not None:
+        # Different catalogs can collapse to the same schema.table key.
+        # Check every occurrence, including both sides of a self-join.
+        for table in sources:
+            key = _qualified_table_name(table)
+            check_catalog(table, all_schemas.get(table_to_schema.get(key)), dialects)
 
     result: dict[str, TableMatch] = {
         t: TableMatch(schema_name=table_to_schema.get(t)) for t in source_table_names

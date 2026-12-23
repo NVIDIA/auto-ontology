@@ -8,9 +8,6 @@ from __future__ import annotations
 
 from typing import Any
 
-from sqlglot import exp
-from sqlglot.optimizer.normalize_identifiers import normalize_identifiers
-
 from auto_ontology.catalog.parsers.unresolved_columns import find_unresolved_columns
 from auto_ontology.catalog.sql_parse import parse_query_single
 
@@ -82,62 +79,8 @@ def validate_sql(sql: str, dialects: list[str], schemas: dict) -> Any:
     verified against its source. The SQL is never executed.
     """
 
-    def check_catalog(table: exp.Table, schema_name: str) -> None:
-        message = f"Cannot verify the source of {exp.table_name(table)}"
-        # The binding key is split on dots as schema.table. Extra parts or
-        # dots inside either identifier would bind a different table.
-        if len(table.parts) != 3 or "." in table.db or "." in table.name:
-            raise SqlParseError(message)
-
-        # A snapshot assembled across connections can merge like-named schemas.
-        # Never let the last schema owner stand in for an ambiguous source.
-        schema = schemas.get(schema_name)
-        tables = getattr(schema, "tables_df", None)
-        if (
-            tables is None
-            or "database_name" not in tables
-            or not schema.table_exists(table.name)
-        ):
-            raise SqlParseError(message)
-        owner = schema.get_database_name()
-        if set(tables["database_name"]) != {owner}:
-            raise SqlParseError(message)
-        matches = [c for c in get_connectors() if c.database_name == owner]
-        if len(matches) != 1:
-            raise SqlParseError(message)
-        connector = matches[0]
-
-        # BigQuery datasets can each have their own project. The connection
-        # name is a routing key, so ask the connector for the dataset owner.
-        dialect = connector.dialect
-        # Dataset IDs that differ only by case can belong to different projects.
-        if dialect == "bigquery" and set(tables["table_schema"]) != {table.db}:
-            raise SqlParseError(message)
-        # A placeholder avoids a live shard lookup for BigQuery wildcard tables.
-        reference = exp.to_table(connector.qualify(table.db, "_"), dialect=dialect)
-        # These connectors bind a physical database but emit schema.table.
-        if not reference.catalog and dialect in (
-            "snowflake",
-            "fabric",
-            "tsql",
-            "postgres",
-        ):
-            reference.set("catalog", exp.to_identifier(owner, quoted=True))
-        if not reference.catalog:
-            raise SqlParseError(message)
-        expected = normalize_identifiers(reference, dialect=dialect).catalog
-        actual = normalize_identifiers(table.copy(), dialect=dialect).catalog
-        if actual != expected:
-            raise SqlParseError(
-                f"{message}. The selected source uses catalog {expected!r}."
-            )
-
     try:
-        query_obj = parse_query_single(
-            sql=sql, dialects=dialects, schemas=schemas, check_catalog=check_catalog
-        )
-    except SqlParseError:
-        raise
+        query_obj = parse_query_single(sql=sql, dialects=dialects, schemas=schemas)
     except Exception as exc:
         raise SqlParseError(f"SQL parse error: {exc}") from exc
 
