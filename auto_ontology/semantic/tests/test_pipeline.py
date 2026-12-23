@@ -93,6 +93,45 @@ def test_term_commits_follow_canonical_order_when_llm_completion_is_reversed(
     assert commits == ["alpha", "zeta"]
 
 
+@patch("auto_ontology.semantic.pipeline.fetch_table_context")
+@patch("auto_ontology.semantic.pipeline.load_domain_summary", return_value=None)
+@patch("auto_ontology.semantic.pipeline.fetch_all_tables_without_term")
+def test_semantic_table_workers_sets_how_many_tables_run_at_once(
+    mock_fetch_tables: MagicMock,
+    _mock_summary: MagicMock,
+    mock_fetch_ctx: MagicMock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Four workers let four tables be in ``process_table`` at the same time."""
+    monkeypatch.setenv("SEMANTIC_TABLE_WORKERS", "4")
+    mock_fetch_tables.return_value = [
+        {"id": f"t{i}", "name": f"table_{i}", "schema_name": "sales"} for i in range(4)
+    ]
+    mock_fetch_ctx.return_value = {"columns": [{"name": "id"}], "fks": []}
+    all_running = threading.Barrier(4, timeout=2)
+
+    def fake_process(
+        _table: dict[str, Any], _ctx: dict[str, Any], **_kwargs: Any
+    ) -> ProcessTableResult:
+        all_running.wait()
+        return ProcessTableResult()
+
+    with patch(
+        "auto_ontology.semantic.pipeline.process_table", side_effect=fake_process
+    ):
+        assert compile_semantic_layer("dbx") == 4
+
+
+@pytest.mark.parametrize("value", ["0", "-1", "many"])
+def test_semantic_table_workers_rejects_a_value_that_is_not_a_positive_number(
+    monkeypatch: pytest.MonkeyPatch, value: str
+) -> None:
+    monkeypatch.setenv("SEMANTIC_TABLE_WORKERS", value)
+
+    with pytest.raises(ValueError, match="SEMANTIC_TABLE_WORKERS"):
+        compile_semantic_layer("dbx")
+
+
 @patch("auto_ontology.semantic.pipeline.process_table")
 @patch("auto_ontology.semantic.pipeline.fetch_table_context")
 @patch("auto_ontology.semantic.pipeline.load_domain_summary", return_value=None)

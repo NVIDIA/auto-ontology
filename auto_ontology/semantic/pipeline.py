@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from types import TracebackType
@@ -26,12 +27,31 @@ from auto_ontology.semantic.visit_enter import process_table, reset_sampling_bre
 
 logger = logging.getLogger(__name__)
 
-_WORKERS = 3
+#: Tables compiled at once when ``SEMANTIC_TABLE_WORKERS`` is unset. Each table
+#: makes its own LLM calls, so a model endpoint that accepts more concurrent
+#: requests can take a higher value. Commits stay in table order either way.
+_DEFAULT_WORKERS = 3
 _FAILED_TABLE_LOG_LIMIT = 20
 
 # Returned by a table worker whose processing raised, so the run can tell a
 # failed table from one it skipped on purpose (no columns, or cancelled).
 _FAILED = object()
+
+
+def _workers() -> int:
+    """``SEMANTIC_TABLE_WORKERS`` as a positive int, or the default when unset."""
+    raw = os.environ.get("SEMANTIC_TABLE_WORKERS", "").strip()
+    if not raw:
+        return _DEFAULT_WORKERS
+    try:
+        workers = int(raw)
+    except ValueError:
+        workers = 0
+    if workers < 1:
+        raise ValueError(
+            f"SEMANTIC_TABLE_WORKERS must be a positive whole number, got {raw!r}"
+        )
+    return workers
 
 
 def _summarize_table_names(table_names: list[str]) -> str:
@@ -100,7 +120,7 @@ class _OrderedCommitQueue:
 
         Giving up a turn used to mean waiting for it first, which holds a pool
         worker for as long as the tables ahead take — and the workers are few
-        (``_WORKERS``). Cancelling a backlog makes every queued table skip at
+        (``SEMANTIC_TABLE_WORKERS``). Cancelling a backlog makes every queued table skip at
         once, so that cost lands exactly when the point is to stop quickly.
 
         Recording the skip instead releases the worker immediately, and also
@@ -189,6 +209,7 @@ def compile_semantic_layer(
     the others; once every table has run, :class:`TableCompilationError` is
     raised naming the failed ones, so the pass is not reported as a success.
     """
+    workers = _workers()
     # A warehouse that was unreachable during an earlier run in this worker
     # must not stay un-sampled for this one.
     reset_sampling_breaker(database_name)
@@ -266,7 +287,7 @@ def compile_semantic_layer(
                 logger.info(
                     "Compilation cancelled — dropping the queued tables and "
                     "waiting for the up-to-%d already running to finish",
-                    _WORKERS,
+                    workers,
                 )
             commit_slot.skip_if_unused()
             return None
@@ -313,7 +334,7 @@ def compile_semantic_layer(
     if embedder is not None:
         embedder.vdb.create_index()
 
-    with ThreadPoolExecutor(max_workers=_WORKERS) as pool:
+    with ThreadPoolExecutor(max_workers=workers) as pool:
         futures = {
             pool.submit(_process, table, position, position + 1): table
             for position, table in enumerate(tables)
