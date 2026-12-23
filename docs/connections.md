@@ -165,7 +165,10 @@ Catalog and to the data in S3 (through IAM or Lake Formation). When the
 workgroup stores results in your own S3 bucket, it also needs read and write
 access to that location: Athena writes results there, and `GetQueryResults`
 reads them back with the caller's own `s3:GetObject`. A workgroup with
-Athena-managed query results needs no result bucket and no access to one.
+Athena-managed query results needs no result bucket and no access to one. For
+a catalog other than `AwsDataCatalog`, also grant `athena:GetDataCatalog` on
+that data catalog (`arn:aws:athena:<region>:<account>:datacatalog/<name>`), as
+the AWS example policies for data catalogs do.
 Query history, when it is turned on, additionally needs
 `athena:ListQueryExecutions` and `athena:BatchGetQueryExecution`; without them
 history is skipped and ingestion continues.
@@ -183,14 +186,24 @@ access key ID has to carry the access key pair again, with the session token
 that belongs to that pair if it is a temporary one: as for every connector, a
 stored credential is not reused once a server setting or the user changes.
 Changing only the access key does not re-ingest, so do not use an edit to point
-a connection at another account's catalog: delete it, and create the new one
-only once its ingested catalog has been removed. That happens in the background
-after the connection has already left the list, so the UI does not show when it
-is done: the ingestion service logs `delete_all_data: removed ... for database
-<name>` when it is, or `Background delete-ingest failed` if it did not. If the
-API server logs `Failed to trigger reset`, the request never reached the
-ingestion service and neither line appears. A connection recreated under the
-same name before the delete is done can lose what it has just ingested.
+a connection at another account's catalog. Connect that catalog under its own
+name instead, as above.
+
+Reusing the name of a deleted connection is safe only once the ingestion
+service has finished with the old one. The ingested catalog is removed in the
+background after the connection has already left the list, so the UI does not
+show when that is done: the ingestion service logs `delete_all_data: removed
+... for database <name>` when it is, or `Background delete-ingest failed` if it
+did not. If the API server logs `Failed to trigger reset`, the request never
+reached the ingestion service and neither line appears. An ingest or semantic
+pass that had already started is not stopped by the delete, and a scheduled
+ingest still visits every connection it started with. Wait for those to end as
+well: a scheduled pass ends with a line starting `ingest: finished`,
+`semantic: finished` or `semantic: stopped`, and the ingest started by saving a
+connection ends with `Data ingestion finished successfully for database <name>`
+or `Background ingest failed for database <name>`. A connection recreated under
+the same name before then can lose what it has just ingested, or be given rows
+from the old one.
 
 **Cost.** Athena bills by bytes scanned and has no per-query cap a client can
 set. Run the connection in a dedicated workgroup with a per-query data usage

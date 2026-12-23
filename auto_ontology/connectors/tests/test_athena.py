@@ -695,6 +695,86 @@ def test_a_small_decimal_is_not_written_with_an_exponent() -> None:
     assert _literal(Decimal("1E-7")) == "0.0000001"
 
 
+def test_a_whole_decimal_is_typed_so_it_stays_a_decimal() -> None:
+    """Bare, ``1E+5`` is a double, ``100`` an integer, and thirty digits pass
+    BIGINT."""
+    assert _literal(Decimal("1E+5")) == "DECIMAL '100000'"
+    assert _literal(Decimal("100")) == "DECIMAL '100'"
+    assert _literal(Decimal("1E+30")) == f"DECIMAL '1{'0' * 30}'"
+    assert _literal(Decimal("1.50")) == "1.50"
+
+
+def test_an_integer_past_bigint_is_a_decimal() -> None:
+    assert _literal(2**63 - 1) == "9223372036854775807"
+    assert _literal(2**63) == "DECIMAL '9223372036854775808'"
+    assert _literal(-(2**63)) == "DECIMAL '-9223372036854775808'"
+    assert _literal(np.uint64(2**64 - 1)) == "DECIMAL '18446744073709551615'"
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        10**38,
+        Decimal("1E+38"),
+        Decimal("1E+1000"),
+        Decimal("1E-39"),
+        Decimal("1" * 30 + "." + "1" * 9),
+    ],
+)
+def test_a_number_with_more_digits_than_a_decimal_holds_is_refused(
+    value: object,
+) -> None:
+    with pytest.raises(ValueError, match="no literal"):
+        _literal(value)
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("2026-01-02 03:04:05.123", datetime(2026, 1, 2, 3, 4, 5, 123000)),
+        ("2026-01-02 03:04:05.123456", datetime(2026, 1, 2, 3, 4, 5, 123456)),
+        (
+            "2026-01-02 03:04:05.123456789",
+            pd.Timestamp("2026-01-02 03:04:05.123456789"),
+        ),
+        # Trailing zeros hold nothing: still a datetime, whatever the year.
+        ("9999-12-31 23:59:59.000000000", datetime(9999, 12, 31, 23, 59, 59)),
+        (
+            "2026-01-02 03:04:05.123456000000",
+            datetime(2026, 1, 2, 3, 4, 5, 123456),
+        ),
+        # More than a Timestamp holds, and a year outside its range: kept as
+        # the text Athena sent, not as a nearby instant.
+        ("2026-01-02 03:04:05.123456789012", "2026-01-02 03:04:05.123456789012"),
+        ("9999-12-31 23:59:59.1234567", "9999-12-31 23:59:59.1234567"),
+    ],
+)
+def test_a_timestamp_is_read_without_losing_fractional_digits(
+    text: str, expected: object
+) -> None:
+    convert = athena._converter_for("timestamp(9)")  # noqa: SLF001
+
+    value = athena._convert(text, convert)  # noqa: SLF001
+
+    assert value == expected
+    assert type(value) is type(expected)
+
+
+def test_a_zoned_timestamp_stays_text_when_its_type_carries_a_precision() -> None:
+    convert = athena._converter_for("timestamp(3) with time zone")  # noqa: SLF001
+
+    assert convert is None
+    assert athena._converter_for("timestamp(3)") is not None  # noqa: SLF001
+    assert athena._converter_for("decimal(10,2)") is not None  # noqa: SLF001
+
+
+def test_a_nanosecond_timestamp_read_from_a_result_is_written_back_whole() -> None:
+    convert = athena._converter_for("timestamp(9)")  # noqa: SLF001
+    value = athena._convert("2026-01-02 03:04:05.123456789", convert)  # noqa: SLF001
+
+    assert _literal(value) == "TIMESTAMP '2026-01-02 03:04:05.123456789'"
+
+
 @pytest.mark.parametrize(
     "value",
     [float("nan"), float("inf"), float("-inf"), np.float64("nan"), Decimal("NaN")],

@@ -112,6 +112,9 @@ _QUERY_HISTORY_LIMIT = 10_000
 # each batch of 50 is two API calls, one to list it and one to read it.
 _QUERY_HISTORY_SCAN_LIMIT = 50_000
 
+# The most digits a ``DECIMAL`` holds, before or after the point.
+_DECIMAL_DIGITS = 38
+
 # Hosts an ``endpoint_url`` may name over plain HTTP.
 _LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 
@@ -361,7 +364,20 @@ def _to_date(text: str) -> date:
 
 
 def _to_timestamp(text: str) -> datetime:
-    return datetime.fromisoformat(text)
+    """Read a ``timestamp`` value without losing fractional digits.
+
+    ``datetime.fromisoformat`` accepts more than six and drops the rest, which
+    would make two ``timestamp(9)`` values equal. Trailing zeros hold nothing,
+    so they are not counted. Up to nine significant digits fit a pandas
+    ``Timestamp``; a value with more, or outside its range, raises and is kept
+    as the text Athena sent.
+    """
+    digits = len(text.partition(".")[2].rstrip("0"))
+    if digits <= 6:
+        return datetime.fromisoformat(text)
+    if digits > 9:
+        raise ValueError(f"more fractional digits than a timestamp holds: {text}")
+    return pd.Timestamp(text)
 
 
 # GetQueryResults returns every value as text next to the column's type name.
@@ -389,8 +405,9 @@ def _converter_for(type_name: str) -> Callable[[str], Any] | None:
 
     Any parameters are dropped first, so ``decimal(10,2)`` reads as ``decimal``
     whether Athena reports them in the name or in separate precision fields.
+    Only the parameters: ``timestamp(3) with time zone`` is still a zoned type.
     """
-    return _CONVERTERS.get(type_name.split("(", 1)[0].strip().lower())
+    return _CONVERTERS.get(re.sub(r"\(.*\)", "", type_name).strip().lower())
 
 
 def _convert(text: str | None, converter: Callable[[str], Any] | None) -> Any:
@@ -427,8 +444,9 @@ def _literal(value: Any) -> str:
     would be compared as text.
 
     Raises:
-        ValueError: *value* is NaN or infinite. Neither has a literal form, and
-            written out bare (``nan``) it would be read as a column name.
+        ValueError: *value* is NaN or infinite, or a number with more digits
+            than a ``DECIMAL`` holds. None has a literal form, and written out
+            bare ``nan`` would be read as a column name.
     """
     if isinstance(value, np.datetime64):
         # Not a ``datetime``, and its own "NaT" is not ``pd.NaT``.
@@ -440,13 +458,23 @@ def _literal(value: Any) -> str:
     if isinstance(value, Decimal):
         if not value.is_finite():
             raise ValueError(f"Athena has no literal for {value!r}")
-        # A fraction is never written with an exponent: ``1E-7`` is a double
-        # to the engine.
-        if value.as_tuple().exponent < 0:
-            return format(value, "f")
-        return str(value)
+        digits, exponent = value.as_tuple()[1:]
+        if max(len(digits) + exponent, -exponent, len(digits)) > _DECIMAL_DIGITS:
+            raise ValueError(f"Athena has no literal for {value!r}")
+        # Never with an exponent: ``1E-7`` and ``1E+5`` are doubles to the
+        # engine. A whole number is typed: bare it is an integer, and past
+        # BIGINT not even that.
+        text = format(value, "f")
+        return text if exponent < 0 else f"DECIMAL {_quoted_literal(text)}"
     if isinstance(value, numbers.Integral):
-        return str(int(value))
+        number = int(value)
+        # BIGINT, less its lowest value: the engine reads that one as a
+        # negated literal, and the literal alone is one too many.
+        if abs(number) < 2**63:
+            return str(number)
+        if abs(number) >= 10**_DECIMAL_DIGITS:
+            raise ValueError(f"Athena has no literal for {value!r}")
+        return f"DECIMAL {_quoted_literal(str(number))}"
     if isinstance(value, numbers.Real):
         number = float(value)
         if not math.isfinite(number):
