@@ -169,7 +169,7 @@ time. All LLM calls in compilation use the `REASONING` model, capped at
 | Step | Kind | Default | Code |
 | --- | --- | --- | --- |
 | Group tables that are copies of one schema told apart by a name prefix (`OLD_ROOMS`, `NEW_ROOMS`) into term families, so later stages can tell the copies apart | Rules (+ `EMBED` to re-index changed attributes) | On | `semantic/term_families.py` (`resolve_term_families`) |
-| Link each foreign key column to the term attribute it references: declared key first; otherwise embedding search and an LLM pick, confirmed by comparing the two columns' distinct values, then a shortlist of keys whose values hold the column's. An inferred link is stored only if joining the two columns returns a row (retried with both sides cast to text), and never points into another family's copy of a table | `EMBED` + LLM + SQL | On; the value and join checks run only when the `semantic_fk_validation_enabled` flag is on (on by default; env `SEMANTIC_FK_VALIDATION_ENABLED`) | `semantic/semantic_fk.py` (`resolve_semantic_fks`) |
+| Link each foreign key column to the term attribute it references: declared key first; otherwise embedding search and an LLM pick, confirmed by comparing the two columns' distinct values, then a shortlist of keys whose values hold the column's. With validation on, an inferred link requires a matching row (retried with both sides cast to text) and a duplicate-free non-null target key after any explicit cast or trim. Sampled uniqueness nominates candidates; it does not verify the key. Concurrent checks share one duplicate scan per target and comparison mode. A timeout leaves the source eligible for a later compile rather than attaching it as an unmatched attribute. An inferred link never points into another family's copy of a table | `EMBED` + LLM + SQL | On; the value and join checks run only when the `semantic_fk_validation_enabled` flag is on (on by default; env `SEMANTIC_FK_VALIDATION_ENABLED`) | `semantic/semantic_fk.py` (`resolve_semantic_fks`) |
 | Choose one default join per group of alternative links | LLM, deterministic fallback | On | `select_semantic_fk_join_defaults` |
 | Attach foreign key columns no link was found for to their table's term, or to a new term for a junction table | LLM + `EMBED` | On | `semantic/unmatched_fks.py` (`attach_unmatched_fk_columns`) |
 | Suggest SQL attributes from up to 10 expressions per term in query history. Usage ranking isn't active yet, so these are the first 10 found, not the most used | Parse (rules) + LLM | On | `sql_attributes_from_history_enabled` flag; `semantic/sql_attribute_suggester.py` |
@@ -287,6 +287,12 @@ Two more `submit` checks are on by default.
 `TEXT_TO_SQL_REACT_FANOUT_CHECK=false` disables sending a query back once when a join
 repeats the rows an aggregate adds up. It flags only what profiling proves: a
 single-column join on a column whose sampled values repeat.
+On the experiment branch count-specific refusals are enabled by default with
+`TEXT_TO_SQL_REACT_ENTITY_COUNT_CHECK=true` (subject to the
+fanout switch). The check covers a scalar count or a count grouped by one
+parent column explicitly named in the question. It keeps refusing an unchanged
+entity count except on the last answer attempt. Ordinary fanout checks, their
+unchanged-query retry, and anti-join handling are unchanged.
 `TEXT_TO_SQL_REACT_EMPTY_RESULT_CHECK=false` disables running up to four filters
 of an empty result on their own and, once per query, sending back the stored values for
 those that match nothing. Neither runs on the last answer attempt, and the

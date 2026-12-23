@@ -690,6 +690,13 @@ def _dispatch(
     try:
         if name not in offered:
             return f"Unknown tool {name!r}. Use {', '.join(offered)}.", None
+        sql = args.get("sql")
+        if (
+            name in (ToolName.RUN_SQL, ToolName.SUBMIT)
+            and sql is not None
+            and not isinstance(sql, str)
+        ):
+            return f"Wrong arguments for {name}: sql must be a string.", None
         ask_offered = ToolName.ASK_USER in offered
         if name == ToolName.SUBMIT:
             return _graded(ctx, *submit(ctx, **args), ask_offered)
@@ -923,11 +930,13 @@ def run_episode(
         for call in tool_calls:
             name = call.get("name") or ""
             args = call.get("args") or {}
+            sql = args.get("sql")
             if (
                 name in (ToolName.RUN_SQL, ToolName.SUBMIT)
-                and (args.get("sql") or "").strip()
+                and isinstance(sql, str)
+                and sql.strip()
             ):
-                draft = args["sql"]
+                draft = sql
             key = _call_key(name, args)
             answer: Submission | Prediction | None
             answers = prompts.is_answer(name, args)

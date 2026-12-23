@@ -8,7 +8,9 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
 from collections.abc import Callable, Iterator
+from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import AbstractContextManager
 from decimal import Decimal
 from types import SimpleNamespace
@@ -18,6 +20,7 @@ from unittest.mock import MagicMock, patch
 import pandas as pd
 import pytest
 
+from auto_ontology.connectors.duckdb import DuckDBDatabase
 from auto_ontology.dal.attributes import SemanticFkEvidence
 from auto_ontology.semantic import semantic_fk
 from auto_ontology.semantic.embed import _build_rows
@@ -715,8 +718,9 @@ def test_a_timed_out_join_check_is_not_retried_as_text() -> None:
     keys.connector.supports_statement_timeout = False
     keys.connector.execute.side_effect = TimeoutError("statement timeout")
 
-    assert not semantic_fk._join_returns_rows(
-        keys, _fk_column([1], name="case_id"), "case-id"
+    assert (
+        semantic_fk._join_returns_rows(keys, _fk_column([1], name="case_id"), "case-id")
+        is None
     )
     assert keys.connector.execute.call_count == 1
 
@@ -804,8 +808,138 @@ def test_padded_text_is_contained_and_joined_trimmed() -> None:
         == 1.0
     )
     assert semantic_fk._join_returns_rows(keys, _padded_column(), "person-pid")
-    join_sql = connector.execute.call_args.args[0]
+    join_sql, duplicate_sql = [
+        call.args[0] for call in connector.execute.call_args_list[-2:]
+    ]
     assert 'TRIM(CAST(s."pid" AS TEXT)) = TRIM(CAST(t."pid" AS TEXT))' in join_sql
+    assert 'GROUP BY TRIM(CAST("pid" AS TEXT)) HAVING COUNT(*) > 1' in duplicate_sql
+
+
+def test_candidate_unique_in_profile_prefix_can_still_fan_out() -> None:
+    connector = DuckDBDatabase(":memory:", read_only=False)
+    try:
+        connector.execute(
+            'CREATE TABLE item ("Item ID" INTEGER, region VARCHAR);'
+            "INSERT INTO item SELECT i, 'east' FROM range(1, 1001) r(i);"
+            "INSERT INTO item VALUES (1, 'west');"
+            'CREATE TABLE orders ("Item Ref" INTEGER, region VARCHAR);'
+            "INSERT INTO orders VALUES (1, 'east'), (1, 'west')"
+        )
+        profile = connector.execute('SELECT "Item ID" FROM item LIMIT 1000')
+        assert len(profile) == profile.iloc[:, 0].nunique() == 1000
+        assert (
+            connector.execute(
+                'SELECT COUNT(*) FROM orders s JOIN item t ON s."Item Ref" = t."Item ID"'
+            ).iloc[0, 0]
+            == 4
+        )
+        assert (
+            connector.execute(
+                'SELECT COUNT(*) FROM orders s JOIN item t ON s."Item Ref" = t."Item ID" '
+                "AND s.region = t.region"
+            ).iloc[0, 0]
+            == 2
+        )
+        target = {
+            **_key_row(
+                "attr", "table-2", [1], table_name="item", column_name="Item ID"
+            ),
+            "schema_name": None,
+        }
+        source = {**_fk_column([1], name="Item Ref"), "schema_name": None}
+        with patch(
+            "auto_ontology.semantic.semantic_fk.fetch_value_key_candidates",
+            return_value=[target],
+        ):
+            keys = semantic_fk._KeyIndex("database", connector)
+        assert not semantic_fk._join_returns_rows(keys, source, "attr")
+    finally:
+        connector.close()
+
+
+@pytest.mark.parametrize(
+    ("target_values", "source_values", "accepted"),
+    [
+        ("(1), (2), (NULL), (NULL)", "(1), (1), (NULL)", True),
+        ("(1), (2), (2)", "(1), (1)", False),
+        ("('A'), (' A')", "(' A'), (' A')", False),
+    ],
+    ids=["legitimate-many-to-one", "duplicate-outside-source", "trim-collision"],
+)
+def test_inferred_join_requires_unique_non_null_target_keys(
+    target_values: str, source_values: str, accepted: bool
+) -> None:
+    padded = "'A'" in target_values
+    keys, _ = _sqlite_keys(
+        "CREATE TABLE orders (customer_ref); CREATE TABLE target_table (id);"
+        f"INSERT INTO orders VALUES {source_values};"
+        f"INSERT INTO target_table VALUES {target_values};",
+        _key_row("attr", "table-2", ["A", " A"] if padded else [1, 2]),
+    )
+    source = _fk_column([" A"] if padded else [1])
+    assert semantic_fk._join_returns_rows(keys, source, "attr") is accepted
+
+
+@pytest.mark.parametrize("outcome", [True, False, None])
+def test_concurrent_uniqueness_checks_share_one_scan(
+    monkeypatch: pytest.MonkeyPatch, outcome: bool | None
+) -> None:
+    keys = _keys([_key_row("attr", "table-2", [1, 2])])
+    waiters = 0
+    all_waiting = threading.Event()
+    lock = threading.Lock()
+    start = threading.Barrier(4)
+
+    class WatchedFuture(Future[bool | None]):
+        def result(self, timeout: float | None = None) -> bool | None:
+            nonlocal waiters
+            with lock:
+                waiters += 1
+                if waiters == 3:
+                    all_waiting.set()
+            return super().result(timeout=5)
+
+    def scan(*_a: Any) -> pd.DataFrame:
+        if not all_waiting.wait(3):
+            raise TimeoutError("test did not see three waiters")
+        if outcome is None:
+            raise TimeoutError("fixture timeout")
+        return pd.DataFrame() if outcome else pd.DataFrame({"duplicate_key": [1]})
+
+    run = MagicMock(side_effect=scan)
+    monkeypatch.setattr(semantic_fk, "Future", WatchedFuture)
+    monkeypatch.setattr(semantic_fk, "execute_capped", run)
+
+    def work(_i: int) -> bool | None:
+        start.wait(3)
+        return keys.target_key_is_unique("attr", as_text=True, trim=True)
+
+    with ThreadPoolExecutor(4) as pool:
+        assert list(pool.map(work, range(4))) == [outcome] * 4
+    run.assert_called_once()
+
+
+@pytest.mark.parametrize("retry", [True, False, None])
+def test_timeout_allows_one_later_key_check_without_caching_a_rejection(
+    retry: bool | None,
+) -> None:
+    keys = _keys([_key_row("attr", "table-2", [1, 2])])
+    second = (
+        pd.DataFrame()
+        if retry is True
+        else (
+            pd.DataFrame({"duplicate_key": [1]})
+            if retry is False
+            else TimeoutError("still busy")
+        )
+    )
+    with patch.object(
+        semantic_fk, "execute_capped", side_effect=[TimeoutError("busy"), second]
+    ) as run:
+        assert keys.target_key_is_unique("attr", as_text=True, trim=True) is None
+        assert keys.target_key_is_unique("attr", as_text=True, trim=True) is retry
+        assert keys.target_key_is_unique("attr", as_text=True, trim=True) is retry
+        assert run.call_count == 2
 
 
 def test_unpadded_join_is_not_trimmed() -> None:
@@ -1003,45 +1137,79 @@ def _join_keys(*results: object, dialect: str = "postgres") -> semantic_fk._KeyI
     return _keys([_key_row("attr", "table-2", [1])], connector)
 
 
-def test_join_validation_accepts_a_returned_row() -> None:
-    keys = _join_keys(pd.DataFrame({"hit": [1]}))
+def test_join_validation_reuses_target_key_check_across_sources() -> None:
+    hit = pd.DataFrame({"hit": [1]})
+    keys = _join_keys(hit, pd.DataFrame({"duplicate_key": []}), hit)
 
     assert semantic_fk._join_returns_rows(keys, _fk_column([1]), "attr")
-    sql = keys.connector.execute.call_args.args[0]
-    assert sql == (
+    assert semantic_fk._join_returns_rows(
+        keys, _fk_column([1], name="other_ref"), "attr"
+    )
+    join_sql, duplicate_sql, second_join = [
+        call.args[0] for call in keys.connector.execute.call_args_list
+    ]
+    assert join_sql == (
         'SELECT 1 AS hit FROM "public"."orders" s JOIN "public"."target_table" t '
         'ON s."customer_ref" = t."id" LIMIT 1'
     )
+    assert duplicate_sql == (
+        'SELECT 1 AS duplicate_key FROM "public"."target_table" WHERE "id" IS NOT NULL '
+        'GROUP BY "id" HAVING COUNT(*) > 1 LIMIT 1'
+    )
+    assert 'ON s."other_ref" = t."id"' in second_join
 
 
 def test_join_validation_uses_the_dialect_row_limit() -> None:
     # A LIMIT the engine rejects reads as "the join could not run", so every
     # inferred link on that engine would be dropped.
-    keys = _join_keys(pd.DataFrame({"hit": [1]}), dialect="oracle")
+    keys = _join_keys(pd.DataFrame({"hit": [1]}), pd.DataFrame(), dialect="oracle")
 
     assert semantic_fk._join_returns_rows(keys, _fk_column([1]), "attr")
-    sql = keys.connector.execute.call_args.args[0]
-    assert sql == (
+    join_sql, duplicate_sql = [
+        call.args[0] for call in keys.connector.execute.call_args_list
+    ]
+    assert join_sql == (
         'SELECT 1 AS hit FROM "public"."orders" s JOIN "public"."target_table" t '
         'ON s."customer_ref" = t."id" FETCH FIRST 1 ROWS ONLY'
     )
+    assert duplicate_sql.endswith(
+        'GROUP BY "id" HAVING COUNT(*) > 1 FETCH FIRST 1 ROWS ONLY'
+    )
+
+
+def test_join_validation_defers_a_timeout_on_the_text_retry() -> None:
+    keys = _join_keys(ValueError("incompatible types"), TimeoutError("timeout"))
+    assert semantic_fk._join_returns_rows(keys, _fk_column([1]), "attr") is None
+    assert keys.connector.execute.call_count == 2
 
 
 def test_join_validation_rejects_an_empty_join_without_retrying() -> None:
     keys = _join_keys(pd.DataFrame({"hit": []}))
 
-    assert not semantic_fk._join_returns_rows(keys, _fk_column([1]), "attr")
+    assert semantic_fk._join_returns_rows(keys, _fk_column([1]), "attr") is False
     assert keys.connector.execute.call_count == 1
 
 
 def test_join_validation_retries_as_text_after_a_type_error() -> None:
     keys = _join_keys(
-        RuntimeError("operator does not exist"), pd.DataFrame({"hit": [1]})
+        RuntimeError("operator does not exist"),
+        pd.DataFrame({"hit": [1]}),
+        pd.DataFrame(),
     )
 
     assert semantic_fk._join_returns_rows(keys, _fk_column([1]), "attr")
-    retry = keys.connector.execute.call_args.args[0]
+    _, retry, duplicate_sql = [
+        call.args[0] for call in keys.connector.execute.call_args_list
+    ]
     assert 'CAST(s."customer_ref" AS TEXT) = CAST(t."id" AS TEXT)' in retry
+    assert 'GROUP BY CAST("id" AS TEXT) HAVING COUNT(*) > 1' in duplicate_sql
+
+
+def test_join_validation_drops_an_unverified_target_without_retrying() -> None:
+    keys = _join_keys(pd.DataFrame({"hit": [1]}), TimeoutError("statement timeout"))
+
+    assert not semantic_fk._join_returns_rows(keys, _fk_column([1]), "attr")
+    assert keys.connector.execute.call_count == 2
 
 
 def test_join_validation_casts_to_the_connectors_text_type() -> None:
@@ -1050,16 +1218,20 @@ def test_join_validation_casts_to_the_connectors_text_type() -> None:
     keys = _join_keys(
         RuntimeError("ORA-01722: invalid number"),
         pd.DataFrame({"hit": [1]}),
+        pd.DataFrame(),
         dialect="oracle",
     )
     keys.connector.text_cast_type = "VARCHAR2(4000)"
 
     assert semantic_fk._join_returns_rows(keys, _fk_column([1]), "attr")
-    retry = keys.connector.execute.call_args.args[0]
+    retry, witness = [
+        call.args[0] for call in keys.connector.execute.call_args_list[1:]
+    ]
     assert (
         'CAST(s."customer_ref" AS VARCHAR2(4000)) = CAST(t."id" AS VARCHAR2(4000))'
     ) in retry
-    assert "CLOB" not in retry
+    assert 'GROUP BY CAST("id" AS VARCHAR2(4000))' in witness
+    assert "CLOB" not in retry and "CLOB" not in witness
 
 
 @pytest.mark.parametrize("trim", [False, True])
@@ -1088,12 +1260,18 @@ def test_join_validation_keeps_clickhouse_nullable_text_cast() -> None:
     # Parsing the type in the connector's dialect would read TEXT as a bare
     # ClickHouse String and drop the Nullable() this SQL has always carried.
     keys = _join_keys(
-        RuntimeError("type mismatch"), pd.DataFrame({"hit": [1]}), dialect="clickhouse"
+        RuntimeError("type mismatch"),
+        pd.DataFrame({"hit": [1]}),
+        pd.DataFrame(),
+        dialect="clickhouse",
     )
     keys.connector.text_cast_type = "TEXT"
 
     assert semantic_fk._join_returns_rows(keys, _fk_column([1]), "attr")
-    assert "AS Nullable(String))" in keys.connector.execute.call_args.args[0]
+    retry, witness = [
+        call.args[0] for call in keys.connector.execute.call_args_list[1:]
+    ]
+    assert "AS Nullable(String))" in retry and "AS Nullable(String))" in witness
 
 
 def test_join_validation_rejects_when_both_attempts_fail() -> None:
@@ -1679,10 +1857,11 @@ def test_resolution_always_normalizes_join_defaults() -> None:
 
 def _run_inferred_resolution(
     *,
-    join_ok: bool,
+    join_ok: bool | None,
     prevented: bool = False,
     guard_ok: bool = True,
     resolve: Callable[..., str] | None = None,
+    deferred: set[str] | None = None,
 ) -> tuple[int, MagicMock, MagicMock, MagicMock]:
     candidates = [{"id": "col-1", "name": "customer_ref", "table_name": "orders"}]
     with (
@@ -1731,7 +1910,9 @@ def _run_inferred_resolution(
             return_value=[],
         ),
     ):
-        created = semantic_fk.resolve_semantic_fks("database")
+        created = semantic_fk.resolve_semantic_fks(
+            "database", deferred_column_ids=deferred
+        )
     return created, resolve_connector, join, merge
 
 
@@ -1747,6 +1928,14 @@ def test_inferred_fk_is_dropped_when_the_join_returns_nothing() -> None:
     created, _connector, _join, merge = _run_inferred_resolution(join_ok=False)
 
     assert created == 0
+    merge.assert_not_called()
+
+
+def test_inconclusive_inferred_key_defers_the_source_column() -> None:
+    deferred: set[str] = set()
+    created, _, _, merge = _run_inferred_resolution(join_ok=None, deferred=deferred)
+    assert created == 0
+    assert deferred == {"col-1"}
     merge.assert_not_called()
 
 

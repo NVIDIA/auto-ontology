@@ -213,6 +213,11 @@ def fanout_check_enabled() -> bool:
     return _bool_env("TEXT_TO_SQL_REACT_FANOUT_CHECK", True)
 
 
+def entity_count_check_enabled() -> bool:
+    """Exercise count-specific checks by default on the P0 experiment branch."""
+    return _bool_env("TEXT_TO_SQL_REACT_ENTITY_COUNT_CHECK", True)
+
+
 def empty_result_check_enabled() -> bool:
     """Whether to diagnose empty results and keep their source queries replayable.
 

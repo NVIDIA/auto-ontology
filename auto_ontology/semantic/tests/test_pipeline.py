@@ -20,6 +20,14 @@ from auto_ontology.semantic.pipeline import (
 )
 
 
+@pytest.fixture(autouse=True)
+def _no_table_keys(monkeypatch: pytest.MonkeyPatch) -> None:
+    """compile_semantic_layer reads every table's key; these tests stub the store."""
+    monkeypatch.setattr(
+        "auto_ontology.semantic.pipeline.fetch_table_keys", lambda _db: []
+    )
+
+
 def test_table_failure_message_caps_names_but_retains_the_full_list() -> None:
     failed_tables = [f"sales.table_{index:02d}" for index in range(25)]
 
@@ -387,3 +395,37 @@ def test_table_aggregations_follow_their_own_flag_only(
     assert mock_process.call_args.kwargs["extract_table_sql_attributes"] is expected
     # The history flag belongs to the cross-table pass, not to the per-table one.
     assert "sql_attributes_from_history_enabled" not in reads
+
+
+@patch("auto_ontology.semantic.pipeline.process_table")
+@patch("auto_ontology.semantic.pipeline.fetch_table_context")
+@patch("auto_ontology.semantic.pipeline.load_domain_summary", return_value=None)
+@patch("auto_ontology.semantic.pipeline.fetch_all_tables_without_term")
+def test_every_tables_key_reaches_fk_detection(
+    mock_fetch_tables: MagicMock,
+    _mock_summary: MagicMock,
+    mock_fetch_ctx: MagicMock,
+    mock_process: MagicMock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Tables that already have a Term are still targets of the name rule (#1114)."""
+    read: list[str] = []
+
+    def _keys(database_name: str) -> list[dict[str, Any]]:
+        read.append(database_name)
+        return [
+            {"name": "account", "schema_name": "main", "pk": ["account_id"]},
+            {"name": "loan", "schema_name": "main", "pk": ["loan_id"]},
+        ]
+
+    monkeypatch.setattr("auto_ontology.semantic.pipeline.fetch_table_keys", _keys)
+    # Only loan still needs a Term; account was compiled earlier.
+    mock_fetch_tables.return_value = [{"id": "t1", "name": "loan"}]
+    mock_fetch_ctx.return_value = {"columns": [{"name": "x"}], "fks": []}
+    mock_process.return_value = ProcessTableResult(term_names=["Loan"])
+
+    compile_semantic_layer("dbx")
+
+    assert read == ["dbx"]
+    key_tables = mock_process.call_args.kwargs["key_tables"]
+    assert key_tables["account"] == [("main", "account")]
