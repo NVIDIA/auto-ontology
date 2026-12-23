@@ -274,7 +274,8 @@ def suggest_potential_foreign_keys(
         output_model,
     )
     if result is None:
-        return PotentialFkResult()
+        # Unknown, not "no foreign keys": callers report it (#1112).
+        return PotentialFkResult(detection_failed=True)
 
     column_names = {col.get("name") for col in columns}
     descriptions = {
