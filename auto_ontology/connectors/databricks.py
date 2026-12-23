@@ -423,6 +423,28 @@ def _parse_connection_string(
     )
 
 
+# The type names the connector reports for the columns it returns as Python ints.
+_INTEGER_TYPES = frozenset({"tinyint", "smallint", "int", "bigint"})
+
+
+def _keep_integers_exact(
+    frame: pd.DataFrame, description: Any, rows: list
+) -> pd.DataFrame:
+    """Rebuild integer columns that pandas turned into float64 as object.
+
+    pandas reads an integer column that holds a NULL as float64, which rounds
+    ids above 2**53 and shows the NULL as NaN.
+    """
+    dtypes = frame.dtypes
+    for position, desc in enumerate(description):
+        if dtypes.iloc[position] != "float64":
+            continue
+        if str(desc[1]).lower() in _INTEGER_TYPES:
+            values = [row[position] for row in rows]
+            frame.isetitem(position, pd.Series(values, dtype=object))
+    return frame
+
+
 class DatabricksDatabase(SQLDatabase):
     """Concrete :class:`SQLDatabase` backed by Databricks SQL."""
 
@@ -693,7 +715,9 @@ class DatabricksDatabase(SQLDatabase):
                 len(rows),
                 label,
             )
-            return pd.DataFrame(rows, columns=columns)
+            return _keep_integers_exact(
+                pd.DataFrame(rows, columns=columns), cursor.description, rows
+            )
 
     def execute(
         self,
