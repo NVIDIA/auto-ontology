@@ -43,6 +43,8 @@ DSN (``FILEDSN=``) and a direct, DSN-less connection (``DRIVER=``).
 * ``decimal_mode`` (``text``, ``binary`` or ``locale``) is pyodbc's
   ``Connection.decimal_mode``: how DECIMAL and NUMERIC values are read. The
   default here is ``text``, not pyodbc's ``binary``; see ``DEFAULT_DECIMAL_MODE``.
+  On Informix, whose MONEY values carry a currency symbol, it is ``locale`` when
+  that reads a known amount back exactly; see ``_DECIMAL_CHECK_SQL``.
 
 Driver-manager settings are the driver manager's, not this connector's: it passes
 no encodings, DSN overrides or wide-character options to pyodbc, so a DSN, an
@@ -76,6 +78,7 @@ import os
 import re
 import threading
 import time
+from decimal import Decimal
 from typing import Any, Mapping, Optional
 from urllib.parse import parse_qsl, unquote, urlparse
 
@@ -100,6 +103,20 @@ DEFAULT_LOGIN_TIMEOUT_S = 30
 # it, so the connector refuses to run on 5.4 (see _setup).
 DEFAULT_DECIMAL_MODE = "text"
 _DECIMAL_MODES = frozenset({"text", "binary", "locale"})
+
+# SQL_DBMS_NAME substring (lower case) -> a query for _DECIMAL_CHECK_VALUE as
+# each type the driver may return with a currency symbol. Informix's MONEY is
+# reported as SQL_DECIMAL but arrives as '$250.00', which ``text`` refuses.
+# ``locale`` drops the symbol, and with it any separator it does not expect:
+# where the server writes '250,00' it would return 25000. So it is used only
+# after reading a known value back exactly (see _use_locale_decimals_if_exact).
+_DECIMAL_CHECK_SQL: dict[str, str] = {
+    "informix": (
+        "SELECT CAST(-1234567.5 AS MONEY(12,2)), CAST(-1234567.5 AS DECIMAL(12,2)) "
+        "FROM systables WHERE tabid = 1"
+    ),
+}
+_DECIMAL_CHECK_VALUE = Decimal("-1234567.5")
 
 # Dialect used when the DBMS name is not recognised and no ``dialect=`` is
 # given. It must be a sqlglot dialect name: ``test_registry_dialects`` reads it
@@ -570,10 +587,9 @@ def _parse_connection_string(connection_string: str) -> dict[str, Any]:
             Dialect.get_or_raise(dialect)
         except ValueError as exc:
             raise ValueError(f"ODBC dialect: {exc}") from None
-    decimal_mode = (
-        reserved.get("decimal_mode", "").strip().lower() or DEFAULT_DECIMAL_MODE
-    )
-    if decimal_mode not in _DECIMAL_MODES:
+    # Empty when not given: the connector then chooses (see _setup).
+    decimal_mode = reserved.get("decimal_mode", "").strip().lower()
+    if decimal_mode and decimal_mode not in _DECIMAL_MODES:
         raise ValueError(
             f"ODBC decimal_mode {decimal_mode!r} is not one of "
             + ", ".join(sorted(_DECIMAL_MODES))
@@ -738,12 +754,14 @@ class ODBCDatabase(SQLDatabase):
 
     def _setup(self, settings: dict[str, Any], schemas: list[str] | None) -> None:
         """Read what the driver reports and fix this connection's scope."""
-        self._set_decimal_mode(settings["decimal_mode"])
+        self._set_decimal_mode(settings["decimal_mode"] or DEFAULT_DECIMAL_MODE)
         # Whether the driver takes SQL_ATTR_QUERY_TIMEOUT; found out on the
         # first timed statement (see execute).
         self._query_timeout_attr = True
         self._dbms_name = str(self._getinfo(_SQL_DBMS_NAME) or "")
         self._dbms_version = str(self._getinfo(_SQL_DBMS_VER) or "")
+        if not settings["decimal_mode"]:
+            self._use_locale_decimals_if_exact()
         # None: the lookup failed, so the standard double quote. A blank is the
         # driver saying it has no quoted identifiers (see _quote_name).
         quote = self._getinfo(_SQL_IDENTIFIER_QUOTE_CHAR)
@@ -806,8 +824,9 @@ class ODBCDatabase(SQLDatabase):
         # (shown schema, table), exactly as listed, of tables with a NULL
         # TABLE_SCHEM: their shown schema is the catalog's name, not a schema.
         self._standin_tables: set[tuple[str, str]] = set()
-        # (when listed, rows) from the last SQLTables call; see _tables_listing.
-        self._tables_cache: tuple[float, list[Any]] | None = None
+        # scoped -> (when listed, rows) of the last SQLTables call for that
+        # scope (the allowlisted schemas, or everything); see _tables_listing.
+        self._tables_cache: dict[bool, tuple[float, list[Any]]] = {}
         self._schema_filter = (
             {name.strip().casefold() for name in schemas if name.strip()} or None
             if schemas
@@ -876,6 +895,37 @@ class ODBCDatabase(SQLDatabase):
                 f"pyodbc {version or '(unknown version)'} cannot read DECIMAL and "
                 f"NUMERIC values as {mode!r}. Install pyodbc 5.5 or later, as the "
                 "connector's 'odbc' extra requires"
+            )
+
+    def _use_locale_decimals_if_exact(self) -> None:
+        """Read decimals as ``locale`` on an engine that needs it, if it is safe.
+
+        Only for the engines in ``_DECIMAL_CHECK_SQL``, and only when a known
+        value comes back exactly. Otherwise ``text`` stays: it raises on a value
+        with a currency symbol, which is better than a wrong amount.
+        """
+        name = self._dbms_name.lower()
+        sql = next((q for n, q in _DECIMAL_CHECK_SQL.items() if n in name), None)
+        if sql is None or not hasattr(self.conn, "decimal_mode"):
+            return
+        self.conn.decimal_mode = "locale"
+        exact = False
+        with self._lock:
+            cursor = self.conn.cursor()
+            try:
+                row = cursor.execute(sql).fetchone()
+                exact = row is not None and all(v == _DECIMAL_CHECK_VALUE for v in row)
+            except (self._pyodbc.Error, ArithmeticError) as exc:
+                logger.debug("ODBC decimal check failed (%s)", type(exc).__name__)
+                self._end_failed_transaction()
+            finally:
+                cursor.close()
+        if not exact:
+            self.conn.decimal_mode = DEFAULT_DECIMAL_MODE
+            logger.warning(
+                "ODBC: %s does not return money amounts in a format that can be "
+                "read safely, so queries on MONEY columns will fail",
+                self._dbms_name.strip(),
             )
 
     def _listed_spelling(self, catalog: str) -> str:
@@ -1321,7 +1371,9 @@ class ODBCDatabase(SQLDatabase):
             finally:
                 cursor.close()
 
-    def _tables_listing(self, *, refresh: bool = False) -> list[Any]:
+    def _tables_listing(
+        self, *, refresh: bool = False, scoped: bool = True
+    ) -> list[Any]:
         """The covered catalog's ``SQLTables`` rows, reused within one pass.
 
         Ingestion reads tables, columns, views and keys in turn, and each needs
@@ -1329,9 +1381,13 @@ class ODBCDatabase(SQLDatabase):
         (what :meth:`get_tables` and :meth:`get_schemas` ask for) starts a new
         pass; a listing older than ``_TABLES_LISTING_TTL_S`` is read again
         anyway, so a long-lived connection never answers from an old one.
+
+        ``scoped`` lists only the allowlisted schemas when there is an
+        allowlist (see :meth:`_allowlisted_schema_names`); the schema picker
+        asks for everything with ``scoped=False``. Each scope is cached apart.
         """
         with self._lock:
-            cached = self._tables_cache
+            cached = self._tables_cache.get(scoped)
             now = time.monotonic()
             if (
                 not refresh
@@ -1339,11 +1395,54 @@ class ODBCDatabase(SQLDatabase):
                 and now - cached[0] < _TABLES_LISTING_TTL_S
             ):
                 return cached[1]
-            rows = self._list_tables()
-            self._tables_cache = (now, rows)
+            names = self._allowlisted_schema_names() if scoped else None
+            if names is None:
+                rows = self._list_tables()
+            else:
+                rows = [row for name in names for row in self._list_tables(name)]
+            self._tables_cache[scoped] = (now, rows)
             return rows
 
-    def _list_tables(self) -> list[Any]:
+    def _allowlisted_schema_names(self) -> list[str] | None:
+        """The schemas to list, as the driver spells them, or None for all.
+
+        With a schema allowlist, tables and columns are listed one allowlisted
+        schema at a time rather than for the whole catalog and filtered
+        afterwards. On an engine with a large dictionary the difference is
+        large: through OpenLink UDA, Oracle's ``SQLTables`` for one schema
+        took 0.2 s and for every schema did not finish in minutes.
+
+        The allowlist is matched ignoring case, so the driver's own spelling is
+        read from ``SQLTables(catalog="", schema="%", table="")``
+        (``SQL_ALL_SCHEMAS``).
+
+        None means list everything and filter afterwards. Ingestion removes what
+        a listing leaves out, so one schema at a time is used only when it finds
+        all that the full listing would. It is not used when:
+
+        * there is no allowlist, or the engine has no schemas;
+        * an allowlisted name is not among the schemas the driver lists: the list
+          may be incomplete, or the name may be the one shown for tables without
+          a schema, which is their catalog's;
+        * an allowlisted name is a catalog's: tables without a schema are shown
+          under it, and :meth:`_table_rows` must see them beside a real schema of
+          that name to refuse the clash.
+        """
+        if not self._schema_filter or not self._has_schemas:
+            return None
+        rows = self._catalog_rows(
+            "tables", probe=True, catalog="", schema="%", table=""
+        )
+        listed = {str(_text(row[1])) for row in rows if len(row) > 1 and _text(row[1])}
+        names = sorted(n for n in listed if n.casefold() in self._schema_filter)
+        if {n.casefold() for n in names} != self._schema_filter:
+            return None
+        catalogs = [self._catalog] if self._catalog else self._catalog_names()
+        if any(c.casefold() in self._schema_filter for c in catalogs):
+            return None
+        return names
+
+    def _list_tables(self, schema: str | None = None) -> list[Any]:
         """``SQLTables`` for the covered catalog, whose name is a pattern there.
 
         In ODBC 3 ``SQLTables``' catalog argument is a search pattern, so the
@@ -1352,6 +1451,8 @@ class ODBCDatabase(SQLDatabase):
         a name the escape changed is tried again as given when that finds no
         rows: ``_in_scope`` drops any other catalog's rows it may then match.
         """
+        if schema is not None:
+            return self._list_tables_in(schema)
         if not self._catalog:
             return self._catalog_rows("tables")
         escaped = self._pattern(self._catalog)
@@ -1366,6 +1467,23 @@ class ODBCDatabase(SQLDatabase):
             )
             rows = self._catalog_rows("tables", catalog=self._catalog)
         return rows
+
+    def _list_tables_in(self, schema: str) -> list[Any]:
+        """``SQLTables`` for one schema of the covered catalog.
+
+        Both are pattern arguments, so both are escaped; a driver that takes
+        them literally is asked again with the names as given, as for the
+        catalog alone (:meth:`_list_tables`).
+        """
+        catalog = {"catalog": self._pattern(self._catalog)} if self._catalog else {}
+        escaped = self._pattern(schema)
+        rows = self._catalog_rows("tables", schema=escaped, **catalog)
+        literal = {"catalog": self._catalog} if self._catalog else {}
+        if (catalog != literal or escaped != schema) and not any(
+            self._in_scope(r[0]) and _text(r[1]) == schema for r in rows
+        ):
+            rows = self._catalog_rows("tables", schema=schema, **literal)
+        return [r for r in rows if _text(r[1]) == schema]
 
     def _table_rows(
         self, *, allowlisted: bool = True, refresh: bool = False
@@ -1388,7 +1506,7 @@ class ODBCDatabase(SQLDatabase):
         # would otherwise share one identity.
         shown_real: set[tuple[str, str]] = set()
         shown_standin: set[tuple[str, str]] = set()
-        for row in self._tables_listing(refresh=refresh):
+        for row in self._tables_listing(refresh=refresh, scoped=allowlisted):
             catalog, schema, name, raw_type = row[0], row[1], row[2], row[3]
             if not self._in_scope(catalog):
                 continue
@@ -1477,7 +1595,7 @@ class ODBCDatabase(SQLDatabase):
         # has nowhere to attach, so only ingested tables' columns are kept.
         ingested = {(schema, name) for schema, name, _, _ in self._table_rows()}
         out = []
-        for row in self._catalog_rows("columns", **self._catalog_args()):
+        for row in self._column_rows():
             # 0 cat, 1 schem, 2 table, 3 column, 5 type_name, 10 nullable, 16 ordinal
             if not self._in_scope(row[0]):
                 continue
@@ -1504,6 +1622,29 @@ class ODBCDatabase(SQLDatabase):
         return frame.sort_values(
             ["table_schema", "table_name", "ordinal_position"], kind="stable"
         ).reset_index(drop=True)
+
+    def _column_rows(self) -> list[Any]:
+        """``SQLColumns`` rows: per allowlisted schema when there is an allowlist.
+
+        As for tables (:meth:`_allowlisted_schema_names`). The schema argument
+        is a pattern and is escaped, with the literal name tried again when the
+        escaped one finds nothing.
+        """
+        names = self._allowlisted_schema_names()
+        if names is None:
+            return self._catalog_rows("columns", **self._catalog_args())
+        rows: list[Any] = []
+        for name in names:
+            escaped = self._pattern(name)
+            found = self._catalog_rows(
+                "columns", schema=escaped, **self._catalog_args()
+            )
+            if escaped != name and not any(_text(r[1]) == name for r in found):
+                found = self._catalog_rows(
+                    "columns", schema=name, **self._catalog_args()
+                )
+            rows.extend(r for r in found if _text(r[1]) == name)
+        return rows
 
     def get_queries(self, hours: int = 24) -> pd.DataFrame:
         """ODBC has no query-history call; always empty."""

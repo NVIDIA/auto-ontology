@@ -276,7 +276,7 @@ odbc://user:password@/?driver=My+Driver&Server=db.example.com&Port=1111
 | `metadata_database` | The connection's name for routing. The UI sets it from "Connection Name". |
 | `login_timeout` | Whole seconds; default 30, 0 for no limit. |
 | `readonly`, `autocommit` | `readonly=true` asks the driver for read-only access (advisory, see below); `autocommit` defaults to true. Both take `true`/`false`, `1`/`0`, `yes`/`no` or `on`/`off`; any other value, empty included, is refused, so a typo cannot flip the setting. With `autocommit=false`, a failed statement is rolled back, so it cannot leave the shared connection in an aborted transaction. |
-| `decimal_mode` | How DECIMAL and NUMERIC values are read: `text` (default), `binary` or `locale`. See "Decimals are read as text". |
+| `decimal_mode` | How DECIMAL and NUMERIC values are read: `text` (default; `locale` on Informix when that is safe), `binary` or `locale`. See "Decimals are read as text". |
 | anything else | Passed to the driver verbatim as an ODBC attribute (`Server`, `Port`, `Database`, ...). With a DSN or File DSN, only attributes the deployment allows; see "Approving drivers and File DSNs". |
 
 Each parameter above may appear only once, and so may each driver attribute (ignoring
@@ -384,6 +384,12 @@ qualifiers, need one connection per catalog. Schema names repeat across catalogs
 (on the Virtuoso instance tested, `DBA` appears in most of 38 catalogs), so the catalog is what tells
 them apart. The schema picker lists the covered catalog's schemas, and the
 `schemas` allowlist is case-insensitive. `INFORMATION_SCHEMA` is never ingested.
+With an allowlist, tables and columns are read one allowlisted schema at a time
+rather than for the whole catalog, which matters on engines with a large data
+dictionary: through OpenLink UDA, Oracle answered for one schema in under a second.
+The whole catalog is still read, then filtered, when an allowlisted name is not a schema
+the driver lists or is also the catalog's name, so on such an engine keep the allowlist
+to schemas that exist.
 
 **The connector leaves driver-manager settings to the driver manager.** It passes
 pyodbc no encodings, DSN overrides or wide-character options, so a DSN,
@@ -429,6 +435,7 @@ once per driver manager against any reachable DBMS:
 ```sh
 export AUTO_ONTOLOGY_ODBC_TEST_URL='odbc://user:password@/?dsn=MyDSN'
 export AUTO_ONTOLOGY_ODBC_TEST_SLOW_SQL='<a statement that runs for several seconds>'  # optional: timeout test
+export AUTO_ONTOLOGY_ODBC_TEST_SCHEMAS=HR  # optional: schema allowlist; use it on Oracle
 # Only if the URL adds attributes to the DSN (e.g. &WideAsUTF16=Yes): allow them
 export ODBC_DSN_ATTRIBUTES=WideAsUTF16
 
@@ -442,29 +449,50 @@ PYTHONPATH=/path/to/iodbc-pyodbc ODBC_APP_UNICODE_TYPE=utf16 \
 
 They cover the catalog calls, that every column belongs to an ingested table, that
 keys reference ingested tables, non-ASCII text, that the connection stays usable after
-repeated failed statements, decimal values and the statement timeout. Without the
+repeated failed statements, decimal values and the statement timeout. The statements
+adapt to the engine: Oracle and Informix get the `FROM` clause a one-row query needs
+there, and the cast a bound string needs to be selected back; the decimal tests are
+skipped on SQLite, which has no exact decimal type. Without the
 URL the whole module is skipped as one test, and CI does not install the extra.
 
 #### Caveats
 
-- **What was tested.** All on macOS (arm64) with pyodbc 5.5.0:
-  - **[OpenLink Virtuoso 8.3](https://virtuoso.openlinksw.com/)**, through its own
-    ODBC driver, with unixODBC 2.3.14 and iODBC 3.52.16: the full live test suite. On both driver managers the same
-    checks gave identical results across 38 catalogs: tables, columns, primary and
-    foreign keys, view text, schemas, queries, decimals, timeouts.
-  - **SQLite**, through the OpenLink SQLite driver: connection, catalog and
-    qualified-name checks.
-  - **[Informix 11](https://www.openlinksw.com/drivers/informix/odbc/),
-    [Oracle 18](https://www.openlinksw.com/drivers/oracle/odbc/),
-    [SQL Server 2017](https://www.openlinksw.com/drivers/sql-server/odbc/),
-    [PostgreSQL 12](https://www.openlinksw.com/drivers/postgresql/odbc/) and
-    [MySQL 8.0](https://www.openlinksw.com/drivers/mysql/odbc/)**,
-    through OpenLink UDA Multi-Tier on iODBC: connection, catalog and
-    qualified-name checks. SQL Server, PostgreSQL and MySQL were also exercised for
-    dialect choice, statement timeouts and view text.
+- **What was tested.** All on macOS (arm64) with pyodbc 5.5.0. The full live test
+  suite (`test_odbc_live.py`) passed against:
+  - **[OpenLink Virtuoso 8.3](https://virtuoso.openlinksw.com/)**, through its own ODBC driver, on both
+    unixODBC 2.3.14 and iODBC 3.52.16. On both driver managers the same checks also
+    gave identical results across 38 catalogs: tables, columns, primary and foreign
+    keys, view text, schemas, queries, decimals, timeouts.
+  - **[Informix](https://www.openlinksw.com/drivers/informix/odbc/)**, **[Oracle](https://www.openlinksw.com/drivers/oracle/odbc/)**
+    (with a schema allowlist), **[SQL Server](https://www.openlinksw.com/drivers/sql-server/odbc/)** and
+    **[PostgreSQL](https://www.openlinksw.com/drivers/postgresql/odbc/)**, through OpenLink UDA Multi-Tier on
+    iODBC. SQL Server and PostgreSQL passed with the Unicode Generic driver; with the
+    non-Unicode one the non-ASCII text test fails (see below).
+  - **SQLite**, through the OpenLink SQLite driver 10.0 on iODBC, with the decimal
+    tests skipped: SQLite has no exact decimal type.
 
-  The full live suite has only been run against Virtuoso. Other drivers, including
-  each engine's own vendor driver, are untested.
+  **[MySQL](https://www.openlinksw.com/drivers/mysql/odbc/)**, through OpenLink UDA Multi-Tier on iODBC, passed
+  all but the key test: `SQLPrimaryKeys` failed with a MySQL syntax error (`42000`) for
+  the one table with a space in its name (`order details`), in plain pyodbc too. The
+  error is raised, so reading primary keys fails for a catalog holding such a table.
+  A second SQLite database, through the 9.0 driver, failed two catalog tests with
+  `HY097` (`Column type out of range`); the cause was not established. Other drivers,
+  including each engine's own vendor driver, are untested.
+
+  These are the databases we had available for testing, not the limits of driver
+  support. OpenLink's ODBC drivers are upward compatible across the databases they
+  support; for Oracle, that means 7.x through the latest release.
+- **Bound strings need OpenLink's Unicode Generic driver.** Through UDA, the
+  non-Unicode Generic driver (`oplodbc.so`) returned only the first character of
+  every bound string parameter (`'Plain ASCII'` came back as `'P'`); the Unicode one
+  (`oplodbcu.so`) returned them intact. Point the DSN at the Unicode driver.
+- **OpenLink's Unicode Generic driver needs `WideAsUTF16 = Yes` on iODBC.** With
+  `ODBC_APP_UNICODE_TYPE=utf16` and `WideAsUTF16 = No`, connecting failed with `01S00`
+  (`Invalid connection string attribute`). Set it in the DSN, or add
+  `&WideAsUTF16=Yes` to the URL and list `WideAsUTF16` in `ODBC_DSN_ATTRIBUTES`.
+- **The Oracle schema picker times out through UDA.** Listing every table in the
+  database, which the picker needs, ended in `RPC: Timed out` (`08S01`) after several
+  minutes, while one schema's tables took 0.2 s. Set the schema allowlist instead.
 - **Not run through the ingestion pipeline.** Verification was at the connector
   level. The full ingest (catalog extraction into Postgres plus embeddings) was not
   run with this connector.
@@ -509,6 +537,13 @@ URL the whole module is skipped as one test, and CI does not install the extra.
   or `locale` for one that formats numbers with grouping separators. `decimal_mode`
   arrived in pyodbc 5.5, so the `odbc` extra requires 5.5; on pyodbc 5.4, which can only
   read the struct, the connector refuses to connect rather than return wrong numbers.
+- **Informix `MONEY` is read only when the amount is certain.** Informix returns `MONEY`
+  with a currency symbol (`$250.00`), which `text` refuses. `locale` drops the symbol, but
+  also any separator it does not expect, so `250,00` would become `25000`. On Informix the
+  connector therefore reads a known amount back when it connects, and uses `locale` only if
+  that is exact. If it is not, for example where the server writes a decimal comma, it logs
+  a warning and keeps `text`, so a query on a `MONEY` column fails rather than return a
+  wrong amount. A `decimal_mode` in the URL is used as given, without this check.
 - **Read-only is advisory.** `readonly=true` sets `SQL_ATTR_ACCESS_MODE`, which
   drivers may ignore, so the connector does not claim engine-enforced read-only
   (`supports_read_only` is false).

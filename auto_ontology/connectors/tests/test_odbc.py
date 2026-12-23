@@ -13,6 +13,7 @@ real ``odbc://`` connection.
 from __future__ import annotations
 
 import sys
+from decimal import Decimal, InvalidOperation
 from types import SimpleNamespace
 from typing import Any
 
@@ -23,6 +24,7 @@ from sqlglot.dialects import DIALECTS
 from auto_ontology.connectors.base import StatementTimeout
 from auto_ontology.connectors.connection_string_factory import build_connection_string
 from auto_ontology.connectors.odbc import (
+    _DECIMAL_CHECK_SQL,
     ODBCConfigurationError,
     ODBCDatabase,
     _dialect_for,
@@ -1095,6 +1097,85 @@ def test_decimal_mode_can_be_chosen(fake: SimpleNamespace, mode: str) -> None:
     fake.conn.decimal_mode = "binary"
     ODBCDatabase(f"{URL}&decimal_mode={mode}")
     assert fake.conn.decimal_mode == mode.lower()
+
+
+def _informix(
+    fake: SimpleNamespace, monkeypatch: MonkeyPatch, *values: Any
+) -> list[str]:
+    """Make the fake Informix; return the modes set, in order.
+
+    *values* is the row the decimal check reads back; an exception is raised.
+    """
+    fake.conn.info[17] = "INFORMIX "
+    modes: list[str] = []
+
+    class Connection(FakeConnection):
+        def __setattr__(self, name: str, value: Any) -> None:
+            if name == "decimal_mode":
+                modes.append(value)
+            super().__setattr__(name, value)
+
+    fake.conn.decimal_mode = "binary"
+    fake.conn.__class__ = Connection
+    sql = _DECIMAL_CHECK_SQL["informix"]
+    if values and isinstance(values[0], Exception):
+        execute = FakeCursor.execute
+
+        def failing(cursor: FakeCursor, query: str, *params: Any) -> FakeCursor:
+            if query == sql:
+                raise values[0]
+            return execute(cursor, query, *params)
+
+        monkeypatch.setattr(FakeCursor, "execute", failing)
+    else:
+        fake.conn.responses[sql] = (["m", "d"], [values] if values else [])
+    return modes
+
+
+def test_informix_money_is_read_as_locale_once_a_known_amount_is_exact(
+    fake: SimpleNamespace, monkeypatch: MonkeyPatch
+) -> None:
+    amount = Decimal("-1234567.50")
+    modes = _informix(fake, monkeypatch, amount, amount)
+    ODBCDatabase(URL)
+    assert modes == ["text", "locale"]
+
+
+@pytest.mark.parametrize(
+    "values",
+    [
+        # '$-1234567,50' with its comma dropped: a hundred times too much.
+        (Decimal("-123456750"), Decimal("-1234567.50")),
+        (Decimal("-1234567.50"), Decimal("-123456750")),
+        (Decimal("1234567.50"), Decimal("-1234567.50")),  # '($1234567.50)'
+        (None, None),
+        (),
+        (FakeError("HY000", "unreadable"),),
+        (InvalidOperation(),),
+    ],
+)
+def test_informix_stays_on_text_when_an_amount_would_be_read_wrongly(
+    fake: SimpleNamespace, monkeypatch: MonkeyPatch, values: tuple[Any, ...]
+) -> None:
+    modes = _informix(fake, monkeypatch, *values)
+    ODBCDatabase(URL)
+    assert modes == ["text", "locale", "text"]
+
+
+@pytest.mark.parametrize("mode", ["text", "binary", "locale"])
+def test_a_chosen_decimal_mode_is_not_second_guessed_on_informix(
+    fake: SimpleNamespace, monkeypatch: MonkeyPatch, mode: str
+) -> None:
+    modes = _informix(fake, monkeypatch)
+    ODBCDatabase(f"{URL}&decimal_mode={mode}")
+    assert modes == [mode]
+    assert _DECIMAL_CHECK_SQL["informix"] not in [e[0] for e in fake.conn.executed]
+
+
+def test_other_engines_are_not_asked_about_decimals(fake: SimpleNamespace) -> None:
+    fake.conn.decimal_mode = "binary"
+    ODBCDatabase(URL)
+    assert fake.conn.executed == []
 
 
 def test_an_unknown_decimal_mode_is_refused() -> None:
@@ -2214,3 +2295,152 @@ def test_a_view_text_query_timeout_leaves_views_without_text(
     views = db.get_views()
     assert list(views.table_name) == ["OrderView"]
     assert views.view_definition.isna().all()
+
+
+# ----------------------------------------------------------------------
+# With a schema allowlist, tables and columns are listed per schema
+# ----------------------------------------------------------------------
+
+
+def _is_all_schemas(kwargs: dict[str, Any]) -> bool:
+    """SQL_ALL_SCHEMAS or SQL_ALL_CATALOGS: a listing of names, not of tables."""
+    return kwargs.get("table") == "" and (
+        (kwargs.get("catalog") == "" and kwargs.get("schema") == "%")
+        or (kwargs.get("catalog") == "%" and kwargs.get("schema") == "")
+    )
+
+
+def test_an_allowlist_lists_tables_and_columns_one_schema_at_a_time(
+    fake: SimpleNamespace,
+) -> None:
+    _populate(fake.conn)
+    db = ODBCDatabase(URL, schemas=["SALES"])  # the driver spells it "sales"
+    assert set(db.get_tables()["table_schema"]) == {"sales"}
+    db.get_columns()
+    scoped = [
+        (name, kwargs)
+        for name, kwargs in fake.conn.catalog_calls
+        if name in ("tables", "columns") and not _is_all_schemas(kwargs)
+    ]
+    assert scoped
+    # Every table and column listing named the schema, in the driver's spelling.
+    assert {kwargs.get("schema") for _, kwargs in scoped} == {"sales"}
+    assert {name for name, _ in scoped} == {"tables", "columns"}
+
+
+def test_the_schema_picker_still_lists_every_schema(fake: SimpleNamespace) -> None:
+    _populate(fake.conn)
+    db = ODBCDatabase(URL, schemas=["sales"])
+    db.get_tables()  # caches the scoped listing first
+    assert db.get_schemas() == ["demo", "sales"]
+
+
+def test_without_a_schema_list_from_the_driver_everything_is_listed_and_filtered(
+    fake: SimpleNamespace, monkeypatch: MonkeyPatch
+) -> None:
+    _populate(fake.conn)
+    original = FakeCursor._catalog
+
+    def no_schema_list(self: FakeCursor, name: str, **kwargs: Any) -> FakeCursor:
+        if name == "tables" and _is_all_schemas(kwargs):
+            self._rows = []
+            return self
+        return original(self, name, **kwargs)
+
+    monkeypatch.setattr(FakeCursor, "_catalog", no_schema_list)
+    db = ODBCDatabase(URL, schemas=["sales"])
+    assert set(db.get_tables()["table_schema"]) == {"sales"}
+    listings = [
+        kwargs
+        for name, kwargs in fake.conn.catalog_calls
+        if name == "tables" and not _is_all_schemas(kwargs)
+    ]
+    assert listings and all("schema" not in kwargs for kwargs in listings)
+
+
+def test_an_allowlisted_schema_name_is_escaped_as_a_pattern(
+    fake: SimpleNamespace,
+) -> None:
+    _populate(fake.conn)
+    fake.conn.info[14] = "\\"  # SQL_SEARCH_PATTERN_ESCAPE
+    fake.conn.catalog["tables"].append(("Demo", "my_app", "Things", "TABLE", None))
+    db = ODBCDatabase(URL, schemas=["my_app"])
+    assert db.get_tables()["table_name"].tolist() == ["Things"]
+    schemas = {
+        kwargs.get("schema")
+        for name, kwargs in fake.conn.catalog_calls
+        if name == "tables" and not _is_all_schemas(kwargs)
+    }
+    assert schemas == {"my\\_app"}
+
+
+@pytest.fixture
+def mixed(fake: SimpleNamespace) -> SimpleNamespace:
+    """A catalog holding tables with a schema and tables with none."""
+    conn = FakeConnection("Mixed", "shop")
+    conn.catalogs = ["shop"]
+    conn.catalog["tables"] = [
+        ("shop", None, "Loose", "TABLE", None),
+        ("shop", "app", "Real", "TABLE", None),
+    ]
+    conn.catalog["columns"] = [
+        ("shop", schema, table, "Id", 4, "INT", 10, 4, 0, 10, 0)
+        for schema, table in ((None, "Loose"), ("app", "Real"))
+    ]
+    fake.conn = conn
+    return fake
+
+
+@pytest.mark.parametrize(
+    ("allowlist", "expected"),
+    [
+        (["shop"], [("shop", "Loose")]),
+        (["SHOP", "app"], [("app", "Real"), ("shop", "Loose")]),
+        (["app"], [("app", "Real")]),
+        (["app", "missing"], [("app", "Real")]),
+    ],
+)
+def test_an_allowlist_keeps_tables_shown_under_the_catalogs_name(
+    mixed: SimpleNamespace, allowlist: list[str], expected: list[tuple[str, str]]
+) -> None:
+    db = ODBCDatabase("odbc://u@/?dsn=X", schemas=allowlist)
+    for frame in (db.get_tables(), db.get_columns()):
+        shown = frame[["table_schema", "table_name"]].to_numpy()
+        assert [tuple(row) for row in shown] == expected
+
+
+def test_an_allowlist_still_refuses_a_schema_clashing_with_the_catalogs_name(
+    mixed: SimpleNamespace,
+) -> None:
+    mixed.conn.catalog["tables"].append(("shop", "shop", "Loose", "TABLE", None))
+    with pytest.raises(ValueError, match="cannot be told"):
+        ODBCDatabase("odbc://u@/?dsn=X", schemas=["shop"]).get_tables()
+
+
+def test_a_schema_the_driver_leaves_out_of_its_list_is_still_ingested(
+    fake: SimpleNamespace, monkeypatch: MonkeyPatch
+) -> None:
+    _populate(fake.conn)
+    original = FakeCursor._catalog
+
+    def partial(self: FakeCursor, name: str, **kwargs: Any) -> FakeCursor:
+        original(self, name, **kwargs)
+        if name == "tables" and kwargs.get("schema") == "%":
+            self._rows = [row for row in self._rows if row[1] != "sales"]
+        return self
+
+    monkeypatch.setattr(FakeCursor, "_catalog", partial)
+    db = ODBCDatabase(URL, schemas=["sales", "sys"])
+    assert set(db.get_tables()["table_schema"]) == {"sales"}
+
+
+def test_an_allowlist_on_an_engine_without_schemas_lists_everything(
+    schemaless: SimpleNamespace,
+) -> None:
+    db = ODBCDatabase("odbc://u@/?dsn=MySQL", schemas=["shop"])
+    assert set(db.get_tables()["table_schema"]) == {"shop"}
+    assert not any(
+        "schema" in kwargs
+        for name, kwargs in schemaless.conn.catalog_calls
+        if name in ("tables", "columns") and not _is_all_schemas(kwargs)
+    )
