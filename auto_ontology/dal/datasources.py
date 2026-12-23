@@ -1131,6 +1131,26 @@ def fetch_all_tables_without_term(
     return [dict(r) for r in store().query_read(statement)]
 
 
+def fetch_table_keys(database_name: str) -> list[dict[str, Any]]:
+    """Every table of *database_name* with its schema and primary key.
+
+    Unlike ``fetch_all_tables_without_term`` this includes tables that already
+    have a Term: foreign key detection names the tables a column may reference,
+    and on a recompile those are mostly the compiled ones.
+    """
+    statement = (
+        select(
+            s.catalog_table.c.name,
+            s.catalog_table.c.pk,
+            s.catalog_schema.c.name.label("schema_name"),
+        )
+        .select_from(_table_join())
+        .where(s.catalog_database.c.name == database_name)
+        .order_by(s.catalog_schema.c.name, s.catalog_table.c.name)
+    )
+    return [dict(r) for r in store().query_read(statement)]
+
+
 def fetch_columns_for_table(
     table_id: str,
     *,
