@@ -29,7 +29,10 @@ from auto_ontology.dal.attributes import (
 from auto_ontology.semantic.cancellation import is_cancelled
 from auto_ontology.semantic.date_format import is_date_type
 from auto_ontology.semantic.deterministic import describe_columns
-from auto_ontology.utils.sample_values import stringify_sample_values
+from auto_ontology.utils.sample_values import (
+    parse_sample_values,
+    stringify_sample_values,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -37,6 +40,8 @@ _BATCH_SIZE = 15
 _MAX_WORKERS = 4
 _MAX_SAMPLES = 5
 _MAX_SAMPLE_LEN = 30
+_MAX_FINITE_VALUES = 25
+_MAX_SAMPLE_CHARS = _MAX_SAMPLES * _MAX_SAMPLE_LEN
 _MAX_REFERRERS = 5
 
 _SYSTEM = """\
@@ -162,10 +167,7 @@ def _column_line(
     if description:
         facts.append(f"description: {description}")
     if not is_date_type(row.get("data_type")):
-        samples = (
-            stringify_sample_values(row.get("sample_values"), max_len=_MAX_SAMPLE_LEN)
-            or []
-        )[:_MAX_SAMPLES]
+        samples = _samples(row)
         if samples:
             facts.append(f"samples: {', '.join(samples)}")
     if row.get("format"):
@@ -180,6 +182,27 @@ def _column_line(
         )
     line = f"  - {name} ({row.get('data_type') or 'unknown'})"
     return f"{line} — {'; '.join(facts)}" if facts else line
+
+
+def _samples(row: dict[str, Any]) -> list[str]:
+    """Keep short complete sets only when they fit the old sample text budget.
+
+    Completeness alone does not make long strings safe prompt evidence. Never
+    relax the per-value limit, and leave incomplete/oversized profiles on the
+    existing five-sample path. No warehouse reads or stored-value changes.
+    """
+    raw = row.get("sample_values")
+    if row.get("sample_values_complete") is True:
+        values = parse_sample_values(raw)
+        if (
+            values
+            and len(values) <= _MAX_FINITE_VALUES
+            and all(isinstance(value, str) for value in values)
+            and all(len(value) <= _MAX_SAMPLE_LEN for value in values)
+            and len(", ".join(values)) <= _MAX_SAMPLE_CHARS
+        ):
+            return values
+    return (stringify_sample_values(raw, max_len=_MAX_SAMPLE_LEN) or [])[:_MAX_SAMPLES]
 
 
 def _text(value: Any) -> str:

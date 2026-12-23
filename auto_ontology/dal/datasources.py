@@ -593,6 +593,7 @@ def store_empty_column_marks(
 #: The ``catalog_column`` fields profiling derives from a column's values.
 VALUE_PROFILE_COLUMNS = (
     "sample_values",
+    "sample_values_complete",
     "distinct_values",
     "is_unique",
     "distinct_ratio",
@@ -673,6 +674,17 @@ def store_column_distinct_values(table_id: str, values: dict[str, list]) -> None
         if (dumped := dump_sample_values(column_values)) is not None
     }
     _set_column_property(table_id, encoded, "distinct_values")
+
+
+def store_column_sample_values_complete(
+    table_id: str, complete: dict[str, bool]
+) -> None:
+    """Write whether each column's ``sample_values`` hold all of its values."""
+    _set_column_property(
+        table_id,
+        {name: bool(flag) for name, flag in complete.items()},
+        "sample_values_complete",
+    )
 
 
 def store_column_distinct_ratios(table_id: str, ratios: dict[str, float]) -> None:
@@ -1339,6 +1351,7 @@ def fetch_tables_by_ids(table_ids: list[str]) -> list[dict[str, Any]]:
                 column_attribute_certified_expr().label("attribute_certified"),
                 s.catalog_column.c.format,
                 s.catalog_column.c.sample_values,
+                s.catalog_column.c.sample_values_complete,
                 s.catalog_column.c.is_nullable,
                 s.catalog_column.c.is_not_useful,
                 semantic_fk_target.label("semantic_fk"),
@@ -1403,6 +1416,7 @@ def fetch_tables_by_ids(table_ids: list[str]) -> list[dict[str, Any]]:
                     "own_description_certified": bool(row["own_certified"]),
                     "format": row["format"],
                     "sample_values": _stored_sample_values(row["sample_values"]),
+                    "sample_values_complete": row.get("sample_values_complete"),
                     "is_nullable": row["is_nullable"],
                     "is_not_useful": bool(row["is_not_useful"]),
                     "semantic_fk": row["semantic_fk"],
