@@ -580,6 +580,7 @@ def test_non_hosted_chat_nvidia_sends_one_response_format_request(
     answers each with a full plain-text generation that is thrown away, so
     one structured call cost three requests.
     """
+    monkeypatch.delenv("LLM_NVIDIA_STRUCTURED_FORMAT", raising=False)
     client, payloads = _hosted_chat_nvidia(
         monkeypatch, ['{"name": "x"}'], base_url="http://localhost:8000/v1"
     )
@@ -623,6 +624,7 @@ def test_non_hosted_plain_text_answer_reaches_the_validation_retry(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Plain text is a validation failure, not a cue to try another format."""
+    monkeypatch.delenv("LLM_NVIDIA_STRUCTURED_FORMAT", raising=False)
     client, payloads = _hosted_chat_nvidia(
         monkeypatch,
         ["Here is the answer you asked for.", '{"name": "y"}'],
@@ -708,6 +710,31 @@ def test_bad_gateway_is_retried(monkeypatch: pytest.MonkeyPatch) -> None:
 
     assert result == _GuidedAnswer(name="x")
     assert len(payloads) == 2
+
+
+def test_non_hosted_internal_server_error_is_retried(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A transient 500 from a non-hosted endpoint retries like 502/503.
+
+    The SDK raises it as a plain ``Exception("[500] ...")``, which matched
+    no retryable token, so the single-format call failed after one request
+    instead of reaching the outer retry.
+    """
+    monkeypatch.delenv("LLM_NVIDIA_STRUCTURED_FORMAT", raising=False)
+    client, payloads = _hosted_chat_nvidia(
+        monkeypatch,
+        [Exception("[500] Internal Server Error"), '{"name": "x"}'],
+        base_url="http://localhost:8000/v1",
+    )
+
+    result = llm_invoke.safe_invoke_with_structured_output(
+        client, [HumanMessage(content="q")], _GuidedAnswer
+    )
+
+    assert result == _GuidedAnswer(name="x")
+    assert len(payloads) == 2
+    assert all("response_format" in payload for payload in payloads)
 
 
 def test_a_client_error_mentioning_502_is_not_retried(

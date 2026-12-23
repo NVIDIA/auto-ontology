@@ -163,9 +163,12 @@ _RETRYABLE_TOKENS = (
     "429",
     "Too Many Requests",
     "503",
-    # A reverse proxy in front of a self-hosted model answers 502 while the
-    # model server restarts or reloads. The SDK puts the status in brackets,
-    # so "[502]" does not match a 502 that is only part of the message text.
+    # A self-hosted model server, or a reverse proxy in front of it, answers
+    # 500/502 while it restarts or reloads; the SDK raises those as a plain
+    # Exception, so no typed-error name matches. The SDK puts the status in
+    # brackets, so "[500]"/"[502]" do not match a 500/502 that is only part
+    # of the message text.
+    "[500]",
     "[502]",
     "Bad Gateway",
     "ResourceExhausted",
