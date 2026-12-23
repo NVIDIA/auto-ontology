@@ -285,6 +285,11 @@ Two more `submit` checks are on by default.
 `TEXT_TO_SQL_REACT_FANOUT_CHECK=false` disables sending a query back once when a join
 repeats the rows an aggregate adds up. It flags only what profiling proves: a
 single-column join on a column whose sampled values repeat.
+Count-specific refusals are separately opt-in with
+`TEXT_TO_SQL_REACT_ENTITY_COUNT_CHECK=true` (off by default, and subject to the
+fanout switch). They keep refusing an unchanged entity count until corrected,
+except on the last answer attempt. This does not enable grouped-count expansion
+or change ordinary fanout checks, their unchanged-query retry, or anti-join handling.
 `TEXT_TO_SQL_REACT_EMPTY_RESULT_CHECK=false` disables running up to four filters
 of an empty result on their own and, once per query, sending back the stored values for
 those that match nothing. Neither runs on the last answer attempt, and the

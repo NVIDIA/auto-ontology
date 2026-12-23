@@ -204,7 +204,11 @@ class _ScopeCheck:
     def fanouts(self, question: str) -> list[Fanout]:
         if len(self.sources) < 2:
             return []
-        count = self._entity_count(question) if question else None
+        count = (
+            self._entity_count(question)
+            if question and config.entity_count_check_enabled()
+            else None
+        )
         aggregates = [a for a in self.scope.find_all(*_MEASURES) if _counts_rows(a)]
         if not aggregates and not count:
             return []

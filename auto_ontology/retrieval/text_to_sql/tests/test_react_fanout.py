@@ -74,6 +74,7 @@ CATALOG = FakeCatalog(TABLES)
 @pytest.fixture(autouse=True)
 def enable_fanout_check(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("TEXT_TO_SQL_REACT_FANOUT_CHECK", "true")
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_ENTITY_COUNT_CHECK", "true")
 
 
 def _profiles_from(
@@ -796,9 +797,14 @@ def test_order_count_stays_at_order_grain_on_retry(
         "",
     ],
 )
+@pytest.mark.parametrize("count_check", ["false", "true"])
 def test_unbound_or_detail_count_keeps_all_rows(
-    orders: ToolContext, question: str
+    orders: ToolContext,
+    question: str,
+    count_check: str,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_ENTITY_COUNT_CHECK", count_check)
     orders.question = question
     _, answer = loop.submit(orders, "SELECT COUNT(*) AS n" + JOINED, "x")
     assert answer.db_response.result == ['[{"n":3}]']
@@ -872,9 +878,15 @@ def test_order_count_does_not_infer_a_key(
         "o.id > 0 AND (l.line_no IS NULL)",
     ],
 )
+@pytest.mark.parametrize("count_check", ["false", "true"])
 def test_left_anti_count_passes_first_and_retry(
-    orders: ToolContext, argument: str, condition: str
+    orders: ToolContext,
+    argument: str,
+    condition: str,
+    count_check: str,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_ENTITY_COUNT_CHECK", count_check)
     orders.question = "Count orders with no open lines."
     sql = (
         f"SELECT COUNT({argument}) AS n FROM orders o LEFT JOIN lines l "
@@ -928,6 +940,37 @@ def test_profiled_unique_nullable_column_does_not_prove_anti_join(
     )
     assert "qty" in profiles["asn"].unique
     assert [f.detail for f in _fanouts(sql, profiles)] == ["asn"]
+
+
+@pytest.mark.parametrize("setting", [None, "false", "true"])
+def test_entity_count_opt_in_preserves_ordinary_fanout(
+    orders: ToolContext,
+    profiles: dict[str, KeyProfile],
+    monkeypatch: pytest.MonkeyPatch,
+    setting: str | None,
+) -> None:
+    if setting is None:
+        monkeypatch.delenv("TEXT_TO_SQL_REACT_ENTITY_COUNT_CHECK", raising=False)
+    else:
+        monkeypatch.setenv("TEXT_TO_SQL_REACT_ENTITY_COUNT_CHECK", setting)
+    sql = "SELECT COUNT(*) AS n" + JOINED
+    for _ in range(2):
+        message, answer = loop.submit(orders, sql, "x")
+        if setting == "true":
+            assert answer is None
+            assert "again unchanged" not in message
+        else:
+            assert answer.db_response.result == ['[{"n":3}]']
+    orders.last_answer_attempt = True
+    assert loop.submit(orders, sql, "x")[1] is not None
+
+    # The count switch must not disable ordinary grouped aggregate controls.
+    orders.last_answer_attempt = False
+    findings = _fanouts(GROUPED_OWNER_SUM, profiles)
+    assert findings and not any(f.entity_count for f in findings)
+    assert fanout.submit_refusal(orders, findings, GROUPED_OWNER_SUM) is not None
+    assert fanout.submit_refusal(orders, findings, GROUPED_OWNER_SUM) is None
+    assert fanout.run_sql_hint(findings, 1000)
 
 
 def test_advisory_count_then_same_submit(orders: ToolContext) -> None:
