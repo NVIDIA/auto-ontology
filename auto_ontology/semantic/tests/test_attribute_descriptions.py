@@ -166,8 +166,10 @@ def test_date_columns_show_their_format_not_their_samples(dal) -> None:
 def test_each_table_is_its_own_prompt_and_one_failure_spares_the_rest(dal) -> None:
     dal["rows"].return_value = [_row("customers", "id"), _row("orders", "total")]
 
-    def describe(_system: str, _prompt: str, names: list[str]) -> dict[str, str]:
-        if names == ["id"]:
+    def describe(
+        _system: str, _prompt: str, names: dict[str, str], **_: object
+    ) -> dict[str, str]:
+        if list(names) == ["id"]:
             raise RuntimeError("LLM down")
         return {"total": "What the order cost."}
 
@@ -182,3 +184,16 @@ def test_cancellation_stops_describing(dal) -> None:
     with patch(f"{_MODULE}.is_cancelled", return_value=True):
         assert stage.describe_column_attributes("shop") == 0
     dal["describe"].assert_not_called()
+
+
+def test_attributes_sharing_a_column_all_get_its_description(dal) -> None:
+    first = _row("orders", "id")
+    second = {**_row("orders", "id"), "attribute_id": "attr:orders.id.2"}
+    dal["rows"].return_value = [first, second]
+    dal["describe"].return_value = {"id": "the identifier"}
+
+    assert stage.describe_column_attributes("shop") == 2
+    assert dal["store"].call_args.args[0] == {
+        "attr:orders.id": "the identifier",
+        "attr:orders.id.2": "the identifier",
+    }

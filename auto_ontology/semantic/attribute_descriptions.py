@@ -110,14 +110,32 @@ def _describe_batch(
     references: dict[str, list[str]],
     referrers: dict[str, list[str]],
 ) -> int:
-    by_column = {row["column_name"]: row for row in batch}
+    # Several attributes can share one physical column (after a model import);
+    # each of them gets the column's description.
+    by_column: dict[str, list[dict[str, Any]]] = {}
+    for row in batch:
+        by_column.setdefault(row["column_name"], []).append(row)
+
+    def prompt_for(names: set[str]) -> str:
+        return _prompt(
+            [row for row in batch if row["column_name"] in names], references, referrers
+        )
+
     generated = describe_columns(
         _SYSTEM,
         _prompt(batch, references, referrers),
-        {name: row.get("data_type") or "unknown" for name, row in by_column.items()},
+        {
+            name: rows[0].get("data_type") or "unknown"
+            for name, rows in by_column.items()
+        },
+        reask_prompt=prompt_for,
     )
     return store_attribute_descriptions(
-        {by_column[name]["attribute_id"]: text for name, text in generated.items()}
+        {
+            row["attribute_id"]: text
+            for name, text in generated.items()
+            for row in by_column[name]
+        }
     )
 
 
