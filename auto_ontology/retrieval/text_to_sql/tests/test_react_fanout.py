@@ -741,9 +741,9 @@ def test_the_draft_submitted_for_the_model_is_not_refused(ctx: ToolContext) -> N
 
 # The same measured join can correctly answer a different question.
 ORDER_ROWS = """PRAGMA foreign_keys = ON;
-CREATE TABLE orders (id INTEGER PRIMARY KEY);
+CREATE TABLE orders (id INTEGER PRIMARY KEY, zone TEXT);
 CREATE TABLE lines (line_no INTEGER PRIMARY KEY, order_ref INTEGER REFERENCES orders(id), status TEXT);
-INSERT INTO orders VALUES (1), (2), (3);
+INSERT INTO orders VALUES (1, 'A'), (2, 'A'), (3, 'B');
 INSERT INTO lines VALUES (11, 1, 'open'), (12, 1, 'open'), (13, 2, 'open'), (14, 3, 'closed');
 """
 JOINED = " FROM orders o JOIN lines l ON l.order_ref = o.id WHERE l.status = 'open'"
@@ -751,7 +751,7 @@ JOINED = " FROM orders o JOIN lines l ON l.order_ref = o.id WHERE l.status = 'op
 
 @pytest.fixture
 def orders(monkeypatch: pytest.MonkeyPatch) -> ToolContext:
-    tables = {"orders": ["id"], "lines": ["line_no", "order_ref", "status"]}
+    tables = {"orders": ["id", "zone"], "lines": ["line_no", "order_ref", "status"]}
     with closing(sqlite3.connect(":memory:")) as db:
         db.executescript(ORDER_ROWS)
         profiles = _profiles_from(db, tables)
@@ -832,6 +832,42 @@ def test_count_with_one_row_per_order(
 ) -> None:
     _, answer = loop.submit(orders, query, "x")
     assert answer.db_response.result == [f'[{{"n":{expected}}}]']
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "How many orders are there by zone with open lines?",
+        "How many orders are there with open lines by zone?",
+    ],
+)
+def test_grouped_order_count_with_filter(orders: ToolContext, question: str) -> None:
+    orders.question = question
+    sql = "SELECT o.zone, COUNT({arg}) AS n" + JOINED + " GROUP BY o.zone"
+    for _ in range(2):
+        _, answer = loop.submit(orders, sql.format(arg="*"), "x")
+        assert answer is None
+    _, fixed = loop.submit(orders, sql.format(arg="DISTINCT o.id"), "x")
+    assert fixed.db_response.result == ['[{"zone":"A","n":2}]']
+
+
+@pytest.mark.parametrize(
+    ("question", "enabled"),
+    [
+        ("How many lines are there by zone with status open?", "true"),
+        ("How many orders are there by zone code with open lines?", "true"),
+        ("How many orders are there by zone with open lines?", "false"),
+    ],
+)
+def test_grouped_count_keeps_detail_rows(
+    orders: ToolContext, question: str, enabled: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_ENTITY_COUNT_CHECK", enabled)
+    orders.question = question
+    sql = "SELECT o.zone, COUNT(*) AS n" + JOINED + " GROUP BY o.zone"
+    for _ in range(2):
+        _, answer = loop.submit(orders, sql, "x")
+        assert answer.db_response.result == ['[{"zone":"A","n":3}]']
 
 
 GROUPED_COUNT = (

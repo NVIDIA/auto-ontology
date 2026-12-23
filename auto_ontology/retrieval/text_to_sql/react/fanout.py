@@ -279,7 +279,9 @@ class _ScopeCheck:
         if re.search(r"[.,;:?!]|\b(per|each|duplicates?|repeated|every)\b", text):
             return None
         group = self.select.args.get("group")
-        target_text = text.rsplit(" by ", 1)[0] if group is not None else text
+        target_text, group_text = text, ""
+        if group is not None:
+            target_text, _, group_text = text.rpartition(" by ")
         match = _COUNT_TARGET.match(target_text)
         if not match:
             return None
@@ -311,8 +313,11 @@ class _ScopeCheck:
                 or self._alias_of(dimension) != parent
                 or self._alias_of(grouped) != parent
                 or dimension.name.lower() != grouped.name.lower()
-                or not text.endswith(" by " + dimension.name.lower().replace("_", " "))
             ):
+                return None
+            # A filter can precede or follow the named grouping column.
+            name = dimension.name.lower().replace("_", " ")
+            if group_text != name and not group_text.startswith(f"{name} with "):
                 return None
         elif len(projections) != 1:
             return None
