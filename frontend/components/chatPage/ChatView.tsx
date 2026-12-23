@@ -4,7 +4,8 @@
 
 'use client';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useBreadcrumbTrail } from '@/contexts/BreadcrumbContext';
 import { ProductSpinner } from '@/common/Spinner';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { useChat } from '@/lib/useChat';
@@ -408,6 +409,10 @@ export const ChatView = () => {
 	);
 
 	const activeTitle = conversations.find((c) => c.id === activeConvId)?.title ?? 'New chat';
+
+	// The top bar's trail names the open conversation after "Chat"; a new chat has no name yet.
+	const trailTitle = conversations.find((c) => c.id === activeConvId)?.title;
+	useBreadcrumbTrail(useMemo(() => (trailTitle ? [{ label: trailTitle }] : []), [trailTitle]));
 
 	const questionAnswers = answersByQuestion(messages);
 	const answerIndex =

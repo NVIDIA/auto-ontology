@@ -239,7 +239,7 @@ function ConversationItem({
 			{canDelete ? (
 				<ConfirmModal
 					open={confirmDelete}
-					title="Delete Conversation"
+					title={`Delete '${conv.title}'`}
 					message="Are you sure you want to delete this conversation? This action cannot be undone."
 					onConfirm={() => {
 						setConfirmDelete(false);
@@ -569,9 +569,15 @@ export const ChatSidebar = ({
 			{canDelete && onDeleteMany ? (
 				<ConfirmModal
 					open={confirmBulkDelete}
-					title="Delete Conversations"
-					message={`Are you sure you want to delete ${selectedIds.size} ${
-						selectedIds.size === 1 ? 'conversation' : 'conversations'
+					title={
+						selectedIds.size === 1
+							? `Delete '${conversations.find((c) => selectedIds.has(c.id))?.title ?? 'conversation'}'`
+							: 'Delete Conversations'
+					}
+					message={`Are you sure you want to delete ${
+						selectedIds.size === 1
+							? 'this conversation'
+							: `these ${selectedIds.size} conversations`
 					}? This action cannot be undone.`}
 					onConfirm={() => {
 						const ids = [...selectedIds];
