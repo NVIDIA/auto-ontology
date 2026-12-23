@@ -44,6 +44,12 @@ _UNANSWERED = (
     "I couldn't write a query that answers this question from the data I could "
     "find. Try rephrasing it, or name the table or measure you mean."
 )
+# A model call that failed says nothing about the question, so asking the user
+# to rephrase it would send them after the wrong problem.
+_MODEL_UNAVAILABLE = (
+    "I couldn't reach the language model, so no query was written. This is not "
+    "a problem with your question: try again in a moment."
+)
 
 _NO_ASSUMPTIONS = "No assumptions were needed beyond what the question states."
 _SNAPSHOT = (
@@ -152,6 +158,10 @@ class ReactSQLAgent(BaseAgent):
         # path_state arrives from the turn before, and its record is not this one's.
         path_state.pop("react_citations", None)
         path_state.pop("react_unread_refused", None)
+        # The same goes for a model error this agent recorded on an earlier turn;
+        # one another agent recorded is left for whoever reads it.
+        if (path_state.get("error") or {}).get("agent") == self.agent_name:
+            path_state.pop("error")
         if ctx.citations is not None:
             path_state["react_citations"] = asdict(ctx.citations)
         if ctx.unread_refused:
@@ -183,9 +193,17 @@ class ReactSQLAgent(BaseAgent):
         path_state["sql_is_snapshot"] = bool(submission and submission.snapshot)
         if submission is None:
             self.logger.info("ReAct episode ended without an answer: %s", result.reason)
-            path_state["unconstructable_explanation"] = (
-                ctx.prediction_refusal or _UNANSWERED
-            )
+            if result.reason == "model_error":
+                path_state["unconstructable_explanation"] = _MODEL_UNAVAILABLE
+                path_state["error"] = {
+                    "type": "ModelError",
+                    "message": _last_error(result.trajectory),
+                    "agent": self.agent_name,
+                }
+            else:
+                path_state["unconstructable_explanation"] = (
+                    ctx.prediction_refusal or _UNANSWERED
+                )
             path_state["custom_analyses_used"] = custom_analyses_used(
                 ctx, None, dialect
             )
@@ -301,3 +319,11 @@ class ReactSQLAgent(BaseAgent):
         path_state["custom_analyses_used"] = analyses_used
         path_state.setdefault("candidates", [])
         return {"decision": "valid_sql", "path_state": path_state}
+
+
+def _last_error(trajectory: list[dict]) -> str:
+    """The text of the episode's last recorded error, or "" without one."""
+    for step in reversed(trajectory):
+        if step.get("role") == "error":
+            return str(step.get("content") or "")
+    return ""
