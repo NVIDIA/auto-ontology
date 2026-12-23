@@ -54,7 +54,9 @@ def _stubbed(monkeypatch: MonkeyPatch) -> None:
     monkeypatch.setattr(
         visit_enter,
         "extract_term",
-        lambda *_a, **_k: SimpleNamespace(terms=[term], fallback_reason=None),
+        lambda *_a, **_k: SimpleNamespace(
+            terms=[term], fallback_reason=None, unlabelled_columns=[]
+        ),
     )
     monkeypatch.setattr(visit_enter, "apply_display_names_to_specs", lambda *_a: None)
     monkeypatch.setattr(
@@ -297,6 +299,27 @@ def test_sql_attribute_failures_are_reported_on_the_result(
 
     assert result.term_names == ["Order"]
     assert result.sql_attr_failed_terms == ["Order"]
+
+
+def test_unlabelled_columns_are_reported_on_the_result(
+    _stubbed: None, monkeypatch: MonkeyPatch, caplog: LogCaptureFixture
+) -> None:
+    term = SimpleNamespace(
+        name="Order", description="An order", synonyms=[], attributes=[]
+    )
+    monkeypatch.setattr(
+        visit_enter,
+        "extract_term",
+        lambda *_a, **_k: SimpleNamespace(
+            terms=[term], fallback_reason=None, unlabelled_columns=["total"]
+        ),
+    )
+
+    with caplog.at_level(logging.INFO, logger="auto_ontology.semantic.visit_enter"):
+        result = visit_enter.process_table(TABLE, CTX, domain_summary=None)
+
+    assert result.unlabelled_columns == ["total"]
+    assert "1 column(s) unlabelled" in caplog.text
 
 
 def test_the_terms_own_description_reaches_the_prompt(

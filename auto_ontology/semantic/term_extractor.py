@@ -7,11 +7,13 @@
 from __future__ import annotations
 
 import logging
+import os
 import unicodedata
 from typing import Any
 
 from langchain_core.messages import HumanMessage, SystemMessage
 
+from auto_ontology.semantic.cancellation import is_cancelled
 from auto_ontology.semantic.deterministic import _is_word_char, to_term_name
 from auto_ontology.semantic.domain import DomainSummary
 from auto_ontology.utils.llm_invoke import (
@@ -22,6 +24,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from auto_ontology.semantic.models import (
     ColumnAttributeSpec,
+    RawColumnAssignments,
     RawTableTermsResult,
     TableTermsResult,
     TermAttributeAssignment,
@@ -31,6 +34,34 @@ from auto_ontology.semantic.models import (
 logger = logging.getLogger(__name__)
 
 _INVALID = {"unnamed", "unknown", "none", ""}
+
+
+def _env_int(name: str, default: int, *, low: int, high: int) -> int:
+    """Whole-number setting from the environment, *default* when unset or invalid."""
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return default
+    try:
+        value = int(raw)
+    except ValueError:
+        logger.warning("%s=%r is not a whole number; using %d", name, raw, default)
+        return default
+    if not low <= value <= high:
+        logger.warning(
+            "%s=%d is outside %d-%d; using %d", name, value, low, high, default
+        )
+        return default
+    return value
+
+
+# Candidate columns one Term call sees. The first call proposes the Terms from
+# the first batch; each further batch goes to a follow-up call that assigns its
+# columns to those Terms, so wide tables get labels for every column rather
+# than only the first batch.
+TERM_COLUMN_BATCH_SIZE = _env_int("TERM_COLUMN_BATCH_SIZE", 40, low=5, high=200)
+# Output cap for the Term, follow-up and synonym calls. A reasoning model spends
+# part of it thinking, so wide tables can need more than the default.
+TERM_MAX_TOKENS = _env_int("TERM_MAX_TOKENS", 4096, low=1024, high=65536)
 
 
 def _is_display_label(label: str) -> bool:
@@ -69,6 +100,22 @@ label with spaces between words (e.g. Order Date, Total Amount).
 (e.g. ARC, ARCHIVE, HIST, HISTORY, STAGING, DELETED, TEMP), prefix every display_name \
 with a qualifying word derived from that suffix \
 (e.g. PEOPLE_ARC → "Archived Is Sales Person", ORDERS_HIST → "Historical Total Amount")."""
+
+
+_CONTINUE_SYSTEM = """\
+The business Terms of a relational table have already been proposed. Assign \
+further candidate columns of the same table to those Terms with user-friendly \
+display labels.
+
+Rules:
+1. Use only the Term names listed, written exactly as listed. If unsure, use the \
+first Term.
+2. Assign EVERY candidate column to exactly one Term. For each assignment return \
+source_column exactly as given and a display_name — a user-friendly ColumnAttribute \
+label with spaces between words (e.g. Order Date, Total Amount).
+3. If the table name contains a word that indicates it is a variant of another table \
+(e.g. ARC, ARCHIVE, HIST, HISTORY, STAGING, DELETED, TEMP), prefix every display_name \
+with a qualifying word derived from that suffix."""
 
 
 class _SynonymExtractionModel(BaseModel):
@@ -237,7 +284,7 @@ def _extract_synonyms(description: str) -> list[str]:
     if not description:
         return []
     result = invoke_with_structured_output(
-        get_llm_client(temperature=0.0, max_tokens=4096),
+        get_llm_client(temperature=0.0, max_tokens=TERM_MAX_TOKENS),
         [
             SystemMessage(content=_SYNONYM_SYSTEM),
             HumanMessage(content=f"Description: {description}"),
@@ -247,6 +294,112 @@ def _extract_synonyms(description: str) -> list[str]:
     if result is None:
         return []
     return [s.strip() for s in result.synonyms if s.strip()]
+
+
+def _label_remaining_columns(
+    table_result: TableTermsResult,
+    *,
+    table: dict[str, Any],
+    description: str,
+    specs: list[ColumnAttributeSpec],
+    domain_block: str,
+) -> int:
+    """Label the columns past the first batch with follow-up calls.
+
+    ``_sanitize_result`` has already put every such column on the first Term
+    under its column name. Each follow-up call sees one batch and the proposed
+    Terms; a column it labels moves to the Term it names (the first Term when
+    the name matches none) with the label it gives. Columns are matched by name,
+    so their order does not matter. A column keeps its column name when its
+    batch's call fails, when the call leaves it out or gives it no usable label,
+    or when the pass is cancelled before its batch; it is listed in
+    ``unlabelled_columns`` and the other assignments stand. Returns how many
+    columns were labelled.
+    """
+    terms_by_name = {term.name: term for term in table_result.terms}
+    owner = {
+        attr.source_column: term
+        for term in table_result.terms
+        for attr in term.attributes
+    }
+    term_lines = "\n".join(
+        f"  - {term.name}" + (f" — {term.description}" if term.description else "")
+        for term in table_result.terms
+    )
+    labelled = 0
+    failed_batches = 0
+    cancelled = False
+    for start in range(0, len(specs), TERM_COLUMN_BATCH_SIZE):
+        batch = specs[start : start + TERM_COLUMN_BATCH_SIZE]
+        # A stop request ends the follow-ups here rather than after the last
+        # one, so a wide table holds a reset no longer than the first call did.
+        if cancelled or is_cancelled():
+            cancelled = True
+            table_result.unlabelled_columns.extend(s.source_column for s in batch)
+            continue
+        prompt = (
+            f"Table: {table['name']}\n"
+            f"Description: {description}\n"
+            f"Terms:\n{term_lines}\n"
+            f"Candidate columns (assign each to exactly one Term above with a "
+            f"display_name):\n"
+            + "\n".join(_format_spec_line(spec) for spec in batch)
+            + f"\n{domain_block}"
+        )
+        result = invoke_with_structured_output(
+            get_llm_client(temperature=0.0, max_tokens=TERM_MAX_TOKENS),
+            [SystemMessage(content=_CONTINUE_SYSTEM), HumanMessage(content=prompt)],
+            RawColumnAssignments,
+        )
+        if result is None:
+            failed_batches += 1
+            table_result.unlabelled_columns.extend(s.source_column for s in batch)
+            continue
+        by_column = {spec.source_column: spec for spec in batch}
+        done: set[str] = set()
+        for raw in result.assignments:
+            column = raw.source_column.strip()
+            current = owner.get(column)
+            if column not in by_column or column in done or current is None:
+                continue
+            # A label the model left unusable ("unknown", empty) is no label:
+            # the column keeps its name and Term and is reported as unlabelled.
+            label = _normalize_label(raw.display_name, fallback="")
+            if not label:
+                continue
+            done.add(column)
+            target = terms_by_name.get(
+                _normalize_label(raw.term, fallback=""), table_result.terms[0]
+            )
+            attr = next(a for a in current.attributes if a.source_column == column)
+            attr.display_name = label
+            if target is not current:
+                current.attributes.remove(attr)
+                target.attributes.append(attr)
+                owner[column] = target
+            labelled += 1
+        table_result.unlabelled_columns.extend(
+            s.source_column for s in batch if s.source_column not in done
+        )
+    if table_result.unlabelled_columns:
+        logger.warning(
+            "Term extraction for table %s: %d column(s) past the first %d keep "
+            "their column names (%d of %d follow-up call(s) failed%s)",
+            table["name"],
+            len(table_result.unlabelled_columns),
+            TERM_COLUMN_BATCH_SIZE,
+            failed_batches,
+            -(-len(specs) // TERM_COLUMN_BATCH_SIZE),
+            ", the rest stopped by cancellation" if cancelled else "",
+        )
+    logger.info(
+        "Term extraction for table %s: labelled %d of %d column(s) past the first %d",
+        table["name"],
+        labelled,
+        len(specs),
+        TERM_COLUMN_BATCH_SIZE,
+    )
+    return labelled
 
 
 def extract_term(
@@ -262,7 +415,9 @@ def extract_term(
 
     description = table.get("description") or ""
 
-    spec_lines = "\n".join(_format_spec_line(spec) for spec in specs[:40])
+    spec_lines = "\n".join(
+        _format_spec_line(spec) for spec in specs[:TERM_COLUMN_BATCH_SIZE]
+    )
     domain_block = ""
     if domain_summary:
         domain_block = (
@@ -277,7 +432,7 @@ def extract_term(
         f"{domain_block}"
     )
     result = invoke_with_structured_output(
-        get_llm_client(temperature=0.0, max_tokens=4096),
+        get_llm_client(temperature=0.0, max_tokens=TERM_MAX_TOKENS),
         [SystemMessage(content=_SYSTEM), HumanMessage(content=prompt)],
         RawTableTermsResult,
     )
@@ -285,6 +440,16 @@ def extract_term(
         return _fallback_result(table, specs, "the model returned no structured result")
 
     table_result = _sanitize_result(result, table=table, specs=specs)
+    remaining = specs[TERM_COLUMN_BATCH_SIZE:]
+    if remaining and not table_result.fallback_reason:
+        _label_remaining_columns(
+            table_result,
+            table=table,
+            description=description,
+            specs=remaining,
+            domain_block=domain_block,
+        )
+        apply_display_names_to_specs(table_result, specs)
 
     synonyms = _extract_synonyms(description)
     if synonyms:
