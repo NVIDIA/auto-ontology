@@ -63,6 +63,7 @@ from auto_ontology.dal.attributes import (
 )
 from auto_ontology.dal.candidates import expand_info
 from auto_ontology.dal.datasources import (
+    fetch_composite_foreign_keys,
     fetch_schema_ids_for_database,
     fetch_tables_by_ids,
 )
@@ -609,6 +610,30 @@ def _key_marks(table: dict) -> dict[str, str]:
     return {keys[0].lower(): " PRIMARY KEY"} if len(keys) == 1 else {}
 
 
+def _composite_key_lines(table: dict) -> list[str]:
+    """*table*'s declared keys of more than one column, one line each.
+
+    Each column of such a key is marked on its own line at most as referencing
+    one table; this line says the columns are a key only together, so a join
+    on one of them alone is not taken for the key.
+    """
+    lines = []
+    keys = [str(k) for k in table.get("pk") or []]
+    if len(keys) > 1:
+        lines.append(f"  PRIMARY KEY ({', '.join(keys)})")
+    for key in table.get("composite_fks") or []:
+        pairs = key.get("pairs") or []
+        referenced = ".".join(
+            p for p in (key.get("referenced_schema"), key.get("referenced_table")) if p
+        )
+        lines.append(
+            f"  FOREIGN KEY ({', '.join(str(p['source_column']) for p in pairs)}) "
+            f"REFERENCES {referenced} "
+            f"({', '.join(str(p['target_column']) for p in pairs)})"
+        )
+    return lines
+
+
 def _column_head(column: dict, key_marks: dict[str, str]) -> str:
     head = f"  {column.get('name')} {column.get('data_type') or ''}".rstrip()
     return head + key_marks.get(str(column.get("name") or "").lower(), "")
@@ -742,6 +767,7 @@ def _table_block(table: dict, matched: set[str], seen_before: bool) -> str:
     columns, hidden = _shown_columns(table, matched)
     lowered = {m.lower() for m in matched}
     lines = [header] + [_column_line(c, key_marks, lowered, partition) for c in columns]
+    lines += _composite_key_lines(table)
     if hidden:
         lines.append(
             f"  … {hidden} more columns not shown; retrieve with a narrower query "
@@ -785,6 +811,7 @@ def _short_table_block(table: dict, matched: set[str]) -> str:
         if _holds_no_value(column):
             line += f" — {_EMPTY_COLUMN_MARK}"
         lines.append(line)
+    lines += _composite_key_lines(table)
     tail = []
     if hidden := len(columns) - len(kept):
         tail.append(
@@ -906,10 +933,29 @@ def _hop_text(hop: dict, dialect: str = "") -> str:
         trim=trim,
         dialect=dialect,
     )
+    condition = f"{source} = {target}"
+    # A declared composite key is joined on all its columns; one alone matches
+    # rows the key does not.
+    for pair in hop.get("also") or []:
+        other_source = _join_operand(
+            f"{left}.{pair.get('source_column')}",
+            pair.get("source_type") or "",
+            pair.get("target_type") or "",
+            trim=trim,
+            dialect=dialect,
+        )
+        other_target = _join_operand(
+            f"{right}.{pair.get('target_column')}",
+            pair.get("target_type") or "",
+            pair.get("source_type") or "",
+            trim=trim,
+            dialect=dialect,
+        )
+        condition += f" AND {other_source} = {other_target}"
     method = hop.get("method")
     if method is not None and not semantic_fk_is_data_backed(method):
-        return f"{source} = {target} /* unverified */"
-    return f"{source} = {target}"
+        return f"{condition} /* unverified */"
+    return condition
 
 
 def _hop_tables(hops: list[dict]) -> set[tuple[str | None, str | None]]:
@@ -1099,6 +1145,9 @@ def retrieve(ctx: ToolContext, query: str, kinds: list[str] | None = None) -> st
         str(t["id"]): _with_own_descriptions(_without_flagged_columns(t))
         for t in fetch_tables_by_ids(new_ids)
     }
+    for key in fetch_composite_foreign_keys(list(fetched)) if fetched else []:
+        if (owner := fetched.get(str(key["table_id"]))) is not None:
+            owner.setdefault("composite_fks", []).append(key)
     if ctx.value_anchors_shown:
         fetched = {tid: _without_sample_values(t) for tid, t in fetched.items()}
     found = [

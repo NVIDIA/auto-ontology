@@ -371,7 +371,8 @@ class PostgresDatabase(SQLDatabase):
                 src_col.attname  AS column_name,
                 ref_ns.nspname   AS referenced_schema,
                 ref.relname      AS referenced_table,
-                ref_col.attname  AS referenced_column
+                ref_col.attname  AS referenced_column,
+                con.conname      AS constraint_name
             FROM pg_constraint con
             CROSS JOIN generate_series(1, {_KEY_POSITIONS}) AS key(i)
             JOIN pg_class src         ON src.oid = con.conrelid

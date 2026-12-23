@@ -281,6 +281,69 @@ def test_a_join_on_padded_values_is_marked_to_trim(world) -> None:
     assert [hop["trim"] for hop in hops] == [True]
 
 
+def _superstore_keys(world, constraint_name: str | None = "fk_1") -> None:
+    """``orders`` declares ``(product_id, region) REFERENCES product``; the
+    route crosses it over ``product_id`` alone, as a semantic FK."""
+    world.table("product", pk=["product_id", "region"])
+    world.column("product", "product_id", 1)
+    world.column("product", "region", 2)
+    world.table("orders")
+    world.column("orders", "product_id", 1)
+    world.column("orders", "region", 2)
+    world.attribute("product-id", owner="product.product_id")
+    world.references("orders.product_id", "product-id")
+    for name in ("product_id", "region"):
+        _link(
+            s.column__foreign_key,
+            source_column_id=world.columns[f"orders.{name}"],
+            target_column_id=world.columns[f"product.{name}"],
+            constraint_name=constraint_name,
+        )
+
+
+def test_a_hop_over_a_declared_composite_key_carries_its_other_columns(world) -> None:
+    _superstore_keys(world)
+
+    hops = a.find_join_path(
+        world.columns["orders.product_id"], world.columns["product.product_id"]
+    )
+
+    assert [hop["also"] for hop in hops] == [
+        [
+            {
+                "source_column": "region",
+                "source_type": "",
+                "target_column": "region",
+                "target_type": "",
+            }
+        ]
+    ]
+
+
+def test_a_route_crossing_a_composite_key_backwards_is_oriented_too(world) -> None:
+    _superstore_keys(world)
+
+    hops = a.find_join_path(
+        world.columns["product.product_id"], world.columns["orders.product_id"]
+    )
+
+    assert [(h["source_table"], h["also"][0]["source_column"]) for h in hops] == [
+        ("product", "region")
+    ]
+
+
+def test_unnamed_foreign_key_pairs_are_not_taken_for_one_key(world) -> None:
+    """Two keys to one table (``from_airport``, ``to_airport``) look the same
+    as one composite key unless the source names the constraint."""
+    _superstore_keys(world, constraint_name=None)
+
+    hops = a.find_join_path(
+        world.columns["orders.product_id"], world.columns["product.product_id"]
+    )
+
+    assert hops and all("also" not in hop for hop in hops)
+
+
 def test_a_hop_carries_each_sides_data_type(world) -> None:
     """A text key on an integer column is joined as text, which needs both types."""
     world.table("customers", pk=["id"])

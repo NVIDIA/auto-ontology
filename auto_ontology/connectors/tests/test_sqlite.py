@@ -211,6 +211,34 @@ def test_foreign_key_referencing_generated_column_resolves_declared_case(
     assert _references(db) == {("child", "ref_val", "parent", "gen_key")}
 
 
+def test_a_composite_foreign_keys_rows_share_one_constraint_name(
+    connector_factory: Callable[[str], SQLiteDatabase],
+) -> None:
+    """Superstore's shape: the pairs of one key share a name, another key's differ."""
+    db = connector_factory(
+        """
+        CREATE TABLE product (
+            product_id TEXT, region TEXT, PRIMARY KEY (product_id, region)
+        );
+        CREATE TABLE people (customer_id TEXT PRIMARY KEY);
+        CREATE TABLE orders (
+            product_id TEXT,
+            region TEXT,
+            customer_id TEXT,
+            FOREIGN KEY (product_id, region) REFERENCES product (product_id, region),
+            FOREIGN KEY (customer_id) REFERENCES people (customer_id)
+        );
+        """
+    )
+    names = {
+        row["column_name"]: row["constraint_name"]
+        for row in db.get_fks().to_dict("records")
+    }
+
+    assert names["product_id"] == names["region"]
+    assert names["customer_id"] != names["product_id"]
+
+
 def test_table_info_fallback_when_table_xinfo_returns_empty(
     connector_factory: Callable[[str], SQLiteDatabase],
     monkeypatch: pytest.MonkeyPatch,

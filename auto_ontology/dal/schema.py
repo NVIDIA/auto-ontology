@@ -351,6 +351,11 @@ column__foreign_key = Table(
     # there is no way to tell a removed foreign key from one simply not
     # re-asserted, and stale keys would accumulate forever.
     Column("last_seen", DateTime(timezone=True), nullable=True),
+    # The declared constraint this pair belongs to, as the source database names
+    # it; unique per source table. The pairs of a composite key share it, which
+    # is the only thing that says they must be joined together. NULL when the
+    # connector does not report it, or for an imported key.
+    Column("constraint_name", Text, nullable=True),
 )
 
 

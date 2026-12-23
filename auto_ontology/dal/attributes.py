@@ -37,7 +37,10 @@ from sqlalchemy.dialects.postgresql import ARRAY, aggregate_order_by, insert
 
 from auto_ontology.dal import schema as s
 from auto_ontology.dal.column_attribute_reviews import review_status, with_review
-from auto_ontology.dal.datasources import fetch_col_table_contexts
+from auto_ontology.dal.datasources import (
+    fetch_col_table_contexts,
+    fetch_composite_foreign_keys,
+)
 from auto_ontology.dal.session import IN_QUERY_BATCH, store, write_transaction
 from auto_ontology.dal.sql_attribute_reviews import CERTIFIED_STATUSES
 from auto_ontology.dal.tags import PII_TAG_NAME
@@ -1761,28 +1764,69 @@ def find_join_path(anchor_col_id: str, dest_col_id: str) -> list[dict]:
     col_ids = list(dict.fromkeys(col_id for hop in hop_pairs for col_id in hop[:2]))
     names, types, padded = _join_columns(col_ids)
     contexts = fetch_col_table_contexts(col_ids)
+    composite = _composite_key_pairs(
+        {contexts.get(col_id, {}).get("table_id") for col_id in col_ids} - {None}
+    )
 
     hops: list[dict] = []
     for source_id, target_id, method in hop_pairs:
         source_context = contexts.get(source_id, {})
         target_context = contexts.get(target_id, {})
-        hops.append(
-            {
-                "source_database": source_context.get("database_name", ""),
-                "source_schema": source_context.get("schema_name", ""),
-                "source_table": source_context.get("table_name", ""),
-                "source_column": names.get(source_id, ""),
-                "source_type": types.get(source_id, ""),
-                "target_database": target_context.get("database_name", ""),
-                "target_schema": target_context.get("schema_name", ""),
-                "target_table": target_context.get("table_name", ""),
-                "target_column": names.get(target_id, ""),
-                "target_type": types.get(target_id, ""),
-                "trim": source_id in padded or target_id in padded,
-                "method": method,
-            }
-        )
+        hop = {
+            "source_database": source_context.get("database_name", ""),
+            "source_schema": source_context.get("schema_name", ""),
+            "source_table": source_context.get("table_name", ""),
+            "source_column": names.get(source_id, ""),
+            "source_type": types.get(source_id, ""),
+            "target_database": target_context.get("database_name", ""),
+            "target_schema": target_context.get("schema_name", ""),
+            "target_table": target_context.get("table_name", ""),
+            "target_column": names.get(target_id, ""),
+            "target_type": types.get(target_id, ""),
+            "trim": source_id in padded or target_id in padded,
+            "method": method,
+        }
+        if also := composite.get((source_id, target_id)):
+            hop["also"] = also
+        hops.append(hop)
     return hops
+
+
+def _composite_key_pairs(
+    table_ids: set[str],
+) -> dict[tuple[str, str], list[dict[str, str]]]:
+    """For each column pair of a declared composite key among *table_ids*, the
+    key's other pairs, oriented the same way.
+
+    Keyed both ways round, since a route may cross the key from either end.
+    Each other pair is ``{source_column, source_type, target_column,
+    target_type}``: joining on one pair alone matches rows the key does not.
+    """
+    found: dict[tuple[str, str], list[dict[str, str]]] = {}
+    for key in fetch_composite_foreign_keys(sorted(table_ids)):
+        pairs = key["pairs"]
+        for pair in pairs:
+            forward = (pair["source_column_id"], pair["target_column_id"])
+            rest = [other for other in pairs if other is not pair]
+            found[forward] = [
+                {
+                    "source_column": other["source_column"] or "",
+                    "source_type": other["source_type"] or "",
+                    "target_column": other["target_column"] or "",
+                    "target_type": other["target_type"] or "",
+                }
+                for other in rest
+            ]
+            found[forward[::-1]] = [
+                {
+                    "source_column": other["target_column"] or "",
+                    "source_type": other["target_type"] or "",
+                    "target_column": other["source_column"] or "",
+                    "target_type": other["source_type"] or "",
+                }
+                for other in rest
+            ]
+    return found
 
 
 def find_shared_hub_bridge(col_a_id: str, col_b_id: str) -> dict:

@@ -261,7 +261,9 @@ class SQLDatabase(ABC):
 
         Expected columns: ``table_schema``, ``table_name``,
         ``column_name``, ``referenced_schema``, ``referenced_table``,
-        ``referenced_column``.
+        ``referenced_column``. Optionally ``constraint_name``, unique per
+        table: the rows of one composite key share it, which is how they are
+        later joined together rather than one column at a time.
         """
 
     def get_partition_columns(self) -> pd.DataFrame | None:

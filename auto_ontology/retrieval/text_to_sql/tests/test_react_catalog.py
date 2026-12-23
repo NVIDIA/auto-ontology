@@ -561,9 +561,74 @@ def test_the_columns_of_a_composite_key_are_not_marked() -> None:
 
     text = tool._table_block(table, set(), seen_before=False)
 
-    assert "PRIMARY KEY" not in text
+    assert "INT PRIMARY KEY" not in text
     assert "  order_id INT\n" in text
     assert "cust_ref INT — Who placed" in text
+    # The key is named once, as a whole, so neither column passes for it alone.
+    assert "\n  PRIMARY KEY (order_id, cust_ref)" in text
+
+
+_COMPOSITE_FK = {
+    "table_id": "t1",
+    "referenced_table_id": "t9",
+    "referenced_schema": "public",
+    "referenced_table": "product",
+    "pairs": [
+        {
+            "source_column": "product_id",
+            "source_type": "TEXT",
+            "target_column": "product_id",
+            "target_type": "TEXT",
+        },
+        {
+            "source_column": "region",
+            "source_type": "TEXT",
+            "target_column": "region",
+            "target_type": "TEXT",
+        },
+    ],
+}
+
+
+def test_a_composite_foreign_key_is_named_as_a_whole() -> None:
+    table = {**ORDERS, "composite_fks": [_COMPOSITE_FK]}
+
+    full = tool._table_block(table, set(), seen_before=False)
+    short = tool._short_table_block(table, set())
+
+    line = (
+        "  FOREIGN KEY (product_id, region) "
+        "REFERENCES public.product (product_id, region)"
+    )
+    assert line in full
+    assert line in short
+
+
+def test_a_hop_over_a_composite_key_joins_on_every_column() -> None:
+    hop = {
+        "source_schema": "public",
+        "source_table": "orders",
+        "source_column": "product_id",
+        "source_type": "TEXT",
+        "target_schema": "public",
+        "target_table": "product",
+        "target_column": "product_id",
+        "target_type": "TEXT",
+        "method": "declared",
+        "also": [
+            {
+                "source_column": "region",
+                "source_type": "TEXT",
+                "target_column": "region",
+                "target_type": "TEXT",
+            }
+        ],
+    }
+
+    assert tool._hop_text(hop) == (
+        "public.orders.product_id = public.product.product_id "
+        "AND public.orders.region = public.product.region"
+    )
 
 
 def test_a_column_that_holds_no_value_says_so_first_on_its_line() -> None:

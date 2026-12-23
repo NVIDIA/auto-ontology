@@ -381,6 +381,9 @@ def add_fks(fks_df, last_seen, database_name: str):
     trips each, and each id lookup a four-table join. A warehouse schema has
     thousands of foreign keys, so that was the ingest's cost, not a detail of
     it.
+
+    An optional ``constraint_name`` column is stored with each pair, so the
+    pairs of a composite key can be read back as one key.
     """
     if fks_df is None or fks_df.empty:
         return
@@ -409,11 +412,13 @@ def add_fks(fks_df, last_seen, database_name: str):
         if (source, target) in seen:
             continue
         seen.add((source, target))
+        name = row.get("constraint_name")
         rows.append(
             {
                 "source_column_id": source,
                 "target_column_id": target,
                 "last_seen": last_seen,
+                "constraint_name": str(name) if name and not pd.isna(name) else None,
             }
         )
 
@@ -424,7 +429,10 @@ def add_fks(fks_df, last_seen, database_name: str):
     store().query_write(
         statement.on_conflict_do_update(
             index_elements=["source_column_id", "target_column_id"],
-            set_={"last_seen": statement.excluded.last_seen},
+            set_={
+                "last_seen": statement.excluded.last_seen,
+                "constraint_name": statement.excluded.constraint_name,
+            },
         )
     )
 
