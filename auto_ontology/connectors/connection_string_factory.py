@@ -131,9 +131,13 @@ def build_connection_string(connection: Mapping[str, Any]) -> str:
                 "Redshift host must be a host name or IP address, "
                 "with no '/', '?', '#', '@' or spaces"
             )
-        if ":" in host and not host.startswith("["):
+        if ":" in host or host.startswith("["):
+            # An IPv6 address, bare or in brackets: checked here, so a
+            # malformed one ("[abc", "[::1]x") fails with this message instead
+            # of a libpq error later.
+            inner = host[1:-1] if host.startswith("[") and host.endswith("]") else host
             try:
-                host = f"[{ipaddress.IPv6Address(host)}]"
+                host = f"[{ipaddress.IPv6Address(inner)}]"
             except ValueError:
                 raise ValueError(
                     "Redshift host must be a host name or IP address"

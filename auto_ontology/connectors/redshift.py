@@ -24,11 +24,15 @@ this class changes is what Redshift does differently:
   user's request".
 * **Query history** is in ``sys_query_history``; ``pg_stat_activity`` has no
   ``state_change`` there.
+* **Descriptions** (``COMMENT ON``) are joined from ``pg_description`` rather
+  than read with ``col_description`` per row, which is several times slower on
+  a large cluster.
 """
 
 from __future__ import annotations
 
 import logging
+from typing import Any
 from urllib.parse import parse_qsl, urlsplit, urlunsplit
 
 import pandas as pd
@@ -38,6 +42,16 @@ from auto_ontology.catalog.constants import TableTypes
 from auto_ontology.connectors.postgres import PostgresDatabase
 
 logger = logging.getLogger(__name__)
+
+_COLUMN_FIELDS = [
+    "table_schema",
+    "table_name",
+    "column_name",
+    "data_type",
+    "is_nullable",
+    "ordinal_position",
+    "description",
+]
 
 # Rows of query history read per ingest, newest first. sys_query_history keeps
 # about a week; on a busy cluster that is far more than join hints need, and
@@ -155,6 +169,14 @@ class RedshiftDatabase(PostgresDatabase):
         cannot read it) is left out, because it has no columns to catalogue
         and :func:`auto_ontology.catalog.extract.create_dataframe` refuses a
         listed relation without columns.
+
+        ``description`` is the relation's ``COMMENT ON``, or NULL, as in
+        :meth:`PostgresDatabase.get_tables`.
+
+        Starts an extraction (``create_dataframe`` calls it first): the
+        late-binding view lookup made here is handed once to
+        :meth:`get_columns` and once to :meth:`get_views`, so ``svv_columns``
+        is read once per extraction and never reused by a later call.
         """
         tables = self.execute(f"""
             SELECT
@@ -164,17 +186,21 @@ class RedshiftDatabase(PostgresDatabase):
                     WHEN 'v' THEN '{TableTypes.VIEW}'
                     WHEN 'm' THEN '{TableTypes.MATERIALIZED_VIEW}'
                     ELSE '{TableTypes.BASE_TABLE}'
-                END AS table_type
+                END AS table_type,
+                d.description AS description
             FROM pg_class c
             JOIN pg_namespace n ON n.oid = c.relnamespace
+            LEFT JOIN pg_description d
+                   ON d.objoid = c.oid
+                  AND d.classoid = 'pg_class'::regclass
+                  AND d.objsubid = 0
             WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')
               AND n.nspname NOT LIKE 'pg\\_%'{self._relation_filter}
             ORDER BY n.nspname, c.relname
         """)
-        # get_tables starts every extraction (create_dataframe), so the
-        # svv_columns answer is refreshed here and reused by get_columns.
-        self._late_bound_cache = None
-        unresolved = self._unresolved_late_binding_views()
+        found, unresolved = self._read_late_binding_views()
+        self._late_bound_columns = found
+        self._late_bound_unresolved = unresolved
         if tables.empty or not unresolved:
             return tables
         keys = list(zip(tables["table_schema"], tables["table_name"]))
@@ -200,6 +226,10 @@ class RedshiftDatabase(PostgresDatabase):
         * A late-binding view has no rows in ``pg_attribute``. Its columns come
           from ``svv_columns``, which resolves them by reading the view's
           definition.
+
+        ``description`` is the column's ``COMMENT ON``, or NULL. It is joined
+        from ``pg_description``: ``col_description`` per row took 16.7 s
+        against 2.4 s for the join on a cluster with about 196,000 columns.
         """
         frame = self.execute(
             f"""
@@ -208,10 +238,15 @@ class RedshiftDatabase(PostgresDatabase):
                 c.relname                        AS table_name,
                 a.attname                        AS column_name,
                 format_type(a.atttypid, NULL)    AS data_type,
-                NOT a.attnotnull                 AS is_nullable
+                NOT a.attnotnull                 AS is_nullable,
+                d.description                    AS description
             FROM pg_attribute a
             JOIN pg_class c ON c.oid = a.attrelid
             JOIN pg_namespace n ON n.oid = c.relnamespace
+            LEFT JOIN pg_description d
+                   ON d.objoid = c.oid
+                  AND d.classoid = 'pg_class'::regclass
+                  AND d.objsubid = a.attnum
             WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')
               AND n.nspname NOT LIKE 'pg\\_%'{self._relation_filter}
               AND a.attnum > 0
@@ -223,10 +258,24 @@ class RedshiftDatabase(PostgresDatabase):
         frame["ordinal_position"] = (
             frame.groupby(["table_schema", "table_name"], sort=False).cumcount() + 1
         )
-        late_bound = self._late_binding_view_columns(timeout_s)
+        frame = frame.reindex(columns=_COLUMN_FIELDS)
+        late_bound = self._take("_late_bound_columns")
+        if late_bound is None:
+            late_bound, _ = self._read_late_binding_views(timeout_s)
         if late_bound.empty:
             return frame
         return pd.concat([frame, late_bound], ignore_index=True)
+
+    def _take(self, name: str) -> Any:
+        """The part of the lookup :meth:`get_tables` left under *name*, once.
+
+        Cleared as it is taken, so a later call on a long-lived connector (a
+        per-table refresh, say) reads ``svv_columns`` again instead of reusing
+        an answer from an earlier extraction.
+        """
+        value = getattr(self, name, None)
+        setattr(self, name, None)
+        return value
 
     def _readable_late_binding_views(
         self, timeout_s: float | None = None
@@ -245,33 +294,23 @@ class RedshiftDatabase(PostgresDatabase):
             return set()
         return set(zip(views["table_schema"], views["table_name"]))
 
-    def _late_binding_view_columns(
+    def _read_late_binding_views(
         self, timeout_s: float | None = None
-    ) -> pd.DataFrame:
-        """Columns of readable views that have none in ``pg_attribute``.
+    ) -> tuple[pd.DataFrame, set[tuple[str, str]]]:
+        """Columns of readable views that have none in ``pg_attribute``, and the
+        readable ones ``svv_columns`` resolves no columns for.
 
         Two statements, because ``has_table_privilege`` (leader node only) and
         ``svv_columns`` (compute nodes) cannot share one: the readable views
         come from the catalog first, then ``svv_columns`` is joined to the
         late-binding views on schema and name as separate values, with no
-        parameter, and its rows are kept only for the readable ones. Cached,
-        because :meth:`get_tables` needs the same answer and ``svv_columns`` is
-        slow on a large cluster (about 35 s for some 700 views on ~11k tables);
-        :meth:`get_tables` clears it at the start of each extraction.
+        parameter, and its rows are kept only for the readable ones.
+        ``svv_columns`` is slow on a large cluster (about 35 s for some 700
+        views on ~11k tables), which is why :meth:`get_tables` hands its answer
+        on instead of each method reading it.
         """
-        columns = [
-            "table_schema",
-            "table_name",
-            "column_name",
-            "data_type",
-            "is_nullable",
-            "ordinal_position",
-        ]
-        cached = getattr(self, "_late_bound_cache", None)
-        if cached is not None:
-            return cached.copy()
         readable = self._readable_late_binding_views(timeout_s)
-        found = pd.DataFrame(columns=columns)
+        found = pd.DataFrame(columns=_COLUMN_FIELDS)
         if readable:
             found = self.execute(
                 f"""
@@ -281,7 +320,8 @@ class RedshiftDatabase(PostgresDatabase):
                     s.column_name,
                     s.data_type,
                     s.is_nullable,
-                    s.ordinal_position
+                    s.ordinal_position,
+                    s.remarks AS description
                 FROM svv_columns s
                 JOIN ({self._late_binding_views}
                 ) v
@@ -292,7 +332,7 @@ class RedshiftDatabase(PostgresDatabase):
                 timeout_s=timeout_s,
             )
         if found.empty:
-            found = pd.DataFrame(columns=columns)
+            found = pd.DataFrame(columns=_COLUMN_FIELDS)
         else:
             keep = [
                 key in readable
@@ -308,17 +348,9 @@ class RedshiftDatabase(PostgresDatabase):
             found["ordinal_position"] = (
                 found.groupby(["table_schema", "table_name"], sort=False).cumcount() + 1
             )
-            found = found[columns]
-        self._late_bound_cache = found
-        self._late_bound_readable = readable
-        return found.copy()
-
-    def _unresolved_late_binding_views(self) -> set[tuple[str, str]]:
-        """Readable late-binding views that ``svv_columns`` returns no columns for."""
-        resolved = self._late_binding_view_columns()
-        described = set(zip(resolved["table_schema"], resolved["table_name"]))
-        readable = getattr(self, "_late_bound_readable", set())
-        return {key for key in readable if key not in described}
+            found = found.reindex(columns=_COLUMN_FIELDS)
+        described = set(zip(found["table_schema"], found["table_name"]))
+        return found, {key for key in readable if key not in described}
 
     def get_views(self) -> pd.DataFrame:
         """View definitions, as :meth:`PostgresDatabase.get_views`.
@@ -329,7 +361,9 @@ class RedshiftDatabase(PostgresDatabase):
         listed relation without columns.
         """
         views = super().get_views()
-        unresolved = self._unresolved_late_binding_views()
+        unresolved = self._take("_late_bound_unresolved")
+        if unresolved is None:
+            _, unresolved = self._read_late_binding_views()
         if views.empty or not unresolved:
             return views
         keep = [
@@ -347,6 +381,12 @@ class RedshiftDatabase(PostgresDatabase):
         4,000 characters, which is enough for the join hints extracted from it.
         At most :data:`QUERY_HISTORY_LIMIT` rows, newest first. Catalog lookups
         are left out.
+
+        A user who may not read the view (``InsufficientPrivilege``), or a
+        cluster without it (``UndefinedTable``), gets no query hints and a
+        warning; any other error (authentication, a dropped connection, a
+        statement timeout) is raised, so it is not mistaken for an empty
+        history.
         """
         try:
             return self.execute(
@@ -367,5 +407,12 @@ class RedshiftDatabase(PostgresDatabase):
                 """,
                 [self.database_name, int(hours)],
             )
-        except psycopg.Error:
+        except (
+            psycopg.errors.InsufficientPrivilege,
+            psycopg.errors.UndefinedTable,
+        ) as exc:
+            logger.warning(
+                "Redshift query history not read, so no join hints from it: %s",
+                type(exc).__name__,
+            )
             return pd.DataFrame(columns=["end_time", "query_text"])

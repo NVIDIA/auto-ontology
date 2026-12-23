@@ -228,6 +228,36 @@ def test_redshift_connection_string_brackets_an_ipv6_host() -> None:
     assert result == "redshift://u:p@[::1]:5439/dev?sslmode=require"
 
 
+def test_redshift_connection_string_keeps_a_bracketed_ipv6_host() -> None:
+    result = build_connection_string(
+        {
+            "type": "redshift",
+            "host": "[::1]",
+            "user": "u",
+            "password": "p",
+            "database": "dev",
+        }
+    )
+
+    assert result == "redshift://u:p@[::1]:5439/dev?sslmode=require"
+
+
+@pytest.mark.parametrize("host", ["[abc", "[::1]x", "[not-an-ip]", "[::1"])
+def test_redshift_connection_string_rejects_a_malformed_bracketed_host(
+    host: str,
+) -> None:
+    with pytest.raises(ValueError, match="Redshift host"):
+        build_connection_string(
+            {
+                "type": "redshift",
+                "host": host,
+                "user": "u",
+                "password": "p",
+                "database": "dev",
+            }
+        )
+
+
 def test_redshift_connection_string_does_not_offer_verify_ca() -> None:
     # libpq rejects sslrootcert=system with verify-ca.
     with pytest.raises(ValueError, match="SSL mode"):
@@ -317,7 +347,58 @@ def test_redshift_ordinal_position_without_window() -> None:
         "data_type",
         "is_nullable",
         "ordinal_position",
+        "description",
     ]
+
+
+def test_redshift_reads_comments_as_descriptions() -> None:
+    # COMMENT ON, as PostgresDatabase reads it, but joined from pg_description
+    # rather than col_description per row.
+    tables = pd.DataFrame(
+        [("s", "t", TableTypes.BASE_TABLE, "Orders")],
+        columns=["table_schema", "table_name", "table_type", "description"],
+    )
+    columns = pd.DataFrame(
+        [("s", "t", "a", "integer", False, "Order id")],
+        columns=[
+            "table_schema",
+            "table_name",
+            "column_name",
+            "data_type",
+            "is_nullable",
+            "description",
+        ],
+    )
+    recorder = _Recorder(tables, _no_late_binding_views(), columns)
+
+    listed = recorder.connector.get_tables()
+    described = recorder.connector.get_columns()
+
+    tables_sql, columns_sql = recorder.sent[0][0], recorder.sent[2][0]
+    for sql in (tables_sql, columns_sql):
+        assert "LEFT JOIN pg_description d" in sql
+        assert "d.classoid = 'pg_class'::regclass" in sql
+        assert "col_description(" not in sql and "obj_description(" not in sql
+    assert "d.objsubid = 0" in tables_sql
+    assert "d.objsubid = a.attnum" in columns_sql
+    assert list(listed["description"]) == ["Orders"]
+    assert list(described["description"]) == ["Order id"]
+
+
+def test_redshift_late_binding_view_columns_carry_remarks() -> None:
+    recorder = _Recorder(
+        _attribute_rows(("s", "t", "a", "integer", False)),
+        _views(("s", "lbv")),
+        _svv_rows(("s", "lbv", "id", "bigint", None, 1)).assign(
+            description=["Customer id"]
+        ),
+    )
+
+    frame = recorder.connector.get_columns()
+
+    assert "s.remarks AS description" in recorder.sent[2][0]
+    lbv = frame[frame["table_name"] == "lbv"]
+    assert list(lbv["description"]) == ["Customer id"]
 
 
 def _views(*keys: tuple[str, str]) -> pd.DataFrame:
@@ -386,6 +467,33 @@ def test_redshift_tables_leave_out_unresolved_late_binding_views() -> None:
     assert set(described["table_name"]) == {"t", "lbv"}
     # svv_columns is read once per extraction and reused by get_columns.
     assert sum("FROM svv_columns" in sql for sql, _, _ in recorder.sent) == 1
+
+
+def test_redshift_get_columns_alone_reads_svv_columns_afresh() -> None:
+    # A per-table refresh, or a long-lived connector, calls get_columns without
+    # get_tables: each call reads svv_columns again rather than reusing what an
+    # earlier extraction found.
+    recorder = _Recorder(
+        _attribute_rows(("s", "t", "a", "integer", False)),
+        _views(("s", "lbv")),
+        _svv_rows(("s", "lbv", "id", "bigint", None, 1)),
+        _attribute_rows(("s", "t", "a", "integer", False)),
+        _views(("s", "lbv")),
+        _svv_rows(
+            ("s", "lbv", "id", "bigint", None, 1),
+            ("s", "lbv", "added", "date", None, 2),
+        ),
+    )
+
+    first = recorder.connector.get_columns()
+    second = recorder.connector.get_columns()
+
+    assert sum("FROM svv_columns" in sql for sql, _, _ in recorder.sent) == 2
+    assert list(first[first["table_name"] == "lbv"]["column_name"]) == ["id"]
+    assert list(second[second["table_name"] == "lbv"]["column_name"]) == [
+        "id",
+        "added",
+    ]
 
 
 class _Connector(RedshiftDatabase):
@@ -461,19 +569,46 @@ def test_redshift_query_history_reads_sys_query_history() -> None:
     assert parameters == ["dev", 6]
 
 
-def test_redshift_query_history_failure_is_empty() -> None:
+def _history_failing_with(error: Exception) -> RedshiftDatabase:
     connector = RedshiftDatabase.__new__(RedshiftDatabase)
     connector._database_name = "dev"
 
     def _fail(*args: Any, **kwargs: Any) -> pd.DataFrame:
-        raise psycopg.errors.InsufficientPrivilege("permission denied")
+        raise error
 
     connector.execute = _fail  # type: ignore[method-assign]
+    return connector
 
-    frame = connector.get_queries()
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        psycopg.errors.InsufficientPrivilege("permission denied"),
+        psycopg.errors.UndefinedTable('relation "sys_query_history" does not exist'),
+    ],
+)
+def test_redshift_query_history_unreadable_is_empty_with_a_warning(
+    error: Exception, caplog: pytest.LogCaptureFixture
+) -> None:
+    with caplog.at_level("WARNING", logger="auto_ontology.connectors.redshift"):
+        frame = _history_failing_with(error).get_queries()
 
     assert frame.empty
     assert list(frame.columns) == ["end_time", "query_text"]
+    assert "query history not read" in caplog.text
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        psycopg.OperationalError("connection to server was lost"),
+        psycopg.errors.QueryCanceled("Query cancelled on user's request"),
+    ],
+)
+def test_redshift_query_history_other_failures_are_raised(error: Exception) -> None:
+    # Not "no history": an ingest that lost its connection must say so.
+    with pytest.raises(type(error)):
+        _history_failing_with(error).get_queries()
 
 
 # ----------------------------------------------------------------------------
