@@ -31,6 +31,8 @@ import psycopg
 from psycopg import sql
 from langchain_core.embeddings import Embeddings
 from langchain_postgres import Column, PGEngine, PGVectorStore
+from sqlalchemy import event, text
+from sqlalchemy.sql.elements import TextClause
 
 logger = logging.getLogger(__name__)
 
@@ -293,6 +295,21 @@ def _to_async_url(url: str) -> str:
     return url
 
 
+def _skip_installed_vector_extension(
+    conn: Any, clause: Any, multiparams: Any, params: Any, execution_options: Any
+) -> tuple[Any, Any, Any]:
+    """Skip PGEngine's extension DDL when an administrator already installed vector."""
+    if (
+        isinstance(clause, TextClause)
+        and clause.text == "CREATE EXTENSION IF NOT EXISTS vector"
+        and conn.exec_driver_sql(
+            "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_extension WHERE extname = 'vector')"
+        ).scalar_one()
+    ):
+        return text("SELECT 1"), multiparams, params
+    return clause, multiparams, params
+
+
 def _instrument_engine(engine: PGEngine) -> None:
     """Time every SQL statement this engine executes.
 
@@ -300,8 +317,6 @@ def _instrument_engine(engine: PGEngine) -> None:
     even for an async engine.
     """
     try:
-        from sqlalchemy import event
-
         target = getattr(engine, "_pool", None) or getattr(engine, "_engine", None)
         sync_engine = getattr(target, "sync_engine", None) or target
         if sync_engine is None:
@@ -403,6 +418,13 @@ def _build_engine(connection_string: str) -> PGEngine:
         pool_size=int(os.environ.get("AUTO_ONTOLOGY_VDB_POOL_SIZE", "20")),
         max_overflow=int(os.environ.get("AUTO_ONTOLOGY_VDB_MAX_OVERFLOW", "10")),
         pool_pre_ping=True,
+    )
+    # PGEngine 0.0.17 has no v2 flag to disable extension creation.
+    event.listen(
+        engine._pool.sync_engine,
+        "before_execute",
+        _skip_installed_vector_extension,
+        retval=True,
     )
     _instrument_engine(engine)
     return engine
@@ -672,11 +694,17 @@ class PostgresVDB:
     def _ensure_schema(self) -> None:
         """Create the target schema if it doesn't exist.
 
-        ``init_vectorstore_table`` creates the table (and the pgvector
-        extension) but not its containing schema, so it must exist first.
+        Avoid schema DDL for roles that can create tables in an existing
+        schema but lack database-level CREATE.
         """
         with psycopg.connect(self.connection_string) as conn:
             with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT 1 FROM pg_catalog.pg_namespace WHERE nspname = %s",
+                    (self.schema_name,),
+                )
+                if cur.fetchone() is not None:
+                    return
                 # `schema_name` is internal config (defaults to 'public');
                 # psycopg can't parameterise identifiers, so it's interpolated
                 # via the identifier-safe quote. Not user input.
@@ -799,7 +827,7 @@ class PostgresVDB:
             )
 
     def create_index(self, **kwargs: Any) -> str:
-        """Ensure the pgvector extension and underlying table exist."""
+        """Ensure the underlying vector store table exists."""
         self._get_store()
         return self.collection_name
 
