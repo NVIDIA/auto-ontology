@@ -50,6 +50,7 @@ from sqlalchemy import (
     DateTime,
     Float,
     ForeignKey,
+    ForeignKeyConstraint,
     Index,
     Integer,
     MetaData,
@@ -351,12 +352,30 @@ column__foreign_key = Table(
     # there is no way to tell a removed foreign key from one simply not
     # re-asserted, and stale keys would accumulate forever.
     Column("last_seen", DateTime(timezone=True), nullable=True),
-    # The declared constraint this pair belongs to, as the source database names
-    # it; unique per source table. The pairs of a composite key share it, which
-    # is the only thing that says they must be joined together. NULL when the
-    # connector does not report it, or for a key imported from a document that
-    # does not carry it.
-    Column("constraint_name", Text, nullable=True),
+)
+
+
+# The declared constraints a foreign-key pair belongs to, as the source
+# database names them (unique per source table). The pairs of a composite key
+# share a name, which is the only thing that says they must be joined together.
+# A table of its own, not a column of `column__foreign_key`: two composite keys
+# can share a pair -- (origin_code, region) and (dest_code, region), both onto
+# airports (code, region) -- and a column holds one name, so one key would
+# lose `region`. A pair with no row here has no reported name.
+column__foreign_key_constraint = Table(
+    "column__foreign_key_constraint",
+    METADATA,
+    Column("source_column_id", Text, primary_key=True),
+    Column("target_column_id", Text, primary_key=True),
+    Column("constraint_name", Text, primary_key=True),
+    ForeignKeyConstraint(
+        ["source_column_id", "target_column_id"],
+        [
+            column__foreign_key.c.source_column_id,
+            column__foreign_key.c.target_column_id,
+        ],
+        ondelete="CASCADE",
+    ),
 )
 
 

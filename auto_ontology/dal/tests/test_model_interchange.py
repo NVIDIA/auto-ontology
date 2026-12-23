@@ -35,7 +35,7 @@ import pytest
 
 pytest.importorskip("sqlalchemy")
 
-from sqlalchemy import select  # noqa: E402
+from sqlalchemy import delete, select  # noqa: E402
 
 from auto_ontology.dal import model_interchange as mi  # noqa: E402
 from auto_ontology.dal import schema as s  # noqa: E402
@@ -774,14 +774,42 @@ def test_nullability_survives_the_whole_round_trip(world) -> None:
         _cleanup(f"{world.prefix}-copy")
 
 
+def _name_pair(source_column_id: str, *names: str) -> None:
+    """Give the foreign key from *source_column_id* exactly *names*."""
+    member = s.column__foreign_key_constraint
+    target = store().query_read(
+        select(s.column__foreign_key.c.target_column_id).where(
+            s.column__foreign_key.c.source_column_id == source_column_id
+        )
+    )[0]["target_column_id"]
+    store().query_write(
+        delete(member).where(member.c.source_column_id == source_column_id)
+    )
+    for name in names:
+        _link(
+            member,
+            source_column_id=source_column_id,
+            target_column_id=target,
+            constraint_name=name,
+        )
+
+
+def _pair_names(source_column_id: str) -> list[str]:
+    member = s.column__foreign_key_constraint
+    return sorted(
+        row["constraint_name"]
+        for row in store().query_read(
+            select(member.c.constraint_name).where(
+                member.c.source_column_id == source_column_id
+            )
+        )
+    )
+
+
 def test_a_foreign_key_constraint_name_survives_the_round_trip(world: World) -> None:
     """The name is what groups a composite key's pairs; losing it on import
     would turn the key back into separate one-column joins."""
-    store().query_write(
-        s.column__foreign_key.update()
-        .where(s.column__foreign_key.c.source_column_id == world.customer_ref)
-        .values(constraint_name="fk_customer")
-    )
+    _name_pair(world.customer_ref, "fk_customer")
     target = f"{world.prefix}-copy"
     document = _reid(_document(world), target)
     document.data_layer.databases[0].schemas[0].database_name = target
@@ -812,26 +840,17 @@ def test_a_foreign_key_constraint_name_survives_the_round_trip(world: World) -> 
 def test_importing_onto_a_stored_foreign_key_fills_only_a_missing_name(
     world: World, stored: str | None, expected: str
 ) -> None:
-    fk = s.column__foreign_key
-    by_source = fk.c.source_column_id == world.customer_ref
-
-    def name_as(value: str | None) -> None:
-        store().query_write(fk.update().where(by_source).values(constraint_name=value))
-
-    name_as("fk_from_document")
+    _name_pair(world.customer_ref, "fk_from_document")
     document = _document(world)
-    name_as(stored)
+    _name_pair(world.customer_ref, *([stored] if stored else []))
 
     mi.apply_import_model(document, replace=False)
 
-    rows = store().query_read(select(fk.c.constraint_name).where(by_source))
-    assert [row["constraint_name"] for row in rows] == [expected]
+    assert _pair_names(world.customer_ref) == [expected]
 
 
 def test_a_foreign_key_listed_twice_imports_once(world: World) -> None:
-    fk = s.column__foreign_key
-    by_source = fk.c.source_column_id == world.customer_ref
-    store().query_write(fk.update().where(by_source).values(constraint_name=None))
+    _name_pair(world.customer_ref)
     document = _document(world)
     listed = document.data_layer.foreign_keys
     pair = next(f for f in listed if f.source_column_id == world.customer_ref)
@@ -839,8 +858,39 @@ def test_a_foreign_key_listed_twice_imports_once(world: World) -> None:
 
     mi.apply_import_model(document, replace=False)
 
-    rows = store().query_read(select(fk.c.constraint_name).where(by_source))
-    assert [row["constraint_name"] for row in rows] == ["fk_customer"]
+    assert _pair_names(world.customer_ref) == ["fk_customer"]
+
+
+def test_a_pair_in_two_keys_keeps_both_names_through_export_and_import(
+    world: World,
+) -> None:
+    _name_pair(world.customer_ref, "fk_dest", "fk_origin")
+    target = f"{world.prefix}-copy"
+    document = _reid(_document(world), target)
+    document.data_layer.databases[0].schemas[0].database_name = target
+    assert sorted(
+        fk.constraint_name
+        for fk in document.data_layer.foreign_keys
+        if fk.constraint_name
+    ) == ["fk_dest", "fk_origin"]
+
+    try:
+        mi.apply_import_model(document, replace=False)
+        copied_id = store().query_read(
+            select(s.catalog_database.c.id).where(s.catalog_database.c.name == target)
+        )[0]["id"]
+        reexported = mi.assemble_export_document(
+            mi.fetch_export_rows([copied_id]),
+            dialect_by_db_name={},
+            sql_column_resolver=lambda sql, database_name: [],
+        )
+        assert sorted(
+            fk.constraint_name
+            for fk in reexported.data_layer.foreign_keys
+            if fk.constraint_name
+        ) == ["fk_dest", "fk_origin"]
+    finally:
+        _cleanup(target)
 
 
 def test_an_unresolvable_reference_is_rejected(world) -> None:

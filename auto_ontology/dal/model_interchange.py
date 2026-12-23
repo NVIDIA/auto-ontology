@@ -22,7 +22,7 @@ from collections import Counter
 from collections.abc import Callable, Iterable
 from typing import Any
 
-from sqlalchemy import Table, any_, case, func, literal, select, tuple_, update
+from sqlalchemy import Table, and_, any_, case, func, literal, select, tuple_, update
 from sqlalchemy.dialects.postgresql import ARRAY, insert
 
 from auto_ontology.catalog.constants import Props
@@ -242,13 +242,14 @@ def _export_catalog(database_ids: list[str]) -> list[dict[str, Any]]:
 
 def _export_foreign_keys(database_ids: list[str]) -> list[dict[str, Any]]:
     target = s.catalog_column.alias("fk_target")
+    member = s.column__foreign_key_constraint
     return [
         dict(r)
         for r in store().query_read(
             select(
                 s.catalog_column.c.id.label("source_column_id"),
                 target.c.id.label("target_column_id"),
-                s.column__foreign_key.c.constraint_name,
+                member.c.constraint_name,
             )
             .select_from(
                 _catalog_join()
@@ -257,6 +258,16 @@ def _export_foreign_keys(database_ids: list[str]) -> list[dict[str, Any]]:
                     s.column__foreign_key.c.source_column_id == s.catalog_column.c.id,
                 )
                 .join(target, target.c.id == s.column__foreign_key.c.target_column_id)
+                # One row per key a pair belongs to; a pair with no name once.
+                .outerjoin(
+                    member,
+                    and_(
+                        member.c.source_column_id
+                        == s.column__foreign_key.c.source_column_id,
+                        member.c.target_column_id
+                        == s.column__foreign_key.c.target_column_id,
+                    ),
+                )
             )
             .where(_database_scope(database_ids))
             .distinct()
@@ -1737,46 +1748,56 @@ def _import_catalog(
 def _import_foreign_keys(
     document: AutoOntologyModelDocument, id_map: dict[str, str]
 ) -> None:
-    """Link the document's foreign keys; a pair already stored keeps its name.
+    """Link the document's foreign keys; a pair already named keeps its names.
 
-    A stored pair with no ``constraint_name`` (ingested before names were
-    kept) takes the document's, so its composite key groups again. A stored
-    name is never replaced: it came from the warehouse, the document from a
-    copy of it.
+    A pair the document lists once per key it belongs to is stored once, with
+    each name. A stored pair with no name (ingested before names were kept)
+    takes the document's, so its composite key groups again. A stored name is
+    never replaced: it came from the warehouse, the document from a copy of it.
     """
-    rows = [
-        {
-            "source_column_id": _remap(
-                id_map, fk.source_column_id, kind="foreign-key source column"
-            ),
-            "target_column_id": _remap(
-                id_map, fk.target_column_id, kind="foreign-key target column"
-            ),
-            "constraint_name": fk.constraint_name,
-        }
-        for fk in document.data_layer.foreign_keys
-    ]
-    # An edited file may list a pair twice; one upsert cannot touch a row twice.
-    by_pair: dict[tuple[str, str], dict[str, Any]] = {}
-    for row in rows:
-        pair = (row["source_column_id"], row["target_column_id"])
-        kept = by_pair.setdefault(pair, row)
-        if kept["constraint_name"] is None:
-            kept["constraint_name"] = row["constraint_name"]
-    rows = list(by_pair.values())
-    if not rows:
-        return
-    table = s.column__foreign_key
-    statement = insert(table).values(rows)
-    store().query_write(
-        statement.on_conflict_do_update(
-            index_elements=["source_column_id", "target_column_id"],
-            set_={
-                "constraint_name": func.coalesce(
-                    table.c.constraint_name, statement.excluded.constraint_name
-                )
-            },
+    names: dict[tuple[str, str], set[str]] = {}
+    for fk in document.data_layer.foreign_keys:
+        pair = (
+            _remap(id_map, fk.source_column_id, kind="foreign-key source column"),
+            _remap(id_map, fk.target_column_id, kind="foreign-key target column"),
         )
+        pair_names = names.setdefault(pair, set())
+        if fk.constraint_name:
+            pair_names.add(fk.constraint_name)
+    if not names:
+        return
+    _link(
+        s.column__foreign_key,
+        [
+            {"source_column_id": source, "target_column_id": target}
+            for source, target in names
+        ],
+    )
+    member = s.column__foreign_key_constraint
+    named = {
+        (row["source_column_id"], row["target_column_id"])
+        for row in store().query_read(
+            select(member.c.source_column_id, member.c.target_column_id)
+            .where(
+                tuple_(member.c.source_column_id, member.c.target_column_id).in_(
+                    list(names)
+                )
+            )
+            .distinct()
+        )
+    }
+    _link(
+        member,
+        [
+            {
+                "source_column_id": source,
+                "target_column_id": target,
+                "constraint_name": name,
+            }
+            for (source, target), pair_names in names.items()
+            if (source, target) not in named
+            for name in sorted(pair_names)
+        ],
     )
 
 

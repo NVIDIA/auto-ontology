@@ -1433,8 +1433,9 @@ def fetch_composite_foreign_keys(table_ids: list[str]) -> list[dict[str, Any]]:
     ``{source_column_id, source_column, source_type, target_column_id,
     target_column, target_type}`` of the key in the source table's column
     order. A key is included when either end is in *table_ids*. Its pairs are
-    stored as separate rows; the shared ``constraint_name`` is what groups them,
-    so a key whose connector reports no name is never composite here.
+    stored as separate rows; the shared constraint name is what groups them,
+    so a key whose connector reports no name is never composite here. A pair
+    two keys share appears in both.
 
     Returns ``[]`` rather than raising if the query fails, like
     :func:`fetch_tables_by_ids`, whose output it decorates.
@@ -1446,10 +1447,11 @@ def fetch_composite_foreign_keys(table_ids: list[str]) -> list[dict[str, Any]]:
     target_table = s.catalog_table.alias("fk_target_table")
     target_schema = s.catalog_schema.alias("fk_target_schema")
     ids = list(table_ids)
+    member = s.column__foreign_key_constraint
     try:
         rows = store().query_read(
             select(
-                s.column__foreign_key.c.constraint_name,
+                member.c.constraint_name,
                 source.c.table_id,
                 source.c.id.label("source_column_id"),
                 source.c.name.label("source_column"),
@@ -1462,20 +1464,15 @@ def fetch_composite_foreign_keys(table_ids: list[str]) -> list[dict[str, Any]]:
                 target_schema.c.name.label("referenced_schema"),
             )
             .select_from(
-                s.column__foreign_key.join(
-                    source, source.c.id == s.column__foreign_key.c.source_column_id
-                )
-                .join(target, target.c.id == s.column__foreign_key.c.target_column_id)
+                member.join(source, source.c.id == member.c.source_column_id)
+                .join(target, target.c.id == member.c.target_column_id)
                 .join(target_table, target_table.c.id == target.c.table_id)
                 .join(target_schema, target_schema.c.id == target_table.c.schema_id)
             )
-            .where(
-                s.column__foreign_key.c.constraint_name.isnot(None),
-                or_(source.c.table_id.in_(ids), target.c.table_id.in_(ids)),
-            )
+            .where(or_(source.c.table_id.in_(ids), target.c.table_id.in_(ids)))
             .order_by(
                 source.c.table_id,
-                s.column__foreign_key.c.constraint_name,
+                member.c.constraint_name,
                 source.c.ordinal_position,
                 source.c.id,
             )

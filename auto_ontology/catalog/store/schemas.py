@@ -27,6 +27,7 @@ from sqlalchemy import (
     func,
     or_,
     select,
+    tuple_,
     update,
 )
 from sqlalchemy import values as sa_values
@@ -373,6 +374,10 @@ def merge_schema_edges(edges, from_label, to_label, pending: PendingRows):
         )
 
 
+#: Pairs per statement when replacing foreign-key names.
+_FK_BATCH = 1000
+
+
 def add_fks(fks_df, last_seen, database_name: str):
     """Record each foreign key, stamping *last_seen* so stale ones can be found.
 
@@ -382,8 +387,9 @@ def add_fks(fks_df, last_seen, database_name: str):
     thousands of foreign keys, so that was the ingest's cost, not a detail of
     it.
 
-    An optional ``constraint_name`` column is stored with each pair, so the
-    pairs of a composite key can be read back as one key.
+    An optional ``constraint_name`` column names the key each row belongs to,
+    so the pairs of a composite key can be read back as one key. A pair two
+    keys share comes once per key and is stored once, with both names.
     """
     if fks_df is None or fks_df.empty:
         return
@@ -391,7 +397,8 @@ def add_fks(fks_df, last_seen, database_name: str):
     ids = _column_ids_by_name(database_name)
 
     rows = []
-    seen = set()
+    seen: set[tuple[str, str]] = set()
+    names: set[tuple[str, str, str]] = set()
     for row in fks_df.to_dict(orient="records"):
         source = ids.get((row["table_schema"], row["table_name"], row["column_name"]))
         target = ids.get(
@@ -409,16 +416,19 @@ def add_fks(fks_df, last_seen, database_name: str):
         # same row twice ("cannot affect row a second time"), so a pair repeated
         # in the source data has to be collapsed here rather than left to the
         # database. The row-at-a-time version simply upserted it twice.
+        # A pair in two composite keys repeats with each key's name: one pair
+        # row, one membership row per name.
+        name = row.get("constraint_name")
+        if name and not pd.isna(name):
+            names.add((source, target, str(name)))
         if (source, target) in seen:
             continue
         seen.add((source, target))
-        name = row.get("constraint_name")
         rows.append(
             {
                 "source_column_id": source,
                 "target_column_id": target,
                 "last_seen": last_seen,
-                "constraint_name": str(name) if name and not pd.isna(name) else None,
             }
         )
 
@@ -429,12 +439,33 @@ def add_fks(fks_df, last_seen, database_name: str):
     store().query_write(
         statement.on_conflict_do_update(
             index_elements=["source_column_id", "target_column_id"],
-            set_={
-                "last_seen": statement.excluded.last_seen,
-                "constraint_name": statement.excluded.constraint_name,
-            },
+            set_={"last_seen": statement.excluded.last_seen},
         )
     )
+    # The source database is the truth for the pairs it reports: their names
+    # are replaced, so a renamed or dropped constraint leaves no stale row.
+    membership = s.column__foreign_key_constraint
+    pairs = sorted(seen)
+    for offset in range(0, len(pairs), _FK_BATCH):
+        store().query_write(
+            delete(membership).where(
+                tuple_(
+                    membership.c.source_column_id, membership.c.target_column_id
+                ).in_(pairs[offset : offset + _FK_BATCH])
+            )
+        )
+    named = [
+        {
+            "source_column_id": source,
+            "target_column_id": target,
+            "constraint_name": name,
+        }
+        for source, target, name in sorted(names)
+    ]
+    for offset in range(0, len(named), _FK_BATCH):
+        store().query_write(
+            insert(membership).values(named[offset : offset + _FK_BATCH])
+        )
 
 
 def delete_old_fks(last_seen, database_name: str):

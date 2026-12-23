@@ -2,7 +2,7 @@
 # All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""add column__foreign_key constraint_name
+"""add column__foreign_key_constraint
 
 Revision ID: d81f3c6a2b47
 Revises: c4e7a2d9b815
@@ -25,12 +25,25 @@ depends_on: str | Sequence[str] | None = None
 
 def upgrade() -> None:
     """Upgrade schema."""
-    op.add_column(
-        "column__foreign_key",
-        sa.Column("constraint_name", sa.Text(), nullable=True),
+    op.create_table(
+        "column__foreign_key_constraint",
+        sa.Column("source_column_id", sa.Text(), nullable=False),
+        sa.Column("target_column_id", sa.Text(), nullable=False),
+        sa.Column("constraint_name", sa.Text(), nullable=False),
+        sa.PrimaryKeyConstraint(
+            "source_column_id", "target_column_id", "constraint_name"
+        ),
+        sa.ForeignKeyConstraint(
+            ["source_column_id", "target_column_id"],
+            [
+                "column__foreign_key.source_column_id",
+                "column__foreign_key.target_column_id",
+            ],
+            ondelete="CASCADE",
+        ),
     )
 
 
 def downgrade() -> None:
     """Downgrade schema."""
-    op.drop_column("column__foreign_key", "constraint_name")
+    op.drop_table("column__foreign_key_constraint")
