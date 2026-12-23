@@ -1108,6 +1108,9 @@ def fetch_all_tables_without_term(
 
     Note this reads the table's *own* description, not the fallback: a table
     with no Term has no Term description to fall back to.
+
+    A business-rule Term linked to the table does not count: it is a rule
+    about the table, not the Term the table represents.
     """
     statement = (
         select(
@@ -1120,7 +1123,11 @@ def fetch_all_tables_without_term(
         .select_from(_table_join())
         .where(
             ~select(s.table__term.c.term_id)
-            .where(s.table__term.c.table_id == s.catalog_table.c.id)
+            .join(s.term, s.term.c.id == s.table__term.c.term_id)
+            .where(
+                s.table__term.c.table_id == s.catalog_table.c.id,
+                s.term.c.rule_key.is_(None),
+            )
             .exists()
         )
         .order_by(s.catalog_table.c.name)

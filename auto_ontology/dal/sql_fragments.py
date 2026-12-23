@@ -154,6 +154,9 @@ def column_attribute_certified_expr(
 def table_description_expr(table=s.catalog_table) -> ColumnElement:
     """A table's description, falling back to the Term it represents.
 
+    A business-rule Term linked to the table is a rule about it, not a
+    description of it, and is never the fallback.
+
     Takes the table or alias, for the same reason as
     :func:`column_description_expr`.
     """
@@ -163,6 +166,7 @@ def table_description_expr(table=s.catalog_table) -> ColumnElement:
         .select_from(s.table__term.join(s.term, s.term.c.id == s.table__term.c.term_id))
         .where(
             s.table__term.c.table_id == table_id,
+            s.term.c.rule_key.is_(None),
             _non_blank(s.term.c.description).isnot(None),
         )
         .order_by(s.term.c.id)
@@ -183,6 +187,7 @@ def table_description_certified_expr(
         .select_from(s.table__term.join(s.term, s.term.c.id == s.table__term.c.term_id))
         .where(
             s.table__term.c.table_id == table.c.id,
+            s.term.c.rule_key.is_(None),
             _non_blank(s.term.c.description).isnot(None),
         )
         .order_by(s.term.c.id)

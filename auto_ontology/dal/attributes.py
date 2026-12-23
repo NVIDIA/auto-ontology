@@ -726,7 +726,11 @@ def fetch_extension_candidates(database_name: str) -> list[dict[str, Any]]:
     )
     has_term = (
         select(literal(1))
-        .where(s.table__term.c.table_id == s.catalog_table.c.id)
+        .select_from(s.table__term.join(s.term, s.term.c.id == s.table__term.c.term_id))
+        .where(
+            s.table__term.c.table_id == s.catalog_table.c.id,
+            s.term.c.rule_key.is_(None),
+        )
         .exists()
     )
     statement = (

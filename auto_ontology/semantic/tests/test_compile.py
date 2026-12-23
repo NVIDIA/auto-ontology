@@ -54,6 +54,7 @@ def test_fallback_report_runs_after_unmatched_fk_can_create_a_term(
         patch.object(
             semantic_compile, "build_bridge_tables_sql_attributes", return_value=0
         ),
+        patch.object(semantic_compile, "compile_business_rule_terms", return_value=0),
         patch.object(semantic_compile, "describe_column_attributes", return_value=0),
         patch.object(
             semantic_compile,
@@ -141,6 +142,7 @@ def _run_with_flags(
         patch.object(
             semantic_compile, "build_bridge_tables_sql_attributes", stages["bridge"]
         ),
+        patch.object(semantic_compile, "compile_business_rule_terms", return_value=0),
         patch.object(
             semantic_compile, "describe_column_attributes", stages["describe"]
         ),

@@ -86,6 +86,12 @@ def stores(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def no_rules(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No business rule is linked to any table unless a test says so."""
+    monkeypatch.setattr(tool, "fetch_rule_terms_for_tables", lambda _ids: [])
+
+
+@pytest.fixture(autouse=True)
 def attribute_descriptions(monkeypatch: pytest.MonkeyPatch) -> None:
     """Render the ``description`` the fake tables carry.
 
@@ -204,6 +210,112 @@ def test_definition_comes_back_with_its_sql_and_its_table(calls: dict) -> None:
         "cust_ref INT — Who placed the order; references crm.customers.customer_id"
         in text
     )
+
+
+REFUND_RULE = {
+    "id": "term-rule-refund",
+    "name": "Refunds are negative orders",
+    "description": "A refund is stored as an order with a negative amount.",
+    "description_certified": False,
+    "table_ids": ["t-orders"],
+    "columns": ["sales.orders.amount"],
+}
+
+
+def test_a_rule_on_a_shown_table_is_printed_with_its_columns(
+    calls: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asked: list[list[str]] = []
+
+    def rules(ids: list[str]) -> list[dict]:
+        asked.append(ids)
+        return [REFUND_RULE] if "t-orders" in ids else []
+
+    monkeypatch.setattr(tool, "fetch_rule_terms_for_tables", rules)
+    ctx = _ctx()
+    text = tool.retrieve(ctx, "how is revenue calculated")
+
+    assert asked == [["t-orders"]]
+    assert (
+        "RULE Refunds are negative orders — "
+        "A refund is stored as an order with a negative amount.\n"
+        "  applies to: sales.orders.amount"
+    ) in text
+    assert ctx.shown_rules == {"term-rule-refund"}
+
+
+def test_a_rule_comes_before_its_table_and_survives_the_limit(
+    calls: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(tool, "fetch_rule_terms_for_tables", lambda _ids: [REFUND_RULE])
+    whole = tool.retrieve(_ctx(), "how is revenue calculated")
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_MAX_OBSERVATION_CHARS", "400")
+    ctx = _ctx()
+    cut = tool.retrieve(ctx, "how is revenue calculated")
+
+    assert whole.index("RULE Refunds") < whole.index("TABLE sales.orders")
+    assert cut.startswith("RULE Refunds are negative orders")
+    assert "ALSO FOUND, not shown for space" in cut
+    assert ctx.shown_rules == {"term-rule-refund"}
+
+
+def test_a_rule_already_shown_is_not_printed_again(
+    calls: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(tool, "fetch_rule_terms_for_tables", lambda _ids: [REFUND_RULE])
+    ctx = _ctx()
+    ctx.shown_rules.add("term-rule-refund")
+
+    assert "RULE " not in tool.retrieve(ctx, "how is revenue calculated")
+
+
+LONG_REFUND_RULE = {
+    **REFUND_RULE,
+    "description": (
+        "A refund is usually stored as an order with a negative amount. "
+        "This convention applies to settled orders regardless of payment method, "
+        "currency, or sales region. Use it for reporting totals. "
+        "Exception: exclude negative amounts from sandbox orders."
+    ),
+}
+
+
+def test_a_shown_rule_keeps_the_exception_past_the_description_limit(
+    calls: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_CLIP_CATALOG", "true")
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_MAX_DESCRIPTION_CHARS", "160")
+    monkeypatch.setattr(
+        tool, "fetch_rule_terms_for_tables", lambda _ids: [LONG_REFUND_RULE]
+    )
+    ctx = _ctx()
+    text = tool.retrieve(ctx, "how is revenue calculated")
+
+    assert LONG_REFUND_RULE["description"].index("Exception:") > 160
+    assert (
+        f"RULE {LONG_REFUND_RULE['name']} — {LONG_REFUND_RULE['description']}" in text
+    )
+    assert "applies to: sales.orders.amount" in text
+    assert ctx.shown_rules == {LONG_REFUND_RULE["id"]}
+
+
+def test_a_rule_that_exceeds_the_observation_limit_is_not_shown_in_part(
+    calls: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_CLIP_CATALOG", "true")
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_MAX_DESCRIPTION_CHARS", "50")
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_MAX_OBSERVATION_CHARS", "270")
+    monkeypatch.setattr(
+        tool, "fetch_rule_terms_for_tables", lambda _ids: [LONG_REFUND_RULE]
+    )
+    ctx = _ctx()
+    text = tool.retrieve(ctx, "how is revenue calculated")
+
+    assert "A refund is usually stored" not in text
+    assert "ALSO FOUND, not shown for space" in text
+    assert LONG_REFUND_RULE["name"] in text
+    assert len(text) <= 270
+    assert not ctx.shown_rules
 
 
 def test_a_shown_analysis_is_recorded_but_an_attribute_is_not(

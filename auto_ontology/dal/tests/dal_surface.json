@@ -224,6 +224,14 @@
     "delete_data_layer": "(database_name: 'str | None' = None) -> 'int'",
     "delete_semantic_layer": "(database_name: 'str | None' = None) -> 'int'"
   },
+  "rule_terms": {
+    "delete_rule_terms": "(database_name: 'str', keep_keys: 'set[str]') -> 'list[str]'",
+    "fetch_rule_catalog": "(database_name: 'str') -> 'list[dict[str, Any]]'",
+    "fetch_rule_term_names": "(database_name: 'str') -> 'dict[str, str]'",
+    "fetch_rule_terms_for_tables": "(table_ids: 'list[str]') -> 'list[dict[str, Any]]'",
+    "rule_key_prefix": "(database_name: 'str') -> 'str'",
+    "upsert_rule_term": "(*, rule_key: 'str', name: 'str', description: 'str', table_ids: 'list[str]', attribute_ids: 'list[str]') -> 'dict[str, str]'"
+  },
   "rules": {
     "count_rules": "(*, search: 'str | None' = None) -> 'int'",
     "create_rule": "(*, name: 'str', search_term: 'str', text_match_option: 'str', filters: 'dict[str, Any]', tags: 'list[str]', created_by: 'str') -> 'str'",

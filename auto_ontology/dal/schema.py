@@ -997,10 +997,16 @@ term = Table(
         server_default=text("'generated'"),
     ),
     Column("generation_note", Text, nullable=True),
+    # Set on a Term compiled from one of a database's business rules, as
+    # ``{database_name}:{rule_id}`` (`auto_ontology.semantic.business_rules`).
+    # Such a Term is the rule, not an entity: it shares its tables with their
+    # own Terms, so every read of "the Term a table represents" skips it.
+    Column("rule_key", Text, nullable=True),
     _owner_id(),
     *_edited(),
     _imported_id(),
     UniqueConstraint("name", "source", name="uq_term_name_source"),
+    UniqueConstraint("rule_key", name="uq_term_rule_key"),
     CheckConstraint(
         "generation_status IN ('generated', 'fallback')",
         name="generation_status_value",
@@ -1121,6 +1127,23 @@ column_attribute__term = Table(
         "term_id", Text, ForeignKey(term.c.id, ondelete="CASCADE"), primary_key=True
     ),
     UniqueConstraint("attribute_id"),
+)
+
+# APPLIES_TO: business-rule Term -> ColumnAttribute. Many-to-many and separate
+# from PROPERTY_OF: a rule Term owns no attributes, it names the existing
+# attributes of other Terms that the rule constrains.
+term__column_attribute = Table(
+    "term__column_attribute",
+    METADATA,
+    Column(
+        "term_id", Text, ForeignKey(term.c.id, ondelete="CASCADE"), primary_key=True
+    ),
+    Column(
+        "attribute_id",
+        Text,
+        ForeignKey(column_attribute.c.id, ondelete="CASCADE"),
+        primary_key=True,
+    ),
 )
 
 # The last certification of a ColumnAttribute. One row per attribute, so status
@@ -2147,6 +2170,7 @@ __all__ = [
     "table__join",
     "table__term",
     "term",
+    "term__column_attribute",
     "term__term_family",
     "term_family",
     "text_attribute",

@@ -336,6 +336,9 @@ The ReAct agent doesn't ask clarifying questions.
 | `TEXT_TO_SQL_REACT_MAX_INFORMATION_DESCRIPTION_CHARS` | 200 | Characters of one description in `retrieve(purpose="information")`; sample values there stay at 200 |
 | `TEXT_TO_SQL_REACT_MAX_PAGE_ROWS` | 100000 | Rows `grep` saves from one result |
 
+Business rules are exempt from the per-description limit: `retrieve` shows a
+rule in full or omits its block when it cannot fit the overall result limit.
+
 A repeated identical tool call isn't run again; the model is pointed to the
 earlier result, and the repeat still counts against the tool budget.
 
