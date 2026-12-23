@@ -20,6 +20,7 @@ from auto_ontology.conversations.sources.app import AppChatSource
 from auto_ontology.conversations.sources.base import ConversationSource
 from auto_ontology.conversations.sources.chat import ChatSource
 from auto_ontology.conversations.sources.slack import SlackSource
+from auto_ontology.conversations.sources.slack_api import SlackApiSource
 
 __all__ = ["SOURCE_REGISTRY", "create_source"]
 
@@ -28,6 +29,7 @@ SOURCE_REGISTRY: dict[str, type[ConversationSource]] = {
     "app": AppChatSource,
     "chat": ChatSource,
     "slack": SlackSource,
+    "slack_live": SlackApiSource,
 }
 
 
@@ -36,7 +38,8 @@ def create_source(source: str, *args: Any, **kwargs: Any) -> ConversationSource:
 
     ``create_source("chat", root)`` reads a file export under *root*;
     ``create_source("app", database_name)`` reads the app's chat history for
-    one database.
+    one database; ``create_source("slack_live", channel_sync_id)`` reads a
+    channel a sync has fetched from Slack.
     """
     source_class = SOURCE_REGISTRY.get(source.strip().lower())
     if source_class is None:

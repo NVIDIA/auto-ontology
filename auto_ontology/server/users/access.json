@@ -18,6 +18,7 @@
 		"featureFlag": ["read", "manage"],
 		"modelInterchange": ["export", "import"],
 		"conversationUpload": ["read", "manage"],
+		"slackConnection": ["read", "manage"],
 		"apiToken": ["manage"]
 	},
 	"viewer": {

@@ -134,6 +134,24 @@
         "title": "ChatRequest",
         "type": "object"
       },
+      "ChooseSlackChannel": {
+        "properties": {
+          "channel_id": {
+            "title": "Channel Id",
+            "type": "string"
+          },
+          "connection_id": {
+            "title": "Connection Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "connection_id",
+          "channel_id"
+        ],
+        "title": "ChooseSlackChannel",
+        "type": "object"
+      },
       "ColumnAttribute": {
         "additionalProperties": true,
         "description": "A ColumnAttribute of a Term.\n\n``primary_column`` is the HAS_ATTRIBUTE owner and ``referenced_columns``\nthe SEMANTIC_FK sources; both are absent from the patch response, which\nechoes only the fields it wrote.",
@@ -1228,6 +1246,26 @@
         "title": "CountFilter",
         "type": "object"
       },
+      "CreateSlackConnection": {
+        "properties": {
+          "token": {
+            "description": "The bot token (xoxb-...) of the Slack app installed there.",
+            "title": "Token",
+            "type": "string"
+          },
+          "workspace": {
+            "description": "The workspace to connect: its address (your-workspace.slack.com) or team id (T...).",
+            "title": "Workspace",
+            "type": "string"
+          }
+        },
+        "required": [
+          "workspace",
+          "token"
+        ],
+        "title": "CreateSlackConnection",
+        "type": "object"
+      },
       "CustomAnalysis": {
         "additionalProperties": true,
         "description": "A verified SQL example, joined with the text of its ``Sql`` node.",
@@ -1729,6 +1767,45 @@
           "data"
         ],
         "title": "DataResponse[SemanticExplorationGraph]",
+        "type": "object"
+      },
+      "DataResponse_SlackChannelSync_": {
+        "additionalProperties": true,
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/SlackChannelSync"
+          }
+        },
+        "required": [
+          "data"
+        ],
+        "title": "DataResponse[SlackChannelSync]",
+        "type": "object"
+      },
+      "DataResponse_SlackConnectionCreated_": {
+        "additionalProperties": true,
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/SlackConnectionCreated"
+          }
+        },
+        "required": [
+          "data"
+        ],
+        "title": "DataResponse[SlackConnectionCreated]",
+        "type": "object"
+      },
+      "DataResponse_SlackConnectionTest_": {
+        "additionalProperties": true,
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/SlackConnectionTest"
+          }
+        },
+        "required": [
+          "data"
+        ],
+        "title": "DataResponse[SlackConnectionTest]",
         "type": "object"
       },
       "DataResponse_SqlAttributeExplorationDetails_": {
@@ -3259,6 +3336,72 @@
         "title": "ListResponse[PublicConnection]",
         "type": "object"
       },
+      "ListResponse_SlackAvailableChannel_": {
+        "additionalProperties": true,
+        "properties": {
+          "count": {
+            "title": "Count",
+            "type": "integer"
+          },
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/SlackAvailableChannel"
+            },
+            "title": "Data",
+            "type": "array"
+          }
+        },
+        "required": [
+          "data",
+          "count"
+        ],
+        "title": "ListResponse[SlackAvailableChannel]",
+        "type": "object"
+      },
+      "ListResponse_SlackChannelSync_": {
+        "additionalProperties": true,
+        "properties": {
+          "count": {
+            "title": "Count",
+            "type": "integer"
+          },
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/SlackChannelSync"
+            },
+            "title": "Data",
+            "type": "array"
+          }
+        },
+        "required": [
+          "data",
+          "count"
+        ],
+        "title": "ListResponse[SlackChannelSync]",
+        "type": "object"
+      },
+      "ListResponse_SlackConnection_": {
+        "additionalProperties": true,
+        "properties": {
+          "count": {
+            "title": "Count",
+            "type": "integer"
+          },
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/SlackConnection"
+            },
+            "title": "Data",
+            "type": "array"
+          }
+        },
+        "required": [
+          "data",
+          "count"
+        ],
+        "title": "ListResponse[SlackConnection]",
+        "type": "object"
+      },
       "ListResponse_SqlAttribute_": {
         "additionalProperties": true,
         "properties": {
@@ -4447,6 +4590,253 @@
           "last_failure_at"
         ],
         "title": "SemanticStatusResponse",
+        "type": "object"
+      },
+      "SlackAvailableChannel": {
+        "additionalProperties": true,
+        "description": "A channel the bot is in, with its sync row when it is chosen.",
+        "properties": {
+          "channel_id": {
+            "title": "Channel Id",
+            "type": "string"
+          },
+          "channel_name": {
+            "title": "Channel Name",
+            "type": "string"
+          },
+          "is_private": {
+            "title": "Is Private",
+            "type": "boolean"
+          },
+          "sync": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SlackChannelSync"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "channel_id",
+          "channel_name",
+          "is_private"
+        ],
+        "title": "SlackAvailableChannel",
+        "type": "object"
+      },
+      "SlackChannelSync": {
+        "additionalProperties": true,
+        "description": "A channel chosen for sync, and how its last sync went.\n\n``status`` is ``idle``, ``syncing``, ``ok``, ``failed`` or ``needs_invite``\n(the bot is not in the channel). ``created_by`` is who chose the channel;\nchat recalls what it taught for the channel's members alone.",
+        "properties": {
+          "channel_id": {
+            "title": "Channel Id",
+            "type": "string"
+          },
+          "channel_name": {
+            "title": "Channel Name",
+            "type": "string"
+          },
+          "connection_id": {
+            "title": "Connection Id",
+            "type": "string"
+          },
+          "connection_name": {
+            "title": "Connection Name",
+            "type": "string"
+          },
+          "created_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created By"
+          },
+          "database_name": {
+            "title": "Database Name",
+            "type": "string"
+          },
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "is_private": {
+            "title": "Is Private",
+            "type": "boolean"
+          },
+          "last_run_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Run At"
+          },
+          "last_success_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Success At"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "threads": {
+            "default": 0,
+            "title": "Threads",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "connection_id",
+          "connection_name",
+          "channel_id",
+          "channel_name",
+          "is_private",
+          "database_name",
+          "enabled",
+          "status"
+        ],
+        "title": "SlackChannelSync",
+        "type": "object"
+      },
+      "SlackConnection": {
+        "additionalProperties": true,
+        "description": "A Slack workspace the app can read with a bot token.\n\nThe token is never returned. ``token_in_database`` is true when it is kept\nunencrypted on the connection because Vault is not configured: a warning\nfor whoever manages it. ``channels`` is how many channels are chosen for\nsync.",
+        "properties": {
+          "bot_user_id": {
+            "title": "Bot User Id",
+            "type": "string"
+          },
+          "channels": {
+            "default": 0,
+            "title": "Channels",
+            "type": "integer"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "created_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created By"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "team_id": {
+            "title": "Team Id",
+            "type": "string"
+          },
+          "team_name": {
+            "title": "Team Name",
+            "type": "string"
+          },
+          "token_in_database": {
+            "default": false,
+            "title": "Token In Database",
+            "type": "boolean"
+          },
+          "workspace_url": {
+            "title": "Workspace Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "team_id",
+          "team_name",
+          "bot_user_id",
+          "workspace_url",
+          "created_at"
+        ],
+        "title": "SlackConnection",
+        "type": "object"
+      },
+      "SlackConnectionCreated": {
+        "additionalProperties": true,
+        "description": "A connection just made.",
+        "properties": {
+          "connection": {
+            "$ref": "#/components/schemas/SlackConnection"
+          }
+        },
+        "required": [
+          "connection"
+        ],
+        "title": "SlackConnectionCreated",
+        "type": "object"
+      },
+      "SlackConnectionTest": {
+        "additionalProperties": true,
+        "description": "What Slack says the stored token belongs to.",
+        "properties": {
+          "bot_user_id": {
+            "title": "Bot User Id",
+            "type": "string"
+          },
+          "team_id": {
+            "title": "Team Id",
+            "type": "string"
+          },
+          "team_name": {
+            "title": "Team Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "team_id",
+          "team_name",
+          "bot_user_id"
+        ],
+        "title": "SlackConnectionTest",
         "type": "object"
       },
       "SqlAttribute": {
@@ -6843,6 +7233,19 @@
         "title": "TermsPageResponse",
         "type": "object"
       },
+      "UpdateSlackChannel": {
+        "properties": {
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "enabled"
+        ],
+        "title": "UpdateSlackChannel",
+        "type": "object"
+      },
       "ValidationError": {
         "properties": {
           "ctx": {
@@ -7755,7 +8158,7 @@
     },
     "/api/conversation-uploads": {
       "get": {
-        "description": "List uploaded files, newest first by default, with their status.\n\n*query*, *file_types* and *states* filter the files, *sort_by* orders them,\nand *skip*/*limit* select one page of that order; ``total`` counts every\nmatch. Omitting *limit* returns every matching file.\n\n``file_types`` and ``states`` in the response are the values present among\nevery uploaded file, whatever the filters, and ``processing`` counts the\nfiles still ingesting, building or deleting. App chats' memory is not\nlisted: it is kept in step with the chats, not uploaded.",
+        "description": "List uploaded files, newest first by default, with their status.\n\n*query*, *file_types* and *states* filter the files, *sort_by* orders them,\nand *skip*/*limit* select one page of that order; ``total`` counts every\nmatch. Omitting *limit* returns every matching file.\n\n``file_types`` and ``states`` in the response are the values present among\nevery uploaded file, whatever the filters, and ``processing`` counts the\nfiles still ingesting, building or deleting. App chats' and Slack\nchannels' memory is not listed: it is kept in step with the chats and\nchannels, not uploaded.",
         "operationId": "list_conversation_uploads_api_conversation_uploads_get",
         "parameters": [
           {
@@ -10304,6 +10707,473 @@
         "summary": "Trigger",
         "tags": [
           "semantic-compilation"
+        ]
+      }
+    },
+    "/api/slack/channels": {
+      "get": {
+        "description": "List the channels chosen for sync, with how each last ran.",
+        "operationId": "list_slack_channels_api_slack_channels_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListResponse_SlackChannelSync_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "List Slack Channels",
+        "tags": [
+          "slack"
+        ]
+      },
+      "post": {
+        "description": "Learn from a channel, into the shared Slack memory.\n\nChat recalls what it teaches for the channel's members alone: the app\nusers whose verified email is a member's in Slack. Choosing a channel\nagain keeps what it has synced.",
+        "operationId": "choose_slack_channel_api_slack_channels_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChooseSlackChannel"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DataResponse_SlackChannelSync_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "description": "No user named"
+          },
+          "404": {
+            "description": "No such connection or channel"
+          },
+          "422": {
+            "description": "The bot is not in the channel"
+          },
+          "502": {
+            "description": "Slack rejected the stored token"
+          }
+        },
+        "summary": "Choose Slack Channel",
+        "tags": [
+          "slack"
+        ]
+      }
+    },
+    "/api/slack/channels/{channel_sync_id}": {
+      "delete": {
+        "description": "Stop learning from a channel and forget what it taught.",
+        "operationId": "delete_slack_channel_api_slack_channels__channel_sync_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "channel_sync_id",
+            "required": true,
+            "schema": {
+              "title": "Channel Sync Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Delete Slack Channel Api Slack Channels  Channel Sync Id  Delete",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "description": "No such connection or channel"
+          },
+          "409": {
+            "description": "The channel's memory is being ingested, built or deleted"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "502": {
+            "description": "Its vectors could not be cleared; the channel is kept"
+          }
+        },
+        "summary": "Delete Slack Channel",
+        "tags": [
+          "slack"
+        ]
+      },
+      "patch": {
+        "description": "Turn a channel's sync on or off. What it has taught is kept.",
+        "operationId": "update_slack_channel_api_slack_channels__channel_sync_id__patch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "channel_sync_id",
+            "required": true,
+            "schema": {
+              "title": "Channel Sync Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateSlackChannel"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DataResponse_SlackChannelSync_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "description": "No such connection or channel"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Update Slack Channel",
+        "tags": [
+          "slack"
+        ]
+      }
+    },
+    "/api/slack/connections": {
+      "get": {
+        "description": "List connected Slack workspaces.",
+        "operationId": "list_slack_connections_api_slack_connections_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListResponse_SlackConnection_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "List Slack Connections",
+        "tags": [
+          "slack"
+        ]
+      },
+      "post": {
+        "description": "Connect a configured Slack workspace with its bot token.\n\nThe token is checked with Slack, which says which workspace it is for; it\nmust be the one configured. It is set only here, never from the\nenvironment, and never returned. It is kept\nin Vault; without Vault it is kept unencrypted on the connection, which\n``token_in_database`` reports so the caller can warn.",
+        "operationId": "create_slack_connection_api_slack_connections_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateSlackConnection"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DataResponse_SlackConnectionCreated_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "description": "No user named"
+          },
+          "409": {
+            "description": "The workspace is already connected"
+          },
+          "422": {
+            "description": "The workspace is malformed, the token is not a bot token, or the token belongs to another workspace"
+          },
+          "502": {
+            "description": "Slack rejected the token"
+          }
+        },
+        "summary": "Create Slack Connection",
+        "tags": [
+          "slack"
+        ]
+      }
+    },
+    "/api/slack/connections/{connection_id}": {
+      "delete": {
+        "description": "Disconnect a workspace: forget what its channels taught, and its token.",
+        "operationId": "delete_slack_connection_api_slack_connections__connection_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "connection_id",
+            "required": true,
+            "schema": {
+              "title": "Connection Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Delete Slack Connection Api Slack Connections  Connection Id  Delete",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "description": "No such connection or channel"
+          },
+          "409": {
+            "description": "A channel's memory is being ingested, built or deleted"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "502": {
+            "description": "A channel's vectors could not be cleared; kept"
+          }
+        },
+        "summary": "Delete Slack Connection",
+        "tags": [
+          "slack"
+        ]
+      }
+    },
+    "/api/slack/connections/{connection_id}/channels": {
+      "get": {
+        "description": "List the channels the bot is in, marking those chosen for sync.\n\nA bot reads only where it was invited, so a channel missing here needs\n``/invite`` in Slack first.",
+        "operationId": "list_available_slack_channels_api_slack_connections__connection_id__channels_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "connection_id",
+            "required": true,
+            "schema": {
+              "title": "Connection Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListResponse_SlackAvailableChannel_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "description": "No such connection or channel"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "502": {
+            "description": "Slack rejected the stored token"
+          }
+        },
+        "summary": "List Available Slack Channels",
+        "tags": [
+          "slack"
+        ]
+      }
+    },
+    "/api/slack/connections/{connection_id}/test": {
+      "post": {
+        "description": "Check that the stored token still works.",
+        "operationId": "test_slack_connection_api_slack_connections__connection_id__test_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "connection_id",
+            "required": true,
+            "schema": {
+              "title": "Connection Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DataResponse_SlackConnectionTest_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "description": "No such connection or channel"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "502": {
+            "description": "Slack rejected the stored token"
+          }
+        },
+        "summary": "Test Slack Connection",
+        "tags": [
+          "slack"
+        ]
+      }
+    },
+    "/api/slack/sync": {
+      "post": {
+        "description": "Ask the ingestion service to sync now, instead of at its next pass.",
+        "operationId": "sync_slack_api_slack_sync_post",
+        "parameters": [
+          {
+            "description": "Only this channel sync's id; default every one.",
+            "in": "query",
+            "name": "channel",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only this channel sync's id; default every one.",
+              "title": "Channel"
+            }
+          },
+          {
+            "description": "Read history from this UTC date (YYYY-MM-DD) instead of the default backfill; for a first sync of a longer past.",
+            "in": "query",
+            "name": "since",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Read history from this UTC date (YYYY-MM-DD) instead of the default backfill; for a first sync of a longer past.",
+              "title": "Since"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Sync Slack Api Slack Sync Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "409": {
+            "description": "Learning from Slack channels is turned off"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "502": {
+            "description": "The ingestion service could not be reached"
+          }
+        },
+        "summary": "Sync Slack",
+        "tags": [
+          "slack"
         ]
       }
     },

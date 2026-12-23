@@ -128,7 +128,12 @@ def test_unknown_source_names_the_known_ones(tmp_path: Path) -> None:
 
 #: One constructor argument per registered source. Construction reads nothing,
 #: so these need not point at anything real.
-_CONSTRUCTED_WITH = {"app": "sales", "chat": ".", "slack": "."}
+_CONSTRUCTED_WITH = {
+    "app": "sales",
+    "chat": ".",
+    "slack": ".",
+    "slack_live": "channel-sync-id",
+}
 
 
 def test_every_registered_source_reports_its_own_key() -> None:

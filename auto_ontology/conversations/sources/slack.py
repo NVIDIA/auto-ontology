@@ -41,7 +41,13 @@ from typing import Any
 from auto_ontology.conversations.model import Turn, turns_from_sessions
 from auto_ontology.conversations.sources.base import ConversationSource
 
-__all__ = ["SlackSource", "redact"]
+__all__ = [
+    "Message",
+    "SlackSource",
+    "redact",
+    "resolve_author",
+    "sessions_from_threads",
+]
 
 logger = logging.getLogger(__name__)
 
@@ -386,6 +392,56 @@ def _thread_as_messages(messages: list[Message]) -> list[dict[str, Any]]:
     ]
 
 
+def sessions_from_threads(
+    threads: list[tuple[list[Message], dict[str, Any]]],
+) -> tuple[list[list[dict[str, Any]]], list[dict[str, Any]]]:
+    """Threads as sessions of one day each, oldest first, with a row per turn.
+
+    Shared by every way of getting a channel's threads -- the export on disk
+    and the live Slack API -- so the two cannot disagree about what a session
+    is. Each thread is its messages, author already resolved, and a record
+    that may carry ``source`` (``ts``, ``thread_link``) and ``generated``
+    (``thread_title``, ``thread_summary``, ``issue_resolved``).
+    """
+    # By the earliest message, the same one the thread is dated from: the
+    # export's ts is the root's, so ordering by it would interleave days
+    # and split one day into several sessions.
+    threads = sorted(
+        threads,
+        key=lambda thread: (
+            min(message.stamp for message in thread[0]),
+            float((thread[1].get("source") or {}).get("ts") or 0.0),
+        ),
+    )
+
+    sessions: list[list[dict[str, Any]]] = []
+    metadata: list[dict[str, Any]] = []
+    current_day: str | None = None
+
+    for parsed, record in threads:
+        day = thread_day(parsed)
+        if day != current_day:
+            sessions.append([])
+            current_day = day
+        sessions[-1].extend(_thread_as_messages(parsed))
+
+        source = record.get("source") or {}
+        generated = record.get("generated") or {}
+        metadata.append(
+            {
+                "turn_index": len(metadata),
+                "day": day,
+                "author": parsed[0].author,
+                "reply_count": len(parsed) - 1,
+                "thread_link": source.get("thread_link") or "",
+                "thread_title": generated.get("thread_title") or "",
+                "thread_summary": generated.get("thread_summary") or "",
+                "issue_resolved": generated.get("issue_resolved") or "",
+            }
+        )
+    return sessions, metadata
+
+
 class SlackSource(ConversationSource):
     """``<root>/export/<channel>/<channel>.json``, one file per channel.
 
@@ -458,44 +514,10 @@ class SlackSource(ConversationSource):
     ) -> tuple[list[list[dict[str, Any]]], list[dict[str, Any]]]:
         """A channel's threads as sessions of one day each, oldest first."""
         payload = json.loads(self._path(conversation_id).read_text(encoding="utf-8"))
-        threads = [
-            (parsed, record)
-            for record in payload.get("records") or []
-            if (parsed := resolve_author(parse_messages(record.get("text") or "")))
-        ]
-        # By the earliest message, the same one the thread is dated from: the
-        # export's ts is the root's, so ordering by it would interleave days
-        # and split one day into several sessions.
-        threads.sort(
-            key=lambda thread: (
-                min(message.stamp for message in thread[0]),
-                float((thread[1].get("source") or {}).get("ts") or 0.0),
-            )
+        return sessions_from_threads(
+            [
+                (parsed, record)
+                for record in payload.get("records") or []
+                if (parsed := resolve_author(parse_messages(record.get("text") or "")))
+            ]
         )
-
-        sessions: list[list[dict[str, Any]]] = []
-        metadata: list[dict[str, Any]] = []
-        current_day: str | None = None
-
-        for parsed, record in threads:
-            day = thread_day(parsed)
-            if day != current_day:
-                sessions.append([])
-                current_day = day
-            sessions[-1].extend(_thread_as_messages(parsed))
-
-            source = record.get("source") or {}
-            generated = record.get("generated") or {}
-            metadata.append(
-                {
-                    "turn_index": len(metadata),
-                    "day": day,
-                    "author": parsed[0].author,
-                    "reply_count": len(parsed) - 1,
-                    "thread_link": source.get("thread_link") or "",
-                    "thread_title": generated.get("thread_title") or "",
-                    "thread_summary": generated.get("thread_summary") or "",
-                    "issue_resolved": generated.get("issue_resolved") or "",
-                }
-            )
-        return sessions, metadata

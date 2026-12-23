@@ -15,7 +15,6 @@ import pytest
 
 from auto_ontology.infra import feature_flags
 from auto_ontology.infra.feature_flags import (
-    CONVERSATION_VERIFY_ENABLED_KEY,
     PII_DETECTION_ENABLED_KEY,
     get_sql_query_timeout_seconds,
     is_flag_enabled,
@@ -196,15 +195,18 @@ def test_pii_detection_survives_a_junk_row(monkeypatch: pytest.MonkeyPatch) -> N
         )
 
 
-def test_conversation_verify_defaults_to_disabled(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize(
+    ("conversation", "source", "expected"),
+    [(True, True, True), (False, True, False), (True, False, False)],
+)
+def test_a_memory_source_needs_conversation_memory_too(
+    monkeypatch: pytest.MonkeyPatch, conversation: bool, source: bool, expected: bool
 ) -> None:
-    """Opt-in: it drops edges, so an instance that has not chosen keeps them."""
-    monkeypatch.delenv("CONVERSATION_VERIFY_ENABLED", raising=False)
-    with _patched(monkeypatch, None) as cursor:
-        assert is_flag_enabled(CONVERSATION_VERIFY_ENABLED_KEY) is False
-    assert feature_flags.get_flag("conversation_verify_enabled").default is False
-    assert cursor.executed[0][1] == ("conversation_verify_enabled",)
+    on = {"conversation_enabled": conversation, "slack_conversation_enabled": source}
+    monkeypatch.setattr(feature_flags, "is_flag_enabled", lambda key: on[key])
+    assert (
+        feature_flags.is_memory_source_enabled("slack_conversation_enabled") is expected
+    )
 
 
 def test_conversation_briefing_is_registered_and_on_by_default(
@@ -223,13 +225,6 @@ def test_conversation_briefing_can_be_turned_off_from_the_environment(
     monkeypatch.setenv("CONVERSATION_BRIEFING_ENABLED", "false")
     with _patched(monkeypatch, None):
         assert feature_flags.is_conversation_briefing_enabled() is False
-
-
-def test_conversation_verify_honours_an_explicit_true(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    with _patched(monkeypatch, ("true",)):
-        assert is_flag_enabled(CONVERSATION_VERIFY_ENABLED_KEY) is True
 
 
 @pytest.mark.parametrize(

@@ -12,6 +12,7 @@ from collections.abc import Mapping
 from typing import Any
 from urllib.parse import urlsplit
 
+from auto_ontology.conversations import slack_token
 from auto_ontology.connectors.connection_string_factory import (
     DEFAULT_CLICKHOUSE_PORT,
     DEFAULT_FABRIC_PORT,
@@ -490,6 +491,10 @@ def create_connection(
     database_name = str(connection.get("database"))
     if not database_name:
         raise ValueError("Database name is required")
+    if slack_token.is_reserved_name(database_name):
+        raise ValueError(
+            f"{database_name!r} is reserved for Slack: name the database another way"
+        )
 
     # Raises InvalidTableFilterError (a ValueError) -> 422, rather than storing
     # a pattern that can never be honoured.

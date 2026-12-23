@@ -319,6 +319,70 @@
         },
         "summary": "Semantic Stop"
       }
+    },
+    "/slack/sync": {
+      "post": {
+        "description": "Read the chosen Slack channels now, instead of at the next pass.\n\n*channel* is one channel's id in ``slack_channel_sync``; omitted, every\nenabled channel is read. *since* (``YYYY-MM-DD``) reads from that day, to\nbackfill history the trailing window does not reach. Runs in the\nbackground and answers at once: a channel's first read can take minutes.\nRefused, ``409``, while ``slack_conversation_enabled`` is off.",
+        "operationId": "slack_sync_slack_sync_post",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "channel",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Channel"
+            }
+          },
+          {
+            "in": "query",
+            "name": "since",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Since"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StatusResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Slack Sync"
+      }
     }
   }
 }

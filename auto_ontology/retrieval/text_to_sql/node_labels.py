@@ -18,7 +18,7 @@ blank thinking step.
 from __future__ import annotations
 
 NODE_LABELS: dict[str, str] = {
-    "react_sql_agent": "Searching the data and writing SQL",
+    "react_sql_agent": "Searching the data and crafting your answer",
     "format_and_respond": "Formatting response",
     "unconstructable_sql_response": "SQL could not be constructed",
 }
