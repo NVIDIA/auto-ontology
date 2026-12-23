@@ -273,21 +273,30 @@ def _grounded(requirement: Requirement, question: str) -> bool:
                 " ",
                 instruction,
             )
+            # Precision used before computing a measure belongs to its inputs.
+            # A later instruction may give the result a different precision.
             targets = [
                 part
                 for part in re.split(r"\band\b", instruction)
-                if not re.search(r"\bintermediate\b", part)
+                if not re.search(
+                    r"\bintermediate\b|\bbefore (?:computing|calculating|"
+                    r"averaging|summing|aggregating|aggregation)\b",
+                    part,
+                )
             ]
             if not targets:
                 continue
             if re.search(r"\bunrounded\b", instruction):
                 return False
-            # A prohibition covers the objects of this instruction, not
-            # a separate request to round the final answer.
+            # An explicit prohibition on the final answer takes precedence
+            # over precision quoted from another step. A prohibition on the
+            # inputs still allows an independent final rounding request.
             if re.search(
                 r"\b(?:without rounding|(?:not|never|don['’]t) round(?:ed)?)\b",
                 instruction,
             ):
+                if any(re.search(r"\bfinal\b", part) for part in targets):
+                    return False
                 continue
             final.extend(targets)
         places = _int(value)

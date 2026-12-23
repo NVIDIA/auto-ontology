@@ -512,6 +512,34 @@ def test_precision_hold_does_not_suppress_empty_result_diagnostic(
         ),
         ("Do not round intermediate values or final totals to two decimals.", False),
         ("Round intermediate values to two decimals. Return the sales total.", False),
+        (
+            "Round each sale to two decimals before computing the average. "
+            "Return the final average without rounding.",
+            False,
+        ),
+        (
+            "Do not round the final average. "
+            "Round each sale to two decimals before computing the average.",
+            False,
+        ),
+        (
+            "Round each sale to two decimals before computing the average. "
+            "Report the final average to three decimals.",
+            False,
+        ),
+        (
+            "Round each sale to three decimals before computing the average. "
+            "Report the final average to two decimals.",
+            True,
+        ),
+        (
+            "Round each sale to two decimals. Do not round the final answer.",
+            False,
+        ),
+        (
+            "Do not round the input amounts. Give the final average to two decimals.",
+            True,
+        ),
         ("Do not round to two decimals. Return the sales total.", False),
         (
             "Do not return the unrounded value. Return total sales rounded to two decimals.",
@@ -583,6 +611,22 @@ def test_ground_precision_in_the_final_answer(
     extracted[0] = [Requirement(kind="precision", phrase="two decimals", value="2")]
     _, submission = loop.submit(sales, "SELECT SUM(amount) FROM sales_orders")
     assert (submission is None) is expected
+
+
+def test_submit_preserves_average_of_rounded_inputs(
+    sales: ToolContext, extracted: list[list[Requirement]]
+) -> None:
+    sales.question = (
+        "Round each sale to two decimals before computing the average. "
+        "Return the final average without rounding."
+    )
+    extracted[0] = [Requirement(kind="precision", phrase="two decimals", value="2")]
+    sql = "SELECT AVG(ROUND(amount, 2)) AS mean_sale FROM sales_orders"
+    _, submission = loop.submit(sales, sql)
+    assert submission is not None
+    rows = json.loads(submission.db_response.result[0])
+    assert rows[0]["mean_sale"] == pytest.approx(6.70 / 3)
+    assert sales.connectors[0].executed == [sql]
 
 
 def test_precision_retry_checks_the_submitted_text(
