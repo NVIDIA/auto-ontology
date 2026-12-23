@@ -110,9 +110,42 @@ def _describe_batch(
     references: dict[str, list[str]],
     referrers: dict[str, list[str]],
 ) -> int:
-    # Several attributes can share one physical column (after a model import).
-    # The prompt lists each of them, with its own relationship evidence, but a
-    # reply carries one description per column name.
+    return sum(
+        _describe_round(rows, references, referrers)
+        for rows in _rounds(batch, referrers)
+    )
+
+
+def _rounds(
+    batch: list[dict[str, Any]], referrers: dict[str, list[str]]
+) -> list[list[dict[str, Any]]]:
+    """Split a batch so each request names a physical column at most once.
+
+    Several attributes can share one physical column (after a model import).
+    A reply carries one description per column name, so attributes on one
+    column are asked about together only when they have the same relationship
+    evidence; otherwise the text could describe one attribute's relationships
+    and be stored on another. Without shared columns this is a single round.
+    """
+    groups: dict[str, dict[tuple[str, ...], list[dict[str, Any]]]] = {}
+    for row in batch:
+        evidence = tuple(referrers.get(row["attribute_id"], []))
+        groups.setdefault(row["column_name"], {}).setdefault(evidence, []).append(row)
+    rounds: list[list[dict[str, Any]]] = []
+    for by_evidence in groups.values():
+        for i, rows in enumerate(by_evidence.values()):
+            if i == len(rounds):
+                rounds.append([])
+            rounds[i].extend(rows)
+    return rounds
+
+
+def _describe_round(
+    batch: list[dict[str, Any]],
+    references: dict[str, list[str]],
+    referrers: dict[str, list[str]],
+) -> int:
+    """Describe the columns of one round; attributes on a column share the text."""
     by_column: dict[str, list[dict[str, Any]]] = {}
     for row in batch:
         by_column.setdefault(row["column_name"], []).append(row)
@@ -121,12 +154,14 @@ def _describe_batch(
         if is_cancelled():
             return None
         return _prompt(
-            [row for row in batch if row["column_name"] in names], references, referrers
+            [rows[0] for name, rows in by_column.items() if name in names],
+            references,
+            referrers,
         )
 
     generated = describe_columns(
         _SYSTEM,
-        _prompt(batch, references, referrers),
+        _prompt([rows[0] for rows in by_column.values()], references, referrers),
         {
             name: rows[0].get("data_type") or "unknown"
             for name, rows in by_column.items()
@@ -137,31 +172,9 @@ def _describe_batch(
         {
             row["attribute_id"]: text
             for name, text in generated.items()
-            for row in _attributes_the_text_fits(by_column[name], referrers)
+            for row in by_column[name]
         }
     )
-
-
-def _attributes_the_text_fits(
-    rows: list[dict[str, Any]], referrers: dict[str, list[str]]
-) -> list[dict[str, Any]]:
-    """The attributes on one column that may share a generated description.
-
-    The description may describe the relationships of whichever attribute the
-    model had in mind, so it goes only to attributes with the same referrers as
-    the first one. The others stay blank for a later pass rather than carry
-    text about another attribute's relationships.
-    """
-    first = referrers.get(rows[0]["attribute_id"], [])
-    fits = [r for r in rows if referrers.get(r["attribute_id"], []) == first]
-    if len(fits) < len(rows):
-        logger.info(
-            "column %r: %d attribute(s) with different relationships left "
-            "undescribed for a later pass",
-            rows[0]["column_name"],
-            len(rows) - len(fits),
-        )
-    return fits
 
 
 def _prompt(

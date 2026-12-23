@@ -201,7 +201,7 @@ def test_attributes_sharing_a_column_all_get_its_description(
     }
 
 
-def test_attributes_with_different_referrers_do_not_share_a_description(
+def test_attributes_with_different_referrers_are_asked_about_separately(
     dal: dict[str, MagicMock],
 ) -> None:
     first = _row("orders", "id")
@@ -217,10 +217,30 @@ def test_attributes_with_different_referrers_do_not_share_a_description(
             "target_column_name": "id",
         }
     ]
+    dal["describe"].side_effect = [{"id": "plain id"}, {"id": "id lines point at"}]
+
+    assert stage.describe_column_attributes("shop") == 2
+    prompts = [c.args[1] for c in dal["describe"].call_args_list]
+    assert "referenced by" not in prompts[0]
+    assert "referenced by: lines.order_id" in prompts[1]
+    stored: dict[str, str] = {}
+    for call in dal["store"].call_args_list:
+        stored.update(call.args[0])
+    assert stored == {
+        "attr:orders.id": "plain id",
+        "attr:orders.id.2": "id lines point at",
+    }
+
+
+def test_a_shared_column_is_one_line_in_the_prompt(dal: dict[str, MagicMock]) -> None:
+    first = _row("orders", "id")
+    second = {**_row("orders", "id"), "attribute_id": "attr:orders.id.2"}
+    dal["rows"].return_value = [first, second]
     dal["describe"].return_value = {"id": "the identifier"}
 
-    assert stage.describe_column_attributes("shop") == 1
-    assert dal["store"].call_args.args[0] == {"attr:orders.id": "the identifier"}
+    assert stage.describe_column_attributes("shop") == 2
+    assert dal["describe"].call_count == 1
+    assert _prompt(dal).count("  - id (integer)") == 1
 
 
 def test_a_cancelled_job_skips_the_re_ask(dal: dict[str, MagicMock]) -> None:
