@@ -926,3 +926,91 @@ def test_a_retry_saved_before_other_tables_existed_still_resumes(dal) -> None:
     (pending,) = sup.start_supplement_digest("gfn").pending
 
     assert pending.sql_attributes[0].other_tables == []
+
+
+# --------------------------------------------------------------------------
+# a Supplement about several tables is asked once more for joins
+# --------------------------------------------------------------------------
+
+_ACROSS = "Seats per session: High_SeatsDesired of balance_v over the rows of sessions."
+
+
+def _answers(
+    dal: dict[str, MagicMock], first: _Classification, joins: list[_SqlAttribute]
+) -> None:
+    dal["fetch_undigested_supplements"].return_value = [
+        {"id": "p1", "content": _ACROSS}
+    ]
+
+    def invoke(_llm, _messages, schema):
+        return first if schema is _Classification else sup._Joins(sql_attributes=joins)
+
+    dal["invoke_with_structured_output"].side_effect = invoke
+
+
+def _schemas_asked(dal: dict[str, MagicMock]) -> list[type]:
+    return [c.args[2] for c in dal["invoke_with_structured_output"].call_args_list]
+
+
+def test_a_statement_about_several_tables_is_asked_for_joins(dal) -> None:
+    _answers(dal, _Classification(), [_sessions_per_zone()])
+
+    (pending,) = sup.start_supplement_digest("gfn").pending
+
+    assert _schemas_asked(dal) == [_Classification, sup._Joins]
+    prompt = dal["invoke_with_structured_output"].call_args.args[1][1].content
+    assert "gfn.balance_v" in prompt and "gfn.sessions" in prompt
+    assert "gfn.zones" not in prompt
+    assert [a.name for a in pending.sql_attributes] == ["Sessions per zone seat"]
+
+
+def test_a_single_table_answer_to_the_join_question_is_ignored(dal) -> None:
+    _answers(dal, _Classification(), [_paid_tiers()])
+
+    (pending,) = sup.start_supplement_digest("gfn").pending
+
+    assert pending.sql_attributes == []
+
+
+def test_no_join_question_when_the_classification_already_joined(dal) -> None:
+    _answers(dal, _Classification(sql_attributes=[_sessions_per_zone()]), [])
+
+    sup.start_supplement_digest("gfn")
+
+    assert _schemas_asked(dal) == [_Classification]
+
+
+def test_no_join_question_for_a_statement_about_one_table(dal) -> None:
+    sup.start_supplement_digest("gfn")
+
+    assert _schemas_asked(dal) == [_Classification]
+
+
+def test_items_on_two_tables_raise_the_question_without_naming_them(dal) -> None:
+    _answers(
+        dal,
+        _Classification(
+            notes=[
+                _Note(table="gfn.zones", text="One row per zone."),
+                _Note(table="gfn.empty", text="Unused."),
+            ]
+        ),
+        [],
+    )
+    dal["fetch_undigested_supplements"].return_value = [
+        {"id": "p1", "content": "Zones are listed once; the other one is unused."}
+    ]
+
+    sup.start_supplement_digest("gfn")
+
+    assert _schemas_asked(dal) == [_Classification, sup._Joins]
+
+
+def test_a_column_only_one_table_has_counts_as_naming_it(dal) -> None:
+    catalog = sup._Catalog(_catalog_rows(), [])
+
+    assert catalog.mentioned("Low_SeatsDesired against zone_id") == {
+        "t:balance_v",
+        "t:sessions",
+    }
+    assert catalog.mentioned("the id of each row") == {"t:zones"}

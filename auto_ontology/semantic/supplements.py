@@ -92,6 +92,7 @@ _MAX_WORKERS = 4
 _MAX_PROMPT_TABLES = 200
 _MAX_PROMPT_COLUMNS = 60
 _MAX_PROMPT_DESCRIPTION_CHARS = 200
+_MAX_JOIN_TABLES = 12
 _WORD_RE = re.compile(r"\w+")
 
 _CLASSIFY_SYSTEM = """\
@@ -121,6 +122,19 @@ column (holds its values), both written as schema.table.column.
 One statement can give several items: a definition that is also a \
 computation gives both a note and an SQL attribute. Only use names from the \
 list. Return empty lists when the statement states nothing of a kind."""
+
+_JOIN_SYSTEM = """\
+A data owner wrote a statement about the tables listed below. Decide whether \
+it defines a value computed from two or more of them together — a measure, \
+a ratio, a comparison or a filter that needs a join. If it does, write each \
+such value as one SQL query joining those tables on the columns that relate \
+them (a listed reference, or the key columns they share), using only listed \
+tables and columns; give it a short name of a few words and a one-sentence \
+description, name in table the table whose rows it measures and in \
+other_tables the others it reads, as schema.table, and name a Term listed \
+under its table (empty when none fits). A statement that only says what to \
+check, how to read a table, or which column refers to which defines no such \
+value: return an empty list then, as you should whenever in doubt."""
 
 _TERM_SYSTEM = """\
 You rewrite the description of a Term (a business concept) in a semantic \
@@ -177,6 +191,10 @@ class _Classification(BaseModel):
 
 class _Description(BaseModel):
     description: str
+
+
+class _Joins(BaseModel):
+    sql_attributes: list[_SqlAttribute] = Field(default_factory=list)
 
 
 class _AttributeRewrite(BaseModel):
@@ -278,11 +296,29 @@ class _Catalog:
         column = table.columns.get(column_part.strip('"`').lower())
         return (table, column) if column else None
 
-    def prompt(self, text: str) -> str:
-        """The catalog as the classifier reads it, tables *text* names first."""
+    def mentioned(self, text: str) -> set[str]:
+        """Ids of the tables *text* names, or names a column only that table has."""
+        words = {w.lower() for w in _WORD_RE.findall(text)}
+        owners: dict[str, set[str]] = {}
+        for table in self.tables.values():
+            for name in table.columns:
+                owners.setdefault(name, set()).add(table.id)
+        named = {t.id for t in self.tables.values() if t.name.lower() in words}
+        return named | {
+            next(iter(ids))
+            for name, ids in owners.items()
+            if len(ids) == 1 and name in words
+        }
+
+    def prompt(self, text: str, only: set[str] | None = None) -> str:
+        """The catalog as the classifier reads it, tables *text* names first.
+
+        With *only*, just the tables of those ids.
+        """
         words = {w.lower() for w in _WORD_RE.findall(text)}
         ordered = sorted(
-            self.tables.values(), key=lambda t: t.name.lower() not in words
+            (t for t in self.tables.values() if only is None or t.id in only),
+            key=lambda t: t.name.lower() not in words,
         )
         lines = []
         for table in ordered[:_MAX_PROMPT_TABLES]:
@@ -634,7 +670,65 @@ def _classify(supplement: dict[str, Any], catalog: _Catalog) -> _Pending:
     )
     if result is None:
         raise RuntimeError("the model returned no structured result")
+    pending = _resolve(supplement, result, catalog)
+    touched = _touched(pending, text, catalog)
+    if len(touched) < 2 or any(
+        len(_tables_read(attr, catalog) & touched) >= 2
+        for attr in pending.sql_attributes
+    ):
+        return pending
+    joined = [
+        attr for attr in _ask_for_joins(text, touched, catalog) if attr.other_tables
+    ]
+    if not joined:
+        return pending
+    result.sql_attributes += joined
     return _resolve(supplement, result, catalog)
+
+
+def _tables_read(attr: _SqlAttribute, catalog: _Catalog) -> set[str]:
+    return {
+        table.id
+        for name in (attr.table, *attr.other_tables)
+        if (table := catalog.table(name))
+    }
+
+
+def _touched(pending: _Pending, text: str, catalog: _Catalog) -> set[str]:
+    """Ids of the tables a Supplement is about: those it names and those its items are on."""
+    touched = catalog.mentioned(text) | {n["table_id"] for n in pending.notes}
+    for attr in pending.sql_attributes:
+        touched |= _tables_read(attr, catalog)
+    for fk in pending.foreign_keys:
+        for name in (fk.column, fk.references):
+            if found := catalog.column(name):
+                touched.add(found[0].id)
+    return touched
+
+
+def _ask_for_joins(
+    text: str, touched: set[str], catalog: _Catalog
+) -> list[_SqlAttribute]:
+    """Ask once more, over just *touched*, for values the statement computes across them.
+
+    For a Supplement about several tables whose classification read no two
+    of them in one query: a computation that spans tables is easily read as
+    guidance. The model may well find none.
+    """
+    only = set(sorted(touched)[:_MAX_JOIN_TABLES])
+    result = invoke_with_structured_output(
+        get_llm_client(temperature=0.0, max_tokens=4096),
+        [
+            SystemMessage(content=_JOIN_SYSTEM),
+            HumanMessage(
+                content=f"Statement:\n{text}\n\nTables:\n{catalog.prompt(text, only)}"
+            ),
+        ],
+        _Joins,
+    )
+    if result is None:
+        raise RuntimeError("the model returned no structured result")
+    return result.sql_attributes
 
 
 def _resolve(
