@@ -16,7 +16,9 @@ from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pandas as pd
+import psycopg
 import pytest
+from psycopg_pool import PoolTimeout
 
 from auto_ontology.dal.attributes import SemanticFkEvidence
 from auto_ontology.semantic import semantic_fk
@@ -623,12 +625,26 @@ def test_text_pick_without_an_unrelated_column_to_compare_is_not_taken() -> None
     assert _seller_pick(keys) is None
 
 
-def test_a_timed_out_count_is_retried_capped_and_never_as_text() -> None:
+_gives_up = pytest.mark.parametrize(
+    "error",
+    [
+        TimeoutError("statement timeout"),
+        PoolTimeout("couldn't get a connection after 30.00 sec"),
+        psycopg.OperationalError("server closed the connection unexpectedly"),
+    ],
+    ids=["statement-timeout", "pool-timeout", "lost-connection"],
+)
+
+
+@_gives_up
+def test_a_timed_out_count_is_retried_capped_and_never_as_text(
+    error: Exception,
+) -> None:
     keys = _keys([_key_row("case-id", "table-2", [1])])
     connector = keys.connector
     connector.supports_statement_timeout = False
     answer = pd.DataFrame({"total": [1000], "matched": [990]})
-    connector.execute.side_effect = [TimeoutError("statement timeout"), answer]
+    connector.execute.side_effect = [error, answer]
 
     counts = semantic_fk._full_counts(keys, _fk_column([1], name="case_id"), "case-id")
 
@@ -710,10 +726,11 @@ def test_a_type_mismatch_is_retried_as_text() -> None:
     assert "CAST" in keys.connector.execute.call_args_list[1].args[0]
 
 
-def test_a_timed_out_join_check_is_not_retried_as_text() -> None:
+@_gives_up
+def test_a_timed_out_join_check_is_not_retried_as_text(error: Exception) -> None:
     keys = _keys([_key_row("case-id", "table-2", [1])])
     keys.connector.supports_statement_timeout = False
-    keys.connector.execute.side_effect = TimeoutError("statement timeout")
+    keys.connector.execute.side_effect = error
 
     assert not semantic_fk._join_returns_rows(
         keys, _fk_column([1], name="case_id"), "case-id"

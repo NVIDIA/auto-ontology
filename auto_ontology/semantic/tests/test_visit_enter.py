@@ -20,6 +20,7 @@ import numpy as np
 import pandas as pd
 
 import pytest
+from psycopg_pool import PoolTimeout
 
 from auto_ontology.semantic.cancellation import clear_cancel, request_cancel
 from auto_ontology.semantic.visit_enter import (
@@ -1417,9 +1418,19 @@ def test_a_connector_without_a_cap_is_called_unchanged(*_mocks) -> None:
     assert connector.execute.call_args_list[0].kwargs == {}
 
 
-def test_repeated_sample_timeouts_disable_sampling_for_the_run() -> None:
+@pytest.mark.parametrize(
+    "error",
+    [
+        TimeoutError("cancelled after 120s"),
+        PoolTimeout("couldn't get a connection after 30.00 sec"),
+    ],
+    ids=["statement-timeout", "pool-timeout"],
+)
+def test_repeated_sample_timeouts_disable_sampling_for_the_run(
+    error: Exception,
+) -> None:
     """86 tables x a 120s timeout is three hours that produce nothing."""
-    connector = _CappedConnector(TimeoutError("cancelled after 120s"))
+    connector = _CappedConnector(error)
 
     for _ in range(_MAX_CONSECUTIVE_SAMPLE_FAILURES):
         assert _profile(TABLE, COLUMNS, connector) == {}

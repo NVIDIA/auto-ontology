@@ -6,7 +6,9 @@
 
 from __future__ import annotations
 
+import psycopg
 import pytest
+from psycopg_pool import ConnectionPool, PoolTimeout
 
 from auto_ontology.connectors.db_errors import is_infrastructure_error, is_session_lost
 
@@ -27,6 +29,13 @@ _CONNECTIVITY_ERRORS = [
     "TTransportException: Could not connect to hive.pdx-aws.data.nvidia.com:10000",
     "No connector available to execute SQL.",
     "Temporary failure in name resolution",
+    "couldn't get a connection after 30.00 sec",
+    "server closed the connection unexpectedly\n"
+    "\tThis probably means the server terminated abnormally\n"
+    "\tbefore or while processing the request.",
+    "consuming input failed: SSL SYSCALL error: EOF detected",
+    "the connection is closed",
+    "terminating connection due to administrator command",
 ]
 
 # These are the whole point of the distinction: each one is plausibly fixed by
@@ -60,6 +69,35 @@ def test_connectivity_failures_are_infrastructure_but_not_session_loss(
 def test_sql_errors_stay_reconstructable(message: str) -> None:
     assert not is_infrastructure_error(message)
     assert not is_session_lost(message)
+
+
+def test_a_real_pool_timeout_is_an_infrastructure_error() -> None:
+    """The match is on psycopg_pool's wording, so read it from the library."""
+
+    class _Unreachable(psycopg.Connection):
+        @classmethod
+        def connect(cls, *args: object, **kwargs: object) -> "_Unreachable":
+            raise psycopg.OperationalError("unreachable")
+
+    with ConnectionPool(
+        connection_class=_Unreachable, min_size=0, max_size=1, open=True
+    ) as pool:
+        with pytest.raises(PoolTimeout) as caught:
+            pool.getconn(timeout=0.05)
+
+    assert is_infrastructure_error(caught.value)
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "canceling statement due to user request",
+        "canceling statement due to lock timeout",
+    ],
+)
+def test_a_cancelled_statement_is_not_a_lost_connection(message: str) -> None:
+    """Postgres stopped the statement; the connection is still good."""
+    assert not is_infrastructure_error(message)
 
 
 def test_accepts_an_exception_as_well_as_a_string() -> None:

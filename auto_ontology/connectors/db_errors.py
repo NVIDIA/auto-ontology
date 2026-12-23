@@ -57,6 +57,11 @@ _CONNECTIVITY_MARKERS = (
     "socket timed out",
     "name or service not known",
     "temporary failure in name resolution",
+    "couldn't get a connection",
+    "server closed the connection unexpectedly",
+    "consuming input failed",
+    "the connection is closed",
+    "terminating connection due to administrator command",
     # Microsoft ODBC drivers (Fabric, SQL Server).
     "communication link failure",
     "login timeout expired",
