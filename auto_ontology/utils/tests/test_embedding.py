@@ -19,7 +19,7 @@ from typing import Any, Callable
 import httpx
 import pandas as pd
 import pytest
-from openai import AuthenticationError, OpenAI, RateLimitError
+from openai import APIStatusError, AuthenticationError, OpenAI, RateLimitError
 
 from auto_ontology.utils import embedding
 from auto_ontology.utils.embedding import (
@@ -66,6 +66,7 @@ def endpoint(
     monkeypatch: pytest.MonkeyPatch,
 ) -> Callable[[Handler], list[httpx.Request]]:
     """Route the module's client through *handler*; returns the requests seen."""
+    monkeypatch.setattr(embedding, "_plain_openai_endpoints", set())
 
     def _install(handler: Handler) -> list[httpx.Request]:
         seen: list[httpx.Request] = []
@@ -202,6 +203,124 @@ def test_a_duplicated_index_is_an_error(endpoint) -> None:
     endpoint(_duplicated)
     with pytest.raises(RuntimeError, match="3 vector"):
         embed_texts(["a", "b"], _params(), "passage")
+
+
+@pytest.mark.parametrize(
+    "texts, omit_all",
+    [(["a"], False), (["a", "bb", "ccc"], False), (["a", "bb"], True)],
+)
+def test_omitted_indices_fall_back_to_position(
+    endpoint: Callable[[Handler], list[httpx.Request]],
+    texts: list[str],
+    omit_all: bool,
+) -> None:
+    def _handler(request: httpx.Request) -> httpx.Response:
+        data = [
+            {
+                "object": "embedding",
+                "embedding": _vector(text),
+                **({} if omit_all or i == 0 else {"index": i}),
+            }
+            for i, text in enumerate(json.loads(request.content)["input"])
+        ]
+        return httpx.Response(200, json={"object": "list", "data": data, "model": "m"})
+
+    endpoint(_handler)
+    assert embed_texts(texts, _params(), "passage") == [_vector(t) for t in texts]
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        [{"object": "embedding", "embedding": [1.0]}],
+        [
+            {"object": "embedding", "embedding": [1.0]},
+            {"object": "embedding", "index": 0, "embedding": [2.0]},
+        ],
+    ],
+)
+def test_omitted_indices_still_reject_bad_counts_and_collisions(
+    endpoint: Callable[[Handler], list[httpx.Request]],
+    data: list[dict[str, Any]],
+) -> None:
+    endpoint(
+        lambda request: httpx.Response(
+            200, json={"object": "list", "data": data, "model": "m"}
+        )
+    )
+    with pytest.raises(RuntimeError, match="vector"):
+        embed_texts(["a", "bb"], _params(), "passage")
+
+
+def test_extra_body_fallback_caches_per_endpoint_and_model(
+    endpoint: Callable[[Handler], list[httpx.Request]],
+) -> None:
+    def _gateway(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        if body["model"] == "gemini-embedding-001" and "input_type" in body:
+            return httpx.Response(
+                400, json={"error": {"message": 'Unknown name "input_type"'}}
+            )
+        return _ok(request)
+
+    seen = endpoint(_gateway)
+    gemini = _params(model_name="gemini-embedding-001")
+
+    assert embed_texts(["a", "bb"], gemini, "passage") == [_vector("a"), _vector("bb")]
+    assert embed_texts(["ccc"], gemini, "query") == [_vector("ccc")]
+    assert embed_texts(["d"], _params(model_name="nvidia/embed"), "query") == [
+        _vector("d")
+    ]
+
+    assert [len(seen), "input_type" in json.loads(seen[0].content)] == [4, True]
+    assert json.loads(seen[1].content) == {
+        "model": "gemini-embedding-001",
+        "input": ["a", "bb"],
+        "encoding_format": "float",
+    }
+    assert "input_type" not in json.loads(seen[2].content)
+    assert json.loads(seen[3].content)["input_type"] == "query"
+
+
+@pytest.mark.parametrize(
+    "retry_response, expected_exc",
+    [
+        (
+            httpx.Response(422, json={"error": "input mentions truncate"}),
+            APIStatusError,
+        ),
+        (
+            httpx.Response(
+                200,
+                json={
+                    "object": "list",
+                    "data": [{"object": "embedding", "index": 0, "embedding": [1.0]}],
+                    "model": "m",
+                },
+            ),
+            RuntimeError,
+        ),
+    ],
+)
+def test_extra_body_fallback_does_not_cache_on_failed_retry(
+    endpoint: Callable[[Handler], list[httpx.Request]],
+    retry_response: httpx.Response,
+    expected_exc: type[Exception],
+) -> None:
+    def _handler(request: httpx.Request) -> httpx.Response:
+        if "input_type" in json.loads(request.content):
+            return httpx.Response(
+                422, json={"error": "input mentions truncate and was refused"}
+            )
+        return retry_response
+
+    endpoint(_handler)
+    with pytest.raises(expected_exc):
+        embed_texts(["a", "bb"], _params(), "passage")
+
+    assert ("https://embed.example/v1", "nvidia/embed") not in (
+        embedding._plain_openai_endpoints
+    )
 
 
 def test_blank_texts_are_not_sent(endpoint) -> None:
