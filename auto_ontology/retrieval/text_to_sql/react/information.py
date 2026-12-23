@@ -155,13 +155,17 @@ def _schema_ids(ctx: ToolContext) -> list[str]:
     ]
 
 
-def _database_terms(ctx: ToolContext) -> dict[str, dict[str, Any]]:
-    terms = {str(t["id"]): t for t in fetch_all_terms()}
+def _database_terms(
+    ctx: ToolContext, term_ids: list[str] | None = None
+) -> dict[str, dict[str, Any]]:
+    terms = {str(t["id"]): t for t in fetch_all_terms(term_ids=term_ids)}
     if not ctx.database_name:
         return terms
     in_database = {
         str(pair["term_id"])
-        for pair in fetch_term_table_pairs(database_name=ctx.database_name)
+        for pair in fetch_term_table_pairs(
+            database_name=ctx.database_name, term_ids=term_ids
+        )
     }
     return {tid: t for tid, t in terms.items() if tid in in_database}
 
@@ -338,9 +342,10 @@ def search_hits(
 
 def render_hits(ctx: ToolContext, query: str, hits: list[dict[str, Any]]) -> str:
     """*hits* of *query* as :func:`information` shows them."""
-    terms = (
-        _database_terms(ctx) if any(h.get("label") == LABEL_TERM for h in hits) else {}
+    term_ids = list(
+        dict.fromkeys(str(h["id"]) for h in hits if h.get("label") == LABEL_TERM)
     )
+    terms = _database_terms(ctx, term_ids) if term_ids else {}
     attr_ids = [str(h["id"]) for h in hits if h.get("label") == LABEL_COLUMN_ATTRIBUTE]
     # The lookup keeps an attribute whose column is in another database, with an
     # empty ``database_name``, so the database has to be checked here.
