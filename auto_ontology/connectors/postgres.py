@@ -24,7 +24,12 @@ from auto_ontology.connectors.base import SQLDatabase, StatementTimeout
 # unnest(...)`` does not parse on Redshift, which reaches this connector through
 # the same wire protocol and catalog tables. ``max_index_keys`` is INDEX_MAX_KEYS
 # as compiled (32 unless rebuilt), so no key is cut short. A subscript past the
-# end of ``conkey`` is NULL, so the join drops it.
+# end of ``conkey`` is NULL, so the join drops it. No key can be wider than
+# ``max_index_keys``, so no position is cut off. ``array_upper(conkey, 1)``
+# would be a tighter bound, but Redshift rejects a function in FROM that
+# refers to another relation of the same query level. The constraints are
+# filtered by type before the series is joined, so only primary (or foreign)
+# keys are multiplied by it, not every constraint in the database.
 _KEY_POSITIONS = "current_setting('max_index_keys')::int"
 
 
@@ -341,14 +346,17 @@ class PostgresDatabase(SQLDatabase):
                 rel.relname         AS table_name,
                 col.attname         AS column_name,
                 key.i               AS ordinal_position
-            FROM pg_constraint con
+            FROM (
+                SELECT conrelid, conkey
+                FROM pg_constraint
+                WHERE contype = 'p'
+            ) con
             CROSS JOIN generate_series(1, {_KEY_POSITIONS}) AS key(i)
             JOIN pg_class rel     ON rel.oid = con.conrelid
             JOIN pg_namespace ns  ON ns.oid = rel.relnamespace
             JOIN pg_attribute col ON col.attrelid = con.conrelid
                                  AND col.attnum = con.conkey[key.i]
-            WHERE con.contype = 'p'
-              AND ns.nspname NOT IN ('pg_catalog', 'information_schema')
+            WHERE ns.nspname NOT IN ('pg_catalog', 'information_schema')
             ORDER BY table_schema, table_name, ordinal_position
         """)
 
@@ -382,7 +390,11 @@ class PostgresDatabase(SQLDatabase):
                 ref_ns.nspname   AS referenced_schema,
                 ref.relname      AS referenced_table,
                 ref_col.attname  AS referenced_column
-            FROM pg_constraint con
+            FROM (
+                SELECT conrelid, confrelid, conkey, confkey
+                FROM pg_constraint
+                WHERE contype = 'f'
+            ) con
             CROSS JOIN generate_series(1, {_KEY_POSITIONS}) AS key(i)
             JOIN pg_class src         ON src.oid = con.conrelid
             JOIN pg_namespace src_ns  ON src_ns.oid = src.relnamespace
@@ -392,8 +404,7 @@ class PostgresDatabase(SQLDatabase):
             JOIN pg_namespace ref_ns  ON ref_ns.oid = ref.relnamespace
             JOIN pg_attribute ref_col ON ref_col.attrelid = con.confrelid
                                      AND ref_col.attnum = con.confkey[key.i]
-            WHERE con.contype = 'f'
-              AND src_ns.nspname NOT IN ('pg_catalog', 'information_schema')
+            WHERE src_ns.nspname NOT IN ('pg_catalog', 'information_schema')
             ORDER BY table_schema, table_name, column_name,
                      referenced_schema, referenced_table, referenced_column
         """)
