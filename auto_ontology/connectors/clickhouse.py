@@ -148,15 +148,30 @@ def _is_unknown_column(error: Exception) -> bool:
 
 
 def _first(query: dict[str, list[str]], key: str) -> str | None:
-    """Return the first value for *key*, URL-decoded, or ``None``."""
+    """Return the first value for *key*, or ``None``.
+
+    ``parse_qs`` has already percent-decoded the value once; decoding again
+    would let a double-encoded value such as ``verify_ssl=%2566alse`` slip
+    through as ``false``.
+    """
     value = query.get(key, [None])[0]
-    return unquote(value) if value else None
+    return value if value else None
 
 
-def _is_true(value: str | None, default: bool) -> bool:
+def _parse_verify_ssl(value: str | None, default: bool) -> bool:
     if value is None:
         return default
-    return value.strip().lower() in ("1", "true", "yes", "on")
+    normalised = value.strip().lower()
+    if normalised in ("1", "true", "yes", "on"):
+        return True
+    if normalised in ("0", "false", "no", "off"):
+        return False
+    # Fail closed: an unrecognised value (a typo like "ture") used to read
+    # as False, silently turning TLS verification off.
+    raise ValueError(
+        f"Unsupported ClickHouse verify_ssl: {value!r} "
+        "(use true/false, 1/0, yes/no, on/off)"
+    )
 
 
 def _positive_int(value: str | None, default: int) -> int:
@@ -222,7 +237,7 @@ def _parse_connection_string(connection_string: str) -> dict[str, Any]:
         "username": unquote(parsed.username) if parsed.username else None,
         "password": unquote(parsed.password) if parsed.password else None,
         "http_scheme": http_scheme,
-        "verify_ssl": _is_true(_first(query, "verify_ssl"), default=True),
+        "verify_ssl": _parse_verify_ssl(_first(query, "verify_ssl"), default=True),
         "max_rows": _positive_int(_first(query, "max_rows"), DEFAULT_MAX_ROWS),
     }
 
