@@ -2307,14 +2307,135 @@
     },
     "/api/conversation-uploads": {
       "get": {
-        "description": "conversationUploadsApi.list — every uploaded conversation and its status\n(admin only). The uploaders come back resolved to names: the File Management\npage is the only reader, and it shows who uploaded each file. The identity\ngoes down because an app chat's memory is listed only to its owner.",
+        "description": "conversationUploadsApi.list — one page of the uploaded files and their status\n(admin only), searched, filtered and ordered by the backend; the query string\ngoes down as it came. The uploaders come back resolved to names: the File\nManagement page is the only reader, and it shows who uploaded each file. App\nchats' memory is not listed.",
         "operationId": "get_api_conversation_uploads",
+        "parameters": [
+          {
+            "description": "Case-insensitive substring filter on the file name.",
+            "in": "query",
+            "name": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Case-insensitive substring filter on the file name.",
+              "title": "Query"
+            }
+          },
+          {
+            "description": "Comma-separated file types, as the extension in upper case (``CSV``), or ``none`` for a name without one: only files of any of them.",
+            "in": "query",
+            "name": "file_types",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Comma-separated file types, as the extension in upper case (``CSV``), or ``none`` for a name without one: only files of any of them.",
+              "title": "File Types"
+            }
+          },
+          {
+            "description": "Comma-separated states, of ``ingesting``, ``ingest_stalled``, ``ingested``, ``building``, ``ready``, ``build_failed``, ``ingest_failed``, ``deleting``, ``delete_failed``: only files in any of them.",
+            "in": "query",
+            "name": "states",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Comma-separated states, of ``ingesting``, ``ingest_stalled``, ``ingested``, ``building``, ``ready``, ``build_failed``, ``ingest_failed``, ``deleting``, ``delete_failed``: only files in any of them.",
+              "title": "States"
+            }
+          },
+          {
+            "description": "What to order the files by. ``name`` leaves the extension out, ``status`` follows the order a file moves through its states, and ``uploaded_by`` orders by the uploader's account name. Ties fall back to the newest upload.",
+            "in": "query",
+            "name": "sort_by",
+            "required": false,
+            "schema": {
+              "default": "uploaded_at",
+              "description": "What to order the files by. ``name`` leaves the extension out, ``status`` follows the order a file moves through its states, and ``uploaded_by`` orders by the uploader's account name. Ties fall back to the newest upload.",
+              "enum": [
+                "name",
+                "type",
+                "status",
+                "size",
+                "uploaded_by",
+                "uploaded_at"
+              ],
+              "title": "Sort By",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Reverse the order.",
+            "in": "query",
+            "name": "descending",
+            "required": false,
+            "schema": {
+              "default": true,
+              "description": "Reverse the order.",
+              "title": "Descending",
+              "type": "boolean"
+            }
+          },
+          {
+            "description": "Rows to skip before the page starts.",
+            "in": "query",
+            "name": "skip",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "description": "Rows to skip before the page starts.",
+              "minimum": 0,
+              "title": "Skip",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Page size, at most 100. Omit to return every matching row in one response.",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maximum": 100,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Page size, at most 100. Omit to return every matching row in one response.",
+              "title": "Limit"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ListResponse_ConversationUpload_"
+                  "$ref": "#/components/schemas/ConversationUploadPageResponse"
                 }
               }
             },
@@ -2325,6 +2446,16 @@
           },
           "403": {
             "description": "The caller lacks the required permission"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
           }
         },
         "summary": "List Conversation Uploads",
@@ -10698,6 +10829,55 @@
         "title": "ConversationUploadConflict",
         "type": "object"
       },
+      "ConversationUploadPageResponse": {
+        "additionalProperties": true,
+        "description": "A page of uploaded files, and what the page needs about all of them.\n\n``file_types`` and ``states`` are the values present among every uploaded\nfile whatever the filters, for the filters to offer; ``processing`` counts\nthe files still on their way somewhere, for the page to know whether to\nlook again.",
+        "properties": {
+          "count": {
+            "title": "Count",
+            "type": "integer"
+          },
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/ConversationUpload"
+            },
+            "title": "Data",
+            "type": "array"
+          },
+          "file_types": {
+            "items": {
+              "type": "string"
+            },
+            "title": "File Types",
+            "type": "array"
+          },
+          "processing": {
+            "title": "Processing",
+            "type": "integer"
+          },
+          "states": {
+            "items": {
+              "type": "string"
+            },
+            "title": "States",
+            "type": "array"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "data",
+          "count",
+          "total",
+          "file_types",
+          "states",
+          "processing"
+        ],
+        "title": "ConversationUploadPageResponse",
+        "type": "object"
+      },
       "CountFilter": {
         "description": "A numeric comparison against a count.\n\n``value_to`` is the upper bound of ``between`` and is required for it;\nthe other operators ignore it.",
         "properties": {
@@ -12541,25 +12721,6 @@
         },
         "required": ["id"],
         "title": "IdRef",
-        "type": "object"
-      },
-      "ListResponse_ConversationUpload_": {
-        "additionalProperties": true,
-        "properties": {
-          "count": {
-            "title": "Count",
-            "type": "integer"
-          },
-          "data": {
-            "items": {
-              "$ref": "#/components/schemas/ConversationUpload"
-            },
-            "title": "Data",
-            "type": "array"
-          }
-        },
-        "required": ["data", "count"],
-        "title": "ListResponse[ConversationUpload]",
         "type": "object"
       },
       "ListResponse_DatabaseSummary_": {

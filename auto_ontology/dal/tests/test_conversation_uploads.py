@@ -1089,3 +1089,75 @@ def test_an_upload_records_where_it_came_from(scope: str) -> None:
         "upload",
         "app",
     }
+
+
+def _page(scope: str, **kw: Any) -> list[str]:
+    """The file names a page of *scope*'s files reads, in order."""
+    return [row["file_name"] for row in dal.page_uploads(search=scope, **kw)]
+
+
+def test_the_page_filters_uploaded_files_by_type_and_state(scope: str) -> None:
+    dal.finish_ingest(_start(scope, "a", file_name=f"{scope}_a.csv"), turns=1)
+    _start(scope, "b", file_name=f"{scope}_b.CSV")
+    _backdate(
+        _start(scope, "c", file_name=f".{scope}"),
+        dal.INGEST_LEASE + timedelta(minutes=1),
+    )
+    dal.fail_upload(_start(scope, "d", file_name=f"{scope}_d.json"), error="bad")
+    _start(scope, "app:e", file_name=f"{scope} chat", origin="app")
+
+    assert sorted(_page(scope)) == sorted(
+        [f"{scope}_a.csv", f"{scope}_b.CSV", f".{scope}", f"{scope}_d.json"]
+    )
+    assert sorted(_page(scope, file_types=["CSV"])) == [
+        f"{scope}_a.csv",
+        f"{scope}_b.CSV",
+    ]
+    assert _page(scope, file_types=[dal.NO_FILE_TYPE]) == [f".{scope}"]
+    assert _page(scope, states=["ingest_stalled"]) == [f".{scope}"]
+    assert _page(scope, states=["ingest_failed"]) == [f"{scope}_d.json"]
+    assert dal.count_uploads(search=scope, states=["ingesting", "ingested"]) == 2
+
+
+def test_the_page_is_ordered_before_it_is_cut(scope: str) -> None:
+    for conversation_id, name, size in (("x", "b.json", 30), ("y", "a.csv", 10)):
+        _start(scope, conversation_id, file_name=f"{scope}_{name}", size_bytes=size)
+    _start(scope, "z", file_name=f"{scope}_c.txt", size_bytes=20)
+
+    assert _page(scope, sort_by="name", descending=False) == [
+        f"{scope}_a.csv",
+        f"{scope}_b.json",
+        f"{scope}_c.txt",
+    ]
+    assert _page(scope, sort_by="size") == [
+        f"{scope}_b.json",
+        f"{scope}_c.txt",
+        f"{scope}_a.csv",
+    ]
+    assert _page(scope, sort_by="size", skip=1, limit=1) == [f"{scope}_c.txt"]
+    assert dal.count_uploads(search=scope) == 3
+
+
+def test_the_summary_offers_what_the_files_have(scope: str) -> None:
+    before = dal.upload_summary()["processing"]
+    _start(scope, "a", file_name=f"{scope}.tsv")
+    dal.fail_upload(_start(scope, "b", file_name=f".{scope}"), error="bad")
+
+    summary = dal.upload_summary()
+
+    assert {"TSV", dal.NO_FILE_TYPE} <= set(summary["file_types"])
+    assert {"ingesting", "ingest_failed"} <= set(summary["states"])
+    assert summary["states"] == [
+        state for state in dal.UPLOAD_STATES if state in summary["states"]
+    ]
+    assert summary["processing"] == before + 1
+
+
+def test_a_type_a_filter_could_not_carry_is_no_type(scope: str) -> None:
+    _start(scope, "a", file_name=f"{scope}.data,old")
+    _start(scope, "b", file_name=f"{scope}. txt")
+
+    assert sorted(_page(scope, file_types=[dal.NO_FILE_TYPE])) == [
+        f"{scope}. txt",
+        f"{scope}.data,old",
+    ]
