@@ -133,6 +133,22 @@ def test_json_ready_sample_converts_driver_types(raw: object, expected: object) 
     assert type(converted) is type(expected)
 
 
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        (Decimal("Infinity"), "Infinity"),
+        (Decimal("-Infinity"), "-Infinity"),
+        (Decimal("NaN"), "NaN"),
+    ],
+)
+def test_json_ready_sample_keeps_non_finite_decimals(
+    raw: Decimal, expected: str
+) -> None:
+    # A NUMERIC column can hold these; int() raised OverflowError on infinity
+    # and aborted profiling for the whole table.
+    assert _json_ready_sample(raw) == expected
+
+
 def test_sample_key_separates_values_a_str_key_would_merge() -> None:
     # str() would render all three as "1"/"True" collisions across types.
     assert len({_sample_key(1), _sample_key("1"), _sample_key(True)}) == 3
