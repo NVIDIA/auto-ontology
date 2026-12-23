@@ -297,6 +297,55 @@ def test_notes_of_a_deleted_supplement_are_not_read_and_are_purged(
     assert row["prompt_id"] == kept
 
 
+@pytest.fixture
+def sql_attributes():
+    """Make SqlAttributes by name; deleted after the test."""
+    made: list[str] = []
+
+    def make(name: str) -> str:
+        attribute_id = str(uuid.uuid4())
+        store().query_write(
+            s.sql_attribute.insert().values(
+                id=attribute_id, name=name, expression="SELECT 1", source="supplement"
+            )
+        )
+        made.append(attribute_id)
+        return attribute_id
+
+    yield make
+    store().query_write(s.sql_attribute.delete().where(s.sql_attribute.c.id.in_(made)))
+
+
+def test_sql_attributes_are_linked_per_database_and_orphans_found(
+    prompts, sql_attributes
+) -> None:
+    kept, deleted = _prompt("kept"), _prompt("deleted")
+    mine, other_db, gone = (
+        sql_attributes(f"supp_link_{uuid.uuid4().hex}") for _ in range(3)
+    )
+    sup.link_supplement_sql_attribute(kept, "gfn", mine)
+    sup.link_supplement_sql_attribute(kept, "other", other_db)
+    sup.link_supplement_sql_attribute(deleted, "gfn", gone)
+    store().query_write(
+        text("DELETE FROM frontend.prompts WHERE id = CAST(:id AS uuid)"),
+        {"id": deleted},
+    )
+
+    assert sup.fetch_supplement_sql_attributes(kept, "gfn") == [mine]
+    assert sup.fetch_orphan_supplement_sql_attributes() == [gone]
+
+
+def test_a_deleted_sql_attribute_drops_its_link(prompts, sql_attributes) -> None:
+    pid, attribute_id = _prompt("x"), sql_attributes(f"supp_link_{uuid.uuid4().hex}")
+    sup.link_supplement_sql_attribute(pid, "gfn", attribute_id)
+
+    store().query_write(
+        s.sql_attribute.delete().where(s.sql_attribute.c.id == attribute_id)
+    )
+
+    assert sup.fetch_supplement_sql_attributes(pid, "gfn") == []
+
+
 # --------------------------------------------------------------------------
 # Attribute descriptions
 # --------------------------------------------------------------------------

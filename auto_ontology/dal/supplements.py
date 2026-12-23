@@ -190,6 +190,40 @@ def delete_orphan_supplement_notes() -> int:
     return len(rows)
 
 
+def link_supplement_sql_attribute(
+    prompt_id: str, database_name: str, attribute_id: str
+) -> None:
+    """Record that the Supplement's digest for *database_name* wrote the SqlAttribute."""
+    store().query_write(
+        insert(s.supplement_sql_attribute).values(
+            prompt_id=prompt_id, database_name=database_name, attribute_id=attribute_id
+        )
+    )
+
+
+def fetch_supplement_sql_attributes(prompt_id: str, database_name: str) -> list[str]:
+    """Ids of the SqlAttributes the Supplement's digests for *database_name* wrote."""
+    link = s.supplement_sql_attribute
+    return [
+        row["attribute_id"]
+        for row in store().query_read(
+            select(link.c.attribute_id).where(
+                link.c.prompt_id == prompt_id, link.c.database_name == database_name
+            )
+        )
+    ]
+
+
+def fetch_orphan_supplement_sql_attributes() -> list[str]:
+    """Ids of the SqlAttributes written for Supplements that were deleted."""
+    link = s.supplement_sql_attribute
+    rows = store().query_read(select(link.c.prompt_id, link.c.attribute_id))
+    gone = {row["prompt_id"] for row in rows} - _live_prompt_ids(
+        row["prompt_id"] for row in rows
+    )
+    return [row["attribute_id"] for row in rows if row["prompt_id"] in gone]
+
+
 def fetch_supplement_catalog(database_name: str) -> list[dict[str, Any]]:
     """One row per column of *database_name*, for resolving a Supplement's names.
 

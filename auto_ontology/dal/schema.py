@@ -1365,6 +1365,23 @@ sql_attribute__term = Table(
     UniqueConstraint("attribute_id"),
 )
 
+# A SqlAttribute a Supplement's digest wrote for `database_name`. Kept apart
+# from the Supplement's `digests` record, which an edit empties and a delete
+# removes, so the digest of a new text, or of no text, can remove what the old
+# one wrote. `prompt_id` carries no foreign key, as in `supplement_note`.
+supplement_sql_attribute = Table(
+    "supplement_sql_attribute",
+    METADATA,
+    Column("prompt_id", Text, primary_key=True),
+    Column("database_name", Text, nullable=False),
+    Column(
+        "attribute_id",
+        Text,
+        ForeignKey(sql_attribute.c.id, ondelete="CASCADE"),
+        primary_key=True,
+    ),
+)
+
 # HAS_SQL: SqlAttribute -> Sql.
 sql_attribute__sql = Table(
     "sql_attribute__sql",
@@ -2013,6 +2030,9 @@ Index("ix_tag_target_rule_id", tag_target.c.rule_id)
 # a new digest replaces them.
 Index("ix_supplement_note_table_id", supplement_note.c.table_id)
 Index("ix_supplement_note_prompt_id", supplement_note.c.prompt_id)
+Index(
+    "ix_supplement_sql_attribute_attribute_id", supplement_sql_attribute.c.attribute_id
+)
 
 # imported_id is matched alongside id during model import; non-unique.
 for _table in (

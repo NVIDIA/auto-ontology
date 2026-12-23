@@ -124,6 +124,10 @@ def dal(monkeypatch: pytest.MonkeyPatch) -> dict[str, MagicMock]:
         "set_term_description": MagicMock(return_value=True),
         "refresh_term_embeddings": MagicMock(),
         "create_sql_attribute": MagicMock(return_value={"id": "sa1"}),
+        "delete_sql_attribute": MagicMock(side_effect=lambda aid: {"id": aid}),
+        "link_supplement_sql_attribute": MagicMock(),
+        "fetch_supplement_sql_attributes": MagicMock(return_value=[]),
+        "fetch_orphan_supplement_sql_attributes": MagicMock(return_value=[]),
         "is_cancelled": MagicMock(return_value=False),
         "information": MagicMock(return_value="No matches for 'x'."),
         "get_llm_client": MagicMock(),
@@ -962,6 +966,58 @@ def test_a_second_query_with_the_same_name_is_dropped(dal) -> None:
 
     dal["create_sql_attribute"].assert_called_once()
     assert _recorded(dal)["dropped"] == [f"SQL attribute {again.name!r}: repeated"]
+
+
+def test_a_written_sql_attribute_is_linked_to_its_supplement(dal) -> None:
+    _classified(dal, _Classification(sql_attributes=[_paid_tiers()]))
+
+    sup.digest_supplements("gfn")
+
+    dal["link_supplement_sql_attribute"].assert_called_once_with("p1", "gfn", "sa1")
+
+
+def test_a_new_text_removes_what_the_old_one_wrote_before_writing(dal) -> None:
+    dal["fetch_supplement_sql_attributes"].return_value = ["old1", "old2"]
+    order: list[str] = []
+    dal["delete_sql_attribute"].side_effect = lambda aid: order.append(aid) or {}
+    dal["create_sql_attribute"].side_effect = lambda **kw: (
+        order.append("create") or {"id": "sa1"}
+    )
+    _classified(dal, _Classification(sql_attributes=[_paid_tiers()]))
+
+    sup.digest_supplements("gfn")
+
+    dal["fetch_supplement_sql_attributes"].assert_called_once_with("p1", "gfn")
+    assert order == ["old1", "old2", "create"]
+
+
+def test_a_retry_keeps_what_the_same_text_wrote(dal) -> None:
+    _retry(dal, {"notes": [], "dropped": [], "sql_attributes": [], "redo": []})
+
+    sup.digest_supplements("gfn")
+
+    dal["fetch_supplement_sql_attributes"].assert_not_called()
+    dal["delete_sql_attribute"].assert_not_called()
+
+
+def test_the_sql_attributes_of_deleted_supplements_are_removed(dal) -> None:
+    dal["fetch_orphan_supplement_sql_attributes"].return_value = ["gone1"]
+    dal["fetch_undigested_supplements"].return_value = []
+
+    sup.digest_supplements("gfn")
+
+    dal["delete_sql_attribute"].assert_called_once_with("gone1")
+
+
+def test_a_failed_removal_does_not_stop_the_digest(dal) -> None:
+    dal["fetch_supplement_sql_attributes"].return_value = ["old1"]
+    dal["delete_sql_attribute"].side_effect = RuntimeError("db down")
+    _classified(dal, _Classification(sql_attributes=[_paid_tiers()]))
+
+    counts = sup.digest_supplements("gfn")
+
+    assert counts.supplements == 1
+    dal["create_sql_attribute"].assert_called_once()
 
 
 def test_a_query_another_supplement_wrote_is_not_written_again(dal) -> None:

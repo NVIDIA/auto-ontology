@@ -29,7 +29,9 @@ queries another one defines. Then each Supplement is recorded as digested
 by this database.
 
 Each database digests a Supplement once per text, so one naming tables of
-two databases is digested by the compile of each. A Supplement whose digest
+two databases is digested by the compile of each. The digest of a new text
+first removes the SQL attributes the old one wrote in that database, and the
+next digest removes those of a deleted Supplement. A Supplement whose digest
 left something undone — an SQL attribute whose table has no Term, a
 description rewrite that failed — is recorded as failed instead, with its classification and what it
 finished, and the next compile resumes from there: it asks the model nothing
@@ -57,9 +59,12 @@ from auto_ontology.dal.supplements import (
     fetch_attribute_terms,
     fetch_attributes_of_columns,
     fetch_notes_for_tables,
+    fetch_orphan_supplement_sql_attributes,
     fetch_supplement_catalog,
+    fetch_supplement_sql_attributes,
     fetch_table_terms,
     fetch_undigested_supplements,
+    link_supplement_sql_attribute,
     mark_supplement_digested,
     mark_supplement_failed,
     replace_supplement_notes,
@@ -77,6 +82,7 @@ from auto_ontology.server.sql_attributes.service import (
     SqlAttributeNameConflict,
     SqlAttributeSqlError,
     create_sql_attribute,
+    delete_sql_attribute,
 )
 from auto_ontology.server.terms.service import refresh_term_embeddings
 from auto_ontology.utils.llm_invoke import (
@@ -442,6 +448,10 @@ def digest_supplements(database_name: str) -> SupplementDigestCounts:
     counts = SupplementDigestCounts()
     if removed := delete_orphan_supplement_notes():
         logger.info("Supplements: removed %d note(s) of deleted Supplements", removed)
+    if removed := _delete_sql_attributes(fetch_orphan_supplement_sql_attributes()):
+        logger.info(
+            "Supplements: removed %d SqlAttribute(s) of deleted Supplements", removed
+        )
     supplements = fetch_undigested_supplements(database_name)
     if not supplements:
         logger.info("Supplements: none to digest")
@@ -502,6 +512,11 @@ def digest_supplements(database_name: str) -> SupplementDigestCounts:
         for aid in column.attribute_ids
     )
 
+    for pending in pendings:
+        if pending.redo is None and not is_cancelled():
+            _delete_sql_attributes(
+                fetch_supplement_sql_attributes(pending.prompt_id, database_name)
+            )
     written: set[str] = set()
     for pending in pendings:
         if is_cancelled():
@@ -526,6 +541,10 @@ def digest_supplements(database_name: str) -> SupplementDigestCounts:
                 )
             if entry.get("id"):
                 written.add(query)
+                if not done:
+                    link_supplement_sql_attribute(
+                        pending.prompt_id, database_name, entry["id"]
+                    )
             sql_entries.append(entry)
         names = set(pending.redescribed_before) | {
             name for key in pending.note_keys() for name in redescribed.get(key, [])
@@ -588,6 +607,19 @@ def _attempt(
     except Exception as exc:
         logger.exception("Supplements: writing %s failed", base)
         return {**base, "error": f"writing failed: {exc}", "retry": True}
+
+
+def _delete_sql_attributes(attribute_ids: list[str]) -> int:
+    """Delete the SqlAttributes, with their embeddings; returns how many went."""
+    deleted = 0
+    for attribute_id in attribute_ids:
+        try:
+            deleted += delete_sql_attribute(attribute_id) is not None
+        except Exception:
+            logger.exception(
+                "Supplements: deleting SqlAttribute %s failed", attribute_id
+            )
+    return deleted
 
 
 def _query_key(expression: str) -> str:
