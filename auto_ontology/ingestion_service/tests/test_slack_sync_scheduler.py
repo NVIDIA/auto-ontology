@@ -89,6 +89,7 @@ class _World:
         self.links: dict[str, dict[str, Any]] = {}
         self.readers: dict[str, set[str]] = {}
         self.forgotten: list[str] = []
+        self.forget_error: Exception | None = None
         self.lock_free = True
         self.lock_waits: list[bool] = []
         self.during_remember: Callable[[], None] | None = None
@@ -171,6 +172,8 @@ class _World:
         return len(gone)
 
     def _forget(self, upload_id: str) -> None:
+        if self.forget_error is not None:
+            raise self.forget_error
         self.forgotten.append(upload_id)
         self.uploads = [u for u in self.uploads if u["id"] != upload_id]
 
@@ -739,3 +742,71 @@ def test_a_channel_removed_while_it_was_written_is_forgotten(world: _World) -> N
     world.during_remember = lambda: world.channels.pop("cs-1")
     result = _pass(world, _FakeClient([_thread(_TS)]))
     assert result.remembered == 0 and world.forgotten == ["up-1"]
+
+
+def test_a_removed_channels_transcript_a_build_held_goes_on_a_later_pass(
+    world: _World,
+) -> None:
+    world.add_channel()
+    world.during_remember = lambda: world.channels.pop("cs-1")
+    world.forget_error = mod.uploads_service.UploadInProgressError(
+        "sales", "slack:T1:C1"
+    )
+    _pass(world, _FakeClient([_thread(_TS)]))
+    assert world.forgotten == [] and [u["id"] for u in world.uploads] == ["up-1"]
+    world.forget_error = None
+    _pass(world, _FakeClient([]), now=_NOW + timedelta(hours=1))
+    assert world.forgotten == ["up-1"] and world.uploads == []
+
+
+def test_only_transcripts_without_their_channel_are_swept(world: _World) -> None:
+    world.add_channel("cs-1")
+    world.add_channel("cs-2", channel_id="C2", enabled=False)
+
+    def row(upload_id: str, conversation: str, origin: str = "slack") -> dict:
+        return {
+            "id": upload_id,
+            "origin": origin,
+            "conversation_id": conversation,
+            "database_name": "sales",
+        }
+
+    world.uploads = [
+        row("u1", "slack:T1:C1"),
+        row("u2", "slack:T1:C2"),
+        row("u3", "slack:T1:C3"),
+        row("u4", "slack:T1:C3", origin="upload"),
+    ]
+    assert mod.forget_removed_channels() == 1
+    assert world.forgotten == ["u3"]
+
+
+def test_losing_access_while_listing_members_leaves_no_readers(world: _World) -> None:
+    channel = world.add_channel()
+    client = _FakeClient([_thread(_TS)])
+    _readers_before(world, client)
+
+    def gone(_channel_id: str) -> set[str]:
+        raise SlackAccessError("C1", "not_in_channel")
+
+    client.channel_members = gone  # type: ignore[method-assign]
+    assert _pass(world, client, now=_NOW + timedelta(minutes=30)).needs_invite == 1
+    assert world.readers == {"cs-1": set()}
+    assert channel["status"] == "needs_invite"
+
+
+def test_without_a_time_given_the_cutoff_is_taken_once_the_lock_is_held(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    channel = world.add_channel()
+    held: list[float] = []
+
+    @contextmanager
+    def lock(_sid: str, *, wait: bool = False) -> Iterator[bool]:
+        held.append(datetime.now(timezone.utc).timestamp())
+        yield True
+
+    monkeypatch.setattr(mod.slack_dal, "sync_lock", lock)
+    client = _FakeClient([])
+    mod.sync_channel(channel, client)  # type: ignore[arg-type]
+    assert client.calls[0]["latest"] >= held[0]

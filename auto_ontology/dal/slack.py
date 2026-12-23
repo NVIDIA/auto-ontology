@@ -548,8 +548,20 @@ def set_user_link(
 
 
 def set_channel_readers(channel_sync_id: str, user_ids: Sequence[str]) -> None:
-    """Make *user_ids* the app users who may recall a channel, and no one else."""
+    """Make *user_ids* the app users who may recall a channel, and no one else.
+
+    A channel that is off gets none. Its row is locked first, so a sync that
+    listed members before the channel was turned off either commits before
+    the turn-off clears them, or waits for it and then finds the channel off.
+    """
     with write_transaction():
+        enabled = store().query_read(
+            select(_CHANNEL.c.enabled)
+            .where(_CHANNEL.c.id == channel_sync_id)
+            .with_for_update()
+        )
+        if not (enabled and enabled[0]["enabled"]):
+            user_ids = []
         store().query_write(
             delete(_READER).where(_READER.c.channel_sync_id == channel_sync_id)
         )

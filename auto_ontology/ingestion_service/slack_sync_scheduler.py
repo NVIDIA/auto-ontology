@@ -57,6 +57,7 @@ from auto_ontology.conversations.sources.slack import redact
 from auto_ontology.conversations.sources.slack_api import (
     STORED_SOURCE,
     SlackApiSource,
+    conversation_id,
 )
 from auto_ontology.dal import conversation_uploads as uploads_dal
 from auto_ontology.dal import slack as slack_dal
@@ -281,7 +282,7 @@ def should_remember(
     return row["uploaded_at"] <= now - every
 
 
-def _forget_transcript(row: Mapping[str, Any]) -> None:
+def _forget_transcript(row: Mapping[str, Any]) -> bool:
     """Delete a transcript, or leave it to the next pass while a build holds it."""
     try:
         uploads_service.delete_conversation_upload(str(row["id"]))
@@ -289,7 +290,8 @@ def _forget_transcript(row: Mapping[str, Any]) -> None:
         uploads_service.UploadSupersededError,
         uploads_service.UploadInProgressError,
     ):
-        pass
+        return False
+    return True
 
 
 def remember_channel(
@@ -342,6 +344,7 @@ def remember_channel(
         return False
     if slack_dal.get_channel(str(channel["id"])) is None:
         # Removed while this wrote: its delete may have swept before the write.
+        # One a build holds is left to forget_removed_channels on a later pass.
         written = _row_for(channel, conversation)
         if written is not None:
             _forget_transcript(written)
@@ -353,7 +356,7 @@ def sync_channel(
     channel: Mapping[str, Any],
     client: SlackApiClient,
     *,
-    now: datetime,
+    now: datetime | None = None,
     since: datetime | None = None,
     remember: bool = True,
     app_users: Mapping[str, set[str]] | None = None,
@@ -366,14 +369,21 @@ def sync_channel(
     is syncing the channel; a backfill (*since*) waits for that pass instead.
     Anything else is raised for the caller to record. A channel the bot cannot
     read has no readers: its members cannot be listed.
+
+    Without *now* the time is taken once the lock is held: a cutoff taken
+    before would miss threads the pass that held it stored after, and the
+    fetch would take them for deleted.
     """
     sync_id = str(channel["id"])
     with slack_dal.sync_lock(sync_id, wait=since is not None) as free:
         if not free:
             return "busy", False
+        now = now or datetime.now(timezone.utc)
         slack_dal.record_sync(sync_id, status="syncing", now=now)
         try:
             fetch_channel(channel, client, now=now, since=since)
+            if app_users is not None:
+                refresh_readers(channel, client, app_users)
         except SlackAccessError:
             slack_dal.set_channel_readers(sync_id, [])
             since_when = channel.get("unreadable_since") or now
@@ -385,8 +395,6 @@ def sync_channel(
                 unreadable_since=since_when,
             )
             return "needs_invite", False
-        if app_users is not None:
-            refresh_readers(channel, client, app_users)
         slack_dal.record_sync(sync_id, status="ok", now=now, unreadable_since=None)
         remembered = False
         if remember:
@@ -407,7 +415,9 @@ def sync_slack_channels(
 
     A channel is read with its own connection's token, so one connection with
     no token, or a revoked one, fails its own channels and leaves the rest.
+    Transcripts of channels removed since are deleted after.
     """
+    pinned = now
     now = now or datetime.now(timezone.utc)
     connections = {row["id"]: row for row in slack_dal.list_connections()}
     clients: dict[str, SlackApiClient | None] = {}
@@ -465,7 +475,7 @@ def sync_slack_channels(
             status, wrote = sync_channel(
                 channel,
                 client,
-                now=now,
+                now=pinned,
                 since=since,
                 remember=remember,
                 app_users=app_users[name],
@@ -499,7 +509,38 @@ def sync_slack_channels(
             fetched += 1
         remembered += wrote
 
+    try:
+        forget_removed_channels()
+    except Exception:
+        logger.warning(
+            "slack-sync: could not delete removed channels' memory", exc_info=True
+        )
     return SyncResult(fetched, remembered, needs_invite, failed)
+
+
+def forget_removed_channels() -> int:
+    """Delete the transcripts of channels that are gone. Returns how many went.
+
+    Removing a channel deletes its memory, but a sync that wrote after, while a
+    build held the row, cannot delete it then, and nothing lists the channel
+    since. Transcripts are listed before channels: one is written only for a
+    channel that exists, so one listed without its channel was removed.
+    """
+    rows = [row for row in uploads_dal.list_uploads() if row.get("origin") == _SLACK]
+    if not rows:
+        return 0
+    channels = slack_dal.list_channels()
+    teams = {row["id"]: row["team_id"] for row in slack_dal.list_connections()}
+    kept = {
+        (channel["database_name"], conversation_id(teams[key], channel["channel_id"]))
+        for channel in channels
+        if (key := channel["connection_id"]) in teams
+    }
+    return sum(
+        _forget_transcript(row)
+        for row in rows
+        if (row["database_name"], row["conversation_id"]) not in kept
+    )
 
 
 class SlackSyncScheduler(IntervalScheduler):

@@ -366,6 +366,14 @@ def test_turning_a_channel_off_clears_its_readers_and_on_keeps_them(tag: str) ->
     assert dal.channel_readers(channel["id"]) == set()
 
 
+def test_a_channel_that_is_off_gets_no_readers(tag: str) -> None:
+    channel = _channel(tag, _connection(tag))
+    dal.set_channel_enabled(channel["id"], False)
+    dal.set_channel_readers(channel["id"], ["ada"])
+    assert dal.channel_readers(channel["id"]) == set()
+    dal.set_channel_readers(str(uuid.uuid4()), ["ada"])
+
+
 def test_a_database_is_found_by_name_ignoring_case(tag: str) -> None:
     _database(f"{tag}_DB")
     assert dal.database_exists(f"{tag.upper()}_db")

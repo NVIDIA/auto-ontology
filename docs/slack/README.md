@@ -135,6 +135,8 @@ and matches them to Auto Ontology users by email (`users.lookupByEmail`):
   its members again; the same goes for a revoked token or a missing scope.
   Past 7 days unreadable the channel is disabled, and what it taught is kept
   until the channel is removed. Enabling it again starts the 7 days over.
+- **Turning a channel off** stops its sync and keeps what it taught, but nobody
+  gets it recalled until it is turned on again and a sync lists its members.
 - **One workspace.** The settings connect one workspace; disconnect it to
   connect another.
 - **Free-plan workspaces** only expose the last 90 days of history.
