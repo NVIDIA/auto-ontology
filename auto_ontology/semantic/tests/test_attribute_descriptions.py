@@ -46,8 +46,15 @@ def dal() -> Iterator[dict[str, MagicMock]]:
             side_effect=lambda descriptions: len(descriptions),
         ) as store,
         patch(f"{_MODULE}.describe_columns") as describe,
+        patch(f"{_MODULE}.fetch_notes_for_tables", return_value={}) as notes,
     ):
-        yield {"rows": rows, "ends": ends, "store": store, "describe": describe}
+        yield {
+            "rows": rows,
+            "ends": ends,
+            "store": store,
+            "describe": describe,
+            "notes": notes,
+        }
 
 
 def _prompt(dal: dict[str, MagicMock]) -> str:
@@ -110,6 +117,35 @@ def test_every_fact_reaches_the_prompt(dal) -> None:
             "attr:customers.joined": "When the customer signed up, as YYMMDD.",
         }
     )
+
+
+def test_supplement_notes_on_the_table_and_its_columns_reach_the_prompt(dal) -> None:
+    dal["rows"].return_value = [_row("tiers", "High_SeatsDesired")]
+    dal["notes"].return_value = {
+        "tiers": [
+            {"column_id": None, "column_name": None, "text": "One row per zone."},
+            {
+                "column_id": "col:tiers.High_SeatsDesired",
+                "column_name": "High_SeatsDesired",
+                "text": "High is a paid tier.",
+            },
+            {
+                "column_id": "col:tiers.Low_SeatsDesired",
+                "column_name": "Low_SeatsDesired",
+                "text": "Low is free.",
+            },
+        ]
+    }
+    dal["describe"].return_value = {}
+
+    stage.describe_column_attributes("gfn")
+
+    prompt = _prompt(dal)
+    dal["notes"].assert_called_once_with({"tiers"})
+    assert "Definitions from the data owner" in prompt
+    assert "- One row per zone." in prompt
+    assert "- High_SeatsDesired: High is a paid tier." in prompt
+    assert "Low is free" not in prompt
 
 
 def test_a_reference_out_of_the_column_is_named(dal) -> None:

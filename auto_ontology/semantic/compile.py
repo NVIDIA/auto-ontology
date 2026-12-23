@@ -19,6 +19,10 @@ from auto_ontology.semantic.domain import DomainSummary, load_domain_summary
 from auto_ontology.semantic.embed import build_semantic_embedder
 from auto_ontology.semantic.extension_tables import resolve_extension_tables
 from auto_ontology.semantic.semantic_fk import resolve_semantic_fks
+from auto_ontology.semantic.supplements import (
+    finish_supplement_digest,
+    start_supplement_digest,
+)
 from auto_ontology.semantic.term_families import resolve_term_families
 from auto_ontology.semantic.unmatched_fks import attach_unmatched_fk_columns
 
@@ -93,6 +97,11 @@ def _run_semantic_compilation(
     )
     logger.info("=" * 60)
 
+    # Supplements come first: their notes must be stored before the table
+    # stage writes the descriptions that read them.
+    logger.info("Digesting Supplements…")
+    digest = start_supplement_digest(database_name)
+
     # A failed table must fail the pass, but the stages below still run: they
     # build on the tables that did compile. The error is re-raised once those
     # stages are done (or skipped by a cancellation). A failed table is retried
@@ -120,8 +129,8 @@ def _run_semantic_compilation(
     if is_cancelled():
         _report_fallback_terms(database_name)
         logger.info(
-            "Semantic compilation cancelled (database=%r) — skipping the term "
-            "family, extension-table, FK, unmatched-FK, SqlAttribute, bridge-table and "
+            "Semantic compilation cancelled (database=%r) — skipping the "
+            "Supplement digest, term family, extension-table, FK, unmatched-FK, SqlAttribute, bridge-table and "
             "attribute-description stages; "
             "%d table(s) "
             "compiled in %.1fs",
@@ -133,8 +142,13 @@ def _run_semantic_compilation(
             raise table_failure
         return count
 
-    later_stage = "term family resolution"
+    later_stage = "Supplement digest"
     try:
+        # Needs the table stage's Terms and attributes; precedes FK resolution,
+        # which leaves a column a Supplement already linked alone.
+        supplements = finish_supplement_digest(digest)
+
+        later_stage = "term family resolution"
         family_count = 0
         if is_flag_enabled("term_families_enabled"):
             logger.info("=" * 60)
@@ -249,12 +263,13 @@ def _run_semantic_compilation(
     logger.log(
         logging.INFO if table_failure is None else logging.ERROR,
         "Semantic calculation finished %s (database=%r) — "
-        "%d table(s), %d term family(ies), %d extension table(s), "
+        "%d Supplement(s) digested, %d table(s), %d term family(ies), %d extension table(s), "
         "%d semantic FK edge(s), %d unmatched FK column(s) attached, "
         "%d SqlAttribute(s), %d bridge table(s), "
         "%d ColumnAttribute(s) described in %.1fs",
         verdict,
         database_name,
+        supplements.supplements,
         count,
         family_count,
         extension_count,

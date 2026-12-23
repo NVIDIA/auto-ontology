@@ -46,6 +46,7 @@ from auto_ontology.dal.sql_fragments import (
     table_description_certified_expr,
     table_description_expr,
 )
+from auto_ontology.dal.supplements import fetch_notes_for_tables
 from auto_ontology.dal.tags import (
     TARGET_COLUMN,
     TARGET_SCHEMA,
@@ -1451,7 +1452,10 @@ def fetch_table_column_names(database_name: str | None) -> list[dict[str, Any]]:
 
 
 def fetch_table_context(table_id: str) -> dict[str, Any]:
-    """``{columns, fks}`` for one table — what the SQL generator is handed.
+    """``{columns, fks, notes}`` for one table — what the SQL generator is handed.
+
+    ``notes`` are the definitions Supplements give for the table and its
+    columns (see :func:`auto_ontology.dal.supplements.fetch_notes_for_tables`).
 
     ``description`` falls back through the column's attributes;
     ``own_description`` is the column's alone.
@@ -1518,7 +1522,8 @@ def fetch_table_context(table_id: str) -> dict[str, Any]:
             .where(source.c.table_id == table_id)
         )
     ]
-    return {"columns": columns, "fks": fks}
+    notes = fetch_notes_for_tables([table_id]).get(table_id, [])
+    return {"columns": columns, "fks": fks, "notes": notes}
 
 
 def fetch_tables_and_columns_by_node_ids(

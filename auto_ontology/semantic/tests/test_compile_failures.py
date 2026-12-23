@@ -22,6 +22,7 @@ from auto_ontology.dal.attributes import SemanticFkEvidence
 from auto_ontology.semantic import pipeline, semantic_fk, unmatched_fks
 from auto_ontology.semantic.models import ProcessTableResult
 from auto_ontology.semantic.pipeline import TableCompilationError
+from auto_ontology.semantic.supplements import SupplementDigestCounts
 
 _STAGES = (
     "resolve_term_families",
@@ -44,6 +45,12 @@ def stages(monkeypatch: pytest.MonkeyPatch) -> dict[str, MagicMock]:
     mocks["suggest_sql_attributes"] = MagicMock(return_value=0)
     monkeypatch.setattr(
         suggester, "suggest_sql_attributes", mocks["suggest_sql_attributes"]
+    )
+    monkeypatch.setattr(compile_mod, "start_supplement_digest", MagicMock())
+    monkeypatch.setattr(
+        compile_mod,
+        "finish_supplement_digest",
+        MagicMock(return_value=SupplementDigestCounts()),
     )
     monkeypatch.setattr(compile_mod, "load_domain_summary", lambda db: None)
     monkeypatch.setattr(compile_mod, "build_semantic_embedder", MagicMock())

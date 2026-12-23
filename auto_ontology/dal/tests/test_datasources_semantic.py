@@ -808,7 +808,11 @@ def test_table_context_fks_are_outgoing_only(world) -> None:
 
 
 def test_table_context_of_a_missing_table_is_empty_not_an_error() -> None:
-    assert d.fetch_table_context("no-such-table") == {"columns": [], "fks": []}
+    assert d.fetch_table_context("no-such-table") == {
+        "columns": [],
+        "fks": [],
+        "notes": [],
+    }
 
 
 def test_table_context_keeps_the_columns_own_description_apart(world) -> None:

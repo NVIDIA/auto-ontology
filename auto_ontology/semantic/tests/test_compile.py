@@ -11,12 +11,97 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from auto_ontology.semantic import compile as semantic_compile
+from auto_ontology.semantic.supplements import SupplementDigestCounts
 
 
 @pytest.fixture(autouse=True)
 def _every_stage_on(monkeypatch: pytest.MonkeyPatch) -> None:
     """Run every stage unless a test says otherwise, without reading Postgres."""
     monkeypatch.setattr(semantic_compile, "is_flag_enabled", lambda key: True)
+    monkeypatch.setattr(semantic_compile, "start_supplement_digest", MagicMock())
+    monkeypatch.setattr(
+        semantic_compile,
+        "finish_supplement_digest",
+        MagicMock(return_value=SupplementDigestCounts()),
+    )
+
+
+def _stub_stages(events: list[str]) -> list[object]:
+    """Patches for every stage, each appending its name to *events*."""
+
+    def stage(name: str, result: object = 0) -> MagicMock:
+        return MagicMock(side_effect=lambda *_a, **_k: events.append(name) or result)
+
+    return [
+        patch.object(semantic_compile, "load_domain_summary", return_value=MagicMock()),
+        patch.object(
+            semantic_compile, "build_semantic_embedder", return_value=MagicMock()
+        ),
+        patch.object(
+            semantic_compile, "start_supplement_digest", stage("digest start", "d")
+        ),
+        patch.object(semantic_compile, "compile_semantic_layer", stage("tables", 1)),
+        patch.object(
+            semantic_compile,
+            "finish_supplement_digest",
+            stage("digest finish", SupplementDigestCounts(supplements=2)),
+        ),
+        patch.object(semantic_compile, "resolve_term_families", stage("families")),
+        patch.object(semantic_compile, "resolve_extension_tables", stage("extensions")),
+        patch.object(semantic_compile, "resolve_semantic_fks", stage("fks")),
+        patch.object(
+            semantic_compile, "attach_unmatched_fk_columns", stage("unmatched")
+        ),
+        patch(
+            "auto_ontology.semantic.sql_attribute_suggester.suggest_sql_attributes",
+            stage("history"),
+        ),
+        patch.object(
+            semantic_compile, "build_bridge_tables_sql_attributes", stage("bridge")
+        ),
+        patch.object(semantic_compile, "describe_column_attributes", stage("describe")),
+        patch.object(
+            semantic_compile, "fetch_fallback_term_names_for_database", return_value=[]
+        ),
+    ]
+
+
+def test_supplements_are_pulled_before_the_tables_and_written_before_fks(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    events: list[str] = []
+    patches = _stub_stages(events)
+    with (
+        patch.object(semantic_compile, "is_cancelled", return_value=False),
+        caplog.at_level("INFO", logger="auto_ontology.semantic.compile"),
+    ):
+        for p in patches:
+            p.start()
+        try:
+            semantic_compile._run_semantic_compilation("dbx")
+            semantic_compile.finish_supplement_digest.assert_called_once_with("d")
+        finally:
+            for p in patches:
+                p.stop()
+
+    assert events[:4] == ["digest start", "tables", "digest finish", "families"]
+    assert events.index("digest finish") < events.index("fks")
+    assert "2 Supplement(s) digested" in caplog.text
+
+
+def test_a_cancelled_compilation_leaves_supplements_undigested() -> None:
+    events: list[str] = []
+    patches = _stub_stages(events)
+    with patch.object(semantic_compile, "is_cancelled", return_value=True):
+        for p in patches:
+            p.start()
+        try:
+            semantic_compile._run_semantic_compilation("dbx")
+        finally:
+            for p in patches:
+                p.stop()
+
+    assert events == ["digest start", "tables"]
 
 
 def test_fallback_report_runs_after_unmatched_fk_can_create_a_term(
