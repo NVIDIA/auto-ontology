@@ -18,7 +18,6 @@ from auto_ontology.semantic.supplements import (
     _Classification,
     _Definitions,
     _Description,
-    _ForeignKey,
     _Note,
     _SqlAttribute,
 )
@@ -125,10 +124,7 @@ def dal(monkeypatch: pytest.MonkeyPatch) -> dict[str, MagicMock]:
         "set_term_description": MagicMock(return_value=True),
         "refresh_term_embeddings": MagicMock(),
         "create_sql_attribute": MagicMock(return_value={"id": "sa1"}),
-        "stated_fk_containment": MagicMock(return_value=1.0),
-        "merge_semantic_fk": MagicMock(return_value=True),
         "is_cancelled": MagicMock(return_value=False),
-        "is_flag_enabled": MagicMock(return_value=True),
         "information": MagicMock(return_value="No matches for 'x'."),
         "get_llm_client": MagicMock(),
         "invoke_with_structured_output": model,
@@ -302,9 +298,6 @@ def test_names_not_in_the_catalog_are_dropped(dal) -> None:
                 _Note(table="gfn.nowhere", text="Dropped."),
                 _Note(table="gfn.balance_v", column="nope", text="Dropped."),
             ],
-            foreign_keys=[
-                _ForeignKey(column="gfn.sessions.nope", references="gfn.zones.id")
-            ],
         ),
     )
 
@@ -312,11 +305,9 @@ def test_names_not_in_the_catalog_are_dropped(dal) -> None:
 
     result = _recorded(dal)
     assert [n["text"] for n in result["notes"]] == ["Kept."]
-    assert result["foreign_keys"] == []
     assert result["dropped"] == [
         "note on gfn.nowhere",
         "note on gfn.balance_v.nope",
-        "foreign key gfn.sessions.nope -> gfn.zones.id",
     ]
 
 
@@ -373,7 +364,7 @@ def test_a_statement_with_nothing_to_store_is_still_digested(dal) -> None:
     ].call_args.args
     assert (prompt_id, database, content) == ("p1", "gfn", _PAID)
     assert result["database"] == "gfn"
-    assert result["sql_attributes"] == result["notes"] == result["foreign_keys"] == []
+    assert result["sql_attributes"] == result["notes"] == []
 
 
 def test_an_sql_attribute_joins_the_term_of_the_columns_it_reads(dal) -> None:
@@ -412,31 +403,6 @@ def test_a_rejected_sql_attribute_is_recorded_not_raised(dal) -> None:
     assert counts.sql_attributes == 0
     (entry,) = _recorded(dal)["sql_attributes"]
     assert entry["error"] == "taken"
-
-
-def test_a_stated_fk_is_written_when_the_key_holds_the_values(dal) -> None:
-    _stated_fk(dal)
-
-    counts = sup.digest_supplements("gfn")
-
-    column = dal["stated_fk_containment"].call_args.args[1]
-    assert column == {"name": "zone_id", "table_name": "sessions", "schema_name": "gfn"}
-    src, tgt, evidence = dal["merge_semantic_fk"].call_args.args
-    assert (src, tgt) == ("c:sessions.zone_id", "a:zones.id")
-    assert evidence.method == "supplement" and evidence.containment == 1.0
-    assert counts.foreign_keys == 1
-
-
-def test_a_stated_fk_the_values_contradict_is_refused(dal) -> None:
-    _stated_fk(dal)
-    dal["stated_fk_containment"].return_value = 0.4
-
-    counts = sup.digest_supplements("gfn")
-
-    dal["merge_semantic_fk"].assert_not_called()
-    assert counts.foreign_keys == 0
-    (entry,) = _recorded(dal)["foreign_keys"]
-    assert entry["written"] is False and "40%" in entry["reason"]
 
 
 def _noted(dal: dict[str, MagicMock]) -> None:
@@ -593,53 +559,6 @@ def test_an_sql_attribute_whose_table_has_no_term_is_retried(dal) -> None:
     assert "gfn.balance_v has no Term" in _failed_reason(dal)
 
 
-def _stated_fk(dal: dict[str, MagicMock]) -> None:
-    _classified(
-        dal,
-        _Classification(
-            foreign_keys=[
-                _ForeignKey(column="gfn.sessions.zone_id", references="gfn.zones.id")
-            ]
-        ),
-    )
-
-
-def test_a_stated_fk_whose_values_could_not_be_compared_is_retried(dal) -> None:
-    _stated_fk(dal)
-    dal["stated_fk_containment"].return_value = None
-
-    sup.digest_supplements("gfn")
-
-    dal["merge_semantic_fk"].assert_not_called()
-    assert "values could not be compared" in _failed_reason(dal)
-
-
-def test_a_stated_fk_to_a_column_that_is_not_a_key_is_refused(dal) -> None:
-    _stated_fk(dal)
-    dal["stated_fk_containment"].side_effect = sup.NotAKeyError("a:zones.id")
-
-    sup.digest_supplements("gfn")
-
-    dal["merge_semantic_fk"].assert_not_called()
-    (entry,) = _recorded(dal)["foreign_keys"]
-    assert entry["reason"] == "the referenced column is not a key"
-
-
-def test_with_fk_validation_off_the_warehouse_is_not_queried(dal) -> None:
-    _stated_fk(dal)
-    dal["is_flag_enabled"].return_value = False
-
-    counts = sup.digest_supplements("gfn")
-
-    dal["is_flag_enabled"].assert_called_with("semantic_fk_validation_enabled")
-    dal["stated_fk_containment"].assert_not_called()
-    *_, evidence = dal["merge_semantic_fk"].call_args.args
-    assert evidence.method == "supplement" and evidence.containment is None
-    assert counts.foreign_keys == 1
-    (entry,) = _recorded(dal)["foreign_keys"]
-    assert entry["validated"] is False
-
-
 def test_a_failed_description_rewrite_is_retried(dal) -> None:
     _noted(dal)
     _answer(dal, _Description, RuntimeError("LLM down"))
@@ -772,6 +691,21 @@ def test_a_retry_drops_notes_on_tables_no_longer_in_the_catalog(dal) -> None:
     assert [n["text"] for n in result["notes"]] == ["Kept."]
     assert result["dropped"] == ["note on t:gone"]
     dal["invoke_with_structured_output"].assert_not_called()
+
+
+def test_the_classifier_is_not_asked_for_foreign_keys(dal) -> None:
+    assert set(_Classification.model_fields) == {"sql_attributes", "notes"}
+
+
+def test_a_retry_saved_with_foreign_keys_resumes_without_them(dal) -> None:
+    fk = {"column": "gfn.sessions.zone_id", "references": "gfn.zones.id"}
+    _retry(dal, _resumed({"foreign_keys": [{"item": fk, "entry": None}]}))
+
+    counts = sup.digest_supplements("gfn")
+
+    assert counts.supplements == 1
+    assert "foreign_keys" not in _recorded(dal)
+    dal["mark_supplement_failed"].assert_not_called()
 
 
 def test_a_retry_saved_before_other_tables_existed_still_resumes(dal) -> None:

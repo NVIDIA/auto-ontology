@@ -586,33 +586,6 @@ def _deterministic_join_default(group: list[dict[str, Any]]) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 
-def stated_fk_containment(
-    database_name: str, column: dict[str, Any], attribute_id: str
-) -> float | None:
-    """Share of *column*'s distinct values that the attribute's key column holds.
-
-    For a reference a person stated rather than one found here. *column*
-    carries ``name``, ``table_name`` and ``schema_name``. ``None`` when it
-    cannot be measured now: no connector, or a count that failed or covered
-    only some of the values. Raises :class:`NotAKeyError` when the attribute's
-    column is not a key candidate.
-    """
-    connector = _resolve_connector(database_name)
-    if connector is None:
-        return None
-    keys = _KeyIndex(database_name, connector, probe=False)
-    if keys.target(attribute_id) is None:
-        raise NotAKeyError(attribute_id)
-    counts = _full_counts(keys, column, attribute_id)
-    if counts is None or not counts.complete:
-        return None
-    return counts.matched / counts.total
-
-
-class NotAKeyError(ValueError):
-    """The column a stated reference names is not a key candidate."""
-
-
 def _resolve_connector(database_name: str) -> SQLDatabase | None:
     """Return the configured connector matching *database_name*."""
     target = database_name.casefold()

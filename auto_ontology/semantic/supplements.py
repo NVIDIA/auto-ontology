@@ -15,9 +15,7 @@ digest turns the ones not yet digested into what the layer stores:
 - **notes** — what the statement says a table or column means. They are
   stored as ``supplement_note`` rows; the digest rewrites the descriptions
   they change, and every later prompt that writes a Term or ColumnAttribute
-  description reads them, so a table compiled again states them too;
-- **foreign keys** — a column the statement says refers to another table's
-  column, stored as a semantic FK when the target holds the column's values.
+  description reads them, so a table compiled again states them too.
 
 :func:`digest_supplements` runs once the rest of the compile is done, so
 every table has its Terms, descriptions and embeddings. It finds what a
@@ -27,14 +25,13 @@ Supplement, stores its notes and rewrites the descriptions they change. The
 second writes each Supplement's SQL attributes over what the catalog shows
 after that, with every Supplement's notes on the tables involved, so one
 Supplement's definitions (which tiers are paid, a table's grain) reach the
-queries another one defines. Then the foreign keys are written and each
-Supplement is recorded as digested by this database.
+queries another one defines. Then each Supplement is recorded as digested
+by this database.
 
 Each database digests a Supplement once per text, so one naming tables of
 two databases is digested by the compile of each. A Supplement whose digest
 left something undone — an SQL attribute whose table has no Term, a
-reference whose values could not be compared, a description rewrite that
-failed — is recorded as failed instead, with its classification and what it
+description rewrite that failed — is recorded as failed instead, with its classification and what it
 finished, and the next compile resumes from there: it asks the model nothing
 and redoes only what was left undone.
 """
@@ -54,11 +51,7 @@ from typing import Any
 from langchain_core.messages import HumanMessage, SystemMessage
 from pydantic import BaseModel, Field
 
-from auto_ontology.dal.attributes import (
-    SemanticFkEvidence,
-    fetch_semantic_fk_ends,
-    merge_semantic_fk,
-)
+from auto_ontology.dal.attributes import fetch_semantic_fk_ends
 from auto_ontology.dal.supplements import (
     delete_orphan_supplement_notes,
     fetch_attribute_terms,
@@ -74,13 +67,10 @@ from auto_ontology.dal.supplements import (
     set_attribute_description_suggestion,
     set_term_description,
 )
-from auto_ontology.infra.feature_flags import is_flag_enabled
 from auto_ontology.retrieval.text_to_sql.react.context import ToolContext
 from auto_ontology.retrieval.text_to_sql.react.information import information
 from auto_ontology.semantic.cancellation import is_cancelled
 from auto_ontology.semantic.constants import SQL_ATTR_SOURCE_SUPPLEMENT
-from auto_ontology.semantic.fk_values import MIN_CONTAINMENT
-from auto_ontology.semantic.semantic_fk import NotAKeyError, stated_fk_containment
 from auto_ontology.semantic.supplement_notes import note_line
 from auto_ontology.server.sql_attributes.service import (
     SqlAttributeExpressionConflict,
@@ -112,7 +102,7 @@ You turn a statement a data owner wrote about their database into what a \
 semantic layer stores. You are given the statement, what a search of the \
 semantic layer found for it (Terms — business concepts — with their \
 attributes and definitions, tables, columns), and the tables it may concern, \
-each with its columns and the Terms already made from it. Return three lists:
+each with its columns and the Terms already made from it. Return two lists:
 
 - sql_attributes: each computation the statement defines that one SQL query \
 over the listed tables can express — a measure, a ratio, a filter, a \
@@ -129,8 +119,6 @@ definitions, units, caveats, what a value stands for. Name the table as \
 schema.table and the column exactly as listed, or leave the column empty for \
 a note on the whole table. Keep the owner's wording; one note per table or \
 column.
-- foreign_keys: each column the statement says refers to another table's \
-column (holds its values), both written as schema.table.column.
 
 One statement can give several items: a definition that is also a \
 computation gives both a note and an SQL attribute. Only use names from the \
@@ -205,15 +193,9 @@ class _Note(BaseModel):
     text: str
 
 
-class _ForeignKey(BaseModel):
-    column: str = Field(description="The referring column, as schema.table.column")
-    references: str = Field(description="The referenced column, as schema.table.column")
-
-
 class _Classification(BaseModel):
     sql_attributes: list[_SqlAttribute] = Field(default_factory=list)
     notes: list[_Note] = Field(default_factory=list)
-    foreign_keys: list[_ForeignKey] = Field(default_factory=list)
 
 
 class _Description(BaseModel):
@@ -396,16 +378,13 @@ class _Pending:
     content: str
     sql_attributes: list[_SqlAttribute]
     notes: list[dict[str, Any]]
-    foreign_keys: list[_ForeignKey]
     dropped: list[str]
     sql_done: list[dict[str, Any] | None] = field(default_factory=list)
-    fk_done: list[dict[str, Any] | None] = field(default_factory=list)
     redescribed_before: list[str] = field(default_factory=list)
     redo: set[str] | None = None
 
     def __post_init__(self) -> None:
         self.sql_done += [None] * (len(self.sql_attributes) - len(self.sql_done))
-        self.fk_done += [None] * (len(self.foreign_keys) - len(self.fk_done))
 
     def note_keys(self) -> set[str]:
         """What its notes make rewrite, each by its key.
@@ -438,7 +417,6 @@ class SupplementDigestCounts:
     supplements: int = 0
     notes: int = 0
     sql_attributes: int = 0
-    foreign_keys: int = 0
     redescribed: int = 0
 
 
@@ -510,7 +488,6 @@ def digest_supplements(database_name: str) -> SupplementDigestCounts:
         for column in table.columns.values()
         for aid in column.attribute_ids
     )
-    validate_fks = is_flag_enabled("semantic_fk_validation_enabled")
 
     for pending in pendings:
         if is_cancelled():
@@ -525,28 +502,18 @@ def digest_supplements(database_name: str) -> SupplementDigestCounts:
             )
             for attr, done in zip(pending.sql_attributes, pending.sql_done)
         ]
-        fk_entries = [
-            done
-            or _attempt(
-                {"column": fk.column, "references": fk.references, "written": False},
-                lambda fk=fk: _write_foreign_key(
-                    fk, catalog, database_name, validate_fks
-                ),
-            )
-            for fk, done in zip(pending.foreign_keys, pending.fk_done)
-        ]
         names = set(pending.redescribed_before) | {
             name for key in pending.note_keys() for name in redescribed.get(key, [])
         }
         rewrites_left = pending.rewrite_keys() & not_redescribed
-        undone = _undone(sql_entries, fk_entries, rewrites_left)
+        undone = _undone(sql_entries, rewrites_left)
         if undone:
             mark_supplement_failed(
                 pending.prompt_id,
                 database_name,
                 pending.content,
                 "left undone, retried next compile: " + "; ".join(undone),
-                _pending_state(pending, sql_entries, fk_entries, names, rewrites_left),
+                _pending_state(pending, sql_entries, names, rewrites_left),
             )
             continue
         result: dict[str, Any] = {
@@ -561,7 +528,6 @@ def digest_supplements(database_name: str) -> SupplementDigestCounts:
                 if n["table_id"] in catalog.tables
             ],
             "sql_attributes": sql_entries,
-            "foreign_keys": fk_entries,
             "redescribed": sorted(names),
             "dropped": pending.dropped,
         }
@@ -576,19 +542,13 @@ def digest_supplements(database_name: str) -> SupplementDigestCounts:
             for entry, done in zip(sql_entries, pending.sql_done)
             if done is None and entry.get("id")
         )
-        counts.foreign_keys += sum(
-            1
-            for entry, done in zip(fk_entries, pending.fk_done)
-            if done is None and entry["written"]
-        )
     counts.redescribed = len({name for names in redescribed.values() for name in names})
     logger.info(
         "Supplements digested: %d — %d note(s), %d SqlAttribute(s), "
-        "%d semantic FK(s), %d description(s) rewritten",
+        "%d description(s) rewritten",
         counts.supplements,
         counts.notes,
         counts.sql_attributes,
-        counts.foreign_keys,
         counts.redescribed,
     )
     return counts
@@ -605,22 +565,12 @@ def _attempt(
         return {**base, "error": f"writing failed: {exc}", "retry": True}
 
 
-def _undone(
-    sql_entries: list[dict[str, Any]],
-    fk_entries: list[dict[str, Any]],
-    rewrites_left: set[str],
-) -> list[str]:
+def _undone(sql_entries: list[dict[str, Any]], rewrites_left: set[str]) -> list[str]:
     """What the digest could not do yet and a later compile may."""
     undone = [
         f"SQL attribute {a['name']!r}: {a['error']}"
         for a in sql_entries
         if a.get("retry")
-    ]
-    undone += [
-        f"foreign key {f['column']} -> {f['references']}: "
-        f"{f.get('reason') or f.get('error')}"
-        for f in fk_entries
-        if f.get("retry")
     ]
     if rewrites_left:
         undone.append("a description rewrite failed")
@@ -630,7 +580,6 @@ def _undone(
 def _pending_state(
     pending: _Pending,
     sql_entries: list[dict[str, Any]],
-    fk_entries: list[dict[str, Any]],
     redescribed: set[str],
     rewrites_left: set[str],
 ) -> dict[str, Any]:
@@ -645,10 +594,6 @@ def _pending_state(
         "sql_attributes": [
             {"item": attr.model_dump(), "entry": finished(entry)}
             for attr, entry in zip(pending.sql_attributes, sql_entries)
-        ],
-        "foreign_keys": [
-            {"item": fk.model_dump(), "entry": finished(entry)}
-            for fk, entry in zip(pending.foreign_keys, fk_entries)
         ],
         "redescribed": sorted(redescribed),
         "redo": sorted(rewrites_left),
@@ -676,16 +621,13 @@ def _resume(
         else:
             dropped.append(f"note on {note.get('column_name') or note['table_id']}")
     sql = state.get("sql_attributes", [])
-    fks = state.get("foreign_keys", [])
     return _Pending(
         supplement["id"],
         supplement["content"],
         [_SqlAttribute.model_validate(s["item"]) for s in sql],
         notes,
-        [_ForeignKey.model_validate(f["item"]) for f in fks],
         dropped,
         sql_done=[s.get("entry") for s in sql],
-        fk_done=[f.get("entry") for f in fks],
         redescribed_before=list(state.get("redescribed", [])),
         redo=set(state.get("redo", [])),
     )
@@ -818,10 +760,6 @@ def _touched(pending: _Pending, catalog: _Catalog) -> set[str]:
     }
     for attr in pending.sql_attributes:
         touched |= _tables_read(attr, catalog)
-    for fk in pending.foreign_keys:
-        for name in (fk.column, fk.references):
-            if found := catalog.column(name):
-                touched.add(found[0].id)
     return touched
 
 
@@ -855,19 +793,11 @@ def _resolve(
     sql_attributes, sql_dropped = _resolve_sql(result.sql_attributes, catalog)
     dropped += sql_dropped
 
-    foreign_keys = []
-    for fk in result.foreign_keys:
-        if catalog.column(fk.column) is None or catalog.column(fk.references) is None:
-            dropped.append(f"foreign key {fk.column} -> {fk.references}")
-        else:
-            foreign_keys.append(fk)
-
     return _Pending(
         supplement["id"],
         supplement["content"],
         sql_attributes,
         list(notes.values()),
-        foreign_keys,
         dropped,
     )
 
@@ -952,67 +882,6 @@ def _write_sql_attribute(
         entry["error"] = str(exc)
         return entry
     entry["id"] = created["id"]
-    return entry
-
-
-def _write_foreign_key(
-    fk: _ForeignKey, catalog: _Catalog, database_name: str, validate: bool
-) -> dict[str, Any]:
-    """Write the stated reference when the referenced key holds the column's values.
-
-    With *validate* false — ``semantic_fk_validation_enabled`` off — the
-    warehouse is not queried and the reference is written unchecked, as FK
-    resolution writes the references it infers.
-    """
-    entry: dict[str, Any] = {
-        "column": fk.column,
-        "references": fk.references,
-        "written": False,
-    }
-    source = catalog.column(fk.column)
-    target = catalog.column(fk.references)
-    if source is None or target is None:
-        entry["reason"] = "not in the catalog"
-        return entry
-    (source_table, source_column), (_, target_column) = source, target
-    if not target_column.attribute_ids:
-        entry["reason"] = "the referenced column has no attribute"
-        return entry
-    attribute_id = target_column.attribute_ids[0]
-    containment: float | None = None
-    if validate:
-        try:
-            containment = stated_fk_containment(
-                database_name,
-                {
-                    "name": source_column.name,
-                    "table_name": source_table.name,
-                    "schema_name": source_table.schema_name,
-                },
-                attribute_id,
-            )
-        except NotAKeyError:
-            entry["reason"] = "the referenced column is not a key"
-            return entry
-        entry["containment"] = containment
-        if containment is None:
-            entry["reason"] = "values could not be compared"
-            entry["retry"] = True
-            return entry
-        if containment < MIN_CONTAINMENT:
-            entry["reason"] = (
-                f"the referenced column holds {containment:.0%} of the values"
-            )
-            return entry
-    else:
-        entry["validated"] = False
-    entry["written"] = merge_semantic_fk(
-        source_column.id,
-        attribute_id,
-        SemanticFkEvidence(method="supplement", containment=containment),
-    )
-    if not entry["written"]:
-        entry["reason"] = "refused: the columns are in different databases"
     return entry
 
 
