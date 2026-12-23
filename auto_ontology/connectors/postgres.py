@@ -328,12 +328,14 @@ class PostgresDatabase(SQLDatabase):
                 v.table_name       AS table_name,
                 v.view_definition  AS view_definition
             FROM information_schema.views v
+            JOIN pg_namespace n ON n.nspname = v.table_schema
+            JOIN pg_class c ON c.relnamespace = n.oid AND c.relname = v.table_name
             WHERE v.table_schema NOT IN ('pg_catalog', 'information_schema')
               -- Skip views an extension owns (see get_tables).
               AND NOT EXISTS (
                   SELECT 1 FROM pg_depend d
                   WHERE d.classid = 'pg_class'::regclass
-                    AND d.objid = format('%I.%I', v.table_schema, v.table_name)::regclass
+                    AND d.objid = c.oid
                     AND d.deptype = 'e'
               )
             ORDER BY v.table_schema, v.table_name
