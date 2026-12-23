@@ -2,16 +2,34 @@
 // All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { requests } from './requests';
+import { pageQuery, requests } from './requests';
 import type {
 	ConversationUpload,
 	ConversationUploadInput,
+	ConversationUploadListParams,
+	ConversationUploadPage,
 	DeletedConversationUpload,
 } from '@/types/conversationUploads';
-import type { ApiResponse } from './types';
 
 export const conversationUploadsApi = {
-	list: (): Promise<ApiResponse<ConversationUpload[]>> => requests.get('conversation-uploads'),
+	/** One page of the uploaded files; filters left empty are left out of the URL. */
+	list: ({
+		query,
+		fileTypes = [],
+		states = [],
+		sortBy,
+		descending,
+		skip,
+		limit,
+	}: ConversationUploadListParams = {}) =>
+		requests.get<ConversationUploadPage>('conversation-uploads', {
+			...(query ? { query } : {}),
+			...(fileTypes.length > 0 ? { file_types: fileTypes } : {}),
+			...(states.length > 0 ? { states } : {}),
+			...(sortBy ? { sort_by: sortBy } : {}),
+			...(descending != null ? { descending } : {}),
+			...pageQuery({ skip, limit }),
+		}),
 
 	/**
 	 * Uploads one conversation file and waits for its turns to be ingested; the
