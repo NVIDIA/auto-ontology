@@ -81,7 +81,10 @@ from typing import TYPE_CHECKING, Any
 from sqlalchemy import select
 
 from auto_ontology.connectors import get_connectors
-from auto_ontology.connectors.base import StatementTimeoutUnavailable
+from auto_ontology.connectors.base import (
+    StatementCancelled,
+    StatementTimeoutUnavailable,
+)
 from auto_ontology.dal.attributes import fetch_columns_for_literal_validation
 from auto_ontology.dal.rules import list_rules
 from auto_ontology.dal.session import IN_QUERY_BATCH, store
@@ -266,7 +269,11 @@ def _profile_evidence(row: dict[str, Any], dialect: str | None = None) -> set[st
 
 
 def _execute_probe(
-    connector: "SQLDatabase", sql: str, parameters: list[str], remaining_s: float
+    connector: "SQLDatabase",
+    sql: str,
+    parameters: list[str],
+    remaining_s: float,
+    deadline: float,
 ) -> Any:
     """Run a membership probe, capped the way the profiling queries are.
 
@@ -290,6 +297,11 @@ def _execute_probe(
         # the cap, and let the refusal leave the literals unchecked.
         # Only connectors advertising the argument ever receive it.
         kwargs["require_timeout"] = True
+    if getattr(connector, "supports_cancel_check", False) is True:
+        # Setup inside execute() can take round trips (connect, session
+        # settings); a stop or the deadline arriving there must still
+        # keep the literals unsent. Only advertisers receive the check.
+        kwargs["cancel_check"] = lambda: is_cancelled() or time.monotonic() >= deadline
     return connector.execute(sql, parameters, **kwargs)
 
 
@@ -349,7 +361,12 @@ def _probe_column(
             f"SELECT DISTINCT {selected} FROM {qualified} "
             f"WHERE {quoted} IN ({placeholders})"
         )
-        df = _execute_probe(connector, sql, list(literals), remaining_s)
+        df = _execute_probe(connector, sql, list(literals), remaining_s, deadline)
+    except StatementCancelled:
+        # A stop arrived during connector setup, before dispatch: the
+        # literals were never sent. Not a failure, and the breaker —
+        # which also guards profiling — must not record it.
+        return None
     except StatementTimeoutUnavailable:
         # Not a probe failure and not the warehouse's fault: the cap
         # cannot be enforced, so no probe ran. It must not trip the
@@ -428,6 +445,32 @@ def _pii_rule_column_ids(column_ids: set[str]) -> set[str]:
     return matched
 
 
+def _relation_in_scope(connector: Any, row: dict[str, Any]) -> bool:
+    """Whether *connector* would ingest *row*'s relation.
+
+    Stored rows select probe targets, and an imported model can name
+    relations outside the operator's schema selection or table filter.
+    The connector's own scope predicate decides, with no I/O; a
+    connector that cannot answer — no predicate, or it raises — fails
+    closed, because a false negative only leaves literals unchecked
+    while a false positive sends description text outside the selection.
+    """
+    predicate = getattr(connector, "relation_in_ingest_scope", None)
+    if not callable(predicate):
+        return False
+    try:
+        return bool(predicate(row.get("schema_name"), row["table_name"]))
+    except Exception:
+        logger.warning(
+            "Description-literal check could not settle ingest scope for "
+            "%s.%s — not probing it",
+            row.get("schema_name"),
+            row.get("table_name"),
+            exc_info=True,
+        )
+        return False
+
+
 def validate_description_literals(
     database_name: str,
     *,
@@ -485,6 +528,7 @@ def validate_description_literals(
     report = LiteralValidationReport()
     probes_left = MAX_PROBE_QUERIES
     timeout_unavailable = False
+    out_of_scope_columns = 0
     started = time.monotonic()
     skipped_keys: set[Any] = set()
 
@@ -600,8 +644,14 @@ def validate_description_literals(
             # probe skipped for budget, breaker, cancellation or
             # failure leaves the literal unchecked rather than trusting
             # the stored profile.
+            in_scope = connector is not None and _relation_in_scope(
+                connector, column_row
+            )
+            if connector is not None and not in_scope:
+                out_of_scope_columns += 1
             fixed_limit = (
                 connector is None
+                or not in_scope
                 or not is_string_type(column_row.get("data_type"))
                 or _parameter_placeholder(connector) is None
                 or (
@@ -711,6 +761,13 @@ def validate_description_literals(
                         )
                     )
 
+    if out_of_scope_columns:
+        logger.info(
+            "Description-literal check (database=%r): %d column(s) outside "
+            "the operator's ingest selection were not probed",
+            database_name,
+            out_of_scope_columns,
+        )
     _log_report(database_name, report)
     return report
 

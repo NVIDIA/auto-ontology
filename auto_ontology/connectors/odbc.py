@@ -76,14 +76,18 @@ import os
 import re
 import threading
 import time
-from typing import Any, Mapping, Optional
+from typing import Any, Callable, Mapping, Optional
 from urllib.parse import parse_qsl, unquote, urlparse
 
 import pandas as pd
 from sqlglot.dialects.dialect import Dialect
 
 from auto_ontology.catalog.constants import TableTypes
-from auto_ontology.connectors.base import SQLDatabase, StatementTimeout
+from auto_ontology.connectors.base import (
+    SQLDatabase,
+    StatementTimeout,
+    raise_if_cancelled,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -687,6 +691,7 @@ class ODBCDatabase(SQLDatabase):
 
     supports_statement_timeout = True
     parameter_placeholder = "?"
+    supports_cancel_check = True
     # SQL_ATTR_ACCESS_MODE is advisory: many drivers accept and ignore it, so
     # an engine-level refusal of writes cannot be promised.
     supports_read_only = False
@@ -840,6 +845,19 @@ class ODBCDatabase(SQLDatabase):
     # ------------------------------------------------------------------
     # Properties
     # ------------------------------------------------------------------
+
+    def relation_in_ingest_scope(self, schema: Optional[str], table: str) -> bool:
+        """Ingest scope: _schema_ok, the predicate listing applies.
+
+        A driver with no schemas stores the catalog name as a stand-in
+        schema, and listing applies _schema_ok to that name, so the
+        same check applies here.
+        """
+        if not super().relation_in_ingest_scope(schema, table):
+            return False
+        if not getattr(self, "_has_schemas", True):
+            return self._schema_ok(schema or getattr(self, "_catalog", "") or "")
+        return bool(schema) and self._schema_ok(schema)
 
     @property
     def dialect(self) -> str:
@@ -1090,6 +1108,7 @@ class ODBCDatabase(SQLDatabase):
         parameters: Optional[list] = None,
         *,
         timeout_s: float | None = None,
+        cancel_check: Callable[[], bool] | None = None,
     ) -> pd.DataFrame:
         """Execute a statement and return a DataFrame.
 
@@ -1106,6 +1125,7 @@ class ODBCDatabase(SQLDatabase):
             (the OpenLink UDA PostgreSQL agent answers ``IM001``) gets the
             statement cancelled (``SQLCancel``) from a timer instead.
         """
+        raise_if_cancelled(cancel_check)
         logger.debug("ODBC executing (→ DataFrame): %s", sql[:200])
         with self._lock:
             started = time.monotonic()
@@ -1146,6 +1166,7 @@ class ODBCDatabase(SQLDatabase):
                     )
                     timer.daemon = True
                     timer.start()
+                raise_if_cancelled(cancel_check)
                 if parameters:
                     cursor.execute(sql, parameters)
                 else:

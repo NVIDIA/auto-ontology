@@ -32,7 +32,11 @@ import snowflake.connector
 from pytest import MonkeyPatch
 
 from auto_ontology.connectors import heavydb as heavydb_module
-from auto_ontology.connectors.base import StatementTimeout, StatementTimeoutUnavailable
+from auto_ontology.connectors.base import (
+    StatementCancelled,
+    StatementTimeout,
+    StatementTimeoutUnavailable,
+)
 from auto_ontology.connectors.clickhouse import ClickHouseDatabase, ClickHouseError
 from auto_ontology.connectors.connection_string_factory import build_connection_string
 from auto_ontology.connectors.databricks import DatabricksDatabase
@@ -475,6 +479,37 @@ def test_mysql_required_timeout_without_a_cap_is_a_caller_error(
         database.execute("SELECT 1", require_timeout=True)
 
 
+def test_mysql_cancel_on_entry_never_connects(monkeypatch: MonkeyPatch) -> None:
+    database, cursor = _fake_mysql(monkeypatch)
+    with pytest.raises(StatementCancelled):
+        database.execute("SELECT 1", cancel_check=lambda: True)
+    assert cursor.attempted == []
+
+
+def test_mysql_cancel_during_setup_never_sends_statement(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    """Setup (read-only, timeout) carries no parameters; a stop arriving
+    during it must still keep the caller's statement unsent."""
+    database, cursor = _fake_mysql(monkeypatch)
+    checks = {"n": 0}
+
+    def cancel_after_entry() -> bool:
+        checks["n"] += 1
+        return checks["n"] > 1
+
+    with pytest.raises(StatementCancelled):
+        database.execute(
+            "SELECT %s",
+            ["Active"],
+            timeout_s=30,
+            read_only=True,
+            cancel_check=cancel_after_entry,
+        )
+    assert all("SELECT %s" not in sql for sql, _ in cursor.executed)
+    assert cursor.executed  # setup did run
+
+
 def test_mysql_without_timeout_sends_no_setting(monkeypatch: MonkeyPatch) -> None:
     database, cursor = _fake_mysql(monkeypatch)
 
@@ -857,7 +892,7 @@ def test_snowflake_only_its_timeout_becomes_statement_timeout(
 ) -> None:
     database = SnowflakeDatabase("snowflake://u:p@acct?warehouse=WH&database=DB")
     error = snowflake.connector.errors.ProgrammingError(msg="failed", errno=errno)
-    monkeypatch.setattr(database, "_execute", lambda *args: _raise(error))
+    monkeypatch.setattr(database, "_execute", lambda *args, **kwargs: _raise(error))
 
     with pytest.raises(expected or snowflake.connector.errors.ProgrammingError):
         database.execute("SELECT 1", timeout_s=30)

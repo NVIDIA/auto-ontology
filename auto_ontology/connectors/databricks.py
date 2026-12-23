@@ -11,7 +11,7 @@ import math
 import re
 import time
 from contextlib import contextmanager
-from typing import Any, Iterator, Optional
+from typing import Any, Callable, Iterator, Optional
 from urllib.parse import parse_qs, unquote, urlparse
 
 import pandas as pd
@@ -19,7 +19,11 @@ from databricks import sql
 from databricks.sql.client import Connection
 from databricks.sql.exc import Error
 from auto_ontology.catalog.constants import TableTypes
-from auto_ontology.connectors.base import SQLDatabase, StatementTimeout
+from auto_ontology.connectors.base import (
+    SQLDatabase,
+    StatementTimeout,
+    raise_if_cancelled,
+)
 
 from auto_ontology.connectors.db_errors import is_session_lost
 
@@ -430,6 +434,7 @@ class DatabricksDatabase(SQLDatabase):
     # check this rather than assuming every connector supports one.
     supports_statement_timeout = True
     parameter_placeholder = "?"
+    supports_cancel_check = True
 
     def __init__(
         self,
@@ -473,6 +478,18 @@ class DatabricksDatabase(SQLDatabase):
         self._partition_readable: set[tuple[str, str]] = set()
         # Connection held open across a batch of statements; see :meth:`reuse_connection`.
         self._shared_connection: Connection | None = None
+
+    def relation_in_ingest_scope(self, schema: Optional[str], table: str) -> bool:
+        """Ingest scope: the casefolded schema allowlist, as in _filter_by_schema."""
+        if not super().relation_in_ingest_scope(schema, table):
+            return False
+        if not schema:
+            return False
+        if schema is not None and schema.casefold() == "information_schema":
+            return False
+        return self._schema_filter is None or (
+            schema is not None and schema.casefold() in self._schema_filter
+        )
 
     @property
     def dialect(self) -> str:
@@ -702,6 +719,7 @@ class DatabricksDatabase(SQLDatabase):
         parameters: Optional[list] = None,
         *,
         timeout_s: float | None = None,
+        cancel_check: Callable[[], bool] | None = None,
     ) -> pd.DataFrame:
         """Run *sql_text* on its own connection, optionally capped at *timeout_s*.
 
@@ -713,11 +731,13 @@ class DatabricksDatabase(SQLDatabase):
         an ordinary statement error on a healthy connection, so it is reopened
         and retried once rather than failing the whole batch.
         """
+        raise_if_cancelled(cancel_check)
         started = time.perf_counter()
         with self._connect(timeout_s) as connection:
             connect_seconds = time.perf_counter() - started
             shared = connection is self._shared_connection
             try:
+                raise_if_cancelled(cancel_check)
                 return self._run(
                     connection, sql_text, parameters, connect_seconds=connect_seconds
                 )
@@ -738,8 +758,10 @@ class DatabricksDatabase(SQLDatabase):
                     "databricks: shared session was rejected; "
                     "reopening and retrying once"
                 )
+                reopened = self._reopen_shared_connection()
+                raise_if_cancelled(cancel_check)
                 return self._run(
-                    self._reopen_shared_connection(),
+                    reopened,
                     sql_text,
                     parameters,
                     connect_seconds=connect_seconds,

@@ -10,14 +10,18 @@ import base64
 import binascii
 import logging
 import time
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 from urllib.parse import parse_qs, unquote, urlparse
 
 import pandas as pd
 import snowflake.connector
 from cryptography.hazmat.primitives import serialization
 
-from auto_ontology.connectors.base import SQLDatabase, StatementTimeout
+from auto_ontology.connectors.base import (
+    SQLDatabase,
+    StatementTimeout,
+    raise_if_cancelled,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -198,6 +202,7 @@ class SnowflakeDatabase(SQLDatabase):
 
     supports_statement_timeout = True
     parameter_placeholder = "%s"
+    supports_cancel_check = True
 
     def __init__(
         self,
@@ -239,6 +244,18 @@ class SnowflakeDatabase(SQLDatabase):
             return df
         return df[df["table_schema"].str.upper().isin(self._schema_filter)]
 
+    def relation_in_ingest_scope(self, schema: Optional[str], table: str) -> bool:
+        """Ingest scope: the upper-cased allowlist, as in _filter_by_schema."""
+        if not super().relation_in_ingest_scope(schema, table):
+            return False
+        if not schema:
+            return False
+        if schema is not None and schema.upper() == "INFORMATION_SCHEMA":
+            return False
+        return self._schema_filter is None or (
+            schema is not None and schema.upper() in self._schema_filter
+        )
+
     @property
     def dialect(self) -> str:
         """Return this engine's sqlglot dialect name.
@@ -262,12 +279,14 @@ class SnowflakeDatabase(SQLDatabase):
         parameters: Optional[list] = None,
         *,
         timeout_s: float | None = None,
+        cancel_check: Callable[[], bool] | None = None,
     ) -> pd.DataFrame:
         """Run *sql*; with *timeout_s*, Snowflake cancels it after that long.
 
         The cap is the ``STATEMENT_TIMEOUT_IN_SECONDS`` session parameter on the
         per-call connection, so it never outlives the statement.
         """
+        raise_if_cancelled(cancel_check)
         connect_kwargs = self._connect_kwargs
         if timeout_s is not None:
             connect_kwargs = {
@@ -279,7 +298,9 @@ class SnowflakeDatabase(SQLDatabase):
             }
         started = time.monotonic()
         try:
-            return self._execute(connect_kwargs, sql, parameters)
+            return self._execute(
+                connect_kwargs, sql, parameters, cancel_check=cancel_check
+            )
         except snowflake.connector.errors.Error as exc:
             # 630 also fires for a lower warehouse/account timeout; ``since``
             # tells the two apart by how long the statement actually ran.
@@ -292,10 +313,12 @@ class SnowflakeDatabase(SQLDatabase):
         connect_kwargs: dict[str, Any],
         sql: str,
         parameters: Optional[list],
+        cancel_check: Callable[[], bool] | None = None,
     ) -> pd.DataFrame:
         with snowflake.connector.connect(**connect_kwargs) as conn:
             with conn.cursor() as cur:
                 cur.execute(f"USE WAREHOUSE {_quoted_identifier(self._warehouse)}")
+                raise_if_cancelled(cancel_check)
                 if parameters:
                     cur.execute(sql, parameters)
                 else:

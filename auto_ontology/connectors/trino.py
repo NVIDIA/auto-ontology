@@ -50,7 +50,7 @@ import logging
 import threading
 import time
 from contextlib import contextmanager
-from typing import TYPE_CHECKING, Any, Iterator, Optional
+from typing import TYPE_CHECKING, Any, Callable, Iterator, Optional
 from urllib.parse import parse_qs, unquote, urlparse
 
 import pandas as pd
@@ -59,6 +59,7 @@ from auto_ontology.connectors.base import (
     SQLDatabase,
     StatementTimeout,
     StatementTimeoutUnavailable,
+    raise_if_cancelled,
 )
 
 if TYPE_CHECKING:
@@ -243,6 +244,7 @@ class TrinoDatabase(SQLDatabase):
     supports_statement_timeout = True
     supports_required_timeout = True
     parameter_placeholder = "?"
+    supports_cancel_check = True
 
     def __init__(
         self,
@@ -345,6 +347,18 @@ class TrinoDatabase(SQLDatabase):
     # Identity
     # ------------------------------------------------------------------
 
+    def relation_in_ingest_scope(self, schema: Optional[str], table: str) -> bool:
+        """Ingest scope: the casefolded allowlist, ?schema= pin included."""
+        if not super().relation_in_ingest_scope(schema, table):
+            return False
+        if not schema:
+            return False
+        if schema is not None and schema.casefold() == _SYSTEM_SCHEMA:
+            return False
+        return self._schema_filter is None or (
+            schema is not None and schema.casefold() in self._schema_filter
+        )
+
     @property
     def dialect(self) -> str:
         """Return this engine's sqlglot dialect name.
@@ -388,6 +402,7 @@ class TrinoDatabase(SQLDatabase):
         *,
         timeout_s: float | None = None,
         require_timeout: bool = False,
+        cancel_check: Callable[[], bool] | None = None,
     ) -> pd.DataFrame:
         """Run *sql* and return the result as a DataFrame.
 
@@ -406,6 +421,7 @@ class TrinoDatabase(SQLDatabase):
         before the statement runs, whether the refusal is learned on this
         call or was cached from an earlier one.
         """
+        raise_if_cancelled(cancel_check)
         if require_timeout and timeout_s is None:
             raise ValueError("require_timeout needs a timeout_s cap to enforce")
         with self._lock:
@@ -417,6 +433,7 @@ class TrinoDatabase(SQLDatabase):
                 )
             if timeout_s is None or not self._run_time_property_allowed:
                 with self._cursor() as cursor:
+                    raise_if_cancelled(cancel_check)
                     return _run(cursor, sql, parameters)
             started = time.monotonic()
             try:
@@ -424,6 +441,7 @@ class TrinoDatabase(SQLDatabase):
                     _RUN_TIME_PROPERTY, f"{max(1, int(timeout_s))}s"
                 ):
                     with self._cursor() as cursor:
+                        raise_if_cancelled(cancel_check)
                         return _run(cursor, sql, parameters)
             except Exception as exc:
                 # ``TrinoQueryError.error_name``; read by attribute so the
@@ -445,6 +463,7 @@ class TrinoDatabase(SQLDatabase):
                             "timeout cannot be enforced"
                         ) from exc
                     with self._cursor() as cursor:
+                        raise_if_cancelled(cancel_check)
                         return _run(cursor, sql, parameters)
                 raise
 

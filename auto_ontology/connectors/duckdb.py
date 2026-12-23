@@ -84,6 +84,12 @@ class DuckDBDatabase(SQLDatabase):
             read_only,
         )
 
+    def relation_in_ingest_scope(self, schema: Optional[str], table: str) -> bool:
+        """Ingest scope: user schemas; information_schema is not listed."""
+        if not super().relation_in_ingest_scope(schema, table):
+            return False
+        return bool(schema) and schema.casefold() != "information_schema"
+
     @property
     def dialect(self) -> str:
         """Return this engine's sqlglot dialect name.

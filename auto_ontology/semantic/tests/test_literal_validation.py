@@ -25,7 +25,10 @@ from auto_ontology.semantic.literal_validation import (
     extract_explicit_literals,
     validate_description_literals,
 )
-from auto_ontology.connectors.base import StatementTimeoutUnavailable
+from auto_ontology.connectors.base import (
+    StatementCancelled,
+    StatementTimeoutUnavailable,
+)
 from auto_ontology.utils.sql_identifiers import qualified_name
 
 COE_STORED = "County Office of Education (COE)"
@@ -83,6 +86,9 @@ class _SqliteWarehouse:
 
     def qualify(self, schema: str | None, table: str) -> str:
         return qualified_name(schema, table, dialect=self.dialect)
+
+    def relation_in_ingest_scope(self, schema: str | None, table: str) -> bool:
+        return True
 
     def execute(self, sql: str, parameters: Any = None) -> pd.DataFrame:
         self.statements.append(sql)
@@ -565,6 +571,9 @@ class _PaddedProbeWarehouse:
 
     def qualify(self, schema: str | None, table: str) -> str:
         return qualified_name(schema, table, dialect=self.dialect)
+
+    def relation_in_ingest_scope(self, schema: str | None, table: str) -> bool:
+        return True
 
     def execute(self, sql: str, parameters: Any = None) -> pd.DataFrame:
         self.statements.append(sql)
@@ -1379,3 +1388,97 @@ def test_stop_during_qualification_does_not_dispatch_the_probe(
     )
     assert _statuses(report) == {"Active": UNCHECKED}
     assert warehouse.statements == []
+
+
+# ---------------------------------------------------------------------------
+# Ingest scope and stop-during-setup: stored rows must not select reads
+# outside the operator's selection, and a stop inside execute() setup
+# must keep the literals unsent.
+# ---------------------------------------------------------------------------
+
+
+def test_out_of_scope_relation_is_not_probed() -> None:
+    """An imported row outside the selection: no qualify, no execute,
+    and stored evidence settles what it can."""
+    warehouse = _SqliteWarehouse(["Active"])
+    warehouse.relation_in_ingest_scope = (  # type: ignore[method-assign]
+        lambda schema, table: False
+    )
+    column = _column(
+        "Status, e.g. 'Active' or 'Missing'.",
+        distinct_values='["Active"]',
+    )
+    report = validate_description_literals(
+        "bird_mini_dev", connector=warehouse, columns=[column]
+    )
+    assert _statuses(report) == {"Active": OBSERVED, "Missing": UNCHECKED}
+    assert warehouse.statements == []
+
+
+def test_connector_without_scope_predicate_is_not_probed() -> None:
+    warehouse = _SqliteWarehouse(["Active"])
+    warehouse.relation_in_ingest_scope = None  # type: ignore[method-assign]
+    column = _column("Status, e.g. 'Active'.")
+    report = validate_description_literals(
+        "bird_mini_dev", connector=warehouse, columns=[column]
+    )
+    assert _statuses(report) == {"Active": UNCHECKED}
+    assert warehouse.statements == []
+
+
+def test_scope_predicate_raising_is_not_probed() -> None:
+    warehouse = _SqliteWarehouse(["Active"])
+
+    def boom(schema: str | None, table: str) -> bool:
+        raise RuntimeError("scope unreadable")
+
+    warehouse.relation_in_ingest_scope = boom  # type: ignore[method-assign]
+    column = _column("Status, e.g. 'Active'.")
+    report = validate_description_literals(
+        "bird_mini_dev", connector=warehouse, columns=[column]
+    )
+    assert _statuses(report) == {"Active": UNCHECKED}
+    assert warehouse.statements == []
+
+
+def test_statement_cancelled_leaves_unchecked_without_tripping_breaker() -> None:
+    from auto_ontology.semantic.visit_enter import _sampling_breaker
+
+    warehouse = _SqliteWarehouse(["Active"])
+
+    def cancelled_execute(sql: str, parameters: Any = None) -> pd.DataFrame:
+        raise StatementCancelled("stop during setup")
+
+    warehouse.execute = cancelled_execute  # type: ignore[method-assign]
+    column = _column("Status, e.g. 'Active'.")
+    report = validate_description_literals(
+        "bird_mini_dev", connector=warehouse, columns=[column]
+    )
+    assert _statuses(report) == {"Active": UNCHECKED}
+    assert not _sampling_breaker.is_open(warehouse)
+
+
+def test_cancel_check_passed_only_to_advertisers() -> None:
+    warehouse = _SqliteWarehouse(["Active"])
+    seen: list[dict[str, Any]] = []
+    execute = warehouse.execute
+
+    def recording_execute(
+        sql: str, parameters: Any = None, **kwargs: Any
+    ) -> pd.DataFrame:
+        seen.append(kwargs)
+        return execute(sql, parameters)
+
+    warehouse.execute = recording_execute  # type: ignore[method-assign]
+    column = _column("Status, e.g. 'Active'.")
+    validate_description_literals(
+        "bird_mini_dev", connector=warehouse, columns=[column]
+    )
+    assert seen == [{}]
+
+    warehouse.supports_cancel_check = True  # type: ignore[attr-defined]
+    validate_description_literals(
+        "bird_mini_dev", connector=warehouse, columns=[column]
+    )
+    assert callable(seen[-1]["cancel_check"])
+    assert seen[-1]["cancel_check"]() is False

@@ -87,7 +87,11 @@ import sqlglot
 from sqlglot import exp
 
 from auto_ontology.catalog.constants import TableTypes
-from auto_ontology.connectors.base import SQLDatabase, StatementTimeout
+from auto_ontology.connectors.base import (
+    SQLDatabase,
+    StatementTimeout,
+    raise_if_cancelled,
+)
 from auto_ontology.utils.sql_identifiers import qualified_name
 
 if TYPE_CHECKING:
@@ -742,6 +746,7 @@ class BigQueryDatabase(SQLDatabase):
 
     supports_statement_timeout = True
     parameter_placeholder = "?"
+    supports_cancel_check = True
 
     def __init__(
         self,
@@ -853,6 +858,16 @@ class BigQueryDatabase(SQLDatabase):
     # Identity
     # ------------------------------------------------------------------
 
+    def relation_in_ingest_scope(self, schema: Optional[str], table: str) -> bool:
+        """Ingest scope: the selected datasets; none selected means all."""
+        if not super().relation_in_ingest_scope(schema, table):
+            return False
+        if not schema or schema.upper() == "INFORMATION_SCHEMA":
+            return False
+        return self._scope is None or schema in {
+            dataset for _owner, dataset in self._scope
+        }
+
     @property
     def dialect(self) -> str:
         """Return this engine's sqlglot dialect name.
@@ -948,6 +963,7 @@ class BigQueryDatabase(SQLDatabase):
         parameters: Optional[list] = None,
         *,
         timeout_s: float | None = None,
+        cancel_check: Callable[[], bool] | None = None,
     ) -> pd.DataFrame:
         """Run *sql* and return the result as a DataFrame.
 
@@ -965,6 +981,7 @@ class BigQueryDatabase(SQLDatabase):
         as a query it would scan every row of the columns it names, ``LIMIT``
         or not, and a large table would hit the bytes-billed cap.
         """
+        raise_if_cancelled(cancel_check)
         started = time.monotonic()
 
         def left() -> float | None:
@@ -979,6 +996,7 @@ class BigQueryDatabase(SQLDatabase):
         if not parameters:
             sample = self._table_sample(sql)
             if sample is not None:
+                raise_if_cancelled(cancel_check)
                 try:
                     frame = self._read_rows(*sample, left=left)
                 except _listing_timeouts() as exc:
@@ -988,7 +1006,11 @@ class BigQueryDatabase(SQLDatabase):
                 if frame is not None:
                     return frame
         budget = left()
-        job = self.client.query(
+        # Resolve the lazy client first: first use builds credentials,
+        # which can take a round trip a stop can arrive during.
+        client = self.client
+        raise_if_cancelled(cancel_check)
+        job = client.query(
             self._qualify_datasets(sql),
             job_config=self._job_config(parameters, budget),
             timeout=budget,

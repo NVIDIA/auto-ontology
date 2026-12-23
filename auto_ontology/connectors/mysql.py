@@ -20,6 +20,7 @@ from auto_ontology.connectors.base import (
     SQLDatabase,
     StatementTimeout,
     StatementTimeoutUnavailable,
+    raise_if_cancelled,
 )
 
 logger = logging.getLogger(__name__)
@@ -95,6 +96,7 @@ class MySQLDatabase(SQLDatabase):
     supports_statement_timeout = True
     supports_required_timeout = True
     parameter_placeholder = "%s"
+    supports_cancel_check = True
     supports_read_only = True
 
     def __init__(self, connection_string: str) -> None:
@@ -154,6 +156,16 @@ class MySQLDatabase(SQLDatabase):
             )
         self._timeout_variable = None
 
+    def relation_in_ingest_scope(self, schema: Optional[str], table: str) -> bool:
+        """Ingest scope: the bound database only.
+
+        get_tables reads TABLE_SCHEMA = DATABASE(); a stored row naming
+        another database on the same server is outside the selection.
+        """
+        if not super().relation_in_ingest_scope(schema, table):
+            return False
+        return schema is None or schema == self._database_name
+
     @property
     def dialect(self) -> str:
         """Return this engine's sqlglot dialect name.
@@ -175,6 +187,7 @@ class MySQLDatabase(SQLDatabase):
         timeout_s: float | None = None,
         read_only: bool = False,
         require_timeout: bool = False,
+        cancel_check: Callable[[], bool] | None = None,
     ) -> pd.DataFrame:
         """Run *sql*; with *timeout_s*, the server stops it after that long.
 
@@ -191,6 +204,7 @@ class MySQLDatabase(SQLDatabase):
                 server knows no timeout variable, so the statement was
                 not run at all.
         """
+        raise_if_cancelled(cancel_check)
         if require_timeout and timeout_s is None:
             raise ValueError("require_timeout needs a timeout_s cap to enforce")
         if require_timeout and self._timeout_variable is None:
@@ -209,6 +223,9 @@ class MySQLDatabase(SQLDatabase):
                     self._set_statement_timeout(
                         cursor, timeout_s, require_timeout=require_timeout
                     )
+                # Setup carried no parameters; a stop that arrived
+                # during it must still keep the statement unsent.
+                raise_if_cancelled(cancel_check)
                 cursor.execute(sql, parameters)
                 if cursor.description is None:
                     return pd.DataFrame()

@@ -50,7 +50,7 @@ import re
 import struct
 import threading
 import time
-from typing import Any, Iterable, Optional
+from typing import Any, Callable, Iterable, Optional
 from urllib.parse import parse_qs, unquote, urlparse
 
 import pandas as pd
@@ -61,7 +61,11 @@ from sqlglot.errors import SqlglotError
 from sqlglot.tokens import TokenType
 
 from auto_ontology.catalog.constants import TableTypes
-from auto_ontology.connectors.base import SQLDatabase, StatementTimeout
+from auto_ontology.connectors.base import (
+    SQLDatabase,
+    StatementTimeout,
+    raise_if_cancelled,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -426,6 +430,7 @@ class FabricDatabase(SQLDatabase):
 
     supports_statement_timeout = True
     parameter_placeholder = "?"
+    supports_cancel_check = True
 
     def __init__(
         self,
@@ -496,7 +501,11 @@ class FabricDatabase(SQLDatabase):
             self._connection = None
 
     def _run(
-        self, sql: str, parameters: Optional[list], timeout_s: float | None
+        self,
+        sql: str,
+        parameters: Optional[list],
+        timeout_s: float | None,
+        cancel_check: Callable[[], bool] | None = None,
     ) -> pd.DataFrame:
         """Run *sql* on the shared connection, capped at *timeout_s* if given.
 
@@ -511,6 +520,7 @@ class FabricDatabase(SQLDatabase):
         finally:
             connection.timeout = 0
         try:
+            raise_if_cancelled(cancel_check)
             if parameters:
                 cursor.execute(sql, parameters)
             else:
@@ -529,6 +539,22 @@ class FabricDatabase(SQLDatabase):
     # ------------------------------------------------------------------
     # Identity
     # ------------------------------------------------------------------
+
+    def relation_in_ingest_scope(self, schema: Optional[str], table: str) -> bool:
+        """Ingest scope: the resolved allowlist, exact names as returned.
+
+        Before resolution has run, only an exact allowlist entry counts:
+        resolving here would do I/O, and a case variant fails closed.
+        """
+        if not super().relation_in_ingest_scope(schema, table):
+            return False
+        if not schema or schema in _SYSTEM_SCHEMAS:
+            return False
+        if not self._schema_allowlist:
+            return True
+        if self._resolved_schemas is not None:
+            return schema in self._resolved_schemas
+        return schema in self._schema_allowlist
 
     @property
     def dialect(self) -> str:
@@ -553,6 +579,7 @@ class FabricDatabase(SQLDatabase):
         parameters: Optional[list] = None,
         *,
         timeout_s: float | None = None,
+        cancel_check: Callable[[], bool] | None = None,
     ) -> pd.DataFrame:
         """Run one read-only query and return the result as a DataFrame.
 
@@ -569,6 +596,7 @@ class FabricDatabase(SQLDatabase):
                 nothing was sent.
             StatementTimeout: the statement outlived *timeout_s*.
         """
+        raise_if_cancelled(cancel_check)
         started = time.monotonic()
         statement = prepare_read_only(sql, self.dialect)
         pyodbc = _import_pyodbc()
@@ -582,7 +610,12 @@ class FabricDatabase(SQLDatabase):
         try:
             try:
                 return self._run_capped(
-                    pyodbc, statement, parameters, timeout_s, started
+                    pyodbc,
+                    statement,
+                    parameters,
+                    timeout_s,
+                    started,
+                    cancel_check=cancel_check,
                 )
             except pyodbc.Error as exc:
                 if _sqlstate(exc) not in _CONNECTION_LOST_SQLSTATES:
@@ -595,7 +628,12 @@ class FabricDatabase(SQLDatabase):
                 self._reset_connection()
             try:
                 return self._run_capped(
-                    pyodbc, statement, parameters, timeout_s, started
+                    pyodbc,
+                    statement,
+                    parameters,
+                    timeout_s,
+                    started,
+                    cancel_check=cancel_check,
                 )
             except pyodbc.Error as exc:
                 if _sqlstate(exc) in _CONNECTION_LOST_SQLSTATES:
@@ -611,6 +649,7 @@ class FabricDatabase(SQLDatabase):
         parameters: Optional[list],
         timeout_s: float | None,
         started: float,
+        cancel_check: Callable[[], bool] | None = None,
     ) -> pd.DataFrame:
         """:meth:`_run`, with the driver's query timeout raised as StatementTimeout.
 
@@ -625,8 +664,9 @@ class FabricDatabase(SQLDatabase):
         remaining = None if deadline is None else deadline - time.monotonic()
         if remaining is not None and remaining <= 0:
             raise StatementTimeout.since(timeout_s, started)
+        raise_if_cancelled(cancel_check)
         try:
-            return self._run(sql, parameters, remaining)
+            return self._run(sql, parameters, remaining, cancel_check=cancel_check)
         except pyodbc.Error as exc:
             if timeout_s is not None and _sqlstate(exc) in _TIMEOUT_SQLSTATES:
                 raise StatementTimeout.since(timeout_s, started) from exc
