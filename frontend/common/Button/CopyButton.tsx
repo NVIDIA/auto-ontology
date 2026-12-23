@@ -43,9 +43,9 @@ export type CopyButtonProps = Omit<
 	text: string;
 };
 
-/** The AO icon button: transparent, green fill and icon on hover. */
+/** The AO icon button: transparent, the icon turns action green on hover. */
 const BUTTON_CLASS =
-	'rounded-lg border border-transparent p-1 text-secondary hover:bg-action-light-hover hover:text-action-fill dark:hover:bg-action-selected dark:hover:text-action-fill-hover';
+	'rounded-lg border border-transparent p-1 text-secondary hover:text-action-text';
 
 export const CopyButton = ({ text, className = '', ...props }: CopyButtonProps) => {
 	const [copied, setCopied] = useState(false);

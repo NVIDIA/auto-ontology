@@ -8,7 +8,9 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { ProductSpinner } from '@/common/Spinner';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { useChat } from '@/lib/useChat';
-import type { Conversation } from '@/types/chat';
+import { isUnansweredReply, saysCouldNotAnswer } from '@/lib/unansweredReply';
+import { readSeen, writeSeen, type SeenStore } from '@/lib/chatSeen';
+import type { ChatMessage, Conversation } from '@/types/chat';
 import {
 	conversationsApi,
 	toConversation,
@@ -16,10 +18,54 @@ import {
 	type ConversationDetail,
 } from '@/api/conversations';
 import { semanticCompilationApi } from '@/api/settings';
+import { watchChat } from '@/api/chat';
 import { ChatSidebar } from './ChatSidebar';
+import { AnswerDetails } from './AnswerDetails';
+import { Button } from '@/common/Button';
+import { Hint } from '@/common/Hint';
+import { TOOLBAR_BUTTON } from '@/common/SortMenu';
+import { Icon, IconName } from '@/common/icons';
+import { Size, ButtonTheme } from '@/enums/button';
 import { MessageList } from './MessageList';
 import { ChatInput } from './ChatInput';
 import { SemanticNotReady } from './SemanticNotReady';
+
+type QuestionAnswer = {
+	/** The question's place among the chat's questions, from 1. */
+	number: number;
+	/** The user message that asked it. */
+	questionId: string;
+	message: ChatMessage;
+	sqlResponse?: string;
+};
+
+/**
+ * The answer that ran SQL for each question, in order. Result rows may arrive on the chart
+ * message that follows the query, so a later assistant message of the same question can
+ * supply them. Questions the agent could not answer with SQL are left out.
+ */
+const answersByQuestion = (messages: ChatMessage[]): QuestionAnswer[] => {
+	const answers: QuestionAnswer[] = [];
+	let number = 0;
+	let questionId = '';
+	let current: QuestionAnswer | null = null;
+	for (const m of messages) {
+		if (m.role === 'user') {
+			number++;
+			questionId = m.id;
+			current = null;
+			continue;
+		}
+		if (m.role !== 'assistant' || number === 0) continue;
+		if (!current && m.sql) {
+			current = { number, questionId, message: m, sqlResponse: m.sqlResponse };
+			answers.push(current);
+		} else if (current && !current.sqlResponse && m.sqlResponse) {
+			current.sqlResponse = m.sqlResponse;
+		}
+	}
+	return answers;
+};
 
 export const ChatView = () => {
 	const router = useRouter();
@@ -30,12 +76,27 @@ export const ChatView = () => {
 
 	const [activeConvId, setActiveConvId] = useState<string | null>(focusId);
 	const [sidebarOpen, setSidebarOpen] = useState(false);
+	const [historyCollapsed, setHistoryCollapsed] = useState(false);
+	const [detailsOpen, setDetailsOpen] = useState(true);
+	// The question whose answer the panel shows; only kept until the next message arrives.
+	const [picked, setPicked] = useState<{ index: number; count: number } | null>(null);
+	const [renaming, setRenaming] = useState(false);
+	const [titleDraft, setTitleDraft] = useState('');
 	const [conversations, setConversations] = useState<Conversation[]>([]);
 	const [sidebarLoading, setSidebarLoading] = useState(true);
 	const [messageListLoading, setMessageListLoading] = useState<boolean>(focusId != null);
 	// null = still checking; false = semantic layer missing (block the chat area).
 	const [semanticReady, setSemanticReady] = useState<boolean | null>(null);
 	const loadedFocusRef = useRef<string | null>(null);
+	// Chats left behind while their answer was still being worked on. The agent keeps running
+	// server-side, so each is watched on its own stream just to know when it is done, which
+	// lets the history list show it as busy meanwhile.
+	const [runningIds, setRunningIds] = useState<ReadonlySet<string>>(new Set());
+	// How a chat left behind ended, until the user opens it: marks its history row as unread.
+	const [unreadStatus, setUnreadStatus] = useState<ReadonlyMap<string, 'success' | 'failed'>>(
+		new Map(),
+	);
+	const backgroundWatchersRef = useRef(new Map<string, AbortController>());
 
 	const {
 		messages,
@@ -63,6 +124,40 @@ export const ChatView = () => {
 		[router, pathname, searchParams],
 	);
 
+	// The open chat is always read; a chat opened or renamed is marked read at its new time.
+	const activeConvIdRef = useRef(activeConvId);
+	useEffect(() => {
+		activeConvIdRef.current = activeConvId;
+	}, [activeConvId]);
+	const seenRef = useRef<SeenStore | null>(null);
+	const quietIdsRef = useRef(new Set<string>());
+	const markSeen = useCallback((id: string, updatedAt: number) => {
+		seenRef.current = { ...(seenRef.current ?? readSeen()), [id]: updatedAt };
+		writeSeen(seenRef.current);
+		setUnreadStatus((prev) => {
+			if (!prev.has(id)) return prev;
+			const next = new Map(prev);
+			next.delete(id);
+			return next;
+		});
+	}, []);
+
+	// A chat updated since it was last open is unread; its last answer says how it went.
+	const classifyUnread = useCallback(async (id: string) => {
+		try {
+			const messages = toConversation(await conversationsApi.get(id)).messages;
+			const last = [...messages].reverse().find((m) => m.role === 'assistant');
+			if (!last) return;
+			setUnreadStatus((prev) =>
+				prev.has(id)
+					? prev
+					: new Map(prev).set(id, isUnansweredReply(last) ? 'failed' : 'success'),
+			);
+		} catch {
+			// no mark this time
+		}
+	}, []);
+
 	const refreshConversations = useCallback(async () => {
 		try {
 			const summaries = await conversationsApi.list();
@@ -74,10 +169,21 @@ export const ChatView = () => {
 					createdAt: new Date(s.created_at).getTime(),
 				})),
 			);
+			const seen = seenRef.current ?? readSeen();
+			for (const s of summaries) {
+				const updated = new Date(s.updated_at).getTime();
+				const quiet = quietIdsRef.current.delete(s.id);
+				if (s.id === activeConvIdRef.current || quiet || seen[s.id] === undefined) {
+					// First sight is the baseline, not news.
+					markSeen(s.id, updated);
+				} else if (updated > seen[s.id]) {
+					void classifyUnread(s.id);
+				}
+			}
 		} catch {
 			// ignore fetch errors
 		}
-	}, []);
+	}, [markSeen, classifyUnread]);
 
 	// First load. `sidebarLoading` already starts true, so nothing is set up front.
 	useEffect(() => {
@@ -119,38 +225,96 @@ export const ChatView = () => {
 		loadedFocusRef.current = focusId;
 		clearConversation();
 
-		let active = true;
+		// A load belongs to the conversation it was asked for, not to this run of the effect:
+		// the effect also re-runs when a callback's identity changes, and that run returns early
+		// because the load is already under way. Cancelling by run would drop its result and
+		// leave the skeleton up for good, so a load is stale only once the focus has moved on.
+		const isStale = () => loadedFocusRef.current !== focusId;
 		const loadFocused = async () => {
 			setMessageListLoading(true);
 			try {
 				const detail: ConversationDetail = await conversationsApi.get(focusId);
-				if (!active) return;
+				if (isStale()) return;
 				const conv = toConversation(detail);
 				setActiveConvId(detail.id);
 				setMessages(conv.messages);
 				resumeIfRunning(detail.id);
 			} catch {
-				if (!active) return;
+				if (isStale()) return;
 				loadedFocusRef.current = null;
 				updateFocusInUrl(null);
+				setMessageListLoading(false);
 			} finally {
-				if (active) setMessageListLoading(false);
+				if (!isStale()) setMessageListLoading(false);
 			}
 		};
 		void loadFocused();
-		return () => {
-			active = false;
-		};
 	}, [focusId, setMessages, resumeIfRunning, clearConversation, updateFocusInUrl]);
 
+	const stopBackgroundWatch = useCallback((id: string) => {
+		backgroundWatchersRef.current.get(id)?.abort();
+		backgroundWatchersRef.current.delete(id);
+		setRunningIds((prev) => {
+			if (!prev.has(id)) return prev;
+			const next = new Set(prev);
+			next.delete(id);
+			return next;
+		});
+	}, []);
+
+	// Called as the user leaves a chat. A chat that is still answering keeps going on the
+	// server, so it is marked busy and followed on a stream of its own until it finishes.
+	const keepWatchingInBackground = useCallback(
+		(id: string | null) => {
+			if (!id || !isLoading || backgroundWatchersRef.current.has(id)) return;
+			const finish = (outcome: 'success' | 'failed' = 'success') => {
+				if (!backgroundWatchersRef.current.has(id)) return;
+				stopBackgroundWatch(id);
+				setUnreadStatus((prev) => new Map(prev).set(id, outcome));
+				void refreshConversations();
+			};
+			const controller = watchChat(id, {
+				onStep: () => {},
+				onResult: (event) => {
+					// Without result rows there is no chart step to wait for. An answer that
+					// says it could not answer counts as failed, like a run that errored.
+					if (!event.answer.sql_response_from_db) {
+						finish(saysCouldNotAnswer(event.answer.response) ? 'failed' : 'success');
+					}
+				},
+				onCharts: () => finish(),
+				onError: () => finish('failed'),
+				onDone: () => finish(),
+			});
+			backgroundWatchersRef.current.set(id, controller);
+			setRunningIds((prev) => new Set(prev).add(id));
+		},
+		[isLoading, refreshConversations, stopBackgroundWatch],
+	);
+
+	useEffect(() => {
+		const watchers = backgroundWatchersRef.current;
+		return () => {
+			watchers.forEach((controller) => controller.abort());
+			watchers.clear();
+		};
+	}, []);
+
 	const handleNewChat = useCallback(async () => {
+		keepWatchingInBackground(activeConvId);
 		clearConversation();
 		setActiveConvId(null);
 		setSidebarOpen(false);
 		loadedFocusRef.current = null;
 		updateFocusInUrl(null);
 		await refreshConversations();
-	}, [clearConversation, refreshConversations, updateFocusInUrl]);
+	}, [
+		activeConvId,
+		clearConversation,
+		keepWatchingInBackground,
+		refreshConversations,
+		updateFocusInUrl,
+	]);
 
 	const handleSelectConversation = useCallback(
 		async (id: string) => {
@@ -160,6 +324,14 @@ export const ChatView = () => {
 				return;
 			}
 
+			keepWatchingInBackground(activeConvId);
+			stopBackgroundWatch(id);
+			setUnreadStatus((prev) => {
+				if (!prev.has(id)) return prev;
+				const next = new Map(prev);
+				next.delete(id);
+				return next;
+			});
 			clearConversation();
 			setMessageListLoading(true);
 			try {
@@ -167,6 +339,7 @@ export const ChatView = () => {
 				const conv = toConversation(detail);
 				loadedFocusRef.current = id;
 				setActiveConvId(id);
+				markSeen(id, new Date(detail.updated_at).getTime());
 				setMessages(conv.messages);
 				resumeIfRunning(id);
 				setSidebarOpen(false);
@@ -177,13 +350,23 @@ export const ChatView = () => {
 				setMessageListLoading(false);
 			}
 		},
-		[activeConvId, setMessages, resumeIfRunning, clearConversation, updateFocusInUrl],
+		[
+			activeConvId,
+			setMessages,
+			resumeIfRunning,
+			clearConversation,
+			keepWatchingInBackground,
+			stopBackgroundWatch,
+			updateFocusInUrl,
+			markSeen,
+		],
 	);
 
 	const handleRename = useCallback(
 		async (id: string, title: string) => {
 			try {
 				await conversationsApi.rename(id, title);
+				quietIdsRef.current.add(id);
 				await refreshConversations();
 			} catch {
 				// ignore
@@ -210,12 +393,53 @@ export const ChatView = () => {
 		[activeConvId, clearConversation, refreshConversations, updateFocusInUrl],
 	);
 
+	const handleDeleteMany = useCallback(
+		async (ids: string[]) => {
+			await Promise.allSettled(ids.map((id) => conversationsApi.delete(id)));
+			if (activeConvId && ids.includes(activeConvId)) {
+				clearConversation();
+				setActiveConvId(null);
+				loadedFocusRef.current = null;
+				updateFocusInUrl(null);
+			}
+			await refreshConversations();
+		},
+		[activeConvId, clearConversation, refreshConversations, updateFocusInUrl],
+	);
+
+	const activeTitle = conversations.find((c) => c.id === activeConvId)?.title ?? 'New chat';
+
+	const questionAnswers = answersByQuestion(messages);
+	const answerIndex =
+		picked && picked.count === messages.length && picked.index < questionAnswers.length
+			? picked.index
+			: questionAnswers.length - 1;
+	const answer = questionAnswers[answerIndex] ?? null;
+	// Stepping to a question also brings it into view in the chat.
+	const [focusMessage, setFocusMessage] = useState<{ id: string; nonce: number } | null>(null);
+	const goToQuestion = (index: number) => {
+		setPicked({ index, count: messages.length });
+		setFocusMessage({ id: questionAnswers[index].questionId, nonce: Date.now() });
+	};
+	const showDetails = Boolean(answer && detailsOpen && semanticReady);
+	// The empty state is a full-bleed greeting, so it has no conversation header.
+	const isEmptyState =
+		semanticReady === true && messages.length === 0 && !isLoading && !messageListLoading;
+
+	const submitRename = useCallback(() => {
+		const trimmed = titleDraft.trim();
+		if (activeConvId && trimmed && trimmed !== activeTitle) {
+			void handleRename(activeConvId, trimmed);
+		}
+		setRenaming(false);
+	}, [titleDraft, activeConvId, activeTitle, handleRename]);
+
 	const handleSend = useCallback(
 		async (text: string): Promise<boolean> => {
 			let convId = activeConvId;
 			if (!convId) {
 				try {
-					const title = text.slice(0, 50) || 'New conversation';
+					const title = text.slice(0, 200) || 'New conversation';
 					const created = await conversationsApi.create(title);
 					convId = created.id;
 					loadedFocusRef.current = convId;
@@ -231,6 +455,25 @@ export const ChatView = () => {
 		[activeConvId, sendMessage, refreshConversations, updateFocusInUrl],
 	);
 
+	// Asks a failed answer's question again: drops that answer and its question, then sends it anew.
+	const handleRetry = useCallback(
+		(messageId: string) => {
+			const index = messages.findIndex((m) => m.id === messageId);
+			const question = messages
+				.slice(0, index)
+				.reverse()
+				.find((m) => m.role === 'user');
+			if (index < 0 || !question) return;
+			setMessages((prev) => prev.filter((m) => m.id !== messageId && m.id !== question.id));
+			void handleSend(question.content);
+		},
+		[messages, setMessages, handleSend],
+	);
+
+	// The open chat counts as working too while its own answer is being written.
+	const sidebarRunningIds =
+		isLoading && activeConvId ? new Set([...runningIds, activeConvId]) : runningIds;
+
 	return (
 		<div className="flex h-full bg-surface-default dark:bg-surface-system">
 			<ChatSidebar
@@ -240,36 +483,219 @@ export const ChatView = () => {
 				onNewChat={handleNewChat}
 				onRename={handleRename}
 				onDelete={handleDelete}
+				onDeleteMany={handleDeleteMany}
 				isOpen={sidebarOpen}
 				onToggle={() => setSidebarOpen((o) => !o)}
 				sidebarLoading={sidebarLoading}
+				collapsed={historyCollapsed}
+				onCollapse={() => setHistoryCollapsed(true)}
+				onExpand={() => setHistoryCollapsed(false)}
+				runningIds={sidebarRunningIds}
+				unreadStatus={unreadStatus}
+				hideNewChat={isEmptyState}
 			/>
 
-			<main className="flex min-w-0 flex-1 flex-col">
-				{semanticReady == null ? (
-					<div className="flex flex-1 items-center justify-center">
-						<ProductSpinner aria-label="Checking semantic layer" />
-					</div>
-				) : !semanticReady ? (
-					<SemanticNotReady />
-				) : (
-					<>
-						<MessageList
-							messages={messages}
-							isLoading={isLoading}
-							steps={steps}
-							liveSql={liveSql}
-							messageListLoading={messageListLoading}
-						/>
-
-						<ChatInput
-							onSend={handleSend}
-							onStop={stopGeneration}
-							isLoading={isLoading}
-						/>
-					</>
+			<div className="flex min-w-0 flex-1 flex-col">
+				{!isEmptyState && (
+					<header
+						className={`flex shrink-0 items-center justify-between gap-2 border-b border-divider bg-surface-default px-7 py-4 sm:px-10 ${
+							// Over the details panel, the toggle lines up with the panel's own right edge.
+							showDetails ? 'xl:pr-5' : ''
+						}`}
+					>
+						<div className="flex min-w-0 items-center gap-2">
+							<Hint text="Go back to New chat">
+								<button
+									type="button"
+									onClick={handleNewChat}
+									aria-label="Go back to New chat"
+									className={`inline-flex shrink-0 cursor-pointer items-center justify-center transition-colors focus-visible:outline-2 focus-visible:outline-action ${TOOLBAR_BUTTON}`}
+								>
+									<Icon name={IconName.ChevronDoubleLeft} className="h-6 w-6" />
+								</button>
+							</Hint>
+							<Icon
+								name={IconName.ChatBubble}
+								className="h-6 w-6 shrink-0 text-body"
+								aria-hidden
+							/>
+							{renaming ? (
+								<>
+									<div className="flex min-h-9 max-w-full min-w-0 items-center rounded-lg border border-dashed border-[var(--color-text-edit)] bg-[var(--color-surface-text-edit)] px-4">
+										<input
+											autoFocus
+											value={titleDraft}
+											onChange={(e) => setTitleDraft(e.target.value)}
+											onBlur={submitRename}
+											onKeyDown={(e) => {
+												if (e.key === 'Enter') submitRename();
+												if (e.key === 'Escape') setRenaming(false);
+											}}
+											aria-label="Conversation title"
+											className="field-sizing-content min-w-24 bg-transparent py-0.5 text-sm text-body outline-none"
+										/>
+									</div>
+									<button
+										type="button"
+										aria-label="Dismiss rename"
+										onMouseDown={(e) => e.preventDefault()}
+										onClick={() => setRenaming(false)}
+										className="flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center opacity-60 transition-opacity hover:opacity-100 focus-visible:outline-2 focus-visible:outline-action"
+									>
+										<Icon name={IconName.StatusError} className="h-5 w-5" />
+									</button>
+									<button
+										type="button"
+										aria-label="Approve rename"
+										onMouseDown={(e) => e.preventDefault()}
+										onClick={submitRename}
+										className="flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center opacity-60 focus-visible:outline-2 focus-visible:outline-action"
+									>
+										<Icon name={IconName.StatusSuccess} className="h-6 w-6" />
+									</button>
+								</>
+							) : (
+								<>
+									<h1 className="truncate py-1 text-xl leading-7 font-semibold text-heading">
+										{activeTitle}
+									</h1>
+									{activeConvId && (
+										<Hint text="Rename conversation">
+											<Button
+												theme={ButtonTheme.IconNeutral}
+												size={Size.SMALL}
+												iconOnly
+												type="button"
+												onClick={() => {
+													setTitleDraft(activeTitle);
+													setRenaming(true);
+												}}
+												aria-label="Rename conversation"
+											>
+												<Icon name={IconName.Edit} className="h-6 w-6" />
+											</Button>
+										</Hint>
+									)}
+								</>
+							)}
+						</div>
+						<div className="ml-auto flex shrink-0 items-center gap-2">
+							{answer && (
+								<Hint
+									text={
+										detailsOpen ? 'Hide answer details' : 'Show answer details'
+									}
+								>
+									<Button
+										theme={ButtonTheme.IconNeutral}
+										size={Size.SMALL}
+										iconOnly
+										type="button"
+										onClick={() => setDetailsOpen((o) => !o)}
+										aria-label={
+											detailsOpen
+												? 'Hide answer details'
+												: 'Show answer details'
+										}
+										aria-pressed={detailsOpen}
+									>
+										<Icon
+											name={
+												detailsOpen
+													? IconName.SidePanel
+													: IconName.SidePanelOff
+											}
+											className="h-6 w-6"
+										/>
+									</Button>
+								</Hint>
+							)}
+						</div>
+					</header>
 				)}
-			</main>
+
+				<div className="flex min-h-0 flex-1">
+					<main
+						className={`flex min-w-0 flex-1 flex-col ${showDetails ? 'border-r border-divider' : ''}`}
+					>
+						{semanticReady == null ? (
+							<div className="flex flex-1 items-center justify-center">
+								<ProductSpinner aria-label="Checking semantic layer" />
+							</div>
+						) : !semanticReady ? (
+							<SemanticNotReady />
+						) : (
+							<>
+								<MessageList
+									messages={messages}
+									isLoading={isLoading}
+									steps={steps}
+									liveSql={liveSql}
+									messageListLoading={messageListLoading}
+									onRetry={handleRetry}
+									onStop={stopGeneration}
+									focusMessage={focusMessage}
+									activeQuestion={showDetails ? (answer?.number ?? null) : null}
+									onSelectQuestion={(number) => {
+										const index = questionAnswers.findIndex(
+											(a) => a.number === number,
+										);
+										if (index < 0) return undefined;
+										return () => {
+											goToQuestion(index);
+											setDetailsOpen(true);
+										};
+									}}
+									emptyInput={
+										<ChatInput
+											variant="hero"
+											onSend={handleSend}
+											onStop={stopGeneration}
+											isLoading={isLoading}
+										/>
+									}
+								/>
+
+								{!isEmptyState && (
+									<ChatInput
+										onSend={handleSend}
+										onStop={stopGeneration}
+										isLoading={isLoading}
+										placeholder="Ask a follow-up about this…"
+									/>
+								)}
+							</>
+						)}
+					</main>
+
+					{showDetails && answer && (
+						<div className="hidden xl:flex">
+							<AnswerDetails
+								message={answer.message}
+								sqlResponse={answer.sqlResponse}
+								questionNumber={answer.number}
+								onPrevious={
+									questionAnswers.length > 1
+										? () =>
+												goToQuestion(
+													(answerIndex - 1 + questionAnswers.length) %
+														questionAnswers.length,
+												)
+										: undefined
+								}
+								onNext={
+									questionAnswers.length > 1
+										? () =>
+												goToQuestion(
+													(answerIndex + 1) % questionAnswers.length,
+												)
+										: undefined
+								}
+							/>
+						</div>
+					)}
+				</div>
+			</div>
 		</div>
 	);
 };

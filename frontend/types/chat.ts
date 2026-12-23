@@ -9,6 +9,8 @@ export type ChatMessage = {
 	sql?: string;
 	sqlResponse?: string;
 	thoughts?: string;
+	/** The run ended in an error (set for this session's failed answers; not persisted). */
+	failed?: boolean;
 	timestamp: number;
 };
 

@@ -12,8 +12,6 @@ import {
 	type FormEvent,
 	type MouseEvent,
 } from 'react';
-import { Button } from '@/common/Button';
-import { Size, ButtonTheme } from '@/enums/button';
 import { Icon, IconName } from '@/common/icons';
 import { isImeComposing } from '@/lib/imeComposition';
 
@@ -22,9 +20,18 @@ type ChatInputProps = {
 	onSend: (text: string) => Promise<boolean>;
 	onStop: () => void;
 	isLoading: boolean;
+	placeholder?: string;
+	/** `hero`: the rounded box inside the empty-state greeting, not the bottom bar. */
+	variant?: 'bar' | 'hero';
 };
 
-export const ChatInput = ({ onSend, onStop, isLoading }: ChatInputProps) => {
+export const ChatInput = ({
+	onSend,
+	onStop,
+	isLoading,
+	placeholder = 'Ask AO anything about your data...',
+	variant = 'bar',
+}: ChatInputProps) => {
 	const textareaRef = useRef<HTMLTextAreaElement>(null);
 	// Track whether the textarea currently has any non-whitespace text so the
 	// Send button can be disabled/greyed-out when there's nothing to send.
@@ -93,42 +100,47 @@ export const ChatInput = ({ onSend, onStop, isLoading }: ChatInputProps) => {
 	return (
 		<form
 			onSubmit={handleSubmit}
-			className="border-t border-divider bg-surface-default px-4 py-3"
+			className={variant === 'hero' ? 'w-full' : 'bg-surface-system px-10 pt-1 pb-10'}
 		>
-			<div className="mx-auto flex max-w-3xl items-end gap-2">
+			<div className="group mx-auto flex w-full max-w-[1200px] items-center gap-2.5 rounded-3xl border border-divider bg-surface-default py-1.5 pr-1.5 pl-4 transition-colors focus-within:border-divider-strong">
+				<Icon
+					name={IconName.ChatBubble}
+					className="h-6 w-6 shrink-0 text-body"
+					aria-hidden
+				/>
 				<textarea
 					ref={textareaRef}
 					rows={1}
-					placeholder="Ask a Question…"
+					placeholder={placeholder}
 					onInput={handleInput}
 					onKeyDown={handleKeyDown}
-					className="flex-1 resize-none rounded-lg border border-divider bg-surface-default px-3 py-2 text-sm text-body outline-none selection:bg-text-edit placeholder:text-disabled hover:text-secondary focus:border-divider-strong focus:text-body focus:ring-1 focus:ring-divider-strong disabled:text-disabled"
+					className="flex-1 resize-none self-center bg-transparent py-2 text-sm leading-5 text-body outline-none selection:bg-text-edit placeholder:text-secondary group-hover:placeholder:text-body disabled:text-disabled"
 				/>
 
 				{isLoading ? (
-					<Button
+					<button
 						key="stop"
-						theme={ButtonTheme.Danger}
-						size={Size.LARGE}
-						iconOnly
 						type="button"
 						onClick={handleStop}
 						aria-label="Stop generation"
+						className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-error transition-colors hover:bg-error-bg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-error/40"
 					>
 						<Icon name={IconName.Stop} className="h-6 w-6" />
-					</Button>
+					</button>
 				) : (
-					<Button
+					<button
 						key="send"
-						theme={ButtonTheme.Primary}
-						size={Size.LARGE}
-						iconOnly
 						type="submit"
 						disabled={!hasText}
 						aria-label="Send message"
+						className="group/send relative flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-action text-on-main transition-colors hover:bg-action-dark-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-action/40 disabled:cursor-not-allowed disabled:bg-surface-header disabled:text-disabled"
 					>
-						<Icon name={IconName.Send} className="h-6 w-6" />
-					</Button>
+						<span
+							aria-hidden
+							className="pointer-events-none absolute inset-0 rounded-full bg-action opacity-0 group-enabled/send:group-hover/send:animate-icon-ripple motion-reduce:hidden"
+						/>
+						<Icon name={IconName.Send} className="relative h-[18px] w-[18px]" />
+					</button>
 				)}
 			</div>
 		</form>

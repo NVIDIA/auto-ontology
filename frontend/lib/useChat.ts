@@ -101,7 +101,10 @@ export const useChat = () => {
 	// stays correct even if this component unmounts mid-stream), so there is
 	// no DB write to do here.
 	const appendAssistantMessage = useCallback(
-		(content: string, extras?: { sql?: string; sqlResponse?: string; thoughts?: string }) => {
+		(
+			content: string,
+			extras?: { sql?: string; sqlResponse?: string; thoughts?: string; failed?: boolean },
+		) => {
 			const assistantMsg: ChatMessage = {
 				id: uid(),
 				role: 'assistant',
@@ -109,6 +112,7 @@ export const useChat = () => {
 				sql: extras?.sql,
 				sqlResponse: extras?.sqlResponse,
 				thoughts: extras?.thoughts,
+				failed: extras?.failed,
 				timestamp: Date.now(),
 			};
 			setMessages((prev) => [...prev, assistantMsg]);
@@ -320,7 +324,10 @@ export const useChat = () => {
 					// Keep the query that failed attached to the error bubble —
 					// the backend persists it the same way, so a reload shows the
 					// same thing.
-					appendAssistantMessage(message, { sql: liveSqlRef.current ?? undefined });
+					appendAssistantMessage(message, {
+						sql: liveSqlRef.current ?? undefined,
+						failed: true,
+					});
 					updateLiveSql(null);
 					setSteps((prev) => prev.map((s) => ({ ...s, status: 'completed' as const })));
 					setIsLoading(false);
@@ -489,6 +496,7 @@ export const useChat = () => {
 						// the backend persists it the same way, so a reload matches.
 						appendAssistantMessage(message, {
 							sql: liveSqlRef.current ?? undefined,
+							failed: true,
 						});
 						updateLiveSql(null);
 						settle(true);
