@@ -12,6 +12,7 @@ to each other.** It is a wrong answer that looks completely reasonable — a joi
 
 from __future__ import annotations
 
+import json
 import os
 from typing import Any
 import uuid
@@ -2204,3 +2205,64 @@ def test_not_useful_column_ids_returns_only_flagged_columns(world) -> None:
         [world.columns["orders.a"], world.columns["orders.b"], ""]
     )
     assert ids == {world.columns["orders.b"]}
+
+
+# --------------------------------------------------------------------------
+# Value labels reach the information view's column results
+# --------------------------------------------------------------------------
+
+
+def _column_result(world, column: str) -> str | None:
+    """The information view's line for *column*, read the way a search hit is."""
+    from auto_ontology.catalog.constants import Labels
+    from auto_ontology.dal.candidates import expand_info
+    from auto_ontology.retrieval.text_to_sql.react import information
+
+    column_id = world.columns[column]
+    hit = expand_info([{"id": column_id, "label": Labels.COLUMN}])[column_id]
+    ctx = ToolContext(connectors=[], database_name=f"{world.prefix}-shopdb")
+    return information._column_line(ctx, hit)
+
+
+def test_a_complete_list_reaches_the_information_view_whole(world) -> None:
+    tiers = [f"tier-number-{i:02d}" for i in range(25)]
+    world.table("accounts")
+    world.column(
+        "accounts",
+        "tier",
+        data_type="text",
+        sample_values=json.dumps(tiers),
+        sample_values_complete=True,
+    )
+
+    line = _column_result(world, "accounts.tier")
+
+    assert "values (all when profiled): " in line
+    assert "tier-number-24" in line  # past the 200-character clip
+
+
+def test_a_partial_list_reaches_the_information_view_labelled(world) -> None:
+    world.table("accounts")
+    world.column(
+        "accounts",
+        "city",
+        data_type="text",
+        sample_values=json.dumps(["Paris", "Lyon"]),
+        sample_values_complete=False,
+    )
+
+    assert "values (examples, not all): " in _column_result(world, "accounts.city")
+
+
+def test_a_json_columns_key_names_are_never_shown_as_all(world) -> None:
+    """A flag stored while the column was text does not carry over to JSON."""
+    world.table("accounts")
+    world.column(
+        "accounts",
+        "profile",
+        data_type="jsonb",
+        sample_values=json.dumps(["plan", "seats"]),
+        sample_values_complete=True,
+    )
+
+    assert "values (examples, not all): " in _column_result(world, "accounts.profile")

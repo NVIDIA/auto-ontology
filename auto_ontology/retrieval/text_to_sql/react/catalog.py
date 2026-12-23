@@ -538,14 +538,38 @@ def _clip(text: Any, limit: int) -> str:
     return collapsed[: limit - 1] + "…"
 
 
-def _sample_values(values: Any) -> str:
+def sample_values_complete(column: dict) -> bool | None:
+    """Whether *column*'s stored values are all it holds; ``None`` if not known.
+
+    A JSON column's values are its key names, capped, so never all of it: a
+    flag stored while the column was still text does not carry over.
+    """
+    complete = column.get("sample_values_complete")
+    if complete is True and jsonb_render.is_json_type(column.get("data_type")):
+        return False
+    return complete
+
+
+def _sample_values(values: Any, complete: bool | None = None) -> str:
+    """*values* as the column line shows them, or ``""`` when there are none.
+
+    *complete* is whether they are all the column's values. A full list is
+    shown whole and says so; a partial one says it holds examples, so the model
+    looks a value up rather than conclude one it was not shown does not exist.
+    A full list says when it was full, since rows added after profiling can
+    hold new values. ``None`` (not known) shows the values unlabelled.
+    """
     if not values:
         return ""
     if isinstance(values, str):
         values = [values]
-    if config.catalog_clipping_enabled():
+    if config.catalog_clipping_enabled() and not complete:
         values = list(values)[:_MAX_SAMPLE_VALUES]
-    return ", ".join(repr(v) for v in values)
+    shown = ", ".join(repr(v) for v in values)
+    if complete is None:
+        return f"values: {shown}"
+    label = "all when profiled" if complete else "examples, not all"
+    return f"values ({label}): {shown}"
 
 
 #: Tags a column the search matched, so a table that shows every column still
@@ -620,8 +644,10 @@ def _column_line(
         details.append(
             _described(column["description"], column.get("description_certified"))
         )
-    if samples := _sample_values(column.get("sample_values")):
-        details.append(f"values: {samples}")
+    if samples := _sample_values(
+        column.get("sample_values"), sample_values_complete(column)
+    ):
+        details.append(samples)
     if column.get("format"):
         details.append(f"format: {column['format']}")
     if column.get("semantic_fk"):

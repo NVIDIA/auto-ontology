@@ -861,7 +861,8 @@ def fetch_attributes_to_describe(database_name: str) -> list[dict[str, Any]]:
     everything a description is written from: ``attribute_id``,
     ``attribute_name``, ``term_name``, ``term_description``, ``table_id``,
     ``table_name``, ``table_description``, ``column_id``, ``column_name``,
-    ``column_description``, ``data_type``, ``sample_values``, ``format`` and
+    ``column_description``, ``data_type``, ``sample_values``,
+    ``sample_values_complete``, ``format`` and
     ``family_prefix``.
     """
     blank = func.trim(func.coalesce(s.column_attribute.c.description, "")) == ""
@@ -879,6 +880,7 @@ def fetch_attributes_to_describe(database_name: str) -> list[dict[str, Any]]:
             s.catalog_column.c.description.label("column_description"),
             s.catalog_column.c.data_type,
             s.catalog_column.c.sample_values,
+            s.catalog_column.c.sample_values_complete,
             s.catalog_column.c.format,
             attribute_family_prefix(s.column_attribute.c.id).label("family_prefix"),
         )
