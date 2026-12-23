@@ -285,3 +285,20 @@ def test_a_written_sign_must_still_match_the_rows() -> None:
         "\u2212500"
     ]
     assert contradicted_numbers("A loss of $9,999.", NET_LOSS) == ["$9,999"]
+
+
+@pytest.mark.parametrize(
+    ("answer", "rows", "cited"),
+    [
+        ("Net income was +$1,234.50.", NET_LOSS, "+$1,234.50"),
+        ("Revenue moved +3.2%.", [{"revenue_change": -0.032}], "+3.2%"),
+    ],
+)
+def test_a_written_plus_does_not_stand_for_a_negative_value(
+    answer: str, rows: list[dict[str, float]], cited: str
+) -> None:
+    assert contradicted_numbers(answer, rows) == [cited]
+
+
+def test_a_written_plus_matches_a_positive_value() -> None:
+    assert contradicted_numbers("Net income was +$1,234.50.", [{"x": 1234.5}]) == []

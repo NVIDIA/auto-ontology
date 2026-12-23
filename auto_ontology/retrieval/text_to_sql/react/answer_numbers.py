@@ -73,7 +73,7 @@ _SCALES = {
 
 _NUMBER = re.compile(
     r"(?<![\w.\-\u2212/#])(?<!\d:)"
-    r"(?P<sign>[-\u2212]?)[$€£]?(?P<digits>\d[\d,]*(?:\.\d+)?)"
+    r"(?P<sign>[-+\u2212]?)[$€£]?(?P<digits>\d[\d,]*(?:\.\d+)?)"
     r"(?:(?P<percent>\s?%|\s(?:percent|pct)\b)"
     r"|(?P<scale>\s?(?:[kmb]|bn)\b|\s(?:thousand|million|billion|trillion)\b))?"
     r"(?![\w\-/%]|[.:]\d)",
@@ -109,7 +109,7 @@ class Quantity:
     # (value, half a unit of its last written digit) per reading.
     readings: tuple[tuple[float, float], ...]
     percent: bool
-    # Written with a minus sign; without one, a negative value may back it.
+    # Written with a plus or minus; without one, a negative value may back it.
     signed: bool
     bare_integer: bool
     year: bool
@@ -125,7 +125,8 @@ def numbers_in(text: str) -> list[Quantity]:
             number = float(digits.replace(",", ""))
         except ValueError:
             continue
-        if match.group("sign"):
+        sign = match.group("sign")
+        if sign in ("-", "\u2212"):
             number = -number
         decimals = len(digits.split(".")[1]) if "." in digits else 0
         raw_suffix = match.group("scale") or ""
@@ -147,7 +148,7 @@ def numbers_in(text: str) -> list[Quantity]:
                 text=match.group(0).strip().rstrip(","),
                 readings=tuple(readings),
                 percent=percent,
-                signed=bool(match.group("sign")),
+                signed=bool(sign),
                 bare_integer=bare,
                 year=bare
                 and re.fullmatch(r"\d{4}", digits) is not None
