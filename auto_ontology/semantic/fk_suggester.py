@@ -321,6 +321,9 @@ def suggest_potential_foreign_keys(
         is_unique = (profiling.get(name) or {}).get("is_unique")
         if (
             (col.get("data_type") or "").lower() == "uuid"
+            # Composite parts remain eligible for explicit LLM nomination,
+            # but repetition alone is not evidence that a declared key is an FK.
+            and name not in pk_names
             and name not in llm_pk_names
             and is_unique is False
         ):

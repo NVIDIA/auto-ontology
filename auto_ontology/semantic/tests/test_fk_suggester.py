@@ -8,6 +8,8 @@ from __future__ import annotations
 
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from auto_ontology.semantic.fk_suggester import (
     _format_sample_values,
     suggest_potential_foreign_keys,
@@ -221,6 +223,59 @@ def test_uuid_without_profiling_not_suggested(
 
     messages = _mock_invoke.call_args.args[1]
     assert "is_unique:" not in messages[1].content
+
+
+@pytest.mark.parametrize(
+    "nominated", [[], ["tenant_uuid"], ["tenant_uuid", "item_uuid"]]
+)
+def test_declared_uuid_parts_require_explicit_nomination(nominated: list[str]) -> None:
+    """Repeated composite parts stay candidates, but cannot trigger UUID fallback."""
+    table = {"name": "synthetic_items", "pk": ["tenant_uuid", "item_uuid"]}
+    columns = [
+        {"name": name, "data_type": dtype}
+        for name, dtype in [
+            ("tenant_uuid", "uuid"),
+            ("item_uuid", "UUID"),
+            ("owner_uuid", "uuid"),
+            ("unique_uuid", "uuid"),
+            ("unknown_uuid", "uuid"),
+            ("code", "text"),
+            ("known_uuid", "uuid"),
+            ("target_uuid", "uuid"),
+        ]
+    ]
+    columns[-1]["is_foreign_key_target"] = True
+    ctx = {"columns": columns, "fks": [{"source_column": "known_uuid"}]}
+    profiling = {
+        col["name"]: {"is_unique": False}
+        for col in columns
+        if col["name"] not in {"unique_uuid", "unknown_uuid"}
+    }
+    profiling["unique_uuid"] = {"is_unique": True}
+    response = FkAndPkResult(
+        fk_suggestions=[
+            PotentialFkSuggestion(column_name=name, rationale="explicit role")
+            for name in nominated
+        ],
+        pk_column_names=[],
+    )
+    with (
+        patch("auto_ontology.semantic.fk_suggester.get_llm_client"),
+        patch(
+            "auto_ontology.semantic.fk_suggester.invoke_with_structured_output",
+            return_value=response,
+        ) as invoke,
+    ):
+        result = suggest_potential_foreign_keys(table, ctx, profiling)
+
+    assert [s.column_name for s in result.suggestions] == nominated + ["owner_uuid"]
+    assert all(
+        s.rationale == "explicit role" for s in result.suggestions[: len(nominated)]
+    )
+    candidates = invoke.call_args.args[1][1].content.split("Candidate columns:\n", 1)[1]
+    assert "tenant_uuid" in candidates and "item_uuid" in candidates
+    assert "  - known_uuid (" not in candidates
+    assert "  - target_uuid (" not in candidates
 
 
 def test_format_sample_values_handles_legacy_json_string_and_native_list() -> None:
