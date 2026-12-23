@@ -74,6 +74,7 @@ import { isTermExcluded } from './graph/termVisibility';
 import { ViewToggle } from './graph/ViewToggle';
 import { UndoRedoControls } from './graph/UndoRedoControls';
 import { ZoomControls } from './graph/ZoomControls';
+import { NO_TERM_IDS, NOTHING_SELECTED } from './termFilter';
 import { ExplorationSettings, type SettingsSchema } from './ExplorationSettings';
 import { ActiveExpansionCard } from './ActiveExpansionCard';
 import { RelationshipModal } from './RelationshipModal';
@@ -343,6 +344,10 @@ export const ExplorationView = () => {
 	const hasTermFilters =
 		layer === ExplorationLayer.Semantic &&
 		(selectedCertifications.length > 0 || selectedTagIds.length > 0);
+	// "Nothing ticked" in either filter matches no Term, whatever the other holds, so no request is made.
+	const nothingTicked =
+		selectedCertifications.includes(NOTHING_SELECTED) ||
+		selectedTagIds.includes(NOTHING_SELECTED);
 	// What the answer in `fetchedTerms` was asked for, so it is never applied to another filter.
 	const termFilterKey = JSON.stringify([selectedCertifications, selectedTagIds]);
 	// Any change of filter drops the earlier answer, so choosing a filter again (or after
@@ -363,6 +368,7 @@ export const ExplorationView = () => {
 			appliedTermFilterRef.current = { certifications: [], tagIds: [] };
 			return undefined;
 		}
+		if (nothingTicked) return undefined;
 		let cancelled = false;
 		void termsApi
 			.list({
@@ -389,10 +395,15 @@ export const ExplorationView = () => {
 		return () => {
 			cancelled = true;
 		};
-	}, [hasTermFilters, selectedCertifications, selectedTagIds, termFilterKey]);
+	}, [hasTermFilters, nothingTicked, selectedCertifications, selectedTagIds, termFilterKey]);
 	// Every Term shows until the answer for the current filter arrives.
-	const matchingTermIds =
-		hasTermFilters && fetchedTerms?.key === termFilterKey ? fetchedTerms.ids : null;
+	const matchingTermIds = !hasTermFilters
+		? null
+		: nothingTicked
+			? NO_TERM_IDS
+			: fetchedTerms?.key === termFilterKey
+				? fetchedTerms.ids
+				: null;
 	const [showDetails, setShowDetails] = useState(restored?.showDetails ?? false);
 	const [showGrid, setShowGrid] = useState(restored?.showGrid ?? true);
 	const [showEdges, setShowEdges] = useState(restored?.showEdges ?? true);
@@ -521,6 +532,13 @@ export const ExplorationView = () => {
 		const loadGraph = async () => {
 			setSemanticLoading(true);
 			setSemanticError(null);
+			if (selectedDatabaseId === NOTHING_SELECTED) {
+				// No database ticked: an empty graph, with nothing to ask the server for.
+				setSemanticGraph(buildSemanticGraph({ nodes: [], links: [] }));
+				loadedSemanticDatabaseIdRef.current = selectedDatabaseId;
+				setSemanticLoading(false);
+				return;
+			}
 			const response = await explorationApi.getSemanticExplorationGraph(
 				selectedDatabaseId ?? undefined,
 			);
@@ -560,6 +578,12 @@ export const ExplorationView = () => {
 		const loadGraph = async () => {
 			setDataLoading(true);
 			setDataError(null);
+			if (selectedDatabaseId === NOTHING_SELECTED) {
+				setDataGraph(buildDataGraph({ nodes: [], links: [] }));
+				loadedDatabaseIdRef.current = selectedDatabaseId;
+				setDataLoading(false);
+				return;
+			}
 			try {
 				const response = await explorationApi.getDataExplorationGraph(
 					selectedDatabaseId ?? undefined,

@@ -39,6 +39,8 @@ import { SortMenu } from '@/common/SortMenu';
 import { Toast } from '@/common/Toast';
 import { ToastVariant } from '@/enums/toast';
 import { InputsSearch } from '@/common/InputsSearch';
+import { RecentSearches } from '@/common/RecentSearches';
+import { addRecentSearch, useRecentSearches } from '@/lib/recentSearches';
 import { DEFAULT_DISCOVERY_FILTERS } from '@/constants/discovery';
 import {
 	GLOBAL_SEARCH_ALL_TAB,
@@ -58,6 +60,7 @@ import type {
 import type { SortDirection } from '@/types/sortMenu';
 import type { RuleTagDraft } from '@/types/rules';
 import type {
+	RecentSearch,
 	CertificationFilter,
 	DataTypeFilter,
 	GlobalSearchItem,
@@ -68,6 +71,7 @@ import {
 	changedDiscoveryFilterCount,
 	discoveryFiltersMatchNothing,
 	discoveryFiltersNarrow,
+	summarizeDiscoveryFilters,
 } from './DiscoveryFiltersPanel';
 
 const SORT_OPTIONS: { key: DiscoverySortKey; label: string }[] = [
@@ -162,6 +166,11 @@ type DiscoveryResultsProps = {
 	onRetry: () => void;
 	onSelect: (item: GlobalSearchItem) => void;
 	selectedKey: string | null;
+	/** Searches to offer before anything has been searched. */
+	recentSearches: readonly RecentSearch[];
+	onSelectRecent: (search: RecentSearch) => void;
+	/** A result's link was followed to its own page. */
+	onNavigate: () => void;
 };
 
 const DiscoveryResults = ({
@@ -174,6 +183,9 @@ const DiscoveryResults = ({
 	onRetry,
 	onSelect,
 	selectedKey,
+	recentSearches,
+	onSelectRecent,
+	onNavigate,
 }: DiscoveryResultsProps) => {
 	if (loading) return <GlobalSearchResultsSkeleton className="px-5 pt-1 pb-5" />;
 
@@ -196,11 +208,22 @@ const DiscoveryResults = ({
 				items={items}
 				query={query}
 				descriptionSearched={descriptionSearched}
-				onNavigate={() => {}}
+				onNavigate={onNavigate}
 				showGoTo
 				onSelect={onSelect}
 				selectedKey={selectedKey}
 				className="px-5 pt-1 pb-5"
+			/>
+		);
+	}
+
+	// Before any search the design offers the searches already run, as a card on the page.
+	if (!searched && recentSearches.length > 0) {
+		return (
+			<RecentSearches
+				searches={recentSearches}
+				onSelect={onSelectRecent}
+				className="mx-5 my-1 rounded-lg border border-divider"
 			/>
 		);
 	}
@@ -316,6 +339,7 @@ export const DiscoveryView = ({
 			sortDirection,
 		};
 	}, [query, filters, applied, committed, selectedTab, sortBy, sortDirection]);
+	const recentSearches = useRecentSearches();
 	const [items, setItems] = useState<GlobalSearchItem[]>([]);
 	const [counts, setCounts] = useState<Record<string, number>>({});
 	const [listError, setListError] = useState<string | null>(null);
@@ -356,6 +380,17 @@ export const DiscoveryView = ({
 	// loading: no response will arrive to settle it.
 	const searchKey = applied === null ? '' : `${epoch}::${selectedTab}`;
 	const loading = applied !== null && !appliedMatchesNothing && answeredKey !== searchKey;
+	// A search is kept when a person commits to it — Enter, or opening a result — and not as it is
+	// typed, which would list every half-typed term the pause happened to answer.
+	const rememberSearch = (term: string, searchFilters: DiscoveryFilters) =>
+		addRecentSearch({
+			term,
+			filters: discoveryFiltersNarrow(searchFilters) ? searchFilters : null,
+			summary: summarizeDiscoveryFilters(searchFilters),
+		});
+	const rememberApplied = () => {
+		if (applied !== null) rememberSearch(applied.term, applied.filters);
+	};
 	// Tracked apart from the list, which can land first: the tab strip has to
 	// stay up as a skeleton until the counts it is drawn from have answered.
 	const countsKey = applied === null ? '' : `${epoch}::${countsAttempt}`;
@@ -448,6 +483,13 @@ export const DiscoveryView = ({
 		);
 	};
 
+	const handleRecentSelect = (search: RecentSearch) => {
+		const next = search.filters ?? DEFAULT_DISCOVERY_FILTERS;
+		setQuery(search.term);
+		setFilters(next);
+		runSearch(search.term, next);
+	};
+
 	const handleQueryChange = (value: string) => {
 		setQuery(value);
 		scheduleSearch(value, committed);
@@ -456,7 +498,9 @@ export const DiscoveryView = ({
 	// Editing the filters only changes the panel; Apply is what searches.
 	const handleFiltersChange = (next: DiscoveryFilters) => setFilters(next);
 
-	const handleFiltersApply = () => runSearch(query, filters);
+	const handleFiltersApply = () => {
+		runSearch(query, filters);
+	};
 
 	const handleFiltersReset = () => {
 		setFilters(DEFAULT_DISCOVERY_FILTERS);
@@ -608,6 +652,7 @@ export const DiscoveryView = ({
 						onSubmit={(event) => {
 							event.preventDefault();
 							runSearch(query, filters);
+							rememberSearch(query.trim(), filters);
 						}}
 						className="flex shrink-0 items-center gap-2 px-10 pb-5"
 					>
@@ -633,6 +678,22 @@ export const DiscoveryView = ({
 									setSortDirection(nextDirection);
 								}}
 							/>
+						)}
+						{/* One press to drop the filters the results were run with — the way out of a search by
+							    filters alone, which has no text to clear. Reads the applied filters, not the panel's. */}
+						{changedDiscoveryFilterCount(committed) > 0 && (
+							<button
+								type="button"
+								onClick={handleFiltersReset}
+								className="flex h-9 shrink-0 cursor-pointer items-center gap-1 rounded-lg border border-divider bg-surface-default pr-[15px] pl-[7px] text-sm text-body transition-colors hover:border-action-selected hover:bg-action-light-hover hover:text-action-text focus-visible:bg-action-light-hover focus-visible:text-action-text focus-visible:outline-none"
+							>
+								<Icon
+									name={IconName.CloseX}
+									className="h-6 w-6 shrink-0"
+									aria-hidden
+								/>
+								Clear Filters
+							</button>
 						)}
 						{/* The filters open as a pop-up at the far right of the search row, wherever the buttons before it appear, as
 							    Exploration's settings do from its corner. */}
@@ -732,8 +793,14 @@ export const DiscoveryView = ({
 								clearResults();
 								setEpoch((value) => value + 1);
 							}}
-							onSelect={(item) => setSelected({ item, epoch })}
+							onSelect={(item) => {
+								rememberApplied();
+								setSelected({ item, epoch });
+							}}
 							selectedKey={quickViewItem === null ? null : selectedKey}
+							recentSearches={recentSearches}
+							onSelectRecent={handleRecentSelect}
+							onNavigate={rememberApplied}
 						/>
 					</div>
 				</main>
@@ -743,7 +810,7 @@ export const DiscoveryView = ({
 							key={globalSearchItemKey(quickViewItem)}
 							item={quickViewItem}
 							onClose={() => setSelected(null)}
-							onNavigate={() => {}}
+							onNavigate={rememberApplied}
 						/>
 					</div>
 				)}

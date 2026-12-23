@@ -9,6 +9,7 @@ import DotsVerticalSvg from './svg/dots-vertical.svg';
 import PencilSvg from './svg/pencil.svg';
 import TrashSvg from './svg/trash.svg';
 import LastUsedSvg from './svg/last-used.svg';
+import HistorySvg from './svg/history.svg';
 import RefreshSvg from './svg/refresh.svg';
 import SendSvg from './svg/send.svg';
 import StopSvg from './svg/stop.svg';
@@ -141,6 +142,8 @@ export enum IconName {
 	Pencil = 'pencil',
 	Trash = 'trash',
 	LastUsed = 'last-used',
+	/** The design's "System / History": a plain clock, ahead of each recent search. */
+	History = 'history',
 	Refresh = 'refresh',
 	Send = 'send',
 	Stop = 'stop',
@@ -295,6 +298,7 @@ const icons: Record<IconName, FC<SVGProps<SVGSVGElement>>> = {
 	[IconName.Pencil]: PencilSvg,
 	[IconName.Trash]: TrashSvg,
 	[IconName.LastUsed]: LastUsedSvg,
+	[IconName.History]: HistorySvg,
 	[IconName.Refresh]: RefreshSvg,
 	[IconName.Send]: SendSvg,
 	[IconName.Stop]: StopSvg,

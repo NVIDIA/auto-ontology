@@ -5,24 +5,24 @@
 'use client';
 
 import { useQuery } from '@tanstack/react-query';
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 
 import { analyses } from '@/api/analyses';
 import { datasources } from '@/api/datasources';
 
-import { FilterDropdown, FilterPill, type FilterOption } from '@/common/FilterMenu';
-import { CERTIFICATION_LABEL } from '@/common/CertificationBadge';
+import { CERTIFICATION_OPTIONS } from '@/components/discoveryPage/DiscoveryFiltersPanel';
+import { MultiSelectFilter } from '@/components/discoveryPage/FilterControls';
 import { Tooltip } from '@nvidia/foundations-react-core';
 import { TOOLTIP_CLASS } from '@/common/Text';
 import { Icon, IconName } from '@/common/icons';
 import { Popover } from '@/common/Popover';
 import { Toggle } from '@/common/Toggle';
-import { CertificationStatus } from '@/enums/certification';
 import { ConnectionType } from '@/enums/connection';
 import { tagQueries } from '@/lib/queries/tags';
 import { PopoverAlign } from '@/enums/popover';
 import type { TermAttributeKind } from '@/types/exploration';
 
+import { NOTHING_SELECTED } from './termFilter';
 import { isTermAttributeKind } from './graph/attributeReveal';
 import type { NodeType } from './graph/nodeTypeColors';
 
@@ -106,69 +106,35 @@ const SEMANTIC_KIND_ROWS: { kind: NodeType; icon: IconName; label: string }[] = 
 	{ kind: 'sqlAttribute', icon: IconName.SystemMetric, label: 'SQL Attributes' },
 ];
 
-/** A filter row: label on the left, the app's "All / Filtered" pill on the right, its options in a dropdown below. */
-const SettingSelect = ({
+/** A filter row in Discovery's style: the label on the left, Discovery's select field and menu on the right. */
+const SettingField = ({
 	icon,
 	label,
-	isOpen,
-	onToggle,
-	options,
-	selected,
-	single = false,
-	searchable,
-	allLabel,
-	onChange,
+	children,
 }: {
 	icon: IconName;
 	label: string;
-	isOpen: boolean;
-	onToggle: () => void;
-	options: FilterOption[];
-	selected: string[];
-	single?: boolean;
-	searchable?: boolean;
-	allLabel?: string;
-	onChange: (values: string[]) => void;
-}) => {
-	const ref = useRef<HTMLDivElement>(null);
-	// A press anywhere outside this row (the dropdown included) closes the dropdown.
-	useEffect(() => {
-		if (!isOpen) return undefined;
-		const onPress = (event: PointerEvent) => {
-			if (ref.current && !ref.current.contains(event.target as Node)) onToggle();
-		};
-		document.addEventListener('pointerdown', onPress, true);
-		return () => document.removeEventListener('pointerdown', onPress, true);
-	}, [isOpen, onToggle]);
+	children: ReactNode;
+}) => (
+	<div className="flex min-h-11 items-center justify-between gap-2 px-2 py-1">
+		<span className="flex shrink-0 items-center gap-1 text-sm text-body">
+			<Icon name={icon} className="h-6 w-6 shrink-0" aria-hidden />
+			<span>{label}</span>
+		</span>
+		<span className="flex w-[140px] shrink-0 justify-end">{children}</span>
+	</div>
+);
 
-	return (
-		<div ref={ref} className="relative">
-			<button
-				type="button"
-				aria-haspopup="menu"
-				aria-expanded={isOpen}
-				onClick={onToggle}
-				className="group flex w-full cursor-pointer items-center justify-between px-2 py-1 text-left text-sm text-body"
-			>
-				<span className="flex items-center gap-1">
-					<Icon name={icon} className="h-6 w-6 shrink-0" aria-hidden />
-					{label}
-				</span>
-				<FilterPill isOpen={isOpen} filtered={selected.length > 0} />
-			</button>
-			{isOpen && (
-				<FilterDropdown
-					options={options}
-					selected={selected}
-					single={single}
-					searchable={searchable}
-					allLabel={allLabel}
-					onChange={onChange}
-				/>
-			)}
-		</div>
-	);
-};
+/** Exploration holds "no filter" as an empty list, Discovery as null: this converts between the two. */
+const asDiscovery = (selected: string[]): string[] | null =>
+	selected.length === 0 ? null : selected.includes(NOTHING_SELECTED) ? [] : selected;
+const fromDiscovery = (next: string[] | null): string[] =>
+	next === null ? [] : next.length === 0 ? [NOTHING_SELECTED] : next;
+
+// Discovery's status menu, minus "Error": an exploration only has the three statuses an object can be certified with.
+const EXPLORATION_CERTIFICATION_OPTIONS = CERTIFICATION_OPTIONS.filter(
+	(option) => option.value !== 'error',
+);
 
 const DATA_KIND_ROWS: { kind: NodeType; icon: IconName; label: string }[] = [
 	{ kind: 'table', icon: IconName.Table, label: 'Tables' },
@@ -219,9 +185,6 @@ export const ExplorationSettings = ({
 		};
 	}, []);
 	const { data: tagList = [] } = useQuery(tagQueries.vocabulary());
-	const [expanded, setExpanded] = useState<
-		'database' | 'schema' | 'certification' | 'tag' | null
-	>(null);
 	const [databases, setDatabases] = useState<{ id: string; name: string; icon: IconName }[]>([]);
 	useEffect(() => {
 		let cancelled = false;
@@ -243,7 +206,6 @@ export const ExplorationSettings = ({
 			cancelled = true;
 		};
 	}, []);
-	const filtered = hiddenSchemaIds.size > 0;
 	const resetButton = (
 		<button
 			type="button"
@@ -258,7 +220,9 @@ export const ExplorationSettings = ({
 		<Popover
 			align={PopoverAlign.Right}
 			surfaceClassName="rounded-lg bg-[var(--color-menu-surface)] shadow-menu"
-			panelClassName="w-[266px] p-3"
+			panelClassName="w-[350px] p-3"
+			// The filter dropdowns open as panels of their own, outside this one: a press in them is not a press outside.
+			ignorePress={(target) => !!(target as Element).closest?.('[data-popover-panel]')}
 			trigger={({ open, toggle }) => (
 				<button
 					type="button"
@@ -274,100 +238,121 @@ export const ExplorationSettings = ({
 			{() => (
 				<div className="flex flex-col">
 					<SectionLabel action={resetButton}>Filter by</SectionLabel>
-					<SettingSelect
+					<SettingField
 						icon={IconName.Database}
 						label={isDataLayer ? 'Databases' : 'Data'}
-						isOpen={expanded === 'database'}
-						onToggle={() => setExpanded(expanded === 'database' ? null : 'database')}
-						options={databases.map((db) => ({
-							value: db.id,
-							label: db.name,
-							icon: db.icon,
-						}))}
-						selected={selectedDatabaseId == null ? [] : [selectedDatabaseId]}
-						single
-						onChange={(values) => onSelectedDatabaseIdChange(values[0] ?? null)}
-					/>
+					>
+						<MultiSelectFilter
+							label={isDataLayer ? 'Databases' : 'Data'}
+							selected={
+								selectedDatabaseId == null
+									? null
+									: selectedDatabaseId === NOTHING_SELECTED
+										? []
+										: [selectedDatabaseId]
+							}
+							onChange={(next) => {
+								// The graph shows one database at a time, so of several ticked
+								// the one just ticked wins; every one ticked is "All", none "nothing".
+								const held = next ?? [];
+								onSelectedDatabaseIdChange(
+									next === null || held.length === databases.length
+										? null
+										: held.length === 0
+											? NOTHING_SELECTED
+											: (held.find((id) => id !== selectedDatabaseId) ??
+												held[0]),
+								);
+							}}
+							options={databases.map((db) => ({ value: db.id, label: db.name }))}
+							emptyText="No databases are connected"
+							searchPlaceholder="Search databases…"
+							panelClassName="w-[220px] overflow-hidden !border-0 !shadow-menu pb-1.5"
+						/>
+					</SettingField>
 					{!isDataLayer && (
 						<>
-							<SettingSelect
-								icon={IconName.Certification}
-								label="Certification"
-								isOpen={expanded === 'certification'}
-								onToggle={() =>
-									setExpanded(
-										expanded === 'certification' ? null : 'certification',
-									)
-								}
-								allLabel="All Status"
-								options={Object.values(CertificationStatus).map((status) => ({
-									value: status,
-									label: CERTIFICATION_LABEL[status],
-									certification: status,
-								}))}
-								selected={selectedCertifications}
-								onChange={onSelectedCertificationsChange}
-							/>
+							<SettingField icon={IconName.Certification} label="Certification">
+								<MultiSelectFilter
+									label="Certification"
+									selected={asDiscovery(selectedCertifications)}
+									onChange={(next) =>
+										onSelectedCertificationsChange(fromDiscovery(next))
+									}
+									options={EXPLORATION_CERTIFICATION_OPTIONS}
+									allLabel="All Status"
+									emptyText="No statuses"
+									panelClassName="w-[197px] overflow-hidden !border-0 !shadow-menu pb-1.5"
+								/>
+							</SettingField>
 						</>
 					)}
 					{isDataLayer && (
 						<>
-							<SettingSelect
-								icon={IconName.Schema}
-								label="Schemas"
-								isOpen={expanded === 'schema'}
-								onToggle={() =>
-									setExpanded(expanded === 'schema' ? null : 'schema')
-								}
-								options={schemas.map((schema) => ({
-									value: schema.id,
-									label: schema.name,
-									icon: IconName.Schema,
-								}))}
-								selected={
-									filtered
-										? schemas
-												.filter((schema) => !hiddenSchemaIds.has(schema.id))
-												.map((schema) => schema.id)
-										: []
-								}
-								onChange={(values) =>
-									onHiddenSchemaIdsChange(
-										values.length === 0
-											? new Set()
-											: new Set(
-													schemas
-														.filter(
-															(schema) => !values.includes(schema.id),
-														)
-														.map((schema) => schema.id),
-												),
-									)
-								}
-							/>
+							<SettingField icon={IconName.Schema} label="Schemas">
+								<MultiSelectFilter
+									label="Schemas"
+									selected={
+										hiddenSchemaIds.size === 0
+											? null
+											: schemas
+													.filter(
+														(schema) => !hiddenSchemaIds.has(schema.id),
+													)
+													.map((schema) => schema.id)
+									}
+									// Held as the schemas hidden, so ticking none is every one hidden.
+									onChange={(next) =>
+										onHiddenSchemaIdsChange(
+											next === null
+												? new Set()
+												: new Set(
+														schemas
+															.filter(
+																(schema) =>
+																	!next.includes(schema.id),
+															)
+															.map((schema) => schema.id),
+													),
+										)
+									}
+									options={schemas.map((schema) => ({
+										value: schema.id,
+										label: schema.name,
+									}))}
+									emptyText="No schemas"
+									searchPlaceholder="Search schemas…"
+									panelClassName="w-[220px] overflow-hidden !border-0 !shadow-menu pb-1.5"
+								/>
+							</SettingField>
 						</>
 					)}
-					<SettingSelect
-						icon={IconName.Tag}
-						label="Tags"
-						isOpen={expanded === 'tag'}
-						onToggle={() => setExpanded(expanded === 'tag' ? null : 'tag')}
-						options={tagList.map((tag) => ({ value: tag.id, label: tag.name }))}
-						selected={selectedTagIds}
-						searchable
-						onChange={onSelectedTagIdsChange}
-					/>
+					<SettingField icon={IconName.Tag} label="Tags">
+						<MultiSelectFilter
+							label="Tags"
+							selected={asDiscovery(selectedTagIds)}
+							onChange={(next) => onSelectedTagIdsChange(fromDiscovery(next))}
+							options={tagList.map((tag) => ({ value: tag.id, label: tag.name }))}
+							emptyText="No tags exist yet"
+							searchPlaceholder="Search tags…"
+							panelClassName="w-[220px] overflow-hidden !border-0 !shadow-menu pb-1.5"
+						/>
+					</SettingField>
 
 					<Divider />
 					<SectionLabel>Data to View</SectionLabel>
 					{(isDataLayer ? DATA_KIND_ROWS : SEMANTIC_KIND_ROWS).map((row) => {
 						const { kind } = row;
 						const isTermAttribute = isTermAttributeKind(kind);
-						if (!allowBulkReveal && (kind === 'column' || isTermAttribute)) return null;
 						const checked = isTermAttribute
 							? autoRevealAttributeKinds.has(kind)
 							: !hiddenKinds.has(kind);
+						// Switched off rather than left out: the rows come and go with every filter
+						// reload otherwise, and the whole menu jumps with them.
+						const revealUnavailable =
+							!allowBulkReveal && (kind === 'column' || isTermAttribute);
 						const unavailable =
+							revealUnavailable ||
 							(row.kind === 'customAnalysis' && hasAnalyses === false) ||
 							(row.kind === 'materializedView' && !hasMaterializedViews);
 						return (
@@ -377,9 +362,11 @@ export const ExplorationSettings = ({
 								label={row.label}
 								title={
 									unavailable
-										? row.kind === 'materializedView'
-											? 'There are no materialized views'
-											: 'There are no analyses'
+										? revealUnavailable
+											? 'Not available while the graph is loading or too large'
+											: row.kind === 'materializedView'
+												? 'There are no materialized views'
+												: 'There are no analyses'
 										: isTermAttribute
 											? 'Automatically show attributes for every visible term'
 											: undefined
