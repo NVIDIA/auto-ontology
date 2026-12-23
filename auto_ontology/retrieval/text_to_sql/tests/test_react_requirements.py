@@ -709,6 +709,55 @@ def test_precision_hold_does_not_suppress_empty_result_diagnostic(
             "Round each sale to two decimals.",
             False,
         ),
+        (
+            "Round each sale to two decimals. Also the final average must not be rounded.",
+            False,
+        ),
+        ("Round each sale to two decimals. Do not round this final average.", False),
+        (
+            "Round each sale to two decimals. Do not round the total in the final answer.",
+            False,
+        ),
+        (
+            "Source amounts must not be rounded and the final total should have two decimals.",
+            True,
+        ),
+        (
+            "Report the total to two decimals while source amounts must not be rounded.",
+            True,
+        ),
+        (
+            "Source amounts must not be rounded while the final total needs two decimals.",
+            True,
+        ),
+        (
+            "The final total must not be rounded and inputs should have two decimals.",
+            False,
+        ),
+        (
+            "Do not round sales used in the final answer. Return the total to two decimals.",
+            True,
+        ),
+        (
+            "Individual sales that feed this final total must not be rounded. "
+            "Report the total to two decimals.",
+            True,
+        ),
+        (
+            "Source amounts must not be rounded to two decimals and the final "
+            "total should have three decimals.",
+            False,
+        ),
+        (
+            "Round each sale to two decimals. Source amounts must not be rounded "
+            "and the final average must not be rounded either.",
+            False,
+        ),
+        (
+            "The total in the final answer must not be rounded. "
+            "Round each sale to two decimals.",
+            False,
+        ),
         ("Do not round to two decimals. Return the sales total.", False),
         (
             "Do not return the unrounded value. Return total sales rounded to two decimals.",

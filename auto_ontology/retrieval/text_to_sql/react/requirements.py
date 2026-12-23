@@ -66,8 +66,10 @@ _MAX_SCALAR_JSON_CHARS = 4096
 
 _DECIMAL_PLACES = re.compile(r"\b(\w+) decimal(?:s| places?)?\b")
 _FINAL_TARGET = re.compile(
-    r"(?:^|\b(?:and|or) )(?:(?:please )?(?:ensure|make sure)(?: that)? )?"
-    r"(?:(?:the|a|an|any|your) )?final\b"
+    r"(?:^|\b(?:and|or) )(?:(?:also|then|please) )*"
+    r"(?:(?:ensure|make sure)(?: that)? )?"
+    r"(?:(?:the|a|an|any|your|our|this|that|its|these|those) )?"
+    r"(?:(?:overall|computed) )?final\b"
 )
 _YEAR = re.compile(r"(?<!\d)(?:19|20)\d{2}(?!\d)")
 _NUMBER = re.compile(r"-?\d+(?:\.\d+)?")
@@ -256,6 +258,16 @@ def _input_precision(part: str) -> bool:
     )
 
 
+def _targets_final(target: str) -> bool:
+    # "The total in the final answer" is an output. "Sales used in the
+    # final answer" refers to the inputs instead.
+    head = re.split(r"\b(?:used|included|that|which)\b", target, maxsplit=1)[0]
+    return bool(
+        _FINAL_TARGET.search(target)
+        or re.search(r"\bin (?:the |your )?final (?:answer|output|result)\b", head)
+    )
+
+
 def _grounded(requirement: Requirement, question: str) -> bool:
     """Whether the question states *requirement* as the extraction says."""
     phrase = _normalized(requirement.phrase)
@@ -299,12 +311,14 @@ def _grounded(requirement: Requirement, question: str) -> bool:
             # negated output, including "if inputs are missing or ...".
             clauses.extend(
                 re.split(
+                    r"\bwhile\b|"
                     r"(?=\binputs?(?: \w+)? (?:is|are|was|were|have been|had been)\b)",
                     instruction,
                 )
             )
         final = []
-        for instruction in clauses:
+        while clauses:
+            instruction = clauses.pop()
             # Precision used before computing a measure belongs to its inputs.
             # A later instruction may give the result a different precision.
             targets = [
@@ -325,7 +339,8 @@ def _grounded(requirement: Requirement, question: str) -> bool:
                 instruction,
             ):
                 prefix = instruction[: prohibition.start()]
-                obj = instruction[prohibition.end() :].strip()
+                suffix = instruction[prohibition.end() :]
+                obj = suffix.strip()
                 if prohibition["passive"]:
                     # An earlier decimal request can stand on its own. Otherwise
                     # keep coordinated subjects ("inputs and the final total").
@@ -336,8 +351,13 @@ def _grounded(requirement: Requirement, question: str) -> bool:
                                 final.append(part)
                         # A reference in "sales that feed the final total"
                         # does not make the total a subject of the prohibition.
-                        elif _FINAL_TARGET.search(part.strip()):
+                        elif _targets_final(part.strip()):
                             return False
+                    # Evaluate a following predicate independently. It may
+                    # request precision or prohibit rounding another target.
+                    following = suffix.partition(" and ")[2]
+                    if following:
+                        clauses.append(following)
                 elif not obj or re.match(r"(?:to|it|them)\b", obj):
                     # "Return the final total without rounding."
                     subject = re.split(
@@ -345,7 +365,7 @@ def _grounded(requirement: Requirement, question: str) -> bool:
                     )[0]
                     if re.search(r"\bfinal\b", subject):
                         return False
-                elif _FINAL_TARGET.search(obj):
+                elif _targets_final(obj):
                     return False
                 continue
             final.extend(targets)
