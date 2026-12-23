@@ -812,7 +812,9 @@ class ODBCDatabase(SQLDatabase):
         )
         # (shown schema, table), exactly as listed, of tables with a NULL
         # TABLE_SCHEM: their shown schema is the catalog's name, not a schema.
-        self._standin_tables: set[tuple[str, str]] = set()
+        # None until a listing has run: before that, a shown schema naming
+        # the catalog cannot be told from a real schema of that name.
+        self._standin_tables: set[tuple[str, str]] | None = None
         # (when listed, rows) from the last SQLTables call; see _tables_listing.
         self._tables_cache: tuple[float, list[Any]] | None = None
         self._schema_filter = (
@@ -857,6 +859,13 @@ class ODBCDatabase(SQLDatabase):
         schemas but will not write them in statements, where qualify
         drops the schema and the bare name resolves in the session's
         default schema.
+
+        On a driver with schemas, a stored schema naming the catalog is
+        ambiguous until the table list loads: it is either the stand-in
+        shown for a schemaless table, which qualify drops, or a real
+        schema of that name, which qualify keeps. Guessing wrong probes
+        the other relation, so the identity must be known first, and a
+        case variant of a listed stand-in is not the listed identity.
         """
         if not super().relation_in_ingest_scope(schema, table):
             return False
@@ -867,7 +876,20 @@ class ODBCDatabase(SQLDatabase):
             return self._schema_ok(catalog)
         if not getattr(self, "_schema_in_names", True):
             return False
-        return bool(schema) and self._schema_ok(schema)
+        if not schema or not self._schema_ok(schema):
+            return False
+        catalog = getattr(self, "_catalog", "") or ""
+        if catalog and self._same_catalog(schema, catalog):
+            standins = getattr(self, "_standin_tables", None)
+            if standins is None:
+                return False
+            if (schema, table) not in standins and any(
+                shown.casefold() == schema.casefold()
+                and listed.casefold() == table.casefold()
+                for shown, listed in standins
+            ):
+                return False
+        return True
 
     @property
     def dialect(self) -> str:
@@ -1100,7 +1122,7 @@ class ODBCDatabase(SQLDatabase):
         engine that tells case apart ``Tax`` and ``tax`` are different tables. The
         clash check in :meth:`_table_rows` uses the same identity.
         """
-        if (schema, table) in self._standin_tables:
+        if self._standin_tables is not None and (schema, table) in self._standin_tables:
             return True
         return (
             not self._has_schemas

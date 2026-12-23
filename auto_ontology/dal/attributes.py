@@ -1028,6 +1028,51 @@ def fetch_columns_for_literal_validation(
     return rows
 
 
+def fetch_column_identities(database_name: str) -> list[dict[str, Any]]:
+    """Identity of every catalog column of *database_name*, described or not.
+
+    Rows carry ``column_id``, ``schema_name``, ``table_name`` and
+    ``column_name``. The literal check reads this beside
+    :func:`fetch_columns_for_literal_validation`: a column whose name
+    another catalog column could resolve to in SQL — a case or accent
+    variant an import stored under its own id — must not be probed on
+    its own id's PII decision, and the sibling that makes it ambiguous
+    may carry no description, so it is not among the described rows.
+    Databases whose names differ only by case are included for the same
+    reason: an import can store one datasource under both spellings,
+    and a sibling under the other spelling is the same physical column.
+    """
+    matching = [
+        str(row["name"])
+        for row in store().query_read(select(s.catalog_database.c.name))
+        if str(row["name"]).casefold() == database_name.casefold()
+    ]
+    if not matching:
+        return []
+    statement = (
+        select(
+            s.catalog_column.c.id.label("column_id"),
+            s.catalog_schema.c.name.label("schema_name"),
+            s.catalog_table.c.name.label("table_name"),
+            s.catalog_column.c.name.label("column_name"),
+        )
+        .select_from(
+            s.catalog_column.join(
+                s.catalog_table, s.catalog_table.c.id == s.catalog_column.c.table_id
+            )
+            .join(
+                s.catalog_schema, s.catalog_schema.c.id == s.catalog_table.c.schema_id
+            )
+            .join(
+                s.catalog_database,
+                s.catalog_database.c.id == s.catalog_schema.c.database_id,
+            )
+        )
+        .where(s.catalog_database.c.name.in_(matching))
+    )
+    return [dict(row) for row in store().query_read(statement)]
+
+
 def fetch_semantic_fk_ends(database_name: str) -> list[dict[str, Any]]:
     """Both ends of every SEMANTIC_FK whose source column is in *database_name*.
 

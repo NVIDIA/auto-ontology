@@ -75,6 +75,7 @@ from __future__ import annotations
 import logging
 import re
 import time
+import unicodedata
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
@@ -85,7 +86,10 @@ from auto_ontology.connectors.base import (
     StatementCancelled,
     StatementTimeoutUnavailable,
 )
-from auto_ontology.dal.attributes import fetch_columns_for_literal_validation
+from auto_ontology.dal.attributes import (
+    fetch_column_identities,
+    fetch_columns_for_literal_validation,
+)
 from auto_ontology.dal.rules import list_rules
 from auto_ontology.dal.session import IN_QUERY_BATCH, store
 from auto_ontology.dal.tags import TARGET_COLUMN, is_protected_tag
@@ -445,6 +449,70 @@ def _pii_rule_column_ids(column_ids: set[str]) -> set[str]:
     return matched
 
 
+def _identity_fold(name: Any) -> str:
+    """*name* folded the loosest way an engine might resolve it.
+
+    Case and accents are dropped for every engine alike: treating two
+    names as one can only skip a probe, which is the safe direction,
+    while a per-engine folding table is one more place to be looser
+    than the engine that actually resolves the name. SQLite folds
+    ASCII case, MySQL folds column case, and accent-insensitive
+    collations fold accents, so all three fold here.
+    """
+    decomposed = unicodedata.normalize("NFKD", str(name or "").strip())
+    unaccented = "".join(
+        char for char in decomposed if unicodedata.category(char) != "Mn"
+    )
+    return unaccented.casefold()
+
+
+def _ambiguous_column_ids(
+    rows: list[dict[str, Any]], identities: list[dict[str, Any]]
+) -> set[str]:
+    """Candidate column ids whose SQL name another catalog column shares.
+
+    The PII checks read a catalog column id, but the probe executes a
+    SQL name. An imported case or accent variant of a column, table or
+    schema receives its own catalog id — the uniqueness constraints
+    match names exactly — while the engine resolves both spellings to
+    the one physical column, so the variant's own untagged id would
+    admit a probe of a tagged column. Rather than bind the tag checks
+    to every spelling an engine might resolve, a candidate with any
+    other catalog column under the same folded identity is skipped
+    whole. A sibling naming no schema counts too: qualifying resolves
+    it in the default schema, which the candidate's schema may name.
+    """
+    by_relation: dict[tuple[str, str], list[tuple[str, str]]] = {}
+    for identity in identities:
+        column_id = identity.get("column_id")
+        if not column_id:
+            continue
+        key = (
+            _identity_fold(identity.get("table_name")),
+            _identity_fold(identity.get("column_name")),
+        )
+        by_relation.setdefault(key, []).append(
+            (_identity_fold(identity.get("schema_name")), str(column_id))
+        )
+    ambiguous: set[str] = set()
+    for row in rows:
+        column_id = row.get("column_id")
+        if not column_id:
+            continue
+        schema = _identity_fold(row.get("schema_name"))
+        key = (
+            _identity_fold(row.get("table_name")),
+            _identity_fold(row.get("column_name")),
+        )
+        if any(
+            other_id != str(column_id)
+            and (not schema or not other_schema or other_schema == schema)
+            for other_schema, other_id in by_relation.get(key, [])
+        ):
+            ambiguous.add(str(column_id))
+    return ambiguous
+
+
 def _relation_in_scope(connector: Any, row: dict[str, Any]) -> bool:
     """Whether *connector* would ingest *row*'s relation.
 
@@ -486,10 +554,12 @@ def validate_description_literals(
     *database_name*. PII-tagged columns are skipped whole — their values
     are never sampled, so they are not probed either — as are columns a
     standing PII tagging rule matches but has not tagged yet, since rules
-    replay after compilation. When the PII tags cannot be read a table's
-    columns are skipped rather than guessed at, and when the PII rules
-    cannot be evaluated the whole pass is skipped; skipped columns are
-    counted on the report either way.
+    replay after compilation, and columns whose SQL name another catalog
+    column shares under case or accent folding, whose tag decision is
+    not the one the probe would read. When the PII tags cannot be read a
+    table's columns are skipped rather than guessed at, and when the PII
+    rules or the column identities cannot be read the whole pass is
+    skipped; skipped columns are counted on the report either way.
     """
     rows = (
         fetch_columns_for_literal_validation(database_name)
@@ -562,6 +632,24 @@ def validate_description_literals(
         _log_report(database_name, report)
         return report
 
+    try:
+        ambiguous_ids = _ambiguous_column_ids(
+            rows, fetch_column_identities(database_name)
+        )
+    except Exception:
+        # Without every column identity, a candidate whose SQL name a
+        # tagged sibling shares cannot be ruled out, so the pass is
+        # skipped rather than probing on a guess, as with the rules.
+        logger.warning(
+            "Description-literal check skipped for database %r — could not "
+            "read column identities",
+            database_name,
+            exc_info=True,
+        )
+        mark_skipped(enumerate(rows))
+        _log_report(database_name, report)
+        return report
+
     rows_by_table: dict[str, list[tuple[int, dict[str, Any]]]] = {}
     for index, row in enumerate(rows):
         rows_by_table.setdefault(str(row.get("table_id") or ""), []).append(
@@ -603,6 +691,7 @@ def validate_description_literals(
             if (
                 row.get("column_name") in pii_names
                 or str(row.get("column_id") or "") in pii_rule_ids
+                or str(row.get("column_id") or "") in ambiguous_ids
             ):
                 mark_skipped([(index, row)])
                 continue

@@ -58,6 +58,12 @@ def _no_pii_columns(
         "auto_ontology.semantic.literal_validation.pii_column_names",
         lambda columns: set(),
     )
+    # No catalog columns beside the handed-in rows, so no identity is
+    # ambiguous unless a test says otherwise.
+    monkeypatch.setattr(
+        "auto_ontology.semantic.literal_validation.fetch_column_identities",
+        lambda database_name: [],
+    )
     if request.node.name not in {
         "test_pii_rule_column_ids_evaluates_only_pii_rules",
         "test_pii_rule_column_ids_batches_the_id_filter",
@@ -645,6 +651,137 @@ def test_pii_tagged_column_is_skipped_and_counted(
     )
     warehouse = _SqliteWarehouse([COE_STORED])
     column = _column(f"Type of district; '{COE_PROSE}' is one value.")
+    report = validate_description_literals(
+        "bird_mini_dev", connector=warehouse, columns=[column]
+    )
+    assert report.findings == []
+    assert report.skipped_columns == 1
+    assert warehouse.statements == []
+
+
+@pytest.mark.parametrize(
+    "sibling",
+    [
+        # Same table, case-distinct column: SQLite resolves both names to
+        # the one physical column, so the sibling's PII tag must protect it
+        # even though the tag check reads the candidate's own catalog id.
+        {
+            "column_id": "c-tagged",
+            "schema_name": "main",
+            "table_name": "schools",
+            "column_name": "DOCType",
+        },
+        # The same ambiguity one level up, at table and at schema.
+        {
+            "column_id": "c-tagged",
+            "schema_name": "main",
+            "table_name": "SCHOOLS",
+            "column_name": "doctype",
+        },
+        {
+            "column_id": "c-tagged",
+            "schema_name": "MAIN",
+            "table_name": "schools",
+            "column_name": "doctype",
+        },
+        # Accent-insensitive collations resolve these to one column too.
+        {
+            "column_id": "c-tagged",
+            "schema_name": "main",
+            "table_name": "schools",
+            "column_name": "dóctype",
+        },
+        # No schema named: qualify resolves in the default schema, which
+        # is where the candidate's named schema may already point.
+        {
+            "column_id": "c-tagged",
+            "schema_name": "",
+            "table_name": "schools",
+            "column_name": "doctype",
+        },
+    ],
+)
+def test_ambiguous_column_identity_is_skipped_not_probed(
+    monkeypatch: pytest.MonkeyPatch, sibling: dict[str, Any]
+) -> None:
+    candidate = _column(
+        "Status, e.g. 'Active'.", name="doctype", distinct_values='["Active"]'
+    )
+    identities = [
+        {
+            "column_id": candidate["column_id"],
+            "schema_name": "main",
+            "table_name": "schools",
+            "column_name": "doctype",
+        },
+        sibling,
+    ]
+    monkeypatch.setattr(
+        "auto_ontology.semantic.literal_validation.fetch_column_identities",
+        lambda database_name: identities,
+    )
+    warehouse = _SqliteWarehouse(["Active"])
+    report = validate_description_literals(
+        "bird_mini_dev", connector=warehouse, columns=[candidate]
+    )
+    assert report.findings == []
+    assert report.skipped_columns == 1
+    assert warehouse.statements == []
+
+
+def test_distinct_column_identity_still_probes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    candidate = _column("Status, e.g. 'Active'.", distinct_values='["Active"]')
+    identities = [
+        {
+            "column_id": candidate["column_id"],
+            "schema_name": "main",
+            "table_name": "schools",
+            "column_name": "DOCType",
+        },
+        {
+            "column_id": "c-phone",
+            "schema_name": "main",
+            "table_name": "schools",
+            "column_name": "phone",
+        },
+        # Same table and column names in another schema are another
+        # relation, not an ambiguous identity.
+        {
+            "column_id": "c-other-schema",
+            "schema_name": "archive",
+            "table_name": "schools",
+            "column_name": "doctype",
+        },
+    ]
+    monkeypatch.setattr(
+        "auto_ontology.semantic.literal_validation.fetch_column_identities",
+        lambda database_name: identities,
+    )
+    warehouse = _SqliteWarehouse(["Active"])
+    report = validate_description_literals(
+        "bird_mini_dev", connector=warehouse, columns=[candidate]
+    )
+    assert _statuses(report) == {"Active": OBSERVED}
+    assert report.skipped_columns == 0
+
+
+def test_column_identity_lookup_failure_skips_the_pass(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fail closed: without the identity list, ambiguity cannot be ruled
+    out, so nothing is probed on a guess."""
+
+    def _boom(database_name: str) -> list[dict[str, Any]]:
+        raise RuntimeError("identity store unreachable")
+
+    monkeypatch.setattr(
+        "auto_ontology.semantic.literal_validation.fetch_column_identities",
+        _boom,
+    )
+    warehouse = _SqliteWarehouse(["Active"])
+    column = _column("Status, e.g. 'Active'.")
     report = validate_description_literals(
         "bird_mini_dev", connector=warehouse, columns=[column]
     )

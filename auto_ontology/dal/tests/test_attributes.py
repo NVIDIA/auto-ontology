@@ -2475,6 +2475,33 @@ def test_fetch_columns_for_literal_validation_covers_attributes(world: World) ->
     assert attribute_row["distinct_values"] == '["County Office of Education (COE)"]'
 
 
+def test_fetch_column_identities_covers_undescribed_columns(world: World) -> None:
+    """Every column's identity, not only described ones: an undescribed
+    sibling is what can make a described column's SQL name ambiguous."""
+    world.table("schools")
+    world.column("schools", "DOCType", description="Type of district.")
+    world.column("schools", "Name", 2)  # undescribed: still an identity
+
+    # The same datasource imported under a case-variant database name:
+    # its columns are identities of this database too.
+    world.database("SHOPDB")
+    other_table = _add(
+        s.catalog_table, schema_id=world.schemas["SHOPDB"], name="schools"
+    )
+    _add(
+        s.catalog_column,
+        table_id=other_table,
+        name="doctype",
+        ordinal_position=1,
+    )
+
+    identities = a.fetch_column_identities(f"{world.prefix}-shopdb")
+    by_name = {row["column_name"]: row for row in identities}
+    assert set(by_name) == {"DOCType", "Name", "doctype"}
+    assert by_name["Name"]["table_name"] == "schools"
+    assert by_name["Name"]["column_id"] == world.columns["schools.Name"]
+
+
 # --------------------------------------------------------------------------
 # Value labels reach the information view's column results
 # --------------------------------------------------------------------------

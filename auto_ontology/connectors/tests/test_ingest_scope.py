@@ -235,6 +235,35 @@ def test_odbc_scope_casefolds_and_system_schemas_out() -> None:
     assert not unwritable.relation_in_ingest_scope("sales", "orders")
 
 
+def test_odbc_standin_identity_must_be_known_before_probing() -> None:
+    # A NULL-schema table is stored under the catalog name. Before the
+    # table list loads, that shown schema cannot be told from a real
+    # schema of the same name, and qualify would keep it, probing
+    # catalog.table instead of the schemaless table ingestion read.
+    fresh = _bare(
+        ODBCDatabase,
+        _schema_filter=None,
+        _has_schemas=True,
+        _schema_in_names=True,
+        _catalog="Demo",
+        _catalog_case_sensitive=False,
+        _standin_tables=None,
+    )
+    assert not fresh.relation_in_ingest_scope("Demo", "Tax")
+    assert not fresh.relation_in_ingest_scope("demo", "Tax")
+    # A schema that does not name the catalog is unambiguous either way.
+    assert fresh.relation_in_ingest_scope("sales", "Tax")
+    # After listing, a stand-in is bound by its exact listed names and a
+    # real same-name schema stays in scope.
+    fresh._standin_tables = {("Demo", "Tax")}
+    assert fresh.relation_in_ingest_scope("Demo", "Tax")
+    assert fresh.relation_in_ingest_scope("Demo", "Other")
+    # A case variant of the stand-in is not the listed identity: qualify
+    # would keep the schema and read a like-named real schema instead.
+    assert not fresh.relation_in_ingest_scope("demo", "Tax")
+    assert not fresh.relation_in_ingest_scope("Demo", "tax")
+
+
 def test_scope_still_applies_table_filter() -> None:
     connector = _bare(TrinoDatabase, _schema_filter={"sales"}, _schema_names=["sales"])
     connector.table_filter = TableFilter(
