@@ -1157,3 +1157,82 @@ def test_whitespace_padded_connector_name_is_not_probed() -> None:
     )
     assert warehouse.statements == []
     assert _statuses(report) == {"Active": OBSERVED}
+
+
+def test_probe_uses_the_connector_placeholder_not_its_dialect() -> None:
+    """ODBC reports the DBMS dialect but pyodbc binds only ``?`` markers."""
+    warehouse = _SqliteWarehouse(["Active"])
+    warehouse.dialect = "postgres"
+    warehouse.parameter_placeholder = "?"  # type: ignore[attr-defined]
+    column = _column("Status, e.g. 'Active'.")
+    report = validate_description_literals(
+        "bird_mini_dev", connector=warehouse, columns=[column]
+    )
+    assert _statuses(report) == {"Active": OBSERVED}
+    assert "IN (?)" in warehouse.statements[0]
+
+
+def test_connector_without_a_declared_placeholder_is_not_probed() -> None:
+    """A dialect alias does not prove the driver's bind style."""
+    warehouse = _SqliteWarehouse(["Active"])
+    warehouse.dialect = "postgres"
+    warehouse.parameter_placeholder = None  # type: ignore[attr-defined]
+    column = _column("Status, e.g. 'Active'.", distinct_values='["Active"]')
+    report = validate_description_literals(
+        "bird_mini_dev", connector=warehouse, columns=[column]
+    )
+    assert _statuses(report) == {"Active": OBSERVED}
+    assert warehouse.statements == []
+
+
+def test_qualification_cannot_spend_the_probe_budget(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Qualification work counts against the same deadline as the query."""
+    import time as time_module
+
+    monkeypatch.setattr(
+        "auto_ontology.semantic.literal_validation.MAX_VALIDATION_SECONDS", 0.2
+    )
+    warehouse = _SqliteWarehouse(["Active"])
+    warehouse.supports_statement_timeout = True
+    qualify = warehouse.qualify
+
+    def slow_qualify(schema: str | None, table: str) -> str:
+        time_module.sleep(0.25)
+        return qualify(schema, table)
+
+    warehouse.qualify = slow_qualify  # type: ignore[method-assign]
+    execute = warehouse.execute
+
+    def timed_execute(sql: str, parameters: Any = None, timeout_s: float = 0) -> Any:
+        return execute(sql, parameters)
+
+    warehouse.execute = timed_execute  # type: ignore[method-assign]
+    column = _column("Status, e.g. 'Active'.")
+    report = validate_description_literals(
+        "bird_mini_dev", connector=warehouse, columns=[column]
+    )
+    assert _statuses(report) == {"Active": UNCHECKED}
+    assert warehouse.statements == []
+
+
+def test_skipped_count_counts_a_physical_column_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A column description and its attribute description are one column."""
+    monkeypatch.setattr(
+        "auto_ontology.semantic.literal_validation.pii_column_names",
+        lambda columns: {"DOCType"},
+    )
+    warehouse = _SqliteWarehouse(["Active"])
+    columns = [
+        _column("Status, e.g. 'Active'."),
+        _column("Status, e.g. 'Active'.", attribute_name="status"),
+    ]
+    report = validate_description_literals(
+        "bird_mini_dev", connector=warehouse, columns=columns
+    )
+    assert report.findings == []
+    assert report.skipped_columns == 1
+    assert warehouse.statements == []

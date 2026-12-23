@@ -118,6 +118,7 @@ class PostgresDatabase(SQLDatabase):
     """
 
     supports_statement_timeout = True
+    parameter_placeholder = "%s"
     supports_read_only = True
 
     def __init__(

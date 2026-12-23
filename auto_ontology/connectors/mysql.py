@@ -89,6 +89,7 @@ class MySQLDatabase(SQLDatabase):
     """Concrete :class:`SQLDatabase` backed by ``mysql-connector-python``."""
 
     supports_statement_timeout = True
+    parameter_placeholder = "%s"
     supports_read_only = True
 
     def __init__(self, connection_string: str) -> None:

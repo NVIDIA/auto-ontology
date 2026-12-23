@@ -686,6 +686,7 @@ class ODBCDatabase(SQLDatabase):
     """
 
     supports_statement_timeout = True
+    parameter_placeholder = "?"
     # SQL_ATTR_ACCESS_MODE is advisory: many drivers accept and ignore it, so
     # an engine-level refusal of writes cannot be promised.
     supports_read_only = False

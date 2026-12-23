@@ -133,6 +133,13 @@ class SQLDatabase(ABC):
     #: set; a parse-level check alone cannot see what a called function does.
     supports_read_only: bool = False
 
+    #: The positional placeholder :meth:`execute` binds, when known. This is
+    #: a driver property, not a dialect property: ODBC reports the DBMS
+    #: dialect but pyodbc binds only ``?``, while another connector can
+    #: report a neighbouring dialect whose placeholder its driver rejects.
+    #: ``None`` means unknown, so callers must not guess a probe statement.
+    parameter_placeholder: str | None = None
+
     #: The type the semantic FK join check casts both columns to when their
     #: own types will not compare. It goes to sqlglot, which spells it for
     #: :attr:`dialect`, so ``TEXT`` is right wherever that spelling can be

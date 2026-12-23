@@ -39,8 +39,8 @@ only past the profiled row prefix is still found and a value only the
 stored profile holds — stale, or written by a model import — reports not
 observed. Stored profile evidence (``sample_values`` / ``distinct_values``)
 settles a literal only where probing is impossible by a fixed limit: no
-connector, a non-text column, or a dialect with no known parameter style. Stored values are
-compared exactly — a stored ``'COE  '`` does not settle the literal
+connector, a non-text column, or a connector with no known parameter
+placeholder. Stored values are compared exactly — a stored ``'COE  '`` does not settle the literal
 ``'COE'``, because on most warehouses the filter would not match it
 either (on a variable-width column under a PAD SPACE collation, e.g.
 MySQL's pre-8.0 defaults, a filter would match the padded value, so the
@@ -59,7 +59,7 @@ value then fails — so those literals are ``unchecked``, never falsely
 The probe is subject to the sampling circuit breaker, a per-run query
 budget and a total time budget, and the pass stops probing when the
 compilation is cancelled; anything it cannot run — no connector, an open
-breaker, a dialect whose parameter style is not known, a failed or skipped
+breaker, a connector whose parameter placeholder is not known, a failed or skipped
 query, an exhausted budget, a stopped pass — is ``unchecked``, never
 silently treated as absent.
 
@@ -121,10 +121,11 @@ MAX_VALIDATION_SECONDS = 600.0
 #: Columns named in a findings log line; the rest are counted.
 _FINDINGS_LOG_LIMIT = 20
 
-# Parameter placeholder per connector dialect, for the drivers whose style
-# is known. A dialect missing here is not guessed at: its literals are
-# reported unchecked.
-_PARAMETER_STYLES = {
+# Fallback placeholders for injected test doubles that predate the connector
+# capability. Real connectors declare ``parameter_placeholder`` themselves:
+# dialect alone does not prove bind style (ODBC reports the DBMS dialect,
+# but pyodbc binds only ``?``), and an explicit ``None`` is never guessed.
+_FALLBACK_PLACEHOLDERS = {
     "postgres": "%s",
     "mysql": "%s",
     "snowflake": "%s",
@@ -132,6 +133,17 @@ _PARAMETER_STYLES = {
     "duckdb": "?",
     "bigquery": "?",
 }
+
+
+def _parameter_placeholder(connector: "SQLDatabase | None") -> str | None:
+    """The placeholder *connector* binds, or ``None`` when unknown."""
+    if connector is None:
+        return None
+    if hasattr(connector, "parameter_placeholder"):
+        placeholder = getattr(connector, "parameter_placeholder")
+        return placeholder if isinstance(placeholder, str) and placeholder else None
+    return _FALLBACK_PLACEHOLDERS.get(str(getattr(connector, "dialect", "") or ""))
+
 
 # A single-quoted span is an explicit literal when the quotes do not hug a
 # word character on the outside — that keeps a prose apostrophe ("the
@@ -273,7 +285,7 @@ def _probe_column(
     connector: "SQLDatabase",
     row: dict[str, Any],
     literals: list[str],
-    remaining_s: float,
+    deadline: float,
 ) -> set[str] | None:
     """The subset of *literals* the live column holds, or ``None`` on failure.
 
@@ -281,8 +293,8 @@ def _probe_column(
     bound, never interpolated, so a literal cannot change the statement.
     """
     dialect = getattr(connector, "dialect", None)
-    placeholder = _PARAMETER_STYLES.get(str(dialect or ""))
-    if placeholder is None:
+    placeholder = _parameter_placeholder(connector)
+    if placeholder is None or time.monotonic() >= deadline:
         return None
     try:
         quoted = quoted_identifier(row["column_name"], dialect)
@@ -290,6 +302,12 @@ def _probe_column(
         # family refresh — so it sits inside the failure guard: a raise
         # leaves this probe unchecked instead of losing the whole report.
         qualified = connector.qualify(row.get("schema_name"), row["table_name"])
+        # Qualification can run connector work, so the budget is measured
+        # again here: a deadline spent qualifying does not buy a query,
+        # and the statement timeout is what remains after it.
+        remaining_s = deadline - time.monotonic()
+        if remaining_s <= 0:
+            return None
         placeholders = ", ".join([placeholder] * len(literals))
         # DISTINCT bounds the result to the matched spellings. On SQLite a
         # NOCASE column would merge two spellings into one returned row,
@@ -433,6 +451,18 @@ def validate_description_literals(
     report = LiteralValidationReport()
     probes_left = MAX_PROBE_QUERIES
     started = time.monotonic()
+    skipped_keys: set[Any] = set()
+
+    def mark_skipped(indexed_rows: Any) -> None:
+        """Count each skipped physical column once, however many
+        description rows it arrived as. Rows without a column id keep
+        their own identity, so injected rows never merge."""
+        for index, row in indexed_rows:
+            column_id = row.get("column_id")
+            skipped_keys.add(
+                ("column", str(column_id)) if column_id else ("row", index)
+            )
+        report.skipped_columns = len(skipped_keys)
 
     def stopped() -> bool:
         """Whether the pass should stop probing: cancelled, or out of time."""
@@ -449,13 +479,15 @@ def validate_description_literals(
             database_name,
             exc_info=True,
         )
-        report.skipped_columns += len(rows)
+        mark_skipped(enumerate(rows))
         _log_report(database_name, report)
         return report
 
-    rows_by_table: dict[str, list[dict[str, Any]]] = {}
-    for row in rows:
-        rows_by_table.setdefault(str(row.get("table_id") or ""), []).append(row)
+    rows_by_table: dict[str, list[tuple[int, dict[str, Any]]]] = {}
+    for index, row in enumerate(rows):
+        rows_by_table.setdefault(str(row.get("table_id") or ""), []).append(
+            (index, row)
+        )
 
     # The connector's dialect decides CHAR padding handling; it is fixed
     # for the run, and an unknown one compares values exactly.
@@ -466,17 +498,17 @@ def validate_description_literals(
             pii_names = pii_column_names(
                 [
                     {"id": row.get("column_id"), "name": row.get("column_name")}
-                    for row in table_rows
+                    for _, row in table_rows
                 ]
             )
         except Exception:
             logger.warning(
                 "Description-literal check skipped for table %s — could not "
                 "read PII tags",
-                table_rows[0].get("table_name"),
+                table_rows[0][1].get("table_name"),
                 exc_info=True,
             )
-            report.skipped_columns += len(table_rows)
+            mark_skipped(table_rows)
             continue
         # The DAL returns one row per description, so a column and its
         # attributes arrive as separate rows for the same column_id, all
@@ -487,13 +519,13 @@ def validate_description_literals(
         # description's findings can go unchecked. Rows without a
         # column_id are grouped alone, so an injected row never joins
         # another column's probe.
-        grouped: dict[Any, list[tuple[dict[str, Any], list[str]]]] = {}
-        for index, row in enumerate(table_rows):
+        grouped: dict[Any, list[tuple[int, dict[str, Any], list[str]]]] = {}
+        for index, row in table_rows:
             if (
                 row.get("column_name") in pii_names
                 or str(row.get("column_id") or "") in pii_rule_ids
             ):
-                report.skipped_columns += 1
+                mark_skipped([(index, row)])
                 continue
             literals = extract_explicit_literals(row.get("description"))
             if not literals:
@@ -501,14 +533,14 @@ def validate_description_literals(
             key = row.get("column_id")
             if key is None:
                 key = ("_row", index)
-            grouped.setdefault(key, []).append((row, literals))
+            grouped.setdefault(key, []).append((index, row, literals))
         for group in grouped.values():
             # Every row in the group is the same physical column, so the
             # first row's evidence, type and table settle the probe.
-            column_row = group[0][0]
+            column_row = group[0][1]
             union: list[str] = []
             seen: set[str] = set()
-            for _, group_literals in group:
+            for _, _, group_literals in group:
                 for literal in group_literals:
                     if literal not in seen:
                         seen.add(literal)
@@ -526,14 +558,14 @@ def validate_description_literals(
             # reports not observed. Evidence settles a literal only where
             # probing is impossible by a fixed limit — no connector, a
             # non-text column (whose returned values do not render the way
-            # the literal reads), or a dialect with no known parameter
-            # style. A probe skipped for budget, breaker, cancellation or
+            # the literal reads), or a connector with no known parameter
+            # placeholder. A probe skipped for budget, breaker, cancellation or
             # failure leaves the literal unchecked rather than trusting
             # the stored profile.
             fixed_limit = (
                 connector is None
                 or not is_string_type(column_row.get("data_type"))
-                or str(dialect or "") not in _PARAMETER_STYLES
+                or _parameter_placeholder(connector) is None
             )
             # Completed chunks keep their live results: a later chunk
             # skipped for budget, breaker or time, or one that fails,
@@ -594,16 +626,16 @@ def validate_description_literals(
                         connector,
                         column_row,
                         chunk,
-                        MAX_VALIDATION_SECONDS - (time.monotonic() - started),
+                        started + MAX_VALIDATION_SECONDS,
                     )
                     if found is None:
                         break
                     probed.update(found)
                     checked.update(chunk)
             if skip_group:
-                report.skipped_columns += len(group)
+                mark_skipped((index, row) for index, row, _ in group)
                 continue
-            for row, literals in group:
+            for _, row, literals in group:
                 for literal in literals:
                     compared = literal.rstrip(_PADDING) if padded else literal
                     if literal in checked:

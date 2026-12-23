@@ -73,6 +73,7 @@ class SQLiteDatabase(SQLDatabase):
     """
 
     supports_statement_timeout = True
+    parameter_placeholder = "?"
     supports_read_only = True
 
     def __init__(self, connection_string: str) -> None:

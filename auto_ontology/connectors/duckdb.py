@@ -65,6 +65,7 @@ class DuckDBDatabase(SQLDatabase):
     """
 
     supports_statement_timeout = True
+    parameter_placeholder = "?"
 
     def __init__(self, connection_string: str, *, read_only: bool = True) -> None:
         db_path = connection_string

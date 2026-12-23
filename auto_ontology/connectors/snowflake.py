@@ -197,6 +197,7 @@ class SnowflakeDatabase(SQLDatabase):
     """
 
     supports_statement_timeout = True
+    parameter_placeholder = "%s"
 
     def __init__(
         self,

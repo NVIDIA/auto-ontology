@@ -2435,7 +2435,7 @@ def test_not_useful_column_ids_returns_only_flagged_columns(world) -> None:
     assert ids == {world.columns["orders.b"]}
 
 
-def test_fetch_columns_for_literal_validation_covers_attributes(world) -> None:
+def test_fetch_columns_for_literal_validation_covers_attributes(world: World) -> None:
     """The literal check reads column descriptions and attribute descriptions.
 
     The attribute row must arrive mapped to the physical column that owns
@@ -2473,6 +2473,8 @@ def test_fetch_columns_for_literal_validation_covers_attributes(world) -> None:
     assert attribute_row["column_id"] == column_row["column_id"]
     assert attribute_row["column_name"] == "DOCType"
     assert attribute_row["distinct_values"] == '["County Office of Education (COE)"]'
+
+
 # --------------------------------------------------------------------------
 # Value labels reach the information view's column results
 # --------------------------------------------------------------------------
