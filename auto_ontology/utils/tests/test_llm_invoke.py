@@ -245,6 +245,35 @@ def test_an_exception_inside_the_block_still_releases_the_bound() -> None:
     assert _bound() is None
 
 
+def _set_env_bound(monkeypatch: pytest.MonkeyPatch, value: int) -> None:
+    monkeypatch.setattr(llm_invoke, "LLM_MAX_INFLIGHT", value)
+    monkeypatch.setattr(
+        llm_invoke,
+        "_ENV_INFLIGHT",
+        threading.BoundedSemaphore(value) if value > 0 else None,
+    )
+    monkeypatch.setattr(llm_invoke, "_INFLIGHT", llm_invoke._ENV_INFLIGHT)
+
+
+def test_a_block_does_not_loosen_a_lower_env_bound(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """LLM_MAX_INFLIGHT=1 must hold through compilation's limit of 6."""
+    _set_env_bound(monkeypatch, 1)
+    with llm_invoke.limit_inflight(6):
+        assert _bound() == 1
+    assert _bound() == 1
+
+
+def test_a_block_tightens_a_higher_env_bound(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _set_env_bound(monkeypatch, 8)
+    with llm_invoke.limit_inflight(3):
+        assert _bound() == 3
+    assert _bound() == 8
+
+
 class _Schema:
     """Stand-in schema; the structured-invoke mock never validates it."""
 
