@@ -1,14 +1,17 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026, Rahul Singh.
 # SPDX-License-Identifier: Apache-2.0
 
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from shutil import copyfile
+from threading import Event
 from unittest.mock import Mock
 from urllib.parse import urlencode
 
 import certifi
 import duckdb
 import pytest
+from fastapi import HTTPException
 from prestodb import dbapi
 from requests import Response, Session
 from requests.adapters import HTTPAdapter
@@ -21,6 +24,7 @@ from auto_ontology.connectors.connection_string_factory import build_connection_
 from auto_ontology.connectors.presto import PrestoDatabase
 from auto_ontology.connectors.registry import create_connector
 from auto_ontology.server.connections import service
+from auto_ontology.server.connections import router as connections_router
 
 _URL = "presto://analyst@cluster.example/memory?schema=analytics"
 
@@ -146,24 +150,79 @@ def test_ca_bundle_cannot_disable_verification(connect: Mock) -> None:
     connect.assert_not_called()
 
 
-@pytest.mark.parametrize("exists", [True, False])
+@pytest.mark.parametrize("problem", ["missing", "invalid", "unreadable"])
 def test_invalid_ca_bundle_fails_before_connecting(
-    connect: Mock, tmp_path: Path, exists: bool
+    connect: Mock,
+    tmp_path: Path,
+    problem: str,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     ca_bundle = tmp_path / "invalid.pem"
-    if exists:
+    if problem == "invalid":
         ca_bundle.write_text("Not a certificate")
+    elif problem == "unreadable":
+        context = Mock()
+        context.load_verify_locations.side_effect = PermissionError(
+            13, "Permission denied", str(ca_bundle)
+        )
+        monkeypatch.setattr(
+            "auto_ontology.connectors.presto.ssl.SSLContext", Mock(return_value=context)
+        )
+    monkeypatch.setattr(connections_router, "require_admin", Mock())
+    monkeypatch.setattr(service, "_database_already_connected", lambda _name: False)
+    body = connections_router.ConnectionTestBody(
+        connection={
+            "type": "presto",
+            "host": "https://cluster.example",
+            "user": "analyst",
+            "database": "memory",
+            "ssl_ca_file": str(ca_bundle),
+        }
+    )
+    with pytest.raises(HTTPException) as error:
+        connections_router.test_connection(body, Mock())
+    assert error.value.status_code == 422
+    assert error.value.detail == "PrestoDB CA bundle is unreadable or invalid"
+    assert any(
+        record.name == "auto_ontology.connectors.presto" and record.exc_info
+        for record in caplog.records
+    )
+    connect.assert_not_called()
+
+
+def test_ca_bundle_removed_after_validation_has_generic_error(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    ca_bundle = tmp_path / "custom.pem"
+    copyfile(certifi.where(), ca_bundle)
     connector = PrestoDatabase(
         _URL + "&http_scheme=https&" + urlencode({"ca_bundle": str(ca_bundle)})
     )
-    with pytest.raises(ValueError, match="cannot load CA bundle"):
-        connector.ping()
-    connect.assert_not_called()
+    cert_verify = HTTPAdapter.cert_verify
+
+    def remove_ca_then_verify(adapter, conn, url, verify, cert):
+        ca_bundle.unlink()
+        cert_verify(adapter, conn, url, verify, cert)
+
+    monkeypatch.setattr(HTTPAdapter, "cert_verify", remove_ca_then_verify)
+    try:
+        with pytest.raises(
+            ValueError, match="^PrestoDB CA bundle is unreadable or invalid$"
+        ):
+            connector.ping()
+    finally:
+        connector.close()
 
 
 @pytest.mark.parametrize(
     ("host", "port", "http_scheme", "expected_port", "expected_scheme"),
     [
+        ("https://cluster.example/", "", "", 443, "https"),
+        ("HTTPS://cluster.example", "", "", 443, "https"),
+        ("http://cluster.example", "", "", 80, "http"),
+        ("HtTp://cluster.example/", "", "", 80, "http"),
+        ("cluster.example", "", "", 8080, "http"),
         ("https://cluster.example", "9443", "", 9443, "https"),
         ("https://cluster.example:9443", "", "", 9443, "https"),
         ("HTTPS://cluster.example:9443", "", "", 9443, "https"),
@@ -206,6 +265,9 @@ def test_pasted_endpoint_scheme_and_port(
 @pytest.mark.parametrize(
     ("host", "statement_url"),
     [
+        ("https://cluster.example", "https://cluster.example:443/v1/statement"),
+        ("http://cluster.example", "http://cluster.example:80/v1/statement"),
+        ("https://[::1]", "https://[::1]:443/v1/statement"),
         ("https://cluster.example:9443", "https://cluster.example:9443/v1/statement"),
         ("https://127.0.0.1:9443", "https://127.0.0.1:9443/v1/statement"),
         ("https://[::1]:9443", "https://[::1]:9443/v1/statement"),
@@ -342,11 +404,21 @@ def test_schema_resolution_is_scoped_to_ingestion(connect: Mock) -> None:
     schemas = Mock()
     schemas.description = [("schema_name", "varchar")]
     schemas.fetchall.return_value = [("order's",), ("excluded",)]
-    connect.return_value.cursor.side_effect = [schemas, cursor, cursor, cursor]
-    with connector.reuse_connection():
-        connector.get_tables()
-        connector.get_columns()
-        connector.get_views()
+    connect.return_value.cursor.side_effect = [schemas, cursor, cursor, cursor, cursor]
+    with ThreadPoolExecutor(max_workers=3) as executor:
+        with connector.reuse_connection():
+            with connector.reuse_connection():
+                futures = [
+                    executor.submit(get_metadata)
+                    for get_metadata in (
+                        connector.get_tables,
+                        connector.get_columns,
+                        connector.get_views,
+                    )
+                ]
+                for future in futures:
+                    future.result(timeout=5)
+            connector.get_tables()
     schemas.execute.assert_called_once()
     assert all(
         "WHERE table_schema IN ('order''s')" in call.args[0]
@@ -364,6 +436,40 @@ def test_schema_resolution_is_scoped_to_ingestion(connect: Mock) -> None:
     connector.get_tables()
     assert "WHERE table_schema IN ('ORDER''S')" in cursor.execute.call_args.args[0]
     assert schemas.execute.call_count == 3
+
+
+def test_schema_resolution_survives_overlapping_ingestion_scopes(
+    connect: Mock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    connector = PrestoDatabase(_URL, schemas=["analytics"])
+    schemas = Mock(return_value=["analytics"])
+    monkeypatch.setattr(connector, "get_schemas", schemas)
+    entered = Event()
+    continue_worker = Event()
+
+    def extract() -> None:
+        with connector.reuse_connection():
+            entered.set()
+            assert continue_worker.wait(timeout=5)
+            connector.get_columns()
+
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        try:
+            with connector.reuse_connection():
+                future = executor.submit(extract)
+                assert entered.wait(timeout=5)
+                connector.get_tables()
+        finally:
+            continue_worker.set()
+        future.result(timeout=5)
+    schemas.assert_called_once_with(timeout_s=None)
+
+    schemas.return_value = ["ANALYTICS"]
+    with connector.reuse_connection():
+        connector.get_tables()
+    assert schemas.call_count == 2
+    cursor = connect.return_value.cursor.return_value
+    assert "WHERE table_schema IN ('ANALYTICS')" in cursor.execute.call_args.args[0]
 
 
 def test_ingestion_metadata_filters_and_empty_shapes(connect: Mock) -> None:

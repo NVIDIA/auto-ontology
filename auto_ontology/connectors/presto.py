@@ -12,7 +12,6 @@ import threading
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
-from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any
 from urllib.parse import parse_qs, urlparse
 
@@ -35,6 +34,7 @@ logger = logging.getLogger(__name__)
 
 _RUN_TIME_PROPERTY = "query_max_run_time"
 _SCHEMA_LIST_TIMEOUT_S = 15
+_INVALID_CA_BUNDLE = "PrestoDB CA bundle is unreadable or invalid"
 
 
 class _RejectCleartext(HTTPAdapter):
@@ -54,6 +54,14 @@ class _PrestoHTTPSAdapter(HTTPAdapter):
     def send(self, request: PreparedRequest, **kwargs: Any) -> Response:
         kwargs["verify"] = self._ca_bundle
         return super().send(request, **kwargs)
+
+    def cert_verify(self, conn: Any, url: str, verify: Any, cert: Any) -> None:
+        # The file may disappear after the connection's initial validation.
+        try:
+            super().cert_verify(conn, url, verify, cert)
+        except OSError as exc:
+            logger.warning("PrestoDB CA bundle verification failed", exc_info=True)
+            raise ValueError(_INVALID_CA_BUNDLE) from exc
 
 
 class PrestoDatabase(PrestoFamilyDatabase):
@@ -82,38 +90,43 @@ class PrestoDatabase(PrestoFamilyDatabase):
         self._connection: Connection | None = None
         # The DB-API driver keeps a mutable client session across cursors.
         self._lock = threading.RLock()
-        self._metadata_schemas: ContextVar[tuple[str, ...] | None] = ContextVar(
-            "presto_metadata_schemas", default=None
-        )
+        self._metadata_schemas: tuple[str, ...] | None = None
+        self._metadata_scopes = 0
 
     @property
     def dialect(self) -> str:
         return "presto"
 
     def _metadata_schema_names(self) -> list[str]:
-        cached = self._metadata_schemas.get()
-        if cached is not None:
-            return list(cached)
-        # Match the connection form's case-insensitive schema check, then use
-        # the catalog's spelling so the metadata predicate can be pushed down.
-        allowlist = self._schema_filter or set()
-        return [
-            name
-            for name in self.get_schemas(timeout_s=None)
-            if name.casefold() in allowlist
-        ]
+        with self._lock:
+            if self._metadata_schemas is not None:
+                return list(self._metadata_schemas)
+            # Match case-insensitively, then use the catalog's spelling so
+            # the metadata predicate can be pushed down.
+            allowlist = self._schema_filter or set()
+            return [
+                name
+                for name in self.get_schemas(timeout_s=None)
+                if name.casefold() in allowlist
+            ]
 
     @contextmanager
     def reuse_connection(self) -> Iterator[None]:
-        """Reuse the schema allowlist resolution within one ingestion run."""
-        if not self._schema_filter or self._metadata_schemas.get() is not None:
+        """Share the schema snapshot while metadata extraction scopes are active."""
+        if not self._schema_filter:
             yield
             return
-        token = self._metadata_schemas.set(tuple(self._metadata_schema_names()))
+        with self._lock:
+            if self._metadata_schemas is None:
+                self._metadata_schemas = tuple(self._metadata_schema_names())
+            self._metadata_scopes += 1
         try:
             yield
         finally:
-            self._metadata_schemas.reset(token)
+            with self._lock:
+                self._metadata_scopes -= 1
+                if self._metadata_scopes == 0:
+                    self._metadata_schemas = None
 
     def get_schemas(
         self, *, timeout_s: float | None = _SCHEMA_LIST_TIMEOUT_S
@@ -134,10 +147,11 @@ class PrestoDatabase(PrestoFamilyDatabase):
                 ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT).load_verify_locations(
                     cafile=self._verify
                 )
-            except OSError as exc:
-                raise ValueError(
-                    f"PrestoDB cannot load CA bundle {self._verify!r}: {exc}"
-                ) from exc
+            except (OSError, ValueError) as exc:
+                logger.warning(
+                    "PrestoDB cannot load CA bundle %r", self._verify, exc_info=True
+                )
+                raise ValueError(_INVALID_CA_BUNDLE) from exc
         # The Presto driver interpolates host and port directly into its URL.
         if ":" in host:
             host = f"[{host}]"

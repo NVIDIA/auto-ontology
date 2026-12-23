@@ -41,10 +41,16 @@ export const effectiveSetting = (
 ): string => {
 	let value = (raw ?? '').trim();
 	if (type === ConnectionType.PRESTO && key === 'port') {
-		// Match parse_presto_endpoint. A scheme or bracketed IPv6 address alone has no port.
+		// Match parse_presto_endpoint, including the default port of a pasted URL.
 		const embedded = host?.trim().match(/:(\d{1,5})\/*$/)?.[1];
 		const port = value || embedded;
 		if (port) return port.replace(/^0+(?=\d)/, '');
+		const scheme = host
+			?.trim()
+			.match(/^(https?):\/\//i)?.[1]
+			.toLowerCase();
+		if (scheme === 'https') return '443';
+		if (scheme === 'http') return '80';
 	}
 	if (value === '') {
 		if (key === 'port') {

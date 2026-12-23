@@ -113,7 +113,8 @@ def parse_presto_endpoint(connection: Mapping[str, Any]) -> tuple[str, str, str]
             or not 1 <= int(candidate) <= 65535
         ):
             raise ValueError("PrestoDB port must be an integer between 1 and 65535")
-    return host, port or pasted_port or DEFAULT_TRINO_PORT, scheme
+    default_port = {"https": "443", "http": "80"}.get(scheme, DEFAULT_TRINO_PORT)
+    return host, port or pasted_port or default_port, scheme
 
 
 def _encode_private_key(pem: str) -> str:

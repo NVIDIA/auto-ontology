@@ -123,9 +123,9 @@ export const CONNECTION_EITHER_FIELDS: Partial<Record<ConnectionType, Connection
 	[ConnectionType.ODBC]: ['dsn', 'filedsn', 'driver'],
 };
 
-const prestoFamilyFields = (host: string): ConnectionField[] => [
+const prestoFamilyFields = (host: string, portHint?: string): ConnectionField[] => [
 	{ key: 'host', label: 'Host', placeholder: host },
-	{ key: 'port', label: 'Port', placeholder: '8080', optional: true },
+	{ key: 'port', label: 'Port', placeholder: '8080', hint: portHint, optional: true },
 	{
 		key: 'user',
 		label: 'User',
@@ -308,12 +308,15 @@ export const CONNECTION_FIELDS: Record<ConnectionType, ConnectionField[]> = {
 	],
 	[ConnectionType.TRINO]: prestoFamilyFields('trino.example.com'),
 	[ConnectionType.PRESTO]: [
-		...prestoFamilyFields('presto.example.com'),
+		...prestoFamilyFields(
+			'presto.example.com',
+			'Leave empty to use the pasted port, or the default: 8080 for bare hosts, 443 for HTTPS, 80 for HTTP.',
+		),
 		{
 			key: 'http_scheme',
 			label: 'HTTP Scheme',
 			placeholder: 'http or https',
-			hint: 'Leave empty to infer HTTPS from a password or port 443 or 8443.',
+			hint: 'Leave empty to use a pasted URL scheme, or infer HTTPS from a password or port 443 or 8443.',
 			optional: true,
 		},
 		{

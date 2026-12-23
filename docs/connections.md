@@ -75,9 +75,11 @@ configuration, use `?schema=<name>` to bind the session and ingest that schema.
 CONNECTION_STRINGS=presto://analyst@presto.example.com:8080/hive?schema=analytics
 ```
 
-The official PrestoDB Python client uses HTTP on port 8080 by default. A password
-enables HTTP Basic authentication and requires HTTPS. With no explicit
-`http_scheme`, the connector uses HTTPS for a password or ports 443 and 8443.
+The official PrestoDB Python client uses HTTP on port 8080 by default. For a
+pasted endpoint without a port, `https://` defaults to 443 and `http://` to 80.
+An explicit port overrides the endpoint's port. A password enables HTTP Basic
+authentication and requires HTTPS. When no transport scheme is specified or
+pasted, the connector uses HTTPS for a password or ports 443 and 8443.
 Certificate verification is on by default. For a private CA, provide its PEM
 bundle path on the Auto Ontology server as `ca_bundle` in the URL or **TLS CA
 Bundle** in the UI. The PEM file must be readable by each Auto Ontology service

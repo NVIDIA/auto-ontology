@@ -11,7 +11,11 @@ describe('PrestoDB credential reuse', () => {
 		effectiveSetting(ConnectionType.PRESTO, 'port', value, host);
 
 	it.each([
-		['https://presto.example.com/', '8080'],
+		['https://presto.example.com/', '443'],
+		['HTTPS://presto.example.com', '443'],
+		['http://presto.example.com', '80'],
+		['HtTp://presto.example.com/', '80'],
+		['https://[2001:db8::1]', '443'],
 		['[2001:db8::1]', '8080'],
 		['presto.example.com:8080', '8080'],
 		['https://[2001:db8::1]:9443', '9443'],
@@ -25,5 +29,8 @@ describe('PrestoDB credential reuse', () => {
 	it('detects a destination change when an override is cleared', () => {
 		const host = '[2001:db8::1]:9443';
 		expect(port(host, '8080')).not.toBe(port(host, ''));
+		expect(port('https://presto.example.com', '8080')).not.toBe(
+			port('https://presto.example.com', ''),
+		);
 	});
 });

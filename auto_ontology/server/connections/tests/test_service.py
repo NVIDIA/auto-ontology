@@ -374,7 +374,10 @@ def _presto_connection(**changes: object) -> dict[str, object]:
         *[
             (_presto_connection(host=host, port=port), _presto_connection(host=host))
             for host, port in [
-                ("https://presto.example.com/", "8080"),
+                ("https://presto.example.com/", "443"),
+                ("HTTPS://presto.example.com", "443"),
+                ("http://presto.example.com", "80"),
+                ("https://[2001:db8::1]", "443"),
                 ("[2001:db8::1]", "8080"),
                 ("presto.example.com:8080", "8080"),
                 ("presto.example.com:08080", "8080"),
@@ -469,6 +472,12 @@ def test_stored_secret_is_reused_when_only_defaults_or_scope_differ(
         # A host that pastes its own port is not the connector's default port.
         (_clickhouse_connection(host="ch.example.com:9440"), {"port": "8123"}),
         (_presto_connection(host="https://presto.example.com:9443"), {"port": "8080"}),
+        (_presto_connection(host="https://presto.example.com"), {"port": "8080"}),
+        (
+            _presto_connection(host="https://presto.example.com", port="8080"),
+            {"port": ""},
+        ),
+        (_presto_connection(host="http://presto.example.com"), {"port": "8080"}),
         (_presto_connection(host="[2001:db8::1]:9443", port="8080"), {"port": ""}),
         (
             _presto_connection(host="https://presto.example.com"),
