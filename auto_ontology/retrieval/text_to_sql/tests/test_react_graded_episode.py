@@ -218,6 +218,47 @@ def test_a_query_graded_wrong_is_not_sent_again(ctx: ToolContext) -> None:
     assert _observations(result)[1].startswith("Not submitted: this exact query")
 
 
+def test_a_follow_up_question_gets_its_lookups_back(
+    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """What failed for the last question may have recovered for this one."""
+    searched: list[str] = []
+
+    def retrieve(_ctx: ToolContext, query: str, kinds: list[str] | None = None) -> str:
+        searched.append(query)
+        if query in {"revenue", "sales"}:
+            raise RuntimeError("search unavailable")
+        return f"TABLE customers ({query})"
+
+    monkeypatch.setattr(loop, "retrieve", retrieve)
+    ctx.submit_sql = Grader(
+        [
+            SubmitOutcome(
+                SubmitStatus.PHASE1_PASSED,
+                "Correct.",
+                follow_up="How many active customers are there?",
+            ),
+            SubmitOutcome(SubmitStatus.PASSED, "Correct."),
+        ]
+    )
+    model = ScriptedModel(
+        [
+            _reply(call("retrieve", "1", query="revenue")),
+            _reply(call("retrieve", "2", query="sales")),
+            _reply(call("submit", "3", sql=RIGHT_SQL, response="x")),
+            _reply(call("retrieve", "4", query="active customers")),
+            _reply(call("submit", "5", sql=FOLLOW_UP_SQL, response="x")),
+        ]
+    )
+
+    result = loop.run_episode(model, ctx, "Revenue of active customers?")
+
+    assert searched == ["revenue", "sales", "active customers"]
+    assert _observations(result)[3] == "TABLE customers (active customers)"
+    assert "retrieve" in model.bound_tool_names[3]
+    assert result.reason == "submitted"
+
+
 def test_a_phase_one_pass_hands_over_the_follow_up_and_resets_the_question(
     ctx: ToolContext,
 ) -> None:
@@ -416,6 +457,46 @@ def test_a_draft_that_passes_phase_one_goes_on_to_the_follow_up(
     assert "FOLLOW-UP QUESTION\nHow many active customers are there?" in (
         model.seen[-1][-1].content
     )
+
+
+def test_a_follow_up_started_by_the_draft_gets_its_lookups_back(
+    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    searched: list[str] = []
+
+    def retrieve(_ctx: ToolContext, query: str, kinds: list[str] | None = None) -> str:
+        searched.append(query)
+        if query in {"revenue", "sales"}:
+            raise RuntimeError("search unavailable")
+        return f"TABLE customers ({query})"
+
+    monkeypatch.setattr(loop, "retrieve", retrieve)
+    ctx.submit_sql = Grader(
+        [
+            SubmitOutcome(
+                SubmitStatus.PHASE1_PASSED,
+                "Correct.",
+                follow_up="How many active customers are there?",
+            ),
+            SubmitOutcome(SubmitStatus.PASSED, "Correct."),
+        ]
+    )
+    model = ScriptedModel(
+        [
+            _reply(call("retrieve", "r1", query="revenue")),
+            _reply(call("retrieve", "r2", query="sales")),
+            *_stuck_after_one_query(ctx, RIGHT_SQL),
+            *[AIMessage(content="Stuck.")] * loop._MAX_CONSECUTIVE_NUDGES,
+            _reply(call("retrieve", "r3", query="active customers")),
+            _reply(call("submit", "2", sql=FOLLOW_UP_SQL, response="x")),
+        ]
+    )
+
+    result = loop.run_episode(model, ctx, "Revenue of active customers?")
+
+    assert searched == ["revenue", "sales", "active customers"]
+    assert result.reason == "submitted"
+    assert result.submission is not None and result.submission.sql == FOLLOW_UP_SQL
 
 
 def test_a_phase_one_pass_without_a_follow_up_ends_the_episode(

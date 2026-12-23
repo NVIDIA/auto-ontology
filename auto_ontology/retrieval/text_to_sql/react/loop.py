@@ -16,8 +16,10 @@ into an answer once it runs cleanly.
 
 from __future__ import annotations
 
+import inspect
 import json
 import logging
+from collections import Counter
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
@@ -87,8 +89,117 @@ from auto_ontology.retrieval.text_to_sql.react.run_sql import (
 logger = logging.getLogger(__name__)
 
 _MAX_CONSECUTIVE_NUDGES = 2
+# Failures after which a lookup tool is no longer offered in the episode. One
+# failure may be a blip; a second usually means a service the tool needs is
+# down (the embedding endpoint behind retrieve), and retrying it spends a paid
+# model turn per call while the tools that still work wait.
+_MAX_TOOL_FAILURES = 2
+# Tools that can be withdrawn. run_sql, submit and predict carry the answer,
+# and ask_user handles a failed question itself.
+_WITHDRAWABLE_TOOLS = frozenset(
+    {
+        ToolName.RETRIEVE,
+        ToolName.READ_TURN,
+        ToolName.SUBJECTS,
+        ToolName.OUTLINE,
+        ToolName.NOTES,
+        ToolName.GREP,
+    }
+)
 _TRAJECTORY_TEXT_CHARS = 2000
 _REPEATED_CALL = "You already made this exact call; its result is above."
+
+
+class _Breaker:
+    """Lookups that kept failing in an episode, by tool and by retrieve purpose.
+
+    ``retrieve`` is one tool over several sources: a catalog search that fails
+    says nothing about the knowledge callback or a conversation read, so each
+    purpose is counted on its own. A key that failed
+    :data:`_MAX_TOOL_FAILURES` times is blocked: its calls are refused without
+    running, and a tool whose every offered key is blocked is no longer offered.
+    """
+
+    def __init__(self) -> None:
+        self.failed: Counter[tuple[str, str]] = Counter()
+        self.blocked: set[tuple[str, str]] = set()
+
+    @staticmethod
+    def key(name: str, args: dict, purposes: tuple[str, ...]) -> tuple[str, str]:
+        if name != ToolName.RETRIEVE:
+            return (name, "")
+        return (name, str(args.get("purpose") or (purposes[0] if purposes else "sql")))
+
+    def record(self, key: tuple[str, str]) -> bool:
+        """Count a failure of *key*; True when it has just become blocked."""
+        self.failed[key] += 1
+        if self.failed[key] < _MAX_TOOL_FAILURES or key in self.blocked:
+            return False
+        self.blocked.add(key)
+        return True
+
+    def open(self, name: str, purpose: str = "") -> bool:
+        return (name, purpose) not in self.blocked
+
+    def withdrawn(self, purposes: tuple[str, ...]) -> set[str]:
+        tools = {name for name, _ in self.blocked if name != ToolName.RETRIEVE}
+        if purposes and not any(self.open(ToolName.RETRIEVE, p) for p in purposes):
+            tools.add(ToolName.RETRIEVE)
+        return tools
+
+    def reset(self) -> None:
+        self.failed.clear()
+        self.blocked.clear()
+
+
+def _unavailable(key: tuple[str, str]) -> str:
+    name, purpose = key
+    what = f"{name} with purpose={purpose}" if purpose else name
+    return (
+        f"{what} is unavailable for the rest of this question. "
+        "Continue with the other tools."
+    )
+
+
+def _answer_still_possible(
+    ctx: ToolContext,
+    breaker: _Breaker,
+    purposes: tuple[str, ...],
+    offered: list[str],
+) -> bool:
+    """Whether the episode still has something an answer could rest on.
+
+    The same two routes ``submit`` accepts: SQL over tables that were shown,
+    or words over a lookup that returned, when answers in words are switched
+    on. As in ``submit``, one switch is enough for evidence of either kind. A
+    route counts while its evidence is in hand or a lookup that could find it
+    is still open; ``read_turn`` and ``read_session_notes`` read conversations
+    without the search, so either keeps the route open on its own. The notes
+    are refused under a cutoff, and then count for nothing.
+    """
+    if ctx.shown_tables:
+        return True
+
+    def searchable(purpose: str) -> bool:
+        return purpose in purposes and breaker.open(ToolName.RETRIEVE, purpose)
+
+    def readable(name: str) -> bool:
+        return name in offered and breaker.open(name)
+
+    if searchable("sql"):
+        return True
+    if not prompts.prose_answers_offered(
+        ctx.information_answers, ctx.conversation_answers
+    ):
+        return False
+    return (
+        ctx.information_retrieved
+        or ctx.conversation_retrieved
+        or searchable("information")
+        or searchable("conversation")
+        or readable(ToolName.READ_TURN)
+        or (ctx.recorded_cutoff is None and readable(ToolName.NOTES))
+    )
 
 
 @dataclass
@@ -658,8 +769,16 @@ def _ask_user(ctx: ToolContext, question: str) -> str:
 
 
 def _dispatch(
-    ctx: ToolContext, name: str, args: dict, offered: list[str]
+    ctx: ToolContext,
+    name: str,
+    args: dict,
+    offered: list[str],
+    failures: list[str] | None = None,
 ) -> tuple[str, Submission | Prediction | None]:
+    """Run one tool call; a tool that raises is reported to the model.
+
+    The error of a tool that raised is appended to *failures*, when given.
+    """
     # A model that omits *purpose* gets the first source this episode offers,
     # not whichever one happened to be written here. Defaulting to "sql" sent a
     # conversation-only episode to the catalog, which on a database of
@@ -704,12 +823,27 @@ def _dispatch(
             args = {k: v for k, v in args.items() if k == "sql"}
         if name == ToolName.PREDICT:
             return predict(ctx, **args)
-        return handlers[name](**args), None
+        handler = handlers[name]
+        # Arguments are checked before the tool runs, so that a TypeError the
+        # tool raises itself is a failure of the tool, not of the call.
+        inspect.signature(handler).bind(**args)
     except TypeError as error:
         return f"Wrong arguments for {name}: {error}", None
     except Exception as error:  # noqa: BLE001 — a failing tool must not end the question
-        logger.warning("ReAct tool %s raised", name, exc_info=True)
-        return f"{name} failed: {error}", None
+        return _failed(name, error, failures)
+    try:
+        return handler(**args), None
+    except Exception as error:  # noqa: BLE001 — a failing tool must not end the question
+        return _failed(name, error, failures)
+
+
+def _failed(
+    name: str, error: Exception, failures: list[str] | None
+) -> tuple[str, None]:
+    logger.warning("ReAct tool %s raised", name, exc_info=True)
+    if failures is not None:
+        failures.append(str(error))
+    return f"{name} failed: {error}", None
 
 
 def run_episode(
@@ -851,6 +985,13 @@ def run_episode(
     nudges = 0
     made: set[str] = set()
     draft: str | None = None
+    breaker = _Breaker()
+    purposes = prompts.purposes_for(
+        ctx.calculation_answers,
+        ctx.information_answers,
+        ctx.conversation_answers,
+        _lookups(ctx),
+    )
     out_of_queries = False
 
     while True:
@@ -869,7 +1010,11 @@ def run_episode(
             )
             messages.append(HumanMessage(content=last_call))
             trajectory.append({"role": "human", "content": last_call})
-        tools = tools_now(last_turn, out_of_queries)
+        tools = [
+            t
+            for t in tools_now(last_turn, out_of_queries)
+            if t["function"]["name"] not in breaker.withdrawn(purposes)
+        ]
         if [t["function"]["name"] for t in tools] != offered:
             offered = [t["function"]["name"] for t in tools]
             bound = llm.bind_tools(tools)
@@ -903,6 +1048,7 @@ def run_episode(
                         return fallback
                     if fallback is not None:
                         draft, nudges = None, 0
+                        breaker.reset()
                         messages.append(
                             HumanMessage(content=_with_cost_status(ctx, fallback))
                         )
@@ -949,11 +1095,45 @@ def run_episode(
                 made.add(key)
                 calls += 1
                 follow_ups = ctx.follow_ups
-                observation, answer = _dispatch(ctx, name, args, offered)
+                failures: list[str] = []
+                key = _Breaker.key(name, args, purposes)
+                if key in breaker.blocked:
+                    # Blocked earlier, in this reply or a previous one.
+                    observation, answer = (_unavailable(key), None)
+                else:
+                    observation, answer = _dispatch(
+                        ctx, name, args, offered, failures=failures
+                    )
+                if failures and name in _WITHDRAWABLE_TOOLS and breaker.record(key):
+                    logger.warning(
+                        "ReAct lookup %s blocked after %d failures",
+                        "/".join(k for k in key if k),
+                        breaker.failed[key],
+                    )
+                    observation += f"\n\n{_unavailable(key)}"
+                    if writes_sql and not _answer_still_possible(
+                        ctx, breaker, purposes, offered
+                    ):
+                        # No table was shown and no lookup that could find
+                        # something to answer from is left: further turns
+                        # only guess columns until the budget ends.
+                        trajectory.append(
+                            {"role": "tool", "name": name, "content": observation}
+                        )
+                        trajectory.append(
+                            {
+                                "role": "error",
+                                "content": f"{name} failed: {failures[-1]}",
+                            }
+                        )
+                        return EpisodeResult(None, "tool_error", calls, trajectory)
                 if ctx.follow_ups != follow_ups:
                     # The draft answered the question before; submitted for
                     # the follow-up when the budget ends, it would be wrong.
                     draft = None
+                    # A new question gets its lookups back: what failed for the
+                    # last one may have recovered.
+                    breaker.reset()
             if answer is None:
                 observation = _with_cost_status(ctx, observation)
             messages.append(
@@ -974,6 +1154,7 @@ def run_episode(
                     return fallback
                 if fallback is not None:
                     draft = None
+                    breaker.reset()
                     messages.append(
                         HumanMessage(content=_with_cost_status(ctx, fallback))
                     )
