@@ -83,6 +83,7 @@ def dal(monkeypatch: pytest.MonkeyPatch) -> dict[str, MagicMock]:
             }
         ),
         "fetch_notes_for_tables": MagicMock(return_value={}),
+        "fetch_semantic_fk_ends": MagicMock(return_value=[]),
         "fetch_attributes_of_columns": MagicMock(return_value=[]),
         "replace_supplement_notes": MagicMock(return_value=0),
         "mark_supplement_digested": MagicMock(return_value=True),
@@ -842,3 +843,86 @@ def test_a_failed_table_batch_is_retried_without_the_term(dal) -> None:
     dal["set_term_description"].assert_not_called()
     result = dal["mark_supplement_digested"].call_args.args[3]
     assert result["redescribed"] == ["Low Seats", "Seat Demand", "Zone"]
+
+
+# --------------------------------------------------------------------------
+# an SQL attribute may read several tables
+# --------------------------------------------------------------------------
+
+
+def _sessions_per_zone() -> _SqlAttribute:
+    return _SqlAttribute(
+        name="Sessions per zone seat",
+        description="Sessions against the seats the zone wants.",
+        expression=(
+            "SELECT b.zone, COUNT(*) / SUM(b.High_SeatsDesired + "
+            "b.Highest_SeatsDesired) FROM gfn.balance_v b "
+            "JOIN gfn.sessions s ON s.zone_id = b.zone GROUP BY b.zone"
+        ),
+        table="gfn.balance_v",
+        other_tables=["gfn.sessions"],
+    )
+
+
+def test_the_classifier_sees_the_references_between_tables(dal) -> None:
+    dal["fetch_semantic_fk_ends"].return_value = [
+        {
+            "source_column_id": "c:sessions.zone_id",
+            "source_table_name": "sessions",
+            "source_column_name": "zone_id",
+            "target_attribute_id": "a:zones.id",
+            "target_table_name": "zones",
+            "target_column_name": "id",
+        }
+    ]
+
+    sup.start_supplement_digest("gfn")
+
+    prompt = dal["invoke_with_structured_output"].call_args.args[1][1].content
+    assert "references: zone_id -> zones.id" in prompt
+    dal["fetch_semantic_fk_ends"].assert_called_once_with("gfn")
+
+
+def test_an_sql_attribute_joining_tables_is_written_on_its_measured_table(dal) -> None:
+    _classified(dal, _Classification(sql_attributes=[_sessions_per_zone()]))
+
+    counts = sup.finish_supplement_digest(sup.start_supplement_digest("gfn"))
+
+    kwargs = dal["create_sql_attribute"].call_args.kwargs
+    assert "JOIN gfn.sessions" in kwargs["expression"]
+    assert kwargs["term_id"] == "term:seats"
+    assert counts.sql_attributes == 1
+    (entry,) = dal["mark_supplement_digested"].call_args.args[3]["sql_attributes"]
+    assert entry["tables"] == ["gfn.balance_v", "gfn.sessions"]
+
+
+def test_an_sql_attribute_reading_an_unknown_table_is_dropped(dal) -> None:
+    attr = _sessions_per_zone().model_copy(update={"other_tables": ["gfn.nowhere"]})
+    _classified(dal, _Classification(sql_attributes=[attr]))
+
+    (pending,) = sup.start_supplement_digest("gfn").pending
+
+    assert pending.sql_attributes == []
+    assert pending.dropped == [
+        "SQL attribute 'Sessions per zone seat' on gfn.balance_v, gfn.nowhere"
+    ]
+
+
+def test_a_retry_saved_before_other_tables_existed_still_resumes(dal) -> None:
+    single = _paid_tiers().model_dump()
+    del single["other_tables"]
+    _retry(
+        dal,
+        {
+            "notes": [],
+            "dropped": [],
+            "sql_attributes": [{"item": single, "entry": None}],
+            "foreign_keys": [],
+            "redescribed": [],
+            "redo": [],
+        },
+    )
+
+    (pending,) = sup.start_supplement_digest("gfn").pending
+
+    assert pending.sql_attributes[0].other_tables == []

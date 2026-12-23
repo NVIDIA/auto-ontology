@@ -9,8 +9,9 @@ A Supplement is a statement a data owner wrote on the Semantic Input page
 digest turns the ones not yet digested into what the layer stores:
 
 - **SQL attributes** — a computation the statement defines (a measure, a
-  filter, which values form a group), written as a query over its table and
-  linked to the Term of the columns it reads;
+  filter, which values form a group), written as a query over the tables it
+  needs — joined when it needs several — and linked to a Term of the table
+  whose rows it measures;
 - **notes** — what the statement says a table or column means. They are
   stored as ``supplement_note`` rows and handed to every prompt that writes a
   Term or ColumnAttribute description, so a Term made later states them too;
@@ -39,7 +40,7 @@ from __future__ import annotations
 import logging
 import re
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any
@@ -47,7 +48,11 @@ from typing import Any
 from langchain_core.messages import HumanMessage, SystemMessage
 from pydantic import BaseModel, Field
 
-from auto_ontology.dal.attributes import SemanticFkEvidence, merge_semantic_fk
+from auto_ontology.dal.attributes import (
+    SemanticFkEvidence,
+    fetch_semantic_fk_ends,
+    merge_semantic_fk,
+)
 from auto_ontology.dal.supplements import (
     delete_orphan_supplement_notes,
     fetch_attribute_terms,
@@ -96,12 +101,15 @@ each with its columns and the Terms (business concepts) already made from it. \
 Return three lists:
 
 - sql_attributes: each computation the statement defines that one SQL query \
-over a listed table can express — a measure, a ratio, a filter, or which \
-values form a group (for example which tiers count as paid). Write the query \
-as a complete SELECT ... FROM schema.table using only listed columns, give it \
-a short name of a few words and a one-sentence description, name the table it \
-reads as schema.table, and name the Term it belongs to exactly as listed under \
-that table (empty when none fits).
+over the listed tables can express — a measure, a ratio, a filter, a \
+comparison, or which values form a group (for example which tiers count as \
+paid). Write the query as a complete SELECT using only listed tables and \
+columns; when the computation needs several tables, join them on the columns \
+that relate them (a listed reference, or the key columns they share). Give it \
+a short name of a few words and a one-sentence description. Name in table the \
+table whose rows it measures, as schema.table, and in other_tables every \
+other table the query reads; name the Term it belongs to exactly as listed \
+under its table (empty when none fits).
 - notes: what the statement says a table or column means or how to read it — \
 definitions, units, caveats, what a value stands for. Name the table as \
 schema.table and the column exactly as listed, or leave the column empty for \
@@ -141,11 +149,13 @@ description and the definitions."""
 class _SqlAttribute(BaseModel):
     name: str = Field(description="Short name of a few words")
     description: str = Field(description="One sentence saying what it computes")
-    expression: str = Field(description="A complete SELECT ... FROM schema.table")
-    table: str = Field(description="The table it reads, as schema.table")
-    term: str = Field(
-        default="", description="A Term listed under that table, or empty"
+    expression: str = Field(description="A complete SELECT over the listed tables")
+    table: str = Field(description="The table whose rows it measures, as schema.table")
+    other_tables: list[str] = Field(
+        default_factory=list,
+        description="Every other table the query reads, as schema.table",
     )
+    term: str = Field(default="", description="A Term listed under table, or empty")
 
 
 class _Note(BaseModel):
@@ -193,6 +203,8 @@ class _Table:
     description: str
     columns: dict[str, _Column] = field(default_factory=dict)
     terms: list[dict[str, Any]] = field(default_factory=list)
+    #: ``column -> table.column`` for each known reference out of the table.
+    references: list[str] = field(default_factory=list)
 
     @property
     def qualified(self) -> str:
@@ -202,7 +214,12 @@ class _Table:
 class _Catalog:
     """The tables, columns and Terms of one database, looked up case-insensitively."""
 
-    def __init__(self, rows: list[dict[str, Any]], terms: list[dict[str, Any]]) -> None:
+    def __init__(
+        self,
+        rows: list[dict[str, Any]],
+        terms: list[dict[str, Any]],
+        fk_ends: Iterable[dict[str, Any]] = (),
+    ) -> None:
         self.tables: dict[str, _Table] = {}
         for row in rows:
             table = self.tables.get(row["table_id"])
@@ -222,6 +239,17 @@ class _Catalog:
         for term in terms:
             if term["table_id"] in self.tables:
                 self.tables[term["table_id"]].terms.append(term)
+        owner = {
+            column.id: table
+            for table in self.tables.values()
+            for column in table.columns.values()
+        }
+        for end in fk_ends:
+            if table := owner.get(end["source_column_id"]):
+                table.references.append(
+                    f"{end['source_column_name']} -> "
+                    f"{end['target_table_name']}.{end['target_column_name']}"
+                )
         self._by_name: dict[str, list[_Table]] = {}
         for table in self.tables.values():
             for key in {table.name.lower(), table.qualified.lower()}:
@@ -230,7 +258,11 @@ class _Catalog:
     @classmethod
     def load(cls, database_name: str) -> _Catalog:
         rows = fetch_supplement_catalog(database_name)
-        return cls(rows, fetch_table_terms({row["table_id"] for row in rows}))
+        return cls(
+            rows,
+            fetch_table_terms({row["table_id"] for row in rows}),
+            fetch_semantic_fk_ends(database_name),
+        )
 
     def table(self, name: str) -> _Table | None:
         """The table named ``[schema.]table``; ``None`` when unknown or ambiguous."""
@@ -265,6 +297,8 @@ class _Catalog:
                 lines.append(
                     f"  Terms: {', '.join(t['term_name'] for t in table.terms)}"
                 )
+            if table.references:
+                lines.append(f"  references: {', '.join(table.references)}")
         return "\n".join(lines)
 
 
@@ -632,8 +666,11 @@ def _resolve(
 
     sql_attributes = []
     for attr in result.sql_attributes:
-        if catalog.table(attr.table) is None or not attr.expression.strip():
-            dropped.append(f"SQL attribute {attr.name!r} on {attr.table}")
+        tables = [attr.table, *attr.other_tables]
+        if not attr.expression.strip() or any(
+            catalog.table(name) is None for name in tables
+        ):
+            dropped.append(f"SQL attribute {attr.name!r} on {', '.join(tables)}")
         else:
             sql_attributes.append(attr)
 
@@ -684,7 +721,11 @@ def _write_sql_attribute(
     attribute_terms: dict[str, str],
     database_name: str,
 ) -> dict[str, Any]:
-    entry: dict[str, Any] = {"name": attr.name, "expression": attr.expression}
+    entry: dict[str, Any] = {
+        "name": attr.name,
+        "expression": attr.expression,
+        "tables": [attr.table, *attr.other_tables],
+    }
     table = catalog.table(attr.table)
     if table is None:
         entry["error"] = f"{attr.table} is no longer in the catalog"
