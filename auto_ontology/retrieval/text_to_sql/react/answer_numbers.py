@@ -33,8 +33,8 @@ makes up a whole column, and the row count.
 
 A cited number without an ASCII minus is positive, but a negative value supports
 it too where the text clearly makes it negative: "was −500" with U+2212, "a net
-loss of 500", "fell 3.2%", "was ($500)" or "(500)" alone in a table cell. Whatever
-these few forms do not recognise has to match with its sign.
+loss of 500" or "fell 3.2%". Whatever these few forms do not recognise has to
+match with its sign.
 
 Not checked: years, dates and times, numbers the question states, numbers in the
 SQL (IDs, thresholds, ``LIMIT``), numbers in code spans, numbers inside
@@ -117,11 +117,12 @@ _NEGATIVE_AFTER = re.compile(
 )
 # A plus that starts a line is a list bullet if a space follows it.
 _PLUS_BEFORE = re.compile(r"(?:\S[ \t]*\+[\s*_]*|\+[*_]*)$")
-# Accounting brackets: an amount with its currency, or alone in a table cell.
-_AMOUNT_BEFORE = re.compile(r"\b(?:was|were|is|loss of)[ \t*_]+\($", re.IGNORECASE)
-_AMOUNT_AFTER = re.compile(r"\)[ \t*_]*(?:$|[.,;:!?|\n])")
-_CELL_BEFORE = re.compile(r"\|[ \t*_]*\($")
-_CELL_AFTER = re.compile(r"\)[ \t*_]*\|")
+# "did not fall 5%" says nothing of the kind.
+_NEGATION = re.compile(
+    r"(?:\b(?:not|never|no|nor|neither|without|avoid(?:ed|s|ing)?)\b|n['\u2019]t\b)"
+    r"(?:(?![.;]\s)[^|\n])*$",
+    re.IGNORECASE,
+)
 # A number in SQL, and what before a ``-`` says whether it is a sign.
 _SQL_NUMBER = re.compile(r"(?<![A-Za-z_\d.])(-?)\s*(\d+(?:\.\d+)?)(?![\w.])")
 _SQL_UNARY_AFTER = re.compile(
@@ -146,19 +147,11 @@ class Quantity:
     negative: bool
 
 
-def _is_negative(before: str, cited: str, after: str) -> bool:
+def _is_negative(before: str, after: str) -> bool:
     """Whether the text around a number written without ``-`` makes it negative."""
     if before.endswith("\u2212"):
         return _MINUS_BEFORE.search(before) is not None
-    if before.endswith("("):
-        if _CELL_BEFORE.search(before):
-            return _CELL_AFTER.match(after) is not None
-        return (
-            cited[0] in "$€£"
-            and _AMOUNT_BEFORE.search(before) is not None
-            and _AMOUNT_AFTER.match(after) is not None
-        )
-    if _PLUS_BEFORE.search(before):
+    if _PLUS_BEFORE.search(before) or _NEGATION.search(before):
         return False
     return bool(_NEGATIVE_BEFORE.search(before) or _NEGATIVE_AFTER.match(after))
 
@@ -200,9 +193,7 @@ def numbers_in(text: str) -> list[Quantity]:
                 and 1900 <= number <= 2100,
                 after_rank_word=_RANK_WORD.search(text[: match.start()]) is not None,
                 negative=not match.group("sign")
-                and _is_negative(
-                    text[: match.start()], match.group(0), text[match.end() :]
-                ),
+                and _is_negative(text[: match.start()], text[match.end() :]),
             )
         )
     return found
@@ -390,11 +381,17 @@ def contradicted_numbers(
     derived = _derived_values(rows)
 
     if unverified:
-        stale = [n for q in numbers_in(_prose(unverified)) for n, _ in q.readings]
+        # -500 is the same figure as "\u2212500" and "a loss of 500".
+        stale = [
+            n
+            for q in numbers_in(_prose(unverified))
+            for value, _ in q.readings
+            for n in ((value, -value) if q.negative else (value,))
+        ]
         leaked = [
             q
             for q in checked
-            if any(_near(q, n, 0) for n in stale)
+            if any(_near(q, n, 0) or q.negative and _near(q, -n, 0) for n in stale)
             # Exact here: 640 is not backed by a 634 in the rows, although the
             # 1% that forgives rounding elsewhere would say so.
             and not _supported(q, cells, derived, 0, q.negative)
