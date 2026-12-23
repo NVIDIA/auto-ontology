@@ -957,6 +957,49 @@ _CONVERSATION_DOWN = ("retrieve", "conversation")
             ["read_turn"],
             False,
         ),
+        # The notes are conversation evidence read without the search too.
+        (
+            False,
+            True,
+            {},
+            [_SQL_DOWN, _CONVERSATION_DOWN, ("read_turn", "")],
+            ["read_turn", "read_session_notes"],
+            True,
+        ),
+        (
+            False,
+            True,
+            {},
+            [_SQL_DOWN, _CONVERSATION_DOWN, ("read_session_notes", "")],
+            ["read_session_notes"],
+            False,
+        ),
+        # ...but they are refused under a cutoff.
+        (
+            False,
+            True,
+            {"recorded_cutoff": RecordedCutoff(date(2024, 5, 25), True)},
+            [_SQL_DOWN, _CONVERSATION_DOWN],
+            ["read_session_notes"],
+            False,
+        ),
+        # submit takes evidence of either kind once one switch is on.
+        (
+            False,
+            True,
+            {"information_retrieved": True},
+            [_SQL_DOWN, _CONVERSATION_DOWN],
+            [],
+            True,
+        ),
+        (
+            True,
+            False,
+            {"conversation_retrieved": True},
+            [_SQL_DOWN, _INFORMATION_DOWN],
+            [],
+            True,
+        ),
         # Tables were shown: SQL can still be written.
         (False, False, {"shown_tables": {("", "orders")}}, [_SQL_DOWN], [], True),
     ],
@@ -982,6 +1025,22 @@ def test_an_answer_route_stays_open_while_its_evidence_can_still_be_found(
         loop._answer_still_possible(ctx, _breaker_with(*blocked), purposes, offered)
         is possible
     )
+
+
+def test_an_information_view_keeps_the_route_open_for_conversation_answers() -> None:
+    """The view returns evidence ``submit`` takes, though its own answers are off."""
+    ctx = ToolContext(
+        connectors=[SQLiteConnector(SHOP_SCRIPT)],
+        information_answers=False,
+        conversation_answers=True,
+        information_lookup=True,
+    )
+    purposes = prompts.purposes_for(True, False, True, loop._lookups(ctx))
+    down = [_SQL_DOWN, _CONVERSATION_DOWN]
+
+    assert loop._answer_still_possible(ctx, _breaker_with(*down), purposes, [])
+    down.append(_INFORMATION_DOWN)
+    assert not loop._answer_still_possible(ctx, _breaker_with(*down), purposes, [])
 
 
 def test_a_withdrawn_lookup_called_again_is_refused_without_running(

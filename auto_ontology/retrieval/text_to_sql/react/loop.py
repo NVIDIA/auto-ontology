@@ -171,32 +171,34 @@ def _answer_still_possible(
 
     The same two routes ``submit`` accepts: SQL over tables that were shown,
     or words over a lookup that returned, when answers in words are switched
-    on. A route counts while its evidence is in hand or a lookup that could
-    find it is still open; ``read_turn`` reads a conversation without the
-    search, so it keeps the conversation route open on its own.
+    on. As in ``submit``, one switch is enough for evidence of either kind. A
+    route counts while its evidence is in hand or a lookup that could find it
+    is still open; ``read_turn`` and ``read_session_notes`` read conversations
+    without the search, so either keeps the route open on its own. The notes
+    are refused under a cutoff, and then count for nothing.
     """
-    information = prompts.information_answers_offered(ctx.information_answers)
-    conversation = prompts.conversation_answers_offered(ctx.conversation_answers)
-    if (
-        ctx.shown_tables
-        or (information and ctx.information_retrieved)
-        or (conversation and ctx.conversation_retrieved)
-    ):
+    if ctx.shown_tables:
         return True
 
     def searchable(purpose: str) -> bool:
         return purpose in purposes and breaker.open(ToolName.RETRIEVE, purpose)
 
+    def readable(name: str) -> bool:
+        return name in offered and breaker.open(name)
+
+    if searchable("sql"):
+        return True
+    if not prompts.prose_answers_offered(
+        ctx.information_answers, ctx.conversation_answers
+    ):
+        return False
     return (
-        searchable("sql")
-        or (information and searchable("information"))
-        or (
-            conversation
-            and (
-                searchable("conversation")
-                or (ToolName.READ_TURN in offered and breaker.open(ToolName.READ_TURN))
-            )
-        )
+        ctx.information_retrieved
+        or ctx.conversation_retrieved
+        or searchable("information")
+        or searchable("conversation")
+        or readable(ToolName.READ_TURN)
+        or (ctx.recorded_cutoff is None and readable(ToolName.NOTES))
     )
 
 
@@ -1046,6 +1048,7 @@ def run_episode(
                         return fallback
                     if fallback is not None:
                         draft, nudges = None, 0
+                        breaker.reset()
                         messages.append(
                             HumanMessage(content=_with_cost_status(ctx, fallback))
                         )
@@ -1151,6 +1154,7 @@ def run_episode(
                     return fallback
                 if fallback is not None:
                     draft = None
+                    breaker.reset()
                     messages.append(
                         HumanMessage(content=_with_cost_status(ctx, fallback))
                     )
