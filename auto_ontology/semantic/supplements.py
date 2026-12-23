@@ -94,6 +94,8 @@ _MAX_PROMPT_COLUMNS = 60
 _MAX_PROMPT_DESCRIPTION_CHARS = 200
 _MAX_JOIN_TABLES = 12
 _WORD_RE = re.compile(r"\w+")
+#: A column name no English word spells: an underscore or an inner capital.
+_IDENTIFIER_RE = re.compile(r"_|[a-z][A-Z]")
 
 _CLASSIFY_SYSTEM = """\
 You turn a statement a data owner wrote about their database into what a \
@@ -297,12 +299,17 @@ class _Catalog:
         return (table, column) if column else None
 
     def mentioned(self, text: str) -> set[str]:
-        """Ids of the tables *text* names, or names a column only that table has."""
+        """Ids of the tables *text* names, or names a column only that table has.
+
+        Only a column name that reads as an identifier counts: one like
+        ``Capacity`` is as likely the English word.
+        """
         words = {w.lower() for w in _WORD_RE.findall(text)}
         owners: dict[str, set[str]] = {}
         for table in self.tables.values():
-            for name in table.columns:
-                owners.setdefault(name, set()).add(table.id)
+            for name, column in table.columns.items():
+                if _IDENTIFIER_RE.search(column.name):
+                    owners.setdefault(name, set()).add(table.id)
         named = {t.id for t in self.tables.values() if t.name.lower() in words}
         return named | {
             next(iter(ids))

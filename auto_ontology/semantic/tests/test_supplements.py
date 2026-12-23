@@ -1013,4 +1013,9 @@ def test_a_column_only_one_table_has_counts_as_naming_it(dal) -> None:
         "t:balance_v",
         "t:sessions",
     }
-    assert catalog.mentioned("the id of each row") == {"t:zones"}
+
+
+def test_a_column_named_like_a_word_does_not_count(dal) -> None:
+    catalog = sup._Catalog(_catalog_rows(), [])
+
+    assert catalog.mentioned("the id of each row") == set()
