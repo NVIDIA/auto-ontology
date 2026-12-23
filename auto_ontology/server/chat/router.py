@@ -527,12 +527,14 @@ def _stream_slot(slot: _Slot) -> Generator[str, None, None]:
         with slot.buffer_lock:
             new_events = slot.buffer[index:]
             index = len(slot.buffer)
+            # After unlocking, the pump could append a final event and finish
+            # before we check the flag, leaving that event unread.
+            if not new_events and slot.finished.is_set():
+                break
         for event in new_events:
             yield _sse(event)
         if new_events:
             continue
-        if slot.finished.is_set():
-            break
         # SSE comment — keeps the connection alive against any intermediary
         # (proxy/load balancer) that drops idle streams. Clients ignore
         # non-"data:" lines.
