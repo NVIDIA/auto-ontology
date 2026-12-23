@@ -145,7 +145,7 @@ def describe_columns(
     system_prompt: str,
     prompt: str,
     requested_types: dict[str, str],
-    reask_prompt: Callable[[set[str]], str] | None = None,
+    reask_prompt: Callable[[set[str]], str | None] | None = None,
 ) -> dict[str, str]:
     """Run one column-description prompt and key its answers by column name.
 
@@ -154,14 +154,17 @@ def describe_columns(
     A reply can parse and still leave a requested column out, give it an empty
     description, or name it in a way that matches no requested column. When
     *reask_prompt* is given and the first call succeeded, those columns are
-    asked for once more with ``reask_prompt(missing_names)``. Whatever is still
+    asked for once more with ``reask_prompt(missing_names)``; it may return
+    ``None`` to skip the re-ask (for example, when the job was cancelled).
+    Whatever is still
     undescribed after that is logged by name.
     """
     out = _request_descriptions(system_prompt, prompt, requested_types)
     if out is None:
         return {}
     missing = [name for name in requested_types if name not in out]
-    if missing and reask_prompt is not None:
+    retry_prompt = reask_prompt(set(missing)) if missing and reask_prompt else None
+    if retry_prompt is not None:
         logger.info(
             "column descriptions missing for %d of %d columns — asking again: %s",
             len(missing),
@@ -172,10 +175,7 @@ def describe_columns(
         # the ambiguity checks still see the real physical columns. Keep only
         # what was missing; the rest is already settled.
         retried = _request_descriptions(
-            system_prompt,
-            reask_prompt(set(missing)),
-            requested_types,
-            attempt="re-ask",
+            system_prompt, retry_prompt, requested_types, attempt="re-ask"
         )
         out.update({n: retried[n] for n in missing if retried and n in retried})
         missing = [name for name in requested_types if name not in out]
@@ -244,14 +244,20 @@ def _request_descriptions(
             continue
         if raw in requested_types:
             exact.setdefault(raw, desc)
-        elif raw.casefold() not in folded_names:
-            candidates = [
+            continue
+        candidates = (
+            []
+            if raw.casefold() in folded_names
+            else [
                 name
                 for name, prefix, suffix in annotated
                 if raw.startswith(prefix) and raw[len(prefix) :].casefold() == suffix
             ]
-            if len(candidates) == 1:
-                out.setdefault(candidates[0], desc)
+        )
+        if len(candidates) == 1:
+            out.setdefault(candidates[0], desc)
+        else:
+            logger.debug("column description label %r matches no requested column", raw)
     # An exact name is stronger evidence than the prompt annotation, even
     # when the model emits the alias first. Keep the first hit within each rank.
     out.update(exact)

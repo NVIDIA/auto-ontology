@@ -199,3 +199,36 @@ def test_attributes_sharing_a_column_all_get_its_description(
         "attr:orders.id": "the identifier",
         "attr:orders.id.2": "the identifier",
     }
+
+
+def test_attributes_with_different_referrers_do_not_share_a_description(
+    dal: dict[str, MagicMock],
+) -> None:
+    first = _row("orders", "id")
+    second = {**_row("orders", "id"), "attribute_id": "attr:orders.id.2"}
+    dal["rows"].return_value = [first, second]
+    dal["ends"].return_value = [
+        {
+            "source_column_id": "col:lines.order_id",
+            "source_table_name": "lines",
+            "source_column_name": "order_id",
+            "target_attribute_id": "attr:orders.id.2",
+            "target_table_name": "orders",
+            "target_column_name": "id",
+        }
+    ]
+    dal["describe"].return_value = {"id": "the identifier"}
+
+    assert stage.describe_column_attributes("shop") == 1
+    assert dal["store"].call_args.args[0] == {"attr:orders.id": "the identifier"}
+
+
+def test_a_cancelled_job_skips_the_re_ask(dal: dict[str, MagicMock]) -> None:
+    dal["rows"].return_value = [_row("orders", "id")]
+    dal["describe"].return_value = {}
+
+    stage.describe_column_attributes("shop")
+    reask = dal["describe"].call_args.kwargs["reask_prompt"]
+    assert reask({"id"}) is not None
+    with patch(f"{_MODULE}.is_cancelled", return_value=True):
+        assert reask({"id"}) is None

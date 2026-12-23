@@ -259,3 +259,17 @@ def test_a_failed_call_is_not_asked_again() -> None:
 
     assert out == {}
     assert invoke.call_count == 1
+
+
+def test_a_re_ask_prompt_of_none_skips_the_second_call() -> None:
+    with (
+        patch(f"{_MODULE}.get_llm_client"),
+        patch(
+            f"{_MODULE}.invoke_with_structured_output",
+            return_value=_reply(("a", "A")),
+        ) as invoke,
+    ):
+        out = describe_columns("system", "all", _FIVE, reask_prompt=lambda _: None)
+
+    assert out == {"a": "A"}
+    assert invoke.call_count == 1

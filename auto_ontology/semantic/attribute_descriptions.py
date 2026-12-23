@@ -110,13 +110,16 @@ def _describe_batch(
     references: dict[str, list[str]],
     referrers: dict[str, list[str]],
 ) -> int:
-    # Several attributes can share one physical column (after a model import);
-    # each of them gets the column's description.
+    # Several attributes can share one physical column (after a model import).
+    # The prompt lists each of them, with its own relationship evidence, but a
+    # reply carries one description per column name.
     by_column: dict[str, list[dict[str, Any]]] = {}
     for row in batch:
         by_column.setdefault(row["column_name"], []).append(row)
 
-    def prompt_for(names: set[str]) -> str:
+    def prompt_for(names: set[str]) -> str | None:
+        if is_cancelled():
+            return None
         return _prompt(
             [row for row in batch if row["column_name"] in names], references, referrers
         )
@@ -134,9 +137,31 @@ def _describe_batch(
         {
             row["attribute_id"]: text
             for name, text in generated.items()
-            for row in by_column[name]
+            for row in _attributes_the_text_fits(by_column[name], referrers)
         }
     )
+
+
+def _attributes_the_text_fits(
+    rows: list[dict[str, Any]], referrers: dict[str, list[str]]
+) -> list[dict[str, Any]]:
+    """The attributes on one column that may share a generated description.
+
+    The description may describe the relationships of whichever attribute the
+    model had in mind, so it goes only to attributes with the same referrers as
+    the first one. The others stay blank for a later pass rather than carry
+    text about another attribute's relationships.
+    """
+    first = referrers.get(rows[0]["attribute_id"], [])
+    fits = [r for r in rows if referrers.get(r["attribute_id"], []) == first]
+    if len(fits) < len(rows):
+        logger.info(
+            "column %r: %d attribute(s) with different relationships left "
+            "undescribed for a later pass",
+            rows[0]["column_name"],
+            len(rows) - len(fits),
+        )
+    return fits
 
 
 def _prompt(
