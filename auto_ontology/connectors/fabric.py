@@ -131,6 +131,7 @@ _FK_SCHEMA = [
     "referenced_schema",
     "referenced_table",
     "referenced_column",
+    "constraint_name",
 ]
 _QUERY_SCHEMA = ["end_time", "query_text"]
 
@@ -320,6 +321,16 @@ def _has_limit_keyword(sql: str, dialect: str, tree: exp.Expression) -> bool:
     )
 
 
+# T-SQL lets statements follow each other with no ``;``, and sqlglot folds that
+# into one SELECT (``SELECT 1 DELETE FROM t``), so check the tokens too.
+_WRITE_KEYWORD_TOKENS = frozenset(
+    getattr(TokenType, name)
+    for name in ("DELETE", "INSERT", "UPDATE", "DROP", "ALTER", "CREATE", "MERGE")
+    + ("TRUNCATE", "GRANT", "EXECUTE")
+    if hasattr(TokenType, name)
+)
+
+
 def prepare_read_only(sql: str, dialect: str = _DIALECT) -> str:
     """Validate one read-only T-SQL query and preserve its text and binding order.
 
@@ -341,6 +352,23 @@ def prepare_read_only(sql: str, dialect: str = _DIALECT) -> str:
         raise ReadOnlyViolation(
             "Fabric connector is read-only: only SELECT and WITH queries are "
             f"allowed, not {tree.key.upper()}"
+        )
+    tokens = sqlglot.tokenize(sql, read=dialect)
+    for previous, token, following in zip([None, *tokens], tokens, [*tokens[1:], None]):
+        if token.token_type not in _WRITE_KEYWORD_TOKENS:
+            continue
+        # An alias or qualified name, a function call, or ``OPTION (MERGE UNION)``.
+        if (
+            previous is not None
+            and previous.token_type in (TokenType.ALIAS, TokenType.DOT)
+        ) or (
+            following is not None
+            and following.token_type
+            in (TokenType.L_PAREN, TokenType.UNION, TokenType.JOIN)
+        ):
+            continue
+        raise ReadOnlyViolation(
+            f"Fabric connector is read-only: found {token.text.upper()} keyword"
         )
     if _has_limit_keyword(sql, dialect, tree):
         raise ReadOnlyViolation(
@@ -791,7 +819,8 @@ class FabricDatabase(SQLDatabase):
                 pc.name AS column_name,
                 rs.name AS referenced_schema,
                 rt.name AS referenced_table,
-                rc.name AS referenced_column
+                rc.name AS referenced_column,
+                fk.name AS constraint_name
             FROM sys.foreign_keys AS fk
             JOIN sys.foreign_key_columns AS fkc
               ON fkc.constraint_object_id = fk.object_id

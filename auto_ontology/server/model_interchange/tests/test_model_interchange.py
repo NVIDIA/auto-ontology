@@ -299,7 +299,11 @@ def _in_scope_export_rows() -> dict:
         },
     ]
     rows["foreign_keys"] = [
-        {"source_column_id": "col-2", "target_column_id": "col-1"},
+        {
+            "source_column_id": "col-2",
+            "target_column_id": "col-1",
+            "constraint_name": "fk_customer",
+        },
     ]
     rows["joins"] = []
     rows["semantic_fks"] = [
@@ -340,6 +344,7 @@ def test_assemble_export_document_keeps_in_scope_references() -> None:
     )
 
     assert document.data_layer.foreign_keys[0].source_column_id == "col-2"
+    assert document.data_layer.foreign_keys[0].constraint_name == "fk_customer"
     assert document.semantic_layer.semantic_fks[0].column_attribute_id == "attr-1"
     assert document.semantic_layer.semantic_fks[0].use_in_join_paths is False
     assert document.semantic_layer.terms[0].represents == ["tbl-1"]

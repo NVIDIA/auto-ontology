@@ -158,6 +158,7 @@ _FK_SCHEMA = [
     "referenced_schema",
     "referenced_table",
     "referenced_column",
+    "constraint_name",
 ]
 
 # A shard ends in a 4- to 8-digit date (2017, 201708, 20170801) after a
@@ -1576,8 +1577,9 @@ class BigQueryDatabase(SQLDatabase):
         for schema, table in constrained.itertuples(index=False, name=None):
             resource = self.client.get_table(f"{self._owner(schema)}.{schema}.{table}")
             keys = getattr(resource.table_constraints, "foreign_keys", None) or []
-            for key in keys:
+            for position, key in enumerate(keys):
                 referenced = key.referenced_table
+                name = getattr(key, "name", None) or f"fk_{position}"
                 # The catalog names tables by dataset alone, so a key into
                 # another project would land on this project's namesake.
                 if referenced.project != self._owner(referenced.dataset_id):
@@ -1591,6 +1593,7 @@ class BigQueryDatabase(SQLDatabase):
                             "referenced_schema": referenced.dataset_id,
                             "referenced_table": referenced.table_id,
                             "referenced_column": pair.referenced_column,
+                            "constraint_name": name,
                         }
                     )
         frame = self._collapse_shards(

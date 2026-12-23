@@ -63,9 +63,6 @@ importers:
       graphology:
         specifier: ^0.26.0
         version: 0.26.0(graphology-types@0.24.8)
-      jose:
-        specifier: ^6.1.0
-        version: 6.2.3
       next:
         specifier: 16.4.6
         version: 16.4.6(@babel/core@7.29.0)(@types/node@20.19.39)(react-dom@19.2.9(react@19.2.9))(react@19.2.9)

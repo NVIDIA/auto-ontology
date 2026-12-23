@@ -57,6 +57,12 @@ one, poll `gh pr checks <number>` until no check is pending, then fix whatever
 failed and push again — repeat until the run is green. Report the final state
 honestly; do not hand back a PR with unexamined or failing checks.
 
+**Skills changes need `/nvskills-ci`.** The `require-nvskills-ci` check fails
+until someone comments `/nvskills-ci` on the PR after every commit that changes
+`skills/` or `team-skills/`. When a PR touches those paths, post it yourself
+(`gh pr comment <number> --body "/nvskills-ci"`) right after each push that
+changes them, then keep polling `gh pr checks`.
+
 Run these locally first — they are the same gates CI applies, and catching a
 failure here costs seconds instead of a CI round-trip:
 

@@ -27,6 +27,7 @@ from auto_ontology.connectors.fabric import FabricDatabase
 from auto_ontology.connectors.heavydb import HeavyDBDatabase
 from auto_ontology.connectors.kyuubi import KyuubiDatabase
 from auto_ontology.connectors.mysql import MySQLDatabase
+from auto_ontology.connectors.odbc import ODBCDatabase
 from auto_ontology.connectors.oracle import OracleDatabase
 from auto_ontology.connectors.postgres import PostgresDatabase
 from auto_ontology.connectors.snowflake import SnowflakeDatabase
@@ -63,6 +64,7 @@ CONNECTOR_REGISTRY: dict[str, type[SQLDatabase]] = {
     "sqlite": SQLiteDatabase,
     "trino": TrinoDatabase,
     "bigquery": BigQueryDatabase,
+    "odbc": ODBCDatabase,
 }
 
 _connectors: list[SQLDatabase] | None = None
@@ -93,12 +95,19 @@ _retry_in_progress = False
 _retry_token = 0
 
 
+_CONNECTION_SPLIT_RE = re.compile(r"[\r\n]+|,\s*(?=[a-zA-Z][a-zA-Z0-9+.-]*://)|,\s*$")
+
+
 def parse_connection_strings(raw: str) -> list[str]:
-    """Return connection URLs separated by commas, newlines, or both."""
+    """Return connection URLs separated by commas, newlines, or both.
+
+    Splits on commas only when followed by another URL scheme (or at the end of
+    an entry), so query parameters like ``?schemas=public,analytics`` stay intact.
+    """
     return [
-        connection_string.strip()
-        for connection_string in re.split(r"[,\r\n]+", raw)
-        if connection_string.strip()
+        connection_string.strip().rstrip(",")
+        for connection_string in _CONNECTION_SPLIT_RE.split(raw)
+        if connection_string.strip().rstrip(",")
     ]
 
 
@@ -269,7 +278,7 @@ def create_connector(
 
     *schemas* is an optional ingestion allowlist. It is only honoured by
     connectors that support schema filtering (currently Databricks, Snowflake,
-    Kyuubi, Trino, BigQuery, Fabric, and Oracle); for others it is ignored so
+    Kyuubi, Trino, BigQuery, PostgreSQL, Fabric, Oracle, and ODBC); for others it is ignored so
     their behaviour is unchanged.
 
     *table_filter* is the connection's regex allow/deny pair. Unlike *schemas*
@@ -296,8 +305,10 @@ def create_connector(
             KyuubiDatabase,
             TrinoDatabase,
             BigQueryDatabase,
+            PostgresDatabase,
             FabricDatabase,
             OracleDatabase,
+            ODBCDatabase,
         ):
             connector = connector_class(connection_string, schemas=schemas)
         else:
