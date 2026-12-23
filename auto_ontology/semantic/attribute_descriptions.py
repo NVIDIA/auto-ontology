@@ -59,6 +59,7 @@ Rules:
 placed the order"), not as a table and column name.
 - When a value format is given, state it.
 - Only what the evidence supports — no speculation.
+- Write the sentence in the same language as the source comments.
 - Return exactly one entry per column, using the physical column name."""
 
 
