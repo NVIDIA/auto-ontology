@@ -145,6 +145,19 @@ def _is_constant(data: list[dict[str, Any]], key: str) -> bool:
     return len(values) > 1 and len(set(values)) == 1
 
 
+def _is_near_constant(data: list[dict[str, Any]], key: str) -> bool:
+    """True when the frontend would replace a one-series chart with a KPI card.
+
+    The card has no "Show data" or CSV export, so a result that had several
+    series is better left to the result table. Mirrors ``degenerateKpis`` in
+    ``frontend/components/ResultChart/normalize.ts``.
+    """
+    values = [row[key] for row in data if row[key] is not None]
+    if len(values) < 3 or min(values) < 0:
+        return False
+    return max(values) - min(values) < 0.005 * max(values)
+
+
 def _aggregate(
     df: pd.DataFrame,
     x_col: str,
@@ -325,6 +338,11 @@ def build_chart_spec(
     ]
     if not spec["series"]:
         logger.info("build_chart_spec: no values left for %s — skip", plot.title)
+        return None
+    if len(spec["series"]) == 1 < len(series) and _is_near_constant(
+        data, str(spec["series"][0]["key"])
+    ):
+        logger.info("build_chart_spec: one flat series left — skip (%s)", plot.title)
         return None
     return spec
 

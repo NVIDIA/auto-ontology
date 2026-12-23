@@ -256,11 +256,29 @@ def test_series_cap_ranks_by_total_and_leaves_an_empty_row_as_a_gap() -> None:
 def test_a_series_with_no_value_in_the_kept_rows_is_left_out() -> None:
     """The frontend refuses to draw a spec holding a series with no number."""
     days = [f"d{i:02d}" for i in range(70)]
-    spec = _by_segment([("d00", "Old", 5), *((day, "Live", 1) for day in days)])
+    live = [(day, "Live", i) for i, day in enumerate(days)]
+    spec = _by_segment([("d00", "Old", 5), *live])
 
     assert spec is not None
     assert spec["subtitle"] == "Last 60 of 70 rows"
     assert [s["key"] for s in spec["series"]] == ["Live"]
+
+
+@pytest.mark.parametrize(
+    ("low", "high", "charted"),
+    [(1, 1, False), (1000, 1004, False), (1000, 1006, True), (-1, -1, True)],
+)
+def test_no_chart_when_only_a_flat_series_is_left(
+    low: int, high: int, charted: bool
+) -> None:
+    """The frontend draws a flat series (spread under 0.5%) as a KPI card.
+
+    That card has no "Show data" or CSV export, so the result table is used.
+    """
+    live = [(f"d{i:02d}", "Live", high if i % 2 else low) for i in range(70)]
+    spec = _by_segment([("d00", "Old", 5), *live])
+
+    assert (spec is not None) is charted
 
 
 def test_no_chart_when_the_kept_rows_hold_no_value_at_all() -> None:
