@@ -46,6 +46,8 @@ import CertificationSvg from './svg/certification.svg';
 import CloseSvg from './svg/close.svg';
 import PlusSvg from './svg/plus.svg';
 import DownloadSvg from './svg/download.svg';
+import PdfSvg from './svg/pdf.svg';
+import CheckCircleSvg from './svg/check-circle.svg';
 import UploadSvg from './svg/upload.svg';
 import FileSvg from './svg/file.svg';
 import CodeBracketSvg from './svg/code-bracket.svg';
@@ -79,6 +81,7 @@ import AddPlusSvg from './svg/add-plus.svg';
 import AddPlusSmallSvg from './svg/add-plus-small.svg';
 import GoToLinkSvg from './svg/go-to-link.svg';
 import ArrowDownFullSvg from './svg/arrow-down-full.svg';
+import ArrowRightFullSvg from './svg/arrow-right-full.svg';
 import SortDescendingSvg from './svg/sort-descending.svg';
 import CheckedSvg from './svg/checked.svg';
 import InfoSvg from './svg/info.svg';
@@ -92,6 +95,8 @@ import ZoneSvg from './svg/zone.svg';
 import AttributesSvg from './svg/attributes.svg';
 import CollapseLeftSvg from './svg/collapse-left.svg';
 import CollapseRightSvg from './svg/collapse-right.svg';
+import SidePanelSvg from './svg/side-panel.svg';
+import SidePanelOffSvg from './svg/side-panel-off.svg';
 import MaximizeViewSvg from './svg/maximize-view.svg';
 import MinimizeViewSvg from './svg/minimize-view.svg';
 import CollapseDiagonalSvg from './svg/collapse-diagonal.svg';
@@ -178,6 +183,8 @@ export enum IconName {
 	Connection = 'connection',
 	Certification = 'certification',
 	Download = 'download',
+	Pdf = 'pdf',
+	CheckCircle = 'check-circle',
 	Upload = 'upload',
 	File = 'file',
 	CodeBracket = 'code-bracket',
@@ -211,6 +218,7 @@ export enum IconName {
 	/** The design system's "Sort Ascending" and "Checked Vi" (a menu's selected mark). */
 	/** The design system's filled "Arrows / Down Full", the mark on a select. */
 	ArrowDownFull = 'arrow-down-full',
+	ArrowRightFull = 'arrow-right-full',
 	/** The design system's "Plus +" and "Go To, Link". */
 	AddPlus = 'add-plus',
 	AddPlusSmall = 'add-plus-small',
@@ -235,6 +243,8 @@ export enum IconName {
 	/** The design system's "Collapse Left/Right", "Maximize View" and the coloured "Status" marks. */
 	CollapseLeft = 'collapse-left',
 	CollapseRight = 'collapse-right',
+	SidePanel = 'side-panel',
+	SidePanelOff = 'side-panel-off',
 	MaximizeView = 'maximize-view',
 	MinimizeView = 'minimize-view',
 	/** Diagonal inward/outward arrows: collapse and expand a floating card. */
@@ -330,6 +340,8 @@ const icons: Record<IconName, FC<SVGProps<SVGSVGElement>>> = {
 	[IconName.Connection]: ConnectionSvg,
 	[IconName.Certification]: CertificationSvg,
 	[IconName.Download]: DownloadSvg,
+	[IconName.Pdf]: PdfSvg,
+	[IconName.CheckCircle]: CheckCircleSvg,
 	[IconName.Upload]: UploadSvg,
 	[IconName.File]: FileSvg,
 	[IconName.CodeBracket]: CodeBracketSvg,
@@ -357,6 +369,7 @@ const icons: Record<IconName, FC<SVGProps<SVGSVGElement>>> = {
 	[IconName.TypeSemiStructured]: TypeSemiStructuredSvg,
 	[IconName.TypeOther]: TypeOtherSvg,
 	[IconName.ArrowDownFull]: ArrowDownFullSvg,
+	[IconName.ArrowRightFull]: ArrowRightFullSvg,
 	[IconName.AddPlus]: AddPlusSvg,
 	[IconName.AddPlusSmall]: AddPlusSmallSvg,
 	[IconName.GoToLink]: GoToLinkSvg,
@@ -376,6 +389,8 @@ const icons: Record<IconName, FC<SVGProps<SVGSVGElement>>> = {
 	[IconName.Attributes]: AttributesSvg,
 	[IconName.CollapseLeft]: CollapseLeftSvg,
 	[IconName.CollapseRight]: CollapseRightSvg,
+	[IconName.SidePanel]: SidePanelSvg,
+	[IconName.SidePanelOff]: SidePanelOffSvg,
 	[IconName.MaximizeView]: MaximizeViewSvg,
 	[IconName.MinimizeView]: MinimizeViewSvg,
 	[IconName.CollapseDiagonal]: CollapseDiagonalSvg,

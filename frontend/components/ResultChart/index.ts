@@ -6,6 +6,6 @@ export { ResultChart } from './ResultChart';
 export { ResultChartCarousel } from './ResultChartCarousel';
 export { ChartKpiCard, KpiTiles } from './ChartKpi';
 export { fenceBareSpecs, parseCarouselSpec, parseChartSpec, parseKpiSpec, toNumber } from './parse';
-export { degenerateKpis, normalizeChart } from './normalize';
+export { degenerateKpis } from './normalize';
 export { specToCsv, tableToCsv, rowsToCsv, downloadCsv, downloadCsvText } from './export-csv';
 export type { ChartSpec, ChartCarouselSpec, ChartType } from './types';

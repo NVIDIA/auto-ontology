@@ -166,6 +166,109 @@
 	--shadow-backdrop: 0 0 6px 0 var(--color-shadow-backdrop);
 
 	--animate-progress-indeterminate: progress-indeterminate 1.4s ease-in-out infinite;
+	/* The Chat greeting's wave: one period of the pattern per cycle, so the loop is seamless. */
+	--animate-dots-a: spin-a 2s cubic-bezier(0.5, 0, 0.5, 1) infinite;
+	--animate-dots-b: spin-b 2s cubic-bezier(0.5, 0, 0.5, 1) infinite;
+	--animate-dots-c: spin-c 2s cubic-bezier(0.5, 0, 0.5, 1) infinite;
+	--animate-dots-d: spin-d 2s cubic-bezier(0.5, 0, 0.5, 1) infinite;
+	--animate-icon-float: icon-float 4s ease-in-out infinite;
+	--animate-icon-ripple: icon-ripple 3.2s ease-out infinite;
+	--animate-wave-drift: wave-drift 14s linear infinite;
+	--animate-wave-drift-slow: wave-drift 21s linear infinite;
+}
+
+/* Loader from the reference pen: four dots, each orbiting the square's centre in turn. */
+/* The empty-state icon: a slow bob, with a soft ring spreading out from it. */
+@keyframes icon-float {
+	0%,
+	100% {
+		transform: translateY(0);
+	}
+	50% {
+		transform: translateY(-6px);
+	}
+}
+
+@keyframes icon-ripple {
+	0% {
+		transform: scale(1);
+		opacity: 0.45;
+	}
+	70%,
+	100% {
+		transform: scale(1.9);
+		opacity: 0;
+	}
+}
+
+@keyframes spin-a {
+	0% {
+		transform: rotate(90deg);
+	}
+	50% {
+		transform: rotate(180deg);
+	}
+	75% {
+		transform: rotate(270deg);
+	}
+	100% {
+		transform: rotate(360deg);
+	}
+}
+
+@keyframes spin-b {
+	0%,
+	25% {
+		transform: rotate(90deg);
+	}
+	50% {
+		transform: rotate(180deg);
+	}
+	75% {
+		transform: rotate(270deg);
+	}
+	100% {
+		transform: rotate(360deg);
+	}
+}
+
+@keyframes spin-c {
+	0%,
+	25% {
+		transform: rotate(90deg);
+	}
+	50% {
+		transform: rotate(180deg);
+	}
+	75% {
+		transform: rotate(270deg);
+	}
+	100% {
+		transform: rotate(360deg);
+	}
+}
+
+@keyframes spin-d {
+	0%,
+	25% {
+		transform: rotate(90deg);
+	}
+	50% {
+		transform: rotate(180deg);
+	}
+	75%,
+	100% {
+		transform: rotate(360deg);
+	}
+}
+
+@keyframes wave-drift {
+	0% {
+		transform: translateX(0);
+	}
+	100% {
+		transform: translateX(-50%);
+	}
 }
 
 /* A dot that slowly swells and fades between 30% and 100% opacity, like breathing: marks work in progress. */
@@ -489,6 +592,7 @@ body {
 	--result-chart-muted: var(--color-secondary);
 	--result-chart-border: var(--color-divider);
 	--result-chart-surface: var(--color-surface-system);
+	--result-chart-surface-card: var(--color-surface-default);
 	--result-chart-tooltip-bg: var(--color-surface-popup);
 	--result-chart-tooltip-fg: var(--color-light);
 }
@@ -503,20 +607,54 @@ body {
 	flex-direction: column;
 	gap: 0.75rem;
 	margin: 0;
-	padding: 0.75rem 0;
+	padding: 1rem;
+	border: 1px solid var(--color-divider);
+	border-radius: 0.5rem;
+	background: var(--result-chart-surface-card);
+	font-family: var(--font-sf);
 	color: var(--result-chart-fg);
 }
 
 .result-chart-head {
 	display: flex;
-	flex-direction: column;
-	gap: 0.125rem;
+	align-items: center;
+	justify-content: flex-start;
+	gap: 0.75rem;
 }
 
+/* Y-axis label: 12px, right of the title, sitting on the title's baseline row. */
+.result-chart-yunit {
+	min-width: 0;
+	overflow: hidden;
+	font-size: 0.75rem;
+	line-height: 1.5rem;
+	color: var(--result-chart-muted);
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+/* The action beside the title keeps its own width. */
+.result-chart-head > :not(.result-chart-heading) {
+	flex-shrink: 0;
+}
+
+/* Inline actions (no slot above the bubble) sit at the far right. */
+.result-chart-head > [data-chart-screen-only] {
+	margin-left: auto;
+}
+
+.result-chart-heading {
+	display: flex;
+	flex-direction: column;
+	gap: 0.125rem;
+	min-width: 0;
+}
+
+/* AO "Texts/Semi 16": SF Pro Semibold 16/24. */
 .result-chart-title {
 	font-size: 1rem;
 	font-weight: 600;
-	line-height: 1.5;
+	line-height: 1.5rem;
 }
 
 .result-chart-sub {
@@ -525,24 +663,27 @@ body {
 }
 
 .result-chart-legend {
+	margin-top: 0.5rem;
 	display: flex;
 	flex-wrap: wrap;
-	gap: 0.75rem 1rem;
-	font-size: 0.75rem;
-	color: var(--result-chart-muted);
+	justify-content: center;
+	gap: 0.25rem 0.75rem;
+	font-size: 0.75rem; /* AO Body 12 */
+	line-height: 1rem;
+	color: var(--color-body);
 }
 
 .result-chart-legend span {
 	display: inline-flex;
 	align-items: center;
-	gap: 0.375rem;
+	gap: 0.25rem;
 }
 
 .result-chart-legend i {
 	display: inline-block;
-	width: 0.625rem;
-	height: 0.625rem;
-	border-radius: 2px;
+	width: 13px;
+	height: 13px;
+	border-radius: 9999px;
 }
 
 .result-chart-svg {
@@ -551,37 +692,44 @@ body {
 	overflow: visible;
 }
 
+/* The widget charts draw no gridlines: the bars and tick labels carry the scale. */
 .result-chart-gridline {
-	stroke: var(--result-chart-border);
-	stroke-width: 1;
-	stroke-dasharray: 2 3;
+	display: none;
 }
 
 .result-chart-bar {
-	rx: 2;
-}
-
-.result-chart-area {
-	opacity: 0.25;
+	rx: 0;
 }
 
 .result-chart-line {
 	fill: none;
-	stroke-width: 2;
+	stroke-width: 2.5;
 	stroke-linecap: round;
 	stroke-linejoin: round;
 }
 
+/* Points stay out of sight until hovered; they still carry the tooltip. */
+.result-chart-svg[data-multi] .result-chart-line {
+	stroke-width: 1.75;
+}
+
 .result-chart-dot {
 	stroke: none;
+	r: 6;
+	opacity: 0;
+}
+
+.result-chart-dot:hover {
+	opacity: 1;
 }
 
 .result-chart-tick,
 .result-chart-vallabel,
 .result-chart-catlabel,
 .result-chart-unit {
-	fill: var(--result-chart-muted);
-	font-size: 0.75rem;
+	fill: var(--color-body); /* AO Text/Primary */
+	font-size: 0.75rem; /* AO Body 12 */
+	font-weight: var(--font-weight-normal);
 }
 
 .result-chart-note {
@@ -606,6 +754,12 @@ body {
 	display: flex;
 	flex-wrap: wrap;
 	gap: 0.5rem;
+	padding-top: 0.5rem;
+}
+
+/* Pull the button's label back over its own padding and border so it lines up with the title. */
+.result-chart-toolbar > button {
+	margin-left: -8px;
 }
 
 .result-chart-kpis {
@@ -667,6 +821,59 @@ body {
 	color: var(--color-error-text);
 }
 
+/*
+ * A result that is only headline numbers (a single value): the sentence that names it, then
+ * tiles in the Chat design's style, a quiet label over a large value, the first tile green.
+ */
+.result-chart--kpi-only {
+	justify-content: flex-start;
+}
+
+.result-chart--kpi-only .result-chart-kpis {
+	grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr));
+}
+
+.result-chart--kpi-only .result-chart-kpi {
+	align-items: center;
+	text-align: center;
+	gap: 0.25rem;
+	padding: 1rem;
+	background: var(--color-surface-default);
+}
+
+.result-chart--kpi-only .result-chart-kpi:first-child {
+	border-color: var(--color-action-selected);
+	background: var(--color-action-light-hover);
+}
+
+.result-chart--kpi-only .result-chart-kpi-k {
+	font-size: 0.875rem;
+	line-height: 1.25rem;
+	text-transform: none;
+}
+
+/* Every line of a single-value card is heading colour (the label included). */
+.result-chart--kpi-only .result-chart-kpi-k,
+.result-chart--kpi-only .result-chart-kpi-s,
+.result-chart--kpi-only .result-chart-kpi-lead,
+.result-chart--kpi-only .result-chart-title {
+	color: var(--color-heading);
+}
+
+/* The name of the thing the number belongs to: first row of a stacked tile. */
+.result-chart-kpi-lead {
+	font-size: 0.875rem;
+	font-weight: 600;
+	line-height: 1.25rem;
+	color: var(--color-body);
+}
+
+.result-chart--kpi-only .result-chart-kpi-v {
+	font-size: 1.75rem;
+	line-height: 2rem;
+	color: var(--color-heading);
+}
+
 .result-chart-carousel {
 	display: flex;
 	flex-direction: column;
@@ -683,6 +890,7 @@ body {
 .result-chart-carousel-title {
 	font-size: 1rem;
 	font-weight: 600;
+	line-height: 1.5rem;
 }
 
 .result-chart-carousel-controls {

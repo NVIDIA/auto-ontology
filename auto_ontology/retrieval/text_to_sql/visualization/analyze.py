@@ -19,6 +19,8 @@ from auto_ontology.retrieval.text_to_sql.visualization.helpers import (
     parse_sql_response_to_dataframe,
 )
 from auto_ontology.retrieval.text_to_sql.visualization.prompts import (
+    TABLE_TITLE_PROMPT,
+    TableTitleModel,
     VISUALIZATION_DECISION_PROMPT,
     VISUALIZATION_PROMPT,
     VisualizationDecisionModel,
@@ -27,6 +29,48 @@ from auto_ontology.retrieval.text_to_sql.visualization.prompts import (
 from auto_ontology.utils.llm_invoke import invoke_with_structured_output
 
 logger = logging.getLogger(__name__)
+
+_MAX_TABLE_TITLE_CHARS = 80
+
+
+def generate_table_title(
+    llm: BaseChatModel,
+    question: str,
+    sql: str,
+    sql_response_from_db: Any,
+) -> str | None:
+    """A short title for a result table, or ``None`` when one can't be made.
+
+    Best-effort: a missing title just leaves the table with its generic label.
+    Never raises.
+    """
+    try:
+        df = parse_sql_response_to_dataframe(sql_response_from_db)
+        if df is None or df.empty:
+            return None
+        messages = [
+            SystemMessage(content="You write concise titles for data tables."),
+            HumanMessage(
+                content=TABLE_TITLE_PROMPT.format(
+                    question=question,
+                    sql=sql,
+                    df_columns=list(df.columns),
+                    df_size=len(df),
+                ),
+            ),
+        ]
+        result = invoke_with_structured_output(llm, messages, TableTitleModel)
+        if result is None:
+            return None
+        title = " ".join(result.title.split()).strip("\"'`*# ").rstrip(".")
+        if not title:
+            return None
+        if len(title) > _MAX_TABLE_TITLE_CHARS:
+            title = title[: _MAX_TABLE_TITLE_CHARS - 1].rstrip() + "…"
+        return title
+    except Exception as exc:  # noqa: BLE001 — a title is optional
+        logger.error("generate_table_title failed: %s", exc)
+        return None
 
 
 def analyze_and_visualize(

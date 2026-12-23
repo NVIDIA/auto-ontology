@@ -11,6 +11,7 @@ from pytest import MonkeyPatch
 from auto_ontology.retrieval.text_to_sql.visualization import analyze
 from auto_ontology.retrieval.text_to_sql.visualization.prompts import (
     PlotRecommendation,
+    TableTitleModel,
     VisualizationDecisionModel,
     VisualizationRecommendation,
 )
@@ -113,3 +114,28 @@ def test_comparison_continues_to_chart_generation(monkeypatch: MonkeyPatch) -> N
     assert charts[0]["x"]["key"] == "name"
     assert charts[0]["series"][0]["key"] == "gpu_count"
     assert schemas == [VisualizationDecisionModel, VisualizationRecommendation]
+
+
+def test_table_title_is_cleaned_and_capped(monkeypatch: MonkeyPatch) -> None:
+    def invoke(
+        _llm: object,
+        _messages: list[BaseMessage],
+        _schema: type[BaseModel],
+    ) -> BaseModel:
+        return TableTitleModel(title='  "Top 20  recent invoices with customers."  ')
+
+    monkeypatch.setattr(analyze, "invoke_with_structured_output", invoke)
+
+    title = analyze.generate_table_title(
+        object(), "q", "SELECT 1", '[{"invoiceid":1,"amount":2}]'
+    )
+
+    assert title == "Top 20 recent invoices with customers"
+
+
+def test_table_title_is_none_when_the_llm_fails(monkeypatch: MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        analyze, "invoke_with_structured_output", lambda *_a, **_k: None
+    )
+
+    assert analyze.generate_table_title(object(), "q", "SELECT 1", '[{"a":1}]') is None
