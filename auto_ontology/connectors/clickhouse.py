@@ -184,11 +184,9 @@ def _parse_connection_string(connection_string: str) -> dict[str, Any]:
     parsed = urlparse(connection_string)
     scheme = parsed.scheme.split("+", 1)[0].lower()
     if scheme != "clickhouse":
-        raise ValueError(f"Not a ClickHouse URL: {connection_string}")
+        raise ValueError(f"Not a ClickHouse URL (scheme {parsed.scheme!r})")
     if not parsed.hostname:
-        raise ValueError(
-            f"Invalid ClickHouse connection string (missing host): {connection_string}"
-        )
+        raise ValueError("Invalid ClickHouse connection string (missing host)")
 
     database = unquote(parsed.path.lstrip("/"))
     if not database:
