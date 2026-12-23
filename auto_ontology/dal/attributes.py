@@ -1794,28 +1794,50 @@ def find_join_path(anchor_col_id: str, dest_col_id: str) -> list[dict]:
 
 def _composite_key_pairs(
     table_ids: set[str],
-) -> dict[tuple[str, str], list[dict[str, str]]]:
+) -> dict[tuple[str, str], list[dict[str, Any]]]:
     """For each column pair of a declared composite key among *table_ids*, the
     key's other pairs, oriented the same way.
 
     Keyed both ways round, since a route may cross the key from either end.
     Each other pair is ``{source_column, source_type, target_column,
-    target_type}``: joining on one pair alone matches rows the key does not.
+    target_type, trim}``: joining on one pair alone matches rows the key does
+    not. ``trim`` is the pair's own, as padding in one key column says nothing
+    about another.
     """
-    found: dict[tuple[str, str], list[dict[str, str]]] = {}
-    for key in fetch_composite_foreign_keys(sorted(table_ids)):
+    keys = fetch_composite_foreign_keys(sorted(table_ids))
+    _, _, padded = _join_columns(
+        list(
+            dict.fromkeys(
+                col_id
+                for key in keys
+                for pair in key["pairs"]
+                for col_id in (pair["source_column_id"], pair["target_column_id"])
+            )
+        )
+    )
+    found: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    for key in keys:
         pairs = key["pairs"]
         for pair in pairs:
             forward = (pair["source_column_id"], pair["target_column_id"])
-            rest = [other for other in pairs if other is not pair]
+            rest = [
+                (
+                    other,
+                    other["source_column_id"] in padded
+                    or other["target_column_id"] in padded,
+                )
+                for other in pairs
+                if other is not pair
+            ]
             found[forward] = [
                 {
                     "source_column": other["source_column"] or "",
                     "source_type": other["source_type"] or "",
                     "target_column": other["target_column"] or "",
                     "target_type": other["target_type"] or "",
+                    "trim": trim,
                 }
-                for other in rest
+                for other, trim in rest
             ]
             found[forward[::-1]] = [
                 {
@@ -1823,8 +1845,9 @@ def _composite_key_pairs(
                     "source_type": other["target_type"] or "",
                     "target_column": other["source_column"] or "",
                     "target_type": other["source_type"] or "",
+                    "trim": trim,
                 }
-                for other in rest
+                for other, trim in rest
             ]
     return found
 

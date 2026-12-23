@@ -774,6 +774,36 @@ def test_nullability_survives_the_whole_round_trip(world) -> None:
         _cleanup(f"{world.prefix}-copy")
 
 
+def test_a_foreign_key_constraint_name_survives_the_round_trip(world: World) -> None:
+    """The name is what groups a composite key's pairs; losing it on import
+    would turn the key back into separate one-column joins."""
+    store().query_write(
+        s.column__foreign_key.update()
+        .where(s.column__foreign_key.c.source_column_id == world.customer_ref)
+        .values(constraint_name="fk_customer")
+    )
+    target = f"{world.prefix}-copy"
+    document = _reid(_document(world), target)
+    document.data_layer.databases[0].schemas[0].database_name = target
+
+    try:
+        mi.apply_import_model(document, replace=False)
+        copied_id = store().query_read(
+            select(s.catalog_database.c.id).where(s.catalog_database.c.name == target)
+        )[0]["id"]
+
+        reexported = mi.assemble_export_document(
+            mi.fetch_export_rows([copied_id]),
+            dialect_by_db_name={},
+            sql_column_resolver=lambda sql, database_name: [],
+        )
+        assert [fk.constraint_name for fk in reexported.data_layer.foreign_keys] == [
+            "fk_customer"
+        ]
+    finally:
+        _cleanup(f"{world.prefix}-copy")
+
+
 def test_an_unresolvable_reference_is_rejected(world) -> None:
     """A payload naming an id it does not carry must fail, not half-apply."""
     document = _document(world)

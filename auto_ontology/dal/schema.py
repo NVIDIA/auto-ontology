@@ -354,7 +354,8 @@ column__foreign_key = Table(
     # The declared constraint this pair belongs to, as the source database names
     # it; unique per source table. The pairs of a composite key share it, which
     # is the only thing that says they must be joined together. NULL when the
-    # connector does not report it, or for an imported key.
+    # connector does not report it, or for a key imported from a document that
+    # does not carry it.
     Column("constraint_name", Text, nullable=True),
 )
 

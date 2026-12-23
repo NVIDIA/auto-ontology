@@ -317,6 +317,7 @@ def test_a_hop_over_a_declared_composite_key_carries_its_other_columns(
                 "source_type": "",
                 "target_column": "region",
                 "target_type": "",
+                "trim": False,
             }
         ]
     ]

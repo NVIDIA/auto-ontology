@@ -941,14 +941,14 @@ def _hop_text(hop: dict, dialect: str = "") -> str:
             f"{left}.{pair.get('source_column')}",
             pair.get("source_type") or "",
             pair.get("target_type") or "",
-            trim=trim,
+            trim=bool(pair.get("trim")),
             dialect=dialect,
         )
         other_target = _join_operand(
             f"{right}.{pair.get('target_column')}",
             pair.get("target_type") or "",
             pair.get("source_type") or "",
-            trim=trim,
+            trim=bool(pair.get("trim")),
             dialect=dialect,
         )
         condition += f" AND {other_source} = {other_target}"

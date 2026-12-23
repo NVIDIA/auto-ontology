@@ -631,6 +631,42 @@ def test_a_hop_over_a_composite_key_joins_on_every_column() -> None:
     )
 
 
+def test_each_composite_key_pair_is_trimmed_by_its_own_padding() -> None:
+    hop = {
+        "source_schema": "public",
+        "source_table": "orders",
+        "source_column": "product_id",
+        "source_type": "TEXT",
+        "target_schema": "public",
+        "target_table": "product",
+        "target_column": "product_id",
+        "target_type": "TEXT",
+        "trim": True,
+        "also": [
+            {
+                "source_column": "region",
+                "source_type": "TEXT",
+                "target_column": "region",
+                "target_type": "TEXT",
+                "trim": False,
+            },
+            {
+                "source_column": "site",
+                "source_type": "TEXT",
+                "target_column": "site",
+                "target_type": "TEXT",
+                "trim": True,
+            },
+        ],
+    }
+
+    assert tool._hop_text(hop) == (
+        "TRIM(public.orders.product_id) = TRIM(public.product.product_id) "
+        "AND public.orders.region = public.product.region "
+        "AND TRIM(public.orders.site) = TRIM(public.product.site)"
+    )
+
+
 def test_a_column_that_holds_no_value_says_so_first_on_its_line() -> None:
     bare = {"name": "fld_08", "data_type": "TEXT", "sample_values": []}
     described = {

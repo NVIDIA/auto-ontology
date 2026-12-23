@@ -248,6 +248,7 @@ def _export_foreign_keys(database_ids: list[str]) -> list[dict[str, Any]]:
             select(
                 s.catalog_column.c.id.label("source_column_id"),
                 target.c.id.label("target_column_id"),
+                s.column__foreign_key.c.constraint_name,
             )
             .select_from(
                 _catalog_join()
@@ -548,6 +549,7 @@ def assemble_export_document(
         ModelForeignKey(
             source_column_id=str(row["source_column_id"]),
             target_column_id=str(row["target_column_id"]),
+            constraint_name=row.get("constraint_name"),
         )
         for row in rows["foreign_keys"]
         if str(row.get("source_column_id") or "") in column_ids
@@ -1745,6 +1747,7 @@ def _import_foreign_keys(
                 "target_column_id": _remap(
                     id_map, fk.target_column_id, kind="foreign-key target column"
                 ),
+                "constraint_name": fk.constraint_name,
             }
             for fk in document.data_layer.foreign_keys
         ],
