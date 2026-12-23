@@ -1435,7 +1435,8 @@ def fetch_composite_foreign_keys(table_ids: list[str]) -> list[dict[str, Any]]:
     order. A key is included when either end is in *table_ids*. Its pairs are
     stored as separate rows; the shared constraint name is what groups them,
     so a key whose connector reports no name is never composite here. A pair
-    two keys share appears in both.
+    two keys share appears in both, and every pair carries ``shared``: whether
+    it belongs to more than one declared key, one-column keys included.
 
     Returns ``[]`` rather than raising if the query fails, like
     :func:`fetch_tables_by_ids`, whose output it decorates.
@@ -1503,7 +1504,19 @@ def fetch_composite_foreign_keys(table_ids: list[str]) -> list[dict[str, Any]]:
                 "target_type": row["target_type"],
             }
         )
-    return [key for key in keys.values() if len(key["pairs"]) > 1]
+    # Counted before one-column keys are dropped: x in both fk_x (x) and
+    # fk_xy (x, y) is joined on x alone under fk_x, so it is shared too.
+    memberships: dict[tuple[str, str], int] = {}
+    for key in keys.values():
+        for pair in key["pairs"]:
+            ids = (pair["source_column_id"], pair["target_column_id"])
+            memberships[ids] = memberships.get(ids, 0) + 1
+    composite = [key for key in keys.values() if len(key["pairs"]) > 1]
+    for key in composite:
+        for pair in key["pairs"]:
+            ids = (pair["source_column_id"], pair["target_column_id"])
+            pair["shared"] = memberships[ids] > 1
+    return composite
 
 
 def fetch_table_column_names(database_name: str | None) -> list[dict[str, Any]]:

@@ -407,6 +407,28 @@ def test_two_keys_sharing_a_pair_each_join_on_their_own_columns(
     }
 
 
+def test_a_pair_also_in_a_one_column_key_keeps_its_one_column_join(
+    world: World,
+) -> None:
+    """``fk_x (x)`` and ``fk_xy (x, y)``: a join over x alone may be fk_x's,
+    which A = (1, NULL), B = (1, 2) satisfies but ``AND a.y = b.y`` does not."""
+    world.table("b", pk=["x"])
+    world.column("b", "x", 1)
+    world.column("b", "y", 2)
+    world.table("a")
+    world.column("a", "x", 1)
+    world.column("a", "y", 2)
+    _declare_fk(world, "a.x", "b.x", "fk_x", "fk_xy")
+    _declare_fk(world, "a.y", "b.y", "fk_xy")
+
+    found = a._composite_key_pairs({world.tables["a"], world.tables["b"]})
+
+    assert (world.columns["a.x"], world.columns["b.x"]) not in found
+    assert [
+        p["source_column"] for p in found[(world.columns["a.y"], world.columns["b.y"])]
+    ] == ["x"]
+
+
 def test_ingest_keeps_both_keys_that_share_a_pair(world: World) -> None:
     import pandas as pd
 

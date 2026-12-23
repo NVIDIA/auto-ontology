@@ -1816,19 +1816,15 @@ def _composite_key_pairs(
         )
     )
     # A pair two keys share (``region`` in (origin_code, region) and
-    # (dest_code, region)) cannot say which key a route crossing it means, so
-    # a hop on it alone gets no other pairs; each key's own pair still does.
-    key_count: dict[tuple[str, str], int] = {}
-    for key in keys:
-        for pair in key["pairs"]:
-            forward = (pair["source_column_id"], pair["target_column_id"])
-            key_count[forward] = key_count.get(forward, 0) + 1
+    # (dest_code, region), or ``x`` in fk_x (x) and fk_xy (x, y)) cannot say
+    # which key a route crossing it means, so a hop on it alone gets no other
+    # pairs; each key's own pair still does.
     found: dict[tuple[str, str], list[dict[str, Any]]] = {}
     for key in keys:
         pairs = key["pairs"]
         for pair in pairs:
             forward = (pair["source_column_id"], pair["target_column_id"])
-            if key_count[forward] > 1:
+            if pair.get("shared"):
                 continue
             rest = [
                 (
