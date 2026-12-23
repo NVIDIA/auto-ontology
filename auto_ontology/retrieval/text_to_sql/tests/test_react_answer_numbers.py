@@ -296,6 +296,7 @@ def test_a_written_sign_must_still_match_the_rows() -> None:
         ("Revenue change: + 3.2%.", [{"revenue_change": -0.032}], "+ 3.2%"),
         ("Revenue moved (+ 3.2%).", [{"revenue_change": -0.032}], "+ 3.2%"),
         ("**Change:** + 3.2%", [{"revenue_change": -0.032}], "+ 3.2%"),
+        ("**+ 3.2%** growth", [{"revenue_change": -0.032}], "+ 3.2%"),
         ("Revenue (Q1) + 3.2%", [{"revenue_change": -0.032}], "+ 3.2%"),
         ("Revenue moved +  3.2%", [{"revenue_change": -0.032}], "+  3.2%"),
         ("Revenue moved +\t3.2%", [{"revenue_change": -0.032}], "+\t3.2%"),
