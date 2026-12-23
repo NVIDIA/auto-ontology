@@ -35,6 +35,18 @@ class ConversationTurn:
     question: str
     response: str
     sql_code: str | None = None
+    target_db: str | None = None
+
+    def for_rewrite(self, target_db: str | None) -> dict[str, str | None]:
+        """Tell the rewriter about a switch without sending catalog identifiers."""
+        turn = {
+            "question": self.question,
+            "response": self.response,
+            "sql_code": self.sql_code,
+        }
+        if self.target_db and target_db and self.target_db != target_db:
+            turn["database_context"] = "different"
+        return turn
 
 
 @dataclass(frozen=True)
@@ -70,6 +82,7 @@ def _rows_to_history(rows: list[dict]) -> list[ConversationTurn]:
         if pending_question and _is_context_assistant(row):
             turns.append(
                 ConversationTurn(
+                    target_db=row.get("target_db"),
                     question=pending_question[:_MAX_QUESTION_CHARS],
                     response=(row["content"] or "").strip()[:_MAX_RESPONSE_CHARS],
                     sql_code=(row["sql_code"] or "")[:_MAX_SQL_CHARS] or None,
@@ -124,7 +137,7 @@ def prepare_conversation(
 
             cur.execute(
                 f"""
-                SELECT role, content, sql_code, sql_response
+                SELECT role, content, sql_code, sql_response, target_db
                 FROM {FRONTEND_SCHEMA}.messages
                 WHERE conversation_id = %s
                 ORDER BY created_at ASC, id ASC

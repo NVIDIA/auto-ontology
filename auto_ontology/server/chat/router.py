@@ -647,12 +647,7 @@ async def chat_completions(
 
         slot.analytics_id = prepared.analytics_id
         conversation_history = [
-            {
-                "question": turn.question,
-                "response": turn.response,
-                "sql_code": turn.sql_code,
-            }
-            for turn in prepared.history
+            turn.for_rewrite(target_db) for turn in prepared.history
         ]
     elif user_id is not None:
         try:
