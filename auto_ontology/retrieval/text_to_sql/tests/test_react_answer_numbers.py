@@ -336,3 +336,9 @@ def test_a_plus_that_adds_or_starts_a_list_item_is_not_a_sign(
 
 def test_a_spaced_plus_matches_a_positive_value() -> None:
     assert contradicted_numbers("Revenue moved + 3.2%.", [{"x": 0.032}]) == []
+
+
+def test_a_number_joined_to_a_typographic_minus_is_still_read() -> None:
+    rows = [{"cost": 300, "net": 500}]
+    assert contradicted_numbers("The balance is 800\u2212300.", rows) == []
+    assert contradicted_numbers("It was USD\u2212500.", [{"x": 800}]) == ["500"]

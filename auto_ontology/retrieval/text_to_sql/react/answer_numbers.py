@@ -72,7 +72,7 @@ _SCALES = {
 }
 
 _NUMBER = re.compile(
-    r"(?<![\w.\-\u2212/#])(?<!\d:)"
+    r"(?<![\w.\-/#])(?<!\d:)"
     r"(?P<sign>\+[^\S\n]*|[-\u2212]?)[$€£]?(?P<digits>\d[\d,]*(?:\.\d+)?)"
     r"(?:(?P<percent>\s?%|\s(?:percent|pct)\b)"
     r"|(?P<scale>\s?(?:[kmb]|bn)\b|\s(?:thousand|million|billion|trillion)\b))?"
