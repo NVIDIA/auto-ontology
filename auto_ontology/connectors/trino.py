@@ -55,7 +55,11 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 import pandas as pd
 from auto_ontology.catalog.constants import TableTypes
-from auto_ontology.connectors.base import SQLDatabase, StatementTimeout
+from auto_ontology.connectors.base import (
+    SQLDatabase,
+    StatementTimeout,
+    StatementTimeoutUnavailable,
+)
 
 if TYPE_CHECKING:
     from trino.dbapi import Connection
@@ -237,6 +241,7 @@ class TrinoDatabase(SQLDatabase):
     """
 
     supports_statement_timeout = True
+    supports_required_timeout = True
     parameter_placeholder = "?"
 
     def __init__(
@@ -382,6 +387,7 @@ class TrinoDatabase(SQLDatabase):
         parameters: Optional[list] = None,
         *,
         timeout_s: float | None = None,
+        require_timeout: bool = False,
     ) -> pd.DataFrame:
         """Run *sql* and return the result as a DataFrame.
 
@@ -394,8 +400,21 @@ class TrinoDatabase(SQLDatabase):
         costs no extra round trip and cannot outlive the statement. A cluster
         whose access control refuses the property gets the statement uncapped,
         as before the cap existed, instead of failing every query.
+
+        With *require_timeout*, that fallback is not acceptable to the
+        caller: a refused cap raises :class:`StatementTimeoutUnavailable`
+        before the statement runs, whether the refusal is learned on this
+        call or was cached from an earlier one.
         """
+        if require_timeout and timeout_s is None:
+            raise ValueError("require_timeout needs a timeout_s cap to enforce")
         with self._lock:
+            if require_timeout and not self._run_time_property_allowed:
+                raise StatementTimeoutUnavailable(
+                    f"Trino on {self._catalog} denies setting "
+                    f"{_RUN_TIME_PROPERTY}, so the statement timeout "
+                    "cannot be enforced"
+                )
             if timeout_s is None or not self._run_time_property_allowed:
                 with self._cursor() as cursor:
                     return _run(cursor, sql, parameters)
@@ -419,6 +438,12 @@ class TrinoDatabase(SQLDatabase):
                         self._catalog,
                     )
                     self._run_time_property_allowed = False
+                    if require_timeout:
+                        raise StatementTimeoutUnavailable(
+                            f"Trino on {self._catalog} denies setting "
+                            f"{_RUN_TIME_PROPERTY}, so the statement "
+                            "timeout cannot be enforced"
+                        ) from exc
                     with self._cursor() as cursor:
                         return _run(cursor, sql, parameters)
                 raise

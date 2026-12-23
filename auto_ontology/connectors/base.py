@@ -82,6 +82,20 @@ class StatementTimeout(TimeoutError):
         return cls(timeout_s, elapsed_s=time.monotonic() - started)
 
 
+class StatementTimeoutUnavailable(RuntimeError):
+    """A required statement timeout cannot be enforced on this connector.
+
+    Raised before the statement runs, by a connector that advertises
+    ``supports_required_timeout`` when the engine refuses the cap (Trino
+    access control denying ``query_max_run_time``, a MySQL server with no
+    timeout variable). Deliberately not a :class:`StatementTimeout`: the
+    statement was not slow, it never ran, and telling the user to raise a
+    limit would be wrong. Callers that asked for the cap because running
+    uncapped is not acceptable skip the work; callers that did not ask
+    keep the best-effort fallback.
+    """
+
+
 def _timeout_message(timeout_s: float, elapsed_s: float | None) -> str:
     if elapsed_s is not None and elapsed_s < timeout_s * _OWN_CAP_FRACTION:
         return (
@@ -121,6 +135,17 @@ class SQLDatabase(ABC):
     #: has one, but honouring it there means opening a fresh session per
     #: statement, which during ingestion costs far more than the cap saves.
     supports_statement_timeout: bool = False
+
+    #: Whether :meth:`execute` takes ``require_timeout=True`` alongside
+    #: ``timeout_s`` and then either enforces the cap or raises
+    #: :class:`StatementTimeoutUnavailable` before the statement runs.
+    #: Only a connector whose cap can be refused needs this: where the
+    #: cap always applies, ``supports_statement_timeout`` alone is the
+    #: guarantee. A connector that can silently drop the cap must either
+    #: implement this or not advertise a timeout at all — guardrail
+    #: capabilities are promises, not hints, and a caller that needs the
+    #: guardrail must never get a statement run without it.
+    supports_required_timeout: bool = False
 
     #: The most rows :meth:`execute` returns, when the connector cuts a result
     #: short without raising; ``None`` when it returns every row. A reader that

@@ -25,6 +25,7 @@ from auto_ontology.semantic.literal_validation import (
     extract_explicit_literals,
     validate_description_literals,
 )
+from auto_ontology.connectors.base import StatementTimeoutUnavailable
 from auto_ontology.utils.sql_identifiers import qualified_name
 
 COE_STORED = "County Office of Education (COE)"
@@ -920,6 +921,55 @@ def test_probe_requests_read_only_mode_where_supported() -> None:
     )
     assert _statuses(report) == {"Active": OBSERVED}
     assert seen == [{"read_only": True}]
+
+
+def test_probe_requires_the_timeout_where_the_connector_supports_it() -> None:
+    """A connector that can enforce its cap is asked to: the probe must
+    never be the statement that runs uncapped after a silent fallback."""
+    warehouse = _SqliteWarehouse(["Active"])
+    warehouse.supports_statement_timeout = True
+    warehouse.supports_required_timeout = True
+    seen: list[dict[str, Any]] = []
+    execute = warehouse.execute
+
+    def recording(sql: str, parameters: Any = None, **kwargs: Any) -> Any:
+        seen.append(kwargs)
+        return execute(sql, parameters)
+
+    warehouse.execute = recording  # type: ignore[method-assign]
+    column = _column("Status, e.g. 'Active'.")
+    report = validate_description_literals(
+        "bird_mini_dev", connector=warehouse, columns=[column]
+    )
+    assert _statuses(report) == {"Active": OBSERVED}
+    assert len(seen) == 1
+    assert seen[0]["require_timeout"] is True
+    assert seen[0]["timeout_s"] > 0
+
+
+def test_unavailable_required_timeout_leaves_literals_unchecked() -> None:
+    """When the cap cannot be enforced, no probe runs uncapped, the
+    literals are unchecked (stored evidence does not settle them), and
+    later columns are not retried against the same connector."""
+    warehouse = _SqliteWarehouse(["Active"])
+    warehouse.supports_statement_timeout = True
+    warehouse.supports_required_timeout = True
+    calls: list[str] = []
+
+    def refusing(sql: str, parameters: Any = None, **kwargs: Any) -> Any:
+        calls.append(sql)
+        raise StatementTimeoutUnavailable("cap refused")
+
+    warehouse.execute = refusing  # type: ignore[method-assign]
+    columns = [
+        _column("Status, e.g. 'Active'.", sample_values='["Active"]'),
+        _column("Kind, e.g. 'County'.", name="Kind"),
+    ]
+    report = validate_description_literals(
+        "bird_mini_dev", connector=warehouse, columns=columns
+    )
+    assert _statuses(report) == {"Active": UNCHECKED, "County": UNCHECKED}
+    assert len(calls) == 1
 
 
 def test_skipped_probe_with_evidence_present_reports_unchecked(

@@ -81,6 +81,7 @@ from typing import TYPE_CHECKING, Any
 from sqlalchemy import select
 
 from auto_ontology.connectors import get_connectors
+from auto_ontology.connectors.base import StatementTimeoutUnavailable
 from auto_ontology.dal.attributes import fetch_columns_for_literal_validation
 from auto_ontology.dal.rules import list_rules
 from auto_ontology.dal.session import IN_QUERY_BATCH, store
@@ -278,8 +279,17 @@ def _execute_probe(
         # A probe can evaluate a view; read-only mode keeps a function it
         # calls from writing, which no parse-level check can see.
         kwargs["read_only"] = True
-    if getattr(connector, "supports_statement_timeout", False) is True:
+    if getattr(connector, "supports_statement_timeout", False) is True or (
+        getattr(connector, "supports_required_timeout", False) is True
+    ):
         kwargs["timeout_s"] = min(_PROFILING_QUERY_TIMEOUT_SECONDS, remaining_s)
+    if getattr(connector, "supports_required_timeout", False) is True:
+        # This connector's cap can be refused (Trino access control, a
+        # MySQL server with no timeout variable) and its fallback is to
+        # run uncapped. A probe must never be that statement: require
+        # the cap, and let the refusal leave the literals unchecked.
+        # Only connectors advertising the argument ever receive it.
+        kwargs["require_timeout"] = True
     return connector.execute(sql, parameters, **kwargs)
 
 
@@ -340,6 +350,12 @@ def _probe_column(
             f"WHERE {quoted} IN ({placeholders})"
         )
         df = _execute_probe(connector, sql, list(literals), remaining_s)
+    except StatementTimeoutUnavailable:
+        # Not a probe failure and not the warehouse's fault: the cap
+        # cannot be enforced, so no probe ran. It must not trip the
+        # sampling breaker, which would also block profiling queries
+        # that can still use the uncapped fallback.
+        raise
     except Exception as exc:
         _sampling_breaker.record_failure(connector, exc)
         logger.warning(
@@ -468,6 +484,7 @@ def validate_description_literals(
 
     report = LiteralValidationReport()
     probes_left = MAX_PROBE_QUERIES
+    timeout_unavailable = False
     started = time.monotonic()
     skipped_keys: set[Any] = set()
 
@@ -600,6 +617,7 @@ def validate_description_literals(
             skip_group = False
             if (
                 not fixed_limit
+                and not timeout_unavailable
                 and probes_left > 0
                 and not _sampling_breaker.is_open(connector)
             ):
@@ -647,12 +665,26 @@ def validate_description_literals(
                         break
                     chunk = union[start : start + MAX_LITERALS_PER_PROBE]
                     probes_left -= 1
-                    found = _probe_column(
-                        connector,
-                        column_row,
-                        chunk,
-                        started + MAX_VALIDATION_SECONDS,
-                    )
+                    try:
+                        found = _probe_column(
+                            connector,
+                            column_row,
+                            chunk,
+                            started + MAX_VALIDATION_SECONDS,
+                        )
+                    except StatementTimeoutUnavailable:
+                        # The connector cannot enforce the probe cap, so
+                        # no probe runs uncapped and no later column is
+                        # retried against it this pass. The literals stay
+                        # unchecked; stored evidence does not settle them.
+                        timeout_unavailable = True
+                        logger.warning(
+                            "Description-literal check for database %r "
+                            "cannot enforce its probe timeout — literals "
+                            "are unchecked",
+                            database_name,
+                        )
+                        break
                     if found is None:
                         break
                     probed.update(found)
