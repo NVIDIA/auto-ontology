@@ -186,7 +186,9 @@ def test_cancellation_stops_describing(dal) -> None:
     dal["describe"].assert_not_called()
 
 
-def test_attributes_sharing_a_column_all_get_its_description(dal) -> None:
+def test_attributes_sharing_a_column_all_get_its_description(
+    dal: dict[str, MagicMock],
+) -> None:
     first = _row("orders", "id")
     second = {**_row("orders", "id"), "attribute_id": "attr:orders.id.2"}
     dal["rows"].return_value = [first, second]

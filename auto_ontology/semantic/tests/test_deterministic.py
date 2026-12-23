@@ -20,13 +20,12 @@ from auto_ontology.semantic.deterministic import (
     lacks_description,
     to_term_name,
 )
+from auto_ontology.semantic.models import ColumnDescriptionResult
 
 _MODULE = "auto_ontology.semantic.deterministic"
 
 
 def test_description_binding_accepts_only_exact_names_or_prompt_annotations() -> None:
-    from auto_ontology.semantic.models import ColumnDescriptionResult
-
     rows = [
         ("id_other", "not the id"),
         ("id (derived)", "not the id either"),
@@ -181,9 +180,7 @@ def test_fk_targets_deduped() -> None:
     assert fk_target_table_names(fks) == ["customers", "products"]
 
 
-def _reply(*rows: tuple[str, str]):
-    from auto_ontology.semantic.models import ColumnDescriptionResult
-
+def _reply(*rows: tuple[str, str]) -> ColumnDescriptionResult:
     return ColumnDescriptionResult.model_validate(
         {"descriptions": [{"column_name": n, "description": d} for n, d in rows]}
     )
@@ -192,7 +189,9 @@ def _reply(*rows: tuple[str, str]):
 _FIVE = {name: "text" for name in "abcde"}
 
 
-def test_missing_columns_are_asked_for_once_more(caplog) -> None:
+def test_missing_columns_are_asked_for_once_more(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     first = _reply(("a", "A"), ("b", " "), ("C", "wrong case"), ('"d"', "quoted"))
     second = _reply(("b", "B"), ("c", "C"), ("d", "D"))
     prompts: list[str] = []
@@ -220,7 +219,9 @@ def test_missing_columns_are_asked_for_once_more(caplog) -> None:
     assert "1 of 5" in warning.getMessage() and "'e'" in warning.getMessage()
 
 
-def test_a_column_missing_twice_is_reported_by_name(caplog) -> None:
+def test_a_column_missing_twice_is_reported_by_name(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     reply = _reply(("a", "A"))
     with (
         patch(f"{_MODULE}.get_llm_client"),
@@ -235,7 +236,7 @@ def test_a_column_missing_twice_is_reported_by_name(caplog) -> None:
     assert all(f"'{n}'" in message for n in "bcde")
 
 
-def test_complete_reply_is_not_asked_again(caplog) -> None:
+def test_complete_reply_is_not_asked_again(caplog: pytest.LogCaptureFixture) -> None:
     reply = _reply(*((n, n.upper()) for n in "abcde"))
     with (
         patch(f"{_MODULE}.get_llm_client"),

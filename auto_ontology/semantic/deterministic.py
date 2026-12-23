@@ -172,7 +172,10 @@ def describe_columns(
         # the ambiguity checks still see the real physical columns. Keep only
         # what was missing; the rest is already settled.
         retried = _request_descriptions(
-            system_prompt, reask_prompt(set(missing)), requested_types
+            system_prompt,
+            reask_prompt(set(missing)),
+            requested_types,
+            attempt="re-ask",
         )
         out.update({n: retried[n] for n in missing if retried and n in retried})
         missing = [name for name in requested_types if name not in out]
@@ -195,6 +198,7 @@ def _request_descriptions(
     system_prompt: str,
     prompt: str,
     requested_types: dict[str, str],
+    attempt: str = "first call",
 ) -> dict[str, str] | None:
     """One LLM call, matched to requested names; ``None`` when the call fails."""
     try:
@@ -208,12 +212,15 @@ def _request_descriptions(
         )
     except Exception:
         logger.warning(
-            "column description batch errored — proceeding without them",
+            "column description batch errored (%s) — proceeding without them",
+            attempt,
             exc_info=True,
         )
         return None
     if result is None:
-        logger.warning("column description batch failed — proceeding without them")
+        logger.warning(
+            "column description batch failed (%s) — proceeding without them", attempt
+        )
         return None
 
     # The prompt annotates each column as "<name> (<dtype>)". When a column name
