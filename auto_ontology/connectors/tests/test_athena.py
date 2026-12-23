@@ -678,6 +678,18 @@ def test_a_numpy_datetime_is_a_timestamp_or_null() -> None:
     assert _literal(np.datetime64("NaT", "ns")) == "NULL"
 
 
+@pytest.mark.parametrize(
+    "value",
+    [
+        np.datetime64("2026-01-02T03:04:05.123000001"),
+        pd.Timestamp("2026-01-02T03:04:05.123000001"),
+    ],
+)
+def test_a_timestamp_keeps_its_nanoseconds(value: object) -> None:
+    """Cut to milliseconds it would be another instant, and match nothing."""
+    assert _literal(value) == "TIMESTAMP '2026-01-02 03:04:05.123000001'"
+
+
 def test_a_small_decimal_is_not_written_with_an_exponent() -> None:
     """The engine reads ``1E-7`` as a double, not a decimal."""
     assert _literal(Decimal("1E-7")) == "0.0000001"

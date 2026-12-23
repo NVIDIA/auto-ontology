@@ -407,8 +407,11 @@ def _timestamp_text(value: datetime) -> str:
 
     Milliseconds, Athena's own precision, unless the value holds finer ones:
     cut to milliseconds it would no longer equal the ``timestamp(6)`` value it
-    was read from, and a comparison with it would match nothing.
+    was read from, and a comparison with it would match nothing. Only a pandas
+    ``Timestamp`` goes down to nanoseconds, and it keeps them for that reason.
     """
+    if getattr(value, "nanosecond", 0):
+        return value.isoformat(sep=" ", timespec="nanoseconds")
     precision = "microseconds" if value.microsecond % 1000 else "milliseconds"
     return value.isoformat(sep=" ", timespec=precision)
 

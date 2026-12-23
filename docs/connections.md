@@ -183,10 +183,13 @@ access key ID has to carry the access key pair again, with the session token
 that belongs to that pair if it is a temporary one: as for every connector, a
 stored credential is not reused once a server setting or the user changes.
 Changing only the access key does not re-ingest, so do not use an edit to point
-a connection at another account's catalog: delete it, wait until its catalog is
-gone from the UI, and then create a new one. Deleting removes the ingested
-catalog in the background, and a connection recreated under the same name before
-that finishes can lose what it has just ingested.
+a connection at another account's catalog: delete it, and create the new one
+only once its ingested catalog has been removed. That happens in the background
+after the connection has already left the list, so the UI does not show when it
+is done: the ingestion service logs `delete_all_data: removed ... for database
+<name>` when it is, or `Background delete-ingest failed` if it did not. A
+connection recreated under the same name before then can lose what it has just
+ingested.
 
 **Cost.** Athena bills by bytes scanned and has no per-query cap a client can
 set. Run the connection in a dedicated workgroup with a per-query data usage
