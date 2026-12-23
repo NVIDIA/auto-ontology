@@ -125,14 +125,14 @@ def _describe_column_batch(
     return describe_columns(
         _DESCRIPTION_SYSTEM,
         "Columns:\n" + "\n".join(lines),
-        [c.get("name", "") for c in columns if c.get("name")],
+        {c["name"]: c.get("data_type") or "unknown" for c in columns if c.get("name")},
     )
 
 
 def describe_columns(
     system_prompt: str,
     prompt: str,
-    requested_names: list[str],
+    requested_types: dict[str, str],
 ) -> dict[str, str]:
     """Run one column-description prompt and key its answers by column name.
 
@@ -159,22 +159,36 @@ def describe_columns(
 
     # The prompt annotates each column as "<name> (<dtype>)". When a column name
     # contains spaces or parentheses, the model sometimes echoes the annotation back as
-    # the column_name (e.g. "Academic Year (TEXT)"). Resolve each returned name
-    # to the requested physical name: exact match first, then the longest
-    # requested name the returned string starts with.
-    requested_set = set(requested_names)
+    # the column_name (e.g. "Academic Year (TEXT)"). Accept only the physical
+    # name or the complete annotation shown in the prompt. A prefix match can
+    # attach an unrequested column's description to a different physical column.
+    # Match the name exactly even in an annotation; only its type is allowed to
+    # change case. A non-exact spelling of a real physical name is ambiguous.
+    annotated = [
+        (name, f"{name} (", f"{dtype})".casefold())
+        for name, dtype in requested_types.items()
+    ]
+    folded_names = {name.casefold() for name in requested_types}
     out: dict[str, str] = {}
+    exact: dict[str, str] = {}
     for d in result.descriptions:
         raw = d.column_name or ""
         desc = (d.description or "").strip()
         if not desc:
             continue
-        if raw in requested_set:
-            out.setdefault(raw, desc)
-            continue
-        prefixes = [n for n in requested_names if n and raw.startswith(n)]
-        if prefixes:
-            out.setdefault(max(prefixes, key=len), desc)
+        if raw in requested_types:
+            exact.setdefault(raw, desc)
+        elif raw.casefold() not in folded_names:
+            candidates = [
+                name
+                for name, prefix, suffix in annotated
+                if raw.startswith(prefix) and raw[len(prefix) :].casefold() == suffix
+            ]
+            if len(candidates) == 1:
+                out.setdefault(candidates[0], desc)
+    # An exact name is stronger evidence than the prompt annotation, even
+    # when the model emits the alias first. Keep the first hit within each rank.
+    out.update(exact)
     return out
 
 
