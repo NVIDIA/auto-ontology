@@ -184,7 +184,7 @@ accompanies each upstream project at the URLs above.
 | ts-morph | ^28.0.0 | MIT | https://github.com/dsherret/ts-morph |
 | tsx | ^4.23.11 | MIT | https://github.com/privatenumber/tsx |
 | TypeScript | ^5 | Apache-2.0 | https://github.com/microsoft/TypeScript |
-| Vite | ^8.3.0 | MIT | https://github.com/vitejs/vite |
+| Vite | ^8.3.7 | MIT | https://github.com/vitejs/vite |
 | Vitest | ^4.1.11 | MIT | https://github.com/vitest-dev/vitest |
 
 ---
