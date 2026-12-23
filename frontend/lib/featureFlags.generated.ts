@@ -28,6 +28,7 @@ export const FEATURE_FLAG_DEFAULTS = {
 	conversation_enabled: false,
 	app_conversation_enabled: false,
 	conversation_briefing_enabled: true,
+	starred_items_enabled: false,
 };
 
 export type FeatureFlagKey = keyof typeof FEATURE_FLAG_DEFAULTS;
@@ -165,5 +166,11 @@ export const FEATURE_FLAG_DETAILS: Record<FeatureFlagKey, FeatureFlagDetails> = 
 		group: "Retrieval",
 		category: "Conversations - retrieval",
 		description: "Writes dated notes on each past conversation when its memory is built, and lets the agent list its subjects, outline and notes before searching it.",
+	},
+	starred_items_enabled: {
+		name: "Starred Items",
+		group: "Interface",
+		category: "Interface",
+		description: "Shows the Starred button in the top bar and a star on search result cards. Stars are kept in the browser, per browser, until the backend supports them.",
 	},
 };

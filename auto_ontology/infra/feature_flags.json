@@ -167,6 +167,14 @@
       "category": "Conversations - retrieval",
       "default": true,
       "description": "Writes dated notes on each past conversation when its memory is built, and lets the agent list its subjects, outline and notes before searching it."
+    },
+    {
+      "key": "starred_items_enabled",
+      "name": "Starred Items",
+      "group": "Interface",
+      "category": "Interface",
+      "default": false,
+      "description": "Shows the Starred button in the top bar and a star on search result cards. Stars are kept in the browser, per browser, until the backend supports them."
     }
   ]
 }
