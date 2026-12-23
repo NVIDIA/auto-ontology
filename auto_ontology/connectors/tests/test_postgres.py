@@ -727,10 +727,24 @@ def extension_db() -> Iterator[str]:
                     psycopg.errors.FeatureNotSupported,
                     psycopg.errors.InsufficientPrivilege,
                     psycopg.errors.ObjectNotInPrerequisiteState,
+                    psycopg.errors.UndefinedFile,
                 ):
                     pytest.skip("pg_stat_statements is not installed")
                 scratch.execute("CREATE TABLE orders (id int PRIMARY KEY)")
                 scratch.execute("CREATE VIEW big_orders AS SELECT id FROM orders")
+                # Extension-owned members of the other kinds: a table stays (it
+                # can be a join target, like PostGIS's spatial_ref_sys), a
+                # materialized view goes with the extension's views.
+                scratch.execute("CREATE TABLE ext_table (id int)")
+                scratch.execute(
+                    "ALTER EXTENSION pg_stat_statements ADD TABLE ext_table"
+                )
+                scratch.execute(
+                    "CREATE MATERIALIZED VIEW ext_matview AS SELECT 1 AS id"
+                )
+                scratch.execute(
+                    "ALTER EXTENSION pg_stat_statements ADD MATERIALIZED VIEW ext_matview"
+                )
             yield name
         finally:
             admin.execute(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
@@ -744,6 +758,6 @@ def test_extension_views_are_not_catalogued(extension_db: str) -> None:
         views = connector.get_views()
     finally:
         connector.close()
-    assert sorted(tables.table_name) == ["big_orders", "orders"]
-    assert set(columns.table_name) == {"big_orders", "orders"}
+    assert sorted(tables.table_name) == ["big_orders", "ext_table", "orders"]
+    assert set(columns.table_name) == {"big_orders", "ext_table", "orders"}
     assert list(views.table_name) == ["big_orders"]
