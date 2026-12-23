@@ -47,18 +47,16 @@ class StrictLLMOutputModel(BaseModel):
 RETRY_MAX_ATTEMPTS = 3
 
 
-def _timeout_from_env() -> float:
+def _timeout_from_env() -> int:
     raw = os.environ.get("LLM_INVOKE_TIMEOUT_S", "120")
     try:
-        value = float(raw)
+        value = int(raw)
     except ValueError:
         raise ValueError(
-            f"LLM_INVOKE_TIMEOUT_S must be a number of seconds, got {raw!r}"
+            f"LLM_INVOKE_TIMEOUT_S must be a whole number of seconds, got {raw!r}"
         ) from None
-    if not value > 0 or value == float("inf"):
-        raise ValueError(
-            f"LLM_INVOKE_TIMEOUT_S must be positive and finite, got {raw!r}"
-        )
+    if value <= 0:
+        raise ValueError(f"LLM_INVOKE_TIMEOUT_S must be positive, got {raw!r}")
     return value
 
 
