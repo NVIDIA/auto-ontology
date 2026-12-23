@@ -425,6 +425,7 @@ class FabricDatabase(SQLDatabase):
     """
 
     supports_statement_timeout = True
+    parameter_placeholder = "?"
 
     def __init__(
         self,

@@ -1236,3 +1236,96 @@ def test_skipped_count_counts_a_physical_column_once(
     assert report.findings == []
     assert report.skipped_columns == 1
     assert warehouse.statements == []
+
+
+def test_fabric_trino_and_databricks_declare_qmark_placeholder() -> None:
+    """Each of these drivers binds positional ``?`` markers, so the probe
+    must not treat their literals as unprobeable."""
+    from auto_ontology.connectors.databricks import DatabricksDatabase
+    from auto_ontology.connectors.fabric import FabricDatabase
+    from auto_ontology.connectors.trino import TrinoDatabase
+
+    assert FabricDatabase.parameter_placeholder == "?"
+    assert TrinoDatabase.parameter_placeholder == "?"
+    assert DatabricksDatabase.parameter_placeholder == "?"
+
+
+def test_bigquery_wildcard_literal_is_not_reported_not_observed() -> None:
+    """Qualifying a wildcard reads its schema table, one shard, so a
+    literal absent there may still occur in another shard. Stored
+    evidence can settle observed; anything else stays unchecked and no
+    probe is sent."""
+    warehouse = _SqliteWarehouse(["Active"])
+    warehouse.dialect = "bigquery"
+    warehouse.parameter_placeholder = "?"  # type: ignore[attr-defined]
+    column = _column(
+        "Status, e.g. 'Active' or 'Archived'.",
+        table="events_*",
+        distinct_values='["Active"]',
+    )
+    report = validate_description_literals(
+        "bird_mini_dev", connector=warehouse, columns=[column]
+    )
+    assert _statuses(report) == {"Active": OBSERVED, "Archived": UNCHECKED}
+    assert warehouse.statements == []
+
+
+@pytest.mark.parametrize(
+    ("dialect", "expected_column"),
+    [
+        ("postgres", '"Discount %%"'),
+        ("snowflake", '"Discount %%"'),
+        ("mysql", "`Discount %`"),
+    ],
+)
+def test_percent_in_identifier_is_escaped_only_for_percent_formatting_drivers(
+    dialect: str, expected_column: str
+) -> None:
+    """psycopg and the Snowflake client %-format bound statements, so a
+    literal ``%`` in an identifier must be doubled there. MySQL's driver
+    does not collapse ``%%``, so it stays single."""
+    warehouse = _SqliteWarehouse(["Active"])
+    warehouse.dialect = dialect
+    warehouse.parameter_placeholder = "%s"  # type: ignore[attr-defined]
+
+    def fake_execute(sql: str, parameters: Any = None) -> pd.DataFrame:
+        warehouse.statements.append(sql)
+        warehouse.parameters.append(parameters)
+        return pd.DataFrame([["Active"]])
+
+    warehouse.execute = fake_execute  # type: ignore[method-assign]
+    column = _column("Status, e.g. 'Active'.", name="Discount %", table="sales%")
+    report = validate_description_literals(
+        "bird_mini_dev", connector=warehouse, columns=[column]
+    )
+    assert _statuses(report) == {"Active": OBSERVED}
+    assert expected_column in warehouse.statements[0]
+    expected_table = '"sales%%"' if dialect != "mysql" else "`sales%`"
+    assert expected_table in warehouse.statements[0]
+    assert "IN (%s)" in warehouse.statements[0]
+
+
+def test_stop_during_qualification_does_not_dispatch_the_probe(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Qualification can run connector work; a stop arriving during it
+    must not still send the membership query."""
+    warehouse = _SqliteWarehouse(["Active"])
+    stopped = {"value": False}
+    monkeypatch.setattr(
+        "auto_ontology.semantic.literal_validation.is_cancelled",
+        lambda: stopped["value"],
+    )
+    qualify = warehouse.qualify
+
+    def stopping_qualify(schema: str | None, table: str) -> str:
+        stopped["value"] = True
+        return qualify(schema, table)
+
+    warehouse.qualify = stopping_qualify  # type: ignore[method-assign]
+    column = _column("Status, e.g. 'Active'.")
+    report = validate_description_literals(
+        "bird_mini_dev", connector=warehouse, columns=[column]
+    )
+    assert _statuses(report) == {"Active": UNCHECKED}
+    assert warehouse.statements == []

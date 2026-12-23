@@ -39,8 +39,10 @@ only past the profiled row prefix is still found and a value only the
 stored profile holds — stale, or written by a model import — reports not
 observed. Stored profile evidence (``sample_values`` / ``distinct_values``)
 settles a literal only where probing is impossible by a fixed limit: no
-connector, a non-text column, or a connector with no known parameter
-placeholder. Stored values are compared exactly — a stored ``'COE  '`` does not settle the literal
+connector, a non-text column, a connector with no known parameter
+placeholder, or a BigQuery wildcard table, whose probe would read only
+its schema shard and could miss a literal another shard holds. Stored
+values are compared exactly — a stored ``'COE  '`` does not settle the literal
 ``'COE'``, because on most warehouses the filter would not match it
 either (on a variable-width column under a PAD SPACE collation, e.g.
 MySQL's pre-8.0 defaults, a filter would match the padded value, so the
@@ -308,6 +310,22 @@ def _probe_column(
         remaining_s = deadline - time.monotonic()
         if remaining_s <= 0:
             return None
+        # A stop can also arrive during qualification; dispatching after
+        # it would send the description literals and start a warehouse
+        # job the operator asked not to run.
+        if is_cancelled():
+            return None
+        if placeholder == "%s" and str(dialect or "").lower() in (
+            "postgres",
+            "snowflake",
+        ):
+            # psycopg and the Snowflake client %-format a bound statement,
+            # so a literal "%" in an identifier must be doubled. MySQL
+            # also binds %s but its driver does not collapse %%, and a
+            # "?" placeholder (ODBC reporting either dialect) is not
+            # %-formatted at all, so both stay untouched.
+            quoted = quoted.replace("%", "%%")
+            qualified = qualified.replace("%", "%%")
         placeholders = ", ".join([placeholder] * len(literals))
         # DISTINCT bounds the result to the matched spellings. On SQLite a
         # NOCASE column would merge two spellings into one returned row,
@@ -558,14 +576,21 @@ def validate_description_literals(
             # reports not observed. Evidence settles a literal only where
             # probing is impossible by a fixed limit — no connector, a
             # non-text column (whose returned values do not render the way
-            # the literal reads), or a connector with no known parameter
-            # placeholder. A probe skipped for budget, breaker, cancellation or
+            # the literal reads), a connector with no known parameter
+            # placeholder, or a BigQuery wildcard table, which qualify
+            # points at its schema shard alone, so a probe there could
+            # report a literal another shard holds as not observed. A
+            # probe skipped for budget, breaker, cancellation or
             # failure leaves the literal unchecked rather than trusting
             # the stored profile.
             fixed_limit = (
                 connector is None
                 or not is_string_type(column_row.get("data_type"))
                 or _parameter_placeholder(connector) is None
+                or (
+                    str(dialect or "").lower() == "bigquery"
+                    and "*" in str(column_row.get("table_name") or "")
+                )
             )
             # Completed chunks keep their live results: a later chunk
             # skipped for budget, breaker or time, or one that fails,

@@ -429,6 +429,7 @@ class DatabricksDatabase(SQLDatabase):
     # Advertises that ``execute`` honours ``timeout_s``; callers that want a cap
     # check this rather than assuming every connector supports one.
     supports_statement_timeout = True
+    parameter_placeholder = "?"
 
     def __init__(
         self,
