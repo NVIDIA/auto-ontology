@@ -421,6 +421,38 @@ def test_a_column_the_follow_up_leaves_out_is_listed_as_unlabelled(
     assert result.unlabelled_columns == ["c4"]
 
 
+def test_a_column_given_an_unusable_label_is_listed_as_unlabelled(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake = _FakeModel(
+        [
+            RawColumnAssignments(
+                assignments=[
+                    RawColumnAssignment(
+                        source_column="c3", term="Sold To Party", display_name="unknown"
+                    ),
+                    RawColumnAssignment(
+                        source_column="c4",
+                        term="Sold To Party",
+                        display_name="Customer",
+                    ),
+                ]
+            )
+        ]
+    )
+    monkeypatch.setattr(term_extractor, "TERM_COLUMN_BATCH_SIZE", 2)
+    monkeypatch.setattr(term_extractor, "get_llm_client", fake.client)
+    monkeypatch.setattr(term_extractor, "invoke_with_structured_output", fake.invoke)
+
+    result = term_extractor.extract_term({"name": "vbak"}, {}, _wide_specs(4))
+
+    labels = _labels(result)
+    # The unusable label neither renames c3 nor moves it to the named Term.
+    assert labels["c3"] == ("Sales Order", "c3")
+    assert labels["c4"] == ("Sold To Party", "Customer")
+    assert result.unlabelled_columns == ["c3"]
+
+
 def test_a_cancelled_pass_makes_no_follow_up_calls(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -528,6 +560,9 @@ def test_a_late_join_key_and_measure_get_their_names_and_terms_in_any_order(
     monkeypatch: pytest.MonkeyPatch, order: str
 ) -> None:
     fake = _IntendedModel()
+    # Pin the boundary, so a TERM_COLUMN_BATCH_SIZE set in the environment
+    # can't move the key and measure back into the first call.
+    monkeypatch.setattr(term_extractor, "TERM_COLUMN_BATCH_SIZE", 40)
     monkeypatch.setattr(term_extractor, "get_llm_client", fake.client)
     monkeypatch.setattr(term_extractor, "invoke_with_structured_output", fake.invoke)
     names = _ordered(order)
@@ -537,7 +572,6 @@ def test_a_late_join_key_and_measure_get_their_names_and_terms_in_any_order(
 
     result = term_extractor.extract_term({"name": "sales_order"}, {}, specs)
 
-    assert term_extractor.TERM_COLUMN_BATCH_SIZE == 40
     labels = _labels(result)
     assert labels[_KEY] == ("Customer", "Sold To Customer Id")
     assert labels[_MEASURE] == ("Sales Order", "Net Amount")

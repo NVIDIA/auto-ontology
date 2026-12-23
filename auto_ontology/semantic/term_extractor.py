@@ -311,9 +311,10 @@ def _label_remaining_columns(
     Terms; a column it labels moves to the Term it names (the first Term when
     the name matches none) with the label it gives. Columns are matched by name,
     so their order does not matter. A column keeps its column name when its
-    batch's call fails, when the call leaves it out, or when the pass is
-    cancelled before its batch; it is listed in ``unlabelled_columns`` and the
-    other batches' assignments stand. Returns how many columns were labelled.
+    batch's call fails, when the call leaves it out or gives it no usable label,
+    or when the pass is cancelled before its batch; it is listed in
+    ``unlabelled_columns`` and the other assignments stand. Returns how many
+    columns were labelled.
     """
     terms_by_name = {term.name: term for term in table_result.terms}
     owner = {
@@ -361,13 +362,17 @@ def _label_remaining_columns(
             current = owner.get(column)
             if column not in by_column or column in done or current is None:
                 continue
+            # A label the model left unusable ("unknown", empty) is no label:
+            # the column keeps its name and Term and is reported as unlabelled.
+            label = _normalize_label(raw.display_name, fallback="")
+            if not label:
+                continue
             done.add(column)
-            spec = by_column[column]
             target = terms_by_name.get(
                 _normalize_label(raw.term, fallback=""), table_result.terms[0]
             )
             attr = next(a for a in current.attributes if a.source_column == column)
-            attr.display_name = _normalize_label(raw.display_name, fallback=spec.name)
+            attr.display_name = label
             if target is not current:
                 current.attributes.remove(attr)
                 target.attributes.append(attr)
