@@ -7,8 +7,10 @@
 from __future__ import annotations
 
 import json
+from typing import Any
 
 import pandas as pd
+import pytest
 
 from auto_ontology.retrieval.text_to_sql.visualization.chart_specs import (
     build_chart_spec,
@@ -179,6 +181,96 @@ def test_varying_measure_is_unaffected() -> None:
 
     assert spec is not None
     assert len(spec["data"]) == 3
+
+
+# --- a missing series/x combination is a gap, not a zero ---------------------
+
+
+def _by_segment(
+    rows: list[tuple[str, str, float | int | None]], plot_type: str = "line"
+) -> dict[str, Any] | None:
+    df = pd.DataFrame(rows, columns=["quarter", "segment", "value"])
+    return build_chart_spec(
+        df, _plot(plot_type=plot_type, x="quarter", y="value", hue="segment")
+    )
+
+
+@pytest.mark.parametrize("plot_type", ["line", "area", "bar", "hbar"])
+@pytest.mark.parametrize("null_row", [False, True])
+def test_a_missing_combination_is_null(plot_type: str, null_row: bool) -> None:
+    """Enterprise closed nothing in Q3, so it has no win rate, not a 0% one.
+
+    The query may leave that row out or return it with a NULL value.
+    """
+    rows: list[tuple[str, str, float | int | None]] = [
+        ("Q1", "Enterprise", 0.4),
+        ("Q1", "SMB", 0.3),
+        ("Q2", "Enterprise", 0.5),
+        ("Q2", "SMB", 0.33),
+        ("Q3", "SMB", 0.35),
+        ("Q4", "Enterprise", 0.6),
+        ("Q4", "SMB", 0.36),
+    ]
+    if null_row:
+        rows.insert(4, ("Q3", "Enterprise", None))
+    spec = _by_segment(rows, plot_type)
+
+    assert spec is not None
+    assert spec["data"] == [
+        {"quarter": "Q1", "Enterprise": 0.4, "SMB": 0.3},
+        {"quarter": "Q2", "Enterprise": 0.5, "SMB": 0.33},
+        {"quarter": "Q3", "Enterprise": None, "SMB": 0.35},
+        {"quarter": "Q4", "Enterprise": 0.6, "SMB": 0.36},
+    ]
+
+
+def test_a_real_zero_stays_zero_and_integers_stay_integers_beside_a_gap() -> None:
+    spec = _by_segment(
+        [("Q1", "A", 4), ("Q1", "B", 9007199254740993), ("Q2", "B", 0), ("Q3", "A", 7)]
+    )
+
+    assert spec is not None
+    # Compared as JSON text because 4 == 4.0 in Python; NaN would raise.
+    assert json.dumps(spec["data"], allow_nan=False) == (
+        '[{"quarter": "Q1", "A": 4, "B": 9007199254740993}, '
+        '{"quarter": "Q2", "A": null, "B": 0}, '
+        '{"quarter": "Q3", "A": 7, "B": null}]'
+    )
+
+
+def test_series_cap_ranks_by_total_and_leaves_an_empty_row_as_a_gap() -> None:
+    """Q2 only has the smallest series, which the cap of six drops."""
+    rows: list[tuple[str, str, float | int | None]] = [
+        ("Q1", f"s{i}", i) for i in range(2, 8)
+    ]
+    spec = _by_segment([*rows, ("Q2", "s1", 1), ("Q3", "s7", 1)])
+
+    assert spec is not None
+    assert [s["key"] for s in spec["series"]] == ["s7", "s6", "s5", "s4", "s3", "s2"]
+    assert spec["data"][1:] == [
+        {"quarter": "Q2", **dict.fromkeys(["s7", "s6", "s5", "s4", "s3", "s2"])},
+        {"quarter": "Q3", "s7": 1, **dict.fromkeys(["s6", "s5", "s4", "s3", "s2"])},
+    ]
+
+
+def test_a_series_with_no_value_in_the_kept_rows_is_left_out() -> None:
+    """The frontend refuses to draw a spec holding a series with no number."""
+    days = [f"d{i:02d}" for i in range(70)]
+    spec = _by_segment([("d00", "Old", 5), *((day, "Live", 1) for day in days)])
+
+    assert spec is not None
+    assert spec["subtitle"] == "Last 60 of 70 rows"
+    assert [s["key"] for s in spec["series"]] == ["Live"]
+
+
+def test_no_chart_when_the_kept_rows_hold_no_value_at_all() -> None:
+    """Six large series on day one push the only recent series past the cap."""
+    rows: list[tuple[str, str, float | int | None]] = [
+        ("d00", f"s{i}", 1000) for i in range(6)
+    ]
+    rows += [(f"d{i:02d}", "Live", 1) for i in range(1, 70)]
+
+    assert _by_segment(rows) is None
 
 
 # --- truncation must not misrepresent the x axis -----------------------------

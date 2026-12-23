@@ -196,11 +196,15 @@ def _aggregate(
                 safe = f"series_{i}"
             safe_keys.append(safe)
 
+        # The pivot fills combinations the result has no value for with 0, which
+        # keeps integers integers. Emit those as null so they draw as gaps: a
+        # segment with no closed deals has no win rate, not a 0% one.
+        present = set(zip(work[x_col], work[hue_col]))
         data: list[dict[str, Any]] = []
         for idx, row in pivot.iterrows():
             item: dict[str, Any] = {x_col: _to_cell(idx)}
             for safe, col in zip(safe_keys, pivot.columns):
-                item[safe] = _to_cell(row[col])
+                item[safe] = _to_cell(row[col]) if (idx, col) in present else None
             data.append(item)
 
         series = [
@@ -313,6 +317,15 @@ def build_chart_spec(
     }
     if notes:
         spec["subtitle"] = " · ".join(notes)
+
+    # The frontend rejects a chart if any series has no number in it, which a
+    # series can be left with once rows are dropped.
+    spec["series"] = [
+        s for s in series if any(row[s["key"]] is not None for row in data)
+    ]
+    if not spec["series"]:
+        logger.info("build_chart_spec: no values left for %s — skip", plot.title)
+        return None
     return spec
 
 
