@@ -109,6 +109,11 @@ _NEGATIVE_BEFORE = re.compile(
     r"only|approximately|(?:for|in)\s+(?:the\s+)?[^\W_]+)){0,3}[ \t*_:|]+$",
     re.IGNORECASE,
 )
+# "profit/loss was 5" and "gain or loss of 5" do not say which of the two it is.
+_EITHER_WAY = re.compile(
+    r"\b(?:profits?|gains?|income)\s*(?:/|&|-|\b(?:and|or)\b)\s*(?:net\s+)?$",
+    re.IGNORECASE,
+)
 # "a 5% decline", but not "500 loss claims", which is a count.
 _NEGATIVE_AFTER = re.compile(
     r"[ \t*_]+(?:net\s+)?(?:loss|deficit|decline|decrease|drop|lower)\b"
@@ -154,7 +159,10 @@ def _is_negative(before: str, after: str) -> bool:
     near = max(0, len(before) - 200)
     if before.endswith("\u2212"):
         return _MINUS_BEFORE.search(before, near) is not None
-    if not (_NEGATIVE_BEFORE.search(before, near) or _NEGATIVE_AFTER.match(after)):
+    word = _NEGATIVE_BEFORE.search(before, near)
+    if word and _EITHER_WAY.search(before[near : word.start()]):
+        word = None
+    if not (word or _NEGATIVE_AFTER.match(after)):
         return False
     paragraph = before.rfind("\n\n") + 1
     return not (
