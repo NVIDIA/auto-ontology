@@ -110,8 +110,9 @@ _NEGATIVE_BEFORE = re.compile(
     re.IGNORECASE,
 )
 # "profit/loss was 5" and "gain or loss of 5" do not say which of the two it is.
+# "Income - down 5%" does: a spaced hyphen separates a heading from its text.
 _EITHER_WAY = re.compile(
-    r"\b(?:profits?|gains?|income)\s*(?:/|&|-|\b(?:and|or)\b)\s*(?:net\s+)?$",
+    r"\b(?:profits?|gains?|income)(?:-|\s*(?:/|&|\b(?:and|or)\b)\s*)(?:net\s+)?$",
     re.IGNORECASE,
 )
 # "a 5% decline", but not "500 loss claims", which is a count.
