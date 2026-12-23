@@ -32,6 +32,7 @@ this class changes is what Redshift does differently:
 from __future__ import annotations
 
 import logging
+import re
 from typing import Any
 from urllib.parse import parse_qsl, urlsplit, urlunsplit
 
@@ -59,6 +60,11 @@ _COLUMN_FIELDS = [
 QUERY_HISTORY_LIMIT = 10_000
 
 _SCHEMES = ("redshift", "redshift+psycopg")
+
+# How Redshift words a fired statement_timeout: "Query cancelled on user's
+# request" on the clusters tested, "Query (150) canceled on user's request" in
+# the AWS documentation. Both spellings, with or without the query id.
+_CANCEL_MESSAGE = re.compile(r"\bquery\s+(?:\(\d+\)\s+)?cancell?ed\b", re.IGNORECASE)
 
 
 # TLS modes the connection form offers. libpq's own default, ``prefer``, falls
@@ -132,8 +138,8 @@ class RedshiftDatabase(PostgresDatabase):
     def _is_statement_timeout(self, exc: psycopg.errors.QueryCanceled) -> bool:
         # Redshift words a fired statement_timeout as a user cancel. execute()
         # only asks when it set a timeout itself.
-        return (
-            super()._is_statement_timeout(exc) or "query cancelled" in str(exc).lower()
+        return super()._is_statement_timeout(exc) or bool(
+            _CANCEL_MESSAGE.search(str(exc))
         )
 
     # ------------------------------------------------------------------
