@@ -500,8 +500,12 @@ def update_term(
         # None, `name_changed` was true for every edit, so a description-only
         # PATCH cleared description_suggestion on every SqlAttribute of the term
         # and re-embedded all of them.
+        # Wait for a concurrent rename before attributing this edit. Without a
+        # name change, FOR NO KEY UPDATE still allows foreign-key references.
         previous = store().query_read(
-            select(s.term.c.name).where(s.term.c.id == term_id)
+            select(s.term.c.name)
+            .where(s.term.c.id == term_id)
+            .with_for_update(key_share=name is None)
         )
         old_name = previous[0]["name"] if previous else None
 
