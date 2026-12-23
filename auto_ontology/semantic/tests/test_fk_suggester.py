@@ -380,6 +380,34 @@ def test_a_failed_call_leaves_not_useful_unknown(
 )
 @patch(
     "auto_ontology.semantic.fk_suggester.invoke_with_structured_output",
+    return_value=None,
+)
+def test_failed_model_call_marks_detection_failed(
+    _mock_invoke: MagicMock,
+    _mock_client: MagicMock,
+) -> None:
+    """A failed call is unknown, not a table without foreign keys (#1112)."""
+    table = {"id": "b", "name": "batting", "schema_name": "main", "pk": []}
+    ctx = {
+        "columns": [
+            {"name": "player_id", "data_type": "text"},
+            {"name": "team_id", "data_type": "text"},
+        ],
+        "fks": [],
+    }
+
+    result = suggest_potential_foreign_keys(table, ctx)
+
+    assert result.detection_failed is True
+    assert result.suggestions == []
+
+
+@patch(
+    "auto_ontology.semantic.fk_suggester.get_llm_client",
+    return_value=MagicMock(),
+)
+@patch(
+    "auto_ontology.semantic.fk_suggester.invoke_with_structured_output",
     return_value=FkAndPkResult(
         not_useful_column_names=["id", "uuid", "set_code", "scryfall_id"],
     ),
@@ -402,31 +430,3 @@ def test_declared_keys_are_never_flagged_not_useful(
     result = suggest_potential_foreign_keys(table, ctx)
 
     assert result.not_useful_column_names == ["scryfall_id"]
-
-
-@patch(
-    "auto_ontology.semantic.fk_suggester.get_llm_client",
-    return_value=MagicMock(),
-)
-@patch(
-    "auto_ontology.semantic.fk_suggester.invoke_with_structured_output",
-    return_value=None,
-)
-def test_failed_model_call_marks_detection_failed(
-    _mock_invoke: MagicMock,
-    _mock_client: MagicMock,
-) -> None:
-    """A failed call is unknown, not a table without foreign keys (#1112)."""
-    table = {"id": "b", "name": "batting", "schema_name": "main", "pk": []}
-    ctx = {
-        "columns": [
-            {"name": "player_id", "data_type": "text"},
-            {"name": "team_id", "data_type": "text"},
-        ],
-        "fks": [],
-    }
-
-    result = suggest_potential_foreign_keys(table, ctx)
-
-    assert result.detection_failed is True
-    assert result.suggestions == []
