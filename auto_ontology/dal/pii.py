@@ -408,7 +408,8 @@ def untag_attributes_of_column(column_id: str, tag_id: str) -> None:
 
     Every ColumnAttribute this column *is* (``column__has_attribute``, not a
     semantic FK) loses the label and ``pii_processed`` is cleared so a later
-    tag on the column can still propagate. SQL attributes whose query reads
+    tag on the column can still propagate -- unless another column that is the
+    same attribute still carries *tag_id*, in which case it keeps both. SQL attributes whose query reads
     this column are realigned: the label stays if they still read another
     tagged column.
 
@@ -416,12 +417,44 @@ def untag_attributes_of_column(column_id: str, tag_id: str) -> None:
     already untagged if it fails. Nested :func:`write_transaction` calls
     reuse this one.
     """
+    other = s.column__has_attribute.alias("other_instance")
+    still_tagged = exists(
+        select(literal(1))
+        .select_from(
+            other.join(
+                s.tag_target,
+                s.tag_target.c.column_id == other.c.column_id,
+            )
+        )
+        .where(
+            other.c.attribute_id == s.column__has_attribute.c.attribute_id,
+            other.c.column_id != column_id,
+            s.tag_target.c.tag_id == tag_id,
+        )
+    )
     with write_transaction():
+        # Lock the attributes first, in id order, so two transactions removing
+        # their columns' labels can't each see the other's label as still there
+        # and both leave the attribute tagged: the second waits, then sees the
+        # first's removal committed (#1176).
+        store().query_read(
+            select(s.column_attribute.c.id)
+            .where(
+                s.column_attribute.c.id.in_(
+                    select(s.column__has_attribute.c.attribute_id).where(
+                        s.column__has_attribute.c.column_id == column_id
+                    )
+                )
+            )
+            .order_by(s.column_attribute.c.id)
+            .with_for_update()
+        )
         column_attr_ids = [
             row["attribute_id"]
             for row in store().query_read(
                 select(s.column__has_attribute.c.attribute_id).where(
-                    s.column__has_attribute.c.column_id == column_id
+                    s.column__has_attribute.c.column_id == column_id,
+                    not_(still_tagged),
                 )
             )
         ]

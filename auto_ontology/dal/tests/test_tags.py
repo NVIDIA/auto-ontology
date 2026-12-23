@@ -2385,6 +2385,30 @@ def test_untag_column_keeps_sql_pii_when_another_tagged_column_remains(
     assert _processed(s.sql_attribute, tagged.sql_attribute) is True
 
 
+def test_untag_column_keeps_column_attribute_pii_when_another_instance_is_tagged(
+    tagged: Tagged, sql_query_cleanup: list[str]
+) -> None:
+    """An attribute two columns are instances of stays PII while one is tagged."""
+    sql_query_cleanup.append(_attach_attributes_to_column(tagged))
+    other = _add(s.catalog_column, table_id=tagged.table, name="also_pii")
+    tagged.link(
+        s.column__has_attribute,
+        column_id=other,
+        attribute_id=tagged.column_attribute,
+    )
+    tagged.label(column_id=tagged.column)
+    tagged.label(column_id=other)
+    tag_attributes_of_tagged_columns(tagged.tag)
+
+    detach_tag(tag_id=tagged.tag, kind=TARGET_COLUMN, item_id=tagged.column)
+    untag_attributes_of_column(tagged.column, tagged.tag)
+
+    ids = {row["id"] for row in list_tag_targets(tagged.tag)}
+    assert other in ids
+    assert tagged.column_attribute in ids
+    assert _processed(s.column_attribute, tagged.column_attribute) is True
+
+
 def test_deleting_pii_columns_drops_attribute_pii_when_none_remain(
     tagged, sql_query_cleanup
 ) -> None:
