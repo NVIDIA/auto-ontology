@@ -31,7 +31,10 @@ import time
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 
-from auto_ontology.connectors.registry import get_connectors
+from auto_ontology.connectors.registry import (
+    get_connectors,
+    invalidate_connectors_cache,
+)
 from auto_ontology.infra.feature_flags import is_flag_enabled
 from auto_ontology.ingestion_service.ingest import run_ingest
 from auto_ontology.ingestion_service.rules import replay_rules_in_thread
@@ -172,6 +175,11 @@ class DataScheduler(IntervalScheduler):
             work.exception()
             raise cancellation
         result = work.result()
+        # Connections added since the last pass must reach the other readers of
+        # the shared cache (e.g. the semantic scheduler). Forget it without
+        # closing: those readers may still be borrowing its connectors.
+        invalidate_connectors_cache(close=False)
+
         if result is None:
             return
         succeeded, failed, started = result

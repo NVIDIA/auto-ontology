@@ -159,10 +159,15 @@ def _table_filter(connection: dict) -> TableFilter:
         return TableFilter()
 
 
-def invalidate_connectors_cache() -> None:
-    """Drop cached connectors so the next :func:`get_connectors` reloads."""
+def invalidate_connectors_cache(*, close: bool = True) -> None:
+    """Drop cached connectors so the next :func:`get_connectors` reloads.
+
+    With ``close=False`` the old connectors are only forgotten, not closed, for
+    callers that may still be borrowing them; they are released once those
+    borrowers drop their references.
+    """
     global _connectors
-    if _connectors is not None:
+    if _connectors is not None and close:
         for connector in _connectors:
             try:
                 connector.close()

@@ -83,14 +83,30 @@ def test_passes_preserve_borrowed_cache_and_close_owned_connections(
         for name in ["first", "second", "third"]:
             monkeypatch.setenv("CONNECTION_STRINGS", f"sqlite:///{name}")
             await scheduler._run_once()
+            # The borrowed connector stays open, but the cache is dropped so
+            # other readers see connections added since the last pass.
             assert borrowed.read() == 42
-            assert registry.get_connectors()[0] is shared
+            assert registry._connectors is None
+            monkeypatch.setattr(registry, "_connectors", [shared])
             with pytest.raises(sqlite3.ProgrammingError):
                 owned[-1].read()
             assert owned[-1].close_threads == [owned[-1].owner_thread]
 
     asyncio.run(scenario())
     assert ingested == ["sqlite:///first", "sqlite:///second", "sqlite:///third"]
+
+
+def test_pass_drops_cache_without_closing_it(
+    monkeypatch: pytest.MonkeyPatch,
+    connector_pool: tuple[Connection, list[Connection]],
+) -> None:
+    shared, _ = connector_pool
+    monkeypatch.setattr(data_scheduler, "run_ingest", lambda connector: None)
+
+    asyncio.run(data_scheduler.DataScheduler()._run_once())
+
+    assert registry._connectors is None
+    assert shared.read() == 42
 
 
 def test_partial_load_failure_closes_only_owned_connections(
