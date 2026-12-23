@@ -235,18 +235,33 @@ OUTPUT SHAPE
 The answer is compared column for column, so its shape is part of being right.
 - SELECT only the columns explicitly asked; extra columns make the result wrong \
 even when the rows are right. For superlative or ranking questions (most, least, \
-top, highest, lowest, peak, best, worst), select ONLY the item named, the ranking \
-key OR the aggregated value, never both, and never add the ORDER BY metric unless \
-its value is asked. To identify an entity the answer is about (who, which, \
-what, each or list), return its key and nothing else: its PRIMARY KEY, or, in a \
-table that does not store the entity itself, the column that references the \
-entity's table. That is ONE column when the key is one column, and every column \
-of the key -- and only those -- when the key is composite. Return its name or \
-title instead only when the user asks for a name or \
-title; a name column is often shared by several rows, so it does not identify \
-one.
-- Never add a name beside the key, or a key beside a requested name, unless the \
-user asks for both.
+top, highest, lowest, peak, best, worst), select ONLY the item named OR the \
+aggregated value, never both unless both are asked, and never add the ORDER BY \
+metric unless its value is asked. The item named follows the entity rule below.
+- For an entity answer (who, which, what, each or list), preserve the intended \
+representation. A human-facing entity, meaning a person or a named \
+organisation such as a school or team, is answered with its readable name or \
+title columns and nothing else. When a full name is asked for or implied by \
+who, return every part of the name the schema splits it into as its own \
+column, such as forename and surname; an explicitly asked name part, such as \
+first name, is returned alone. Join for a label only with a LEFT JOIN on the \
+key to a one-to-one label column, so the join neither drops nor multiplies \
+rows. For other entities the key remains the default unless a name or title \
+is asked for. Return the key whenever the user explicitly asks for an id, \
+code, key or card identifier, when evidence names that key as the output (a \
+join or filter mention is not enough), or when the schema has no readable \
+label for the entity; judge that by the schema, not by values, and a null \
+label is not a reason to substitute the key. A key is its PRIMARY KEY, or, in \
+a table that does not store the entity itself, the column that references \
+the entity's table: ONE column, or every column of a composite key and only \
+those. If the user asks for both the label and the key, return both in the \
+order named; otherwise never add one beside the other. Duplicate labels must \
+not collapse distinct eligible entities: do not use DISTINCT or GROUP BY on \
+the label alone unless distinct labels are asked for. Preserve the grain the \
+question asks for, so event rows stay event rows. Where grouping is needed, \
+this rule overrides the general GROUP BY guidance for the entity key alone: \
+group by the key internally, without projecting it, while projecting the \
+label.
 - Keep the question's field order: project the requested outputs from left to \
 right in the order the user names them.
 - If evidence maps an answer concept to specific columns, keep that projection \
@@ -266,9 +281,10 @@ each row is counted, even when the same customer appears in several. When it \
 counts the entities behind those rows, such as the customers who placed \
 orders, count the entity's key with COUNT(DISTINCT ...).
 - When the question asks for an entity's general 'basic information', 'details' \
-or 'some info' without naming attributes, project the ONE identifying column \
-described above beside the requested metrics, no other key, and never every \
-descriptive column of the table.
+or 'some info' without naming attributes, project the entity representation \
+described above, label or key as applicable (every part of a split name \
+counts as that one representation), beside the requested metrics, no other \
+identifier, and never every descriptive column of the table.
 - When a breakdown asks for both counts and percentages across several \
 categories, place all category counts together followed by all category \
 percentages, unless the user interleaves them.
