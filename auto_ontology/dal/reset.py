@@ -24,8 +24,12 @@ Two consequences worth knowing:
 
 from __future__ import annotations
 
+import json
 import logging
+import time
+from collections.abc import Callable
 from dataclasses import dataclass
+from enum import StrEnum
 
 from sqlalchemy import delete, select, union
 
@@ -33,8 +37,8 @@ from auto_ontology.dal import schema as s
 from auto_ontology.dal.column_attribute_reviews import (
     mark_column_reviews_of_deleted_sources,
 )
-from auto_ontology.dal.scope_lock import hold_scope
-from auto_ontology.dal.session import store, write_transaction
+from auto_ontology.dal.scope_lock import hold_operator_reset, hold_scope
+from auto_ontology.dal.session import WriteTransaction, store, write_transaction
 from auto_ontology.dal.sql_attribute_reviews import (
     flag_untracked_of_sources,
     mark_reviews_of_deleted_sources,
@@ -49,6 +53,24 @@ from auto_ontology.vdb import (
 
 logger = logging.getLogger(__name__)
 
+_NO_IDENTITY_ROW = object()
+_VECTOR_ATTEMPTS = 3
+_VECTOR_RETRY_BACKOFF_S = 1.0
+
+
+class ResetMode(StrEnum):
+    """Why a reset is running.
+
+    ``DELETE_CLEANUP``: queued by a connection delete; the successor
+    guard applies, because a same-name connection created since the
+    delete owns the graph now. ``OPERATOR_RESET``: an operator asked
+    to wipe this database's ingested data (``POST /ingest/delete``);
+    no guard, and the connection identity row/secret are preserved.
+    """
+
+    DELETE_CLEANUP = "delete_cleanup"
+    OPERATOR_RESET = "operator_reset"
+
 
 @dataclass
 class ResetResult:
@@ -59,6 +81,51 @@ class ResetResult:
     database_name: str | None
     data_rows: int
     semantic_rows: int
+    #: ``"deleted"``, ``"skipped_successor"`` when delete-cleanup
+    #: stood down for a proven successor, ``"vectors_pending"`` or
+    #: ``"commit_unknown"`` for the typed partial errors --
+    #: distinguishable from a reset that ran and found nothing, so
+    #: "202 but kept everything" is observable.
+    status: str = "deleted"
+
+
+class ResetVectorsPendingError(RuntimeError):
+    """Relational wipe committed; vector cleanup did not finish.
+
+    Terminal for callers' retry loops: re-running the whole reset
+    would issue a second relational wipe by name and could delete
+    data written after the first commit. Orphaned vectors are the
+    documented tolerable direction; the next embed pass overwrites
+    them. ``result`` carries status ``"vectors_pending"``.
+    """
+
+    def __init__(self, result: ResetResult) -> None:
+        super().__init__(
+            f"reset of {result.database_name!r} committed its rows but "
+            "vector cleanup did not finish"
+        )
+        self.result = result
+
+
+class ResetCommitUnknownError(RuntimeError):
+    """The relational commit was attempted and its outcome is unknown.
+
+    The commit may have landed with only its acknowledgment lost,
+    so the wipe may already have happened. Terminal for callers'
+    retry loops, like :class:`ResetVectorsPendingError`: re-running
+    the reset by name could delete data written since. Vector
+    cleanup is not attempted either, since deleting vectors for
+    rows that may have survived is the bad direction. ``result``
+    carries status ``"commit_unknown"``; operator reset is the
+    recovery once the target is re-verified.
+    """
+
+    def __init__(self, result: ResetResult) -> None:
+        super().__init__(
+            f"reset of {result.database_name!r} attempted its commit "
+            "and the outcome is unknown; not retrying the wipe"
+        )
+        self.result = result
 
 
 def _table_ids(database_name: str):
@@ -382,7 +449,9 @@ def _delete_data_rows(database_name: str | None = None) -> int:
     return deleted
 
 
-def _delete_data_vectors(database_name: str | None) -> int:
+def _delete_data_vectors(
+    database_name: str | None, done: dict[int, int] | None = None
+) -> int:
     """The non-transactional half — see :func:`_delete_semantic_vectors`.
 
     Covers every data-tier collection: the catalog's, the conversation turns',
@@ -391,17 +460,25 @@ def _delete_data_vectors(database_name: str | None) -> int:
     nothing removes them implicitly -- a collection left out here would keep
     answering searches for rows that are gone.
     """
-    data_deleted = 0
-    for vdb in (
-        get_data_vdb(),
-        get_conversation_vdb(),
-        get_conversation_semantic_vdb(),
-        get_one_hop_path_vdb(),
+    # Per-collection ledger: a retry after a later collection failed
+    # must neither recount nor lose the collections already emptied.
+    ledger = done if done is not None else {}
+    for index, factory in enumerate(
+        (
+            get_data_vdb,
+            get_conversation_vdb,
+            get_conversation_semantic_vdb,
+            get_one_hop_path_vdb,
+        )
     ):
+        if index in ledger:
+            continue
+        vdb = factory()
         if database_name is None:
-            data_deleted += vdb.delete_all()
+            ledger[index] = vdb.delete_all()
         else:
-            data_deleted += len(vdb.delete_by_database(database_name))
+            ledger[index] = len(vdb.delete_by_database(database_name))
+    data_deleted = sum(ledger.values())
 
     logger.info(
         "delete_data_layer: removed %d data pgvector rows for database %s",
@@ -411,7 +488,40 @@ def _delete_data_vectors(database_name: str | None) -> int:
     return data_deleted
 
 
-def delete_all_data(database_name: str | None = None) -> ResetResult:
+def _successor_exists(
+    database_name: str, preexisting_identities: list[str] | None
+) -> bool:
+    """Whether a successor identity appeared since the delete.
+
+    Without a delete-time snapshot (``None``), any live connection in
+    the equivalence class counts, as before. With one, only an
+    identity outside the snapshot is a successor: a sibling that
+    already existed at delete time does not veto cleanup of the
+    detached exact name, while the deleted name reappearing (never
+    in its own snapshot) or a new variant does. An unreadable
+    record with no stored payload outside the snapshot raises:
+    unknown is not a successor (standing down would lose the
+    cleanup forever) and not absent either, so the caller retries
+    bounded. Inside the snapshot it is ignored, and a corrupt or
+    stored-payload record is a proven successor.
+    """
+    from auto_ontology.dal.connections import (
+        connection_exists,
+        live_connection_identities,
+    )
+
+    if preexisting_identities is None:
+        return connection_exists(database_name)
+    snapshot = set(preexisting_identities)
+    return bool(live_connection_identities(database_name, snapshot) - snapshot)
+
+
+def delete_all_data(
+    database_name: str | None = None,
+    mode: ResetMode = ResetMode.DELETE_CLEANUP,
+    preexisting_identities: list[str] | None = None,
+    env_successor_check: Callable[[], bool] | None = None,
+) -> ResetResult:
     """Delete every trace of a database, both layers included.
 
     **Order matters**: the semantic rows are identified *through* the catalog — a Term by the tables that
@@ -422,29 +532,155 @@ def delete_all_data(database_name: str | None = None) -> ResetResult:
     The scope is held across both halves (:func:`hold_scope`), so an upload
     cannot recreate it between the commit and the vector deletes and lose its
     vectors to the second half.
+
+    *mode* says why this reset is running (see :class:`ResetMode`).
+    Delete-cleanup is guarded: a proven same-name successor stands it
+    down, and a failed successor check raises (unknown is not
+    successor) so the caller can retry instead of losing the cleanup
+    forever. Operator reset is unguarded and preserves the connection
+    identity row/secret. Residual risk, by design: there is no durable
+    cleanup tombstone, so a process restart between delete and
+    cleanup, or recreating the name before cleanup runs, can still
+    orphan the old graph; operator reset is the recovery, since an
+    empty catalog row alone is not evidence of a prior detach (an
+    ingested env database is exactly such a row). The delete path
+    snapshots the other live identities in the name's equivalence
+    class and travels them with the queued reset, so a distinct
+    variant sibling that already existed at delete time does not
+    veto cleanup; only an identity appearing since stands it down.
+    Residuals the snapshot cannot close: a sibling deleted and
+    recreated under the same exact spelling inside the queue
+    window is indistinguishable by name (no incarnation id), and
+    if two siblings' backends report the same exact graph name,
+    their graphs were already merged and the exact reset wipes the
+    merged graph. Both need a surrogate identity/generation, a
+    maintainer schema decision. A commit whose acknowledgment is
+    lost raises :class:`ResetCommitUnknownError` and is never
+    auto-retried; that cleanup may be lost until an operator
+    re-verifies and resets.
     """
-    with hold_scope(database_name):
+    mode = ResetMode(mode)
+    if mode is ResetMode.OPERATOR_RESET and database_name is None:
+        raise ValueError("operator reset requires a database_name")
+    lock = (
+        hold_operator_reset(database_name)
+        if mode is ResetMode.OPERATOR_RESET and database_name is not None
+        else hold_scope(database_name)
+    )
+    with lock:
+        if database_name is not None and mode is ResetMode.DELETE_CLEANUP:
+            # The reset is queued by name alone, so by the time it runs
+            # a same-name successor may already exist and be ingested.
+            # Writers share the scope across their row+Vault halves, so
+            # under the exclusive scope lock this check is atomic
+            # against create: a live connection (row JSON or Vault
+            # secret, corrupt included) means the reset's incarnation
+            # is gone and the successor's graph must not be erased.
+            # Tri-state: absent -> proceed, proven successor -> stand
+            # down, check failure -> raise for a bounded retry. The
+            # old code collapsed unknown into successor and dropped
+            # the cleanup forever, with no supported way to resubmit.
+            # Env ownership is evaluated here, under the same lock,
+            # so eligibility and the probe read the instant the wipe
+            # is authorized; the callback keeps dal free of an
+            # ingestion_service import.
+            if _successor_exists(database_name, preexisting_identities) or (
+                env_successor_check is not None and env_successor_check()
+            ):
+                logger.info(
+                    "delete_all_data: a live connection named %s exists; "
+                    "skipping the queued reset",
+                    database_name,
+                )
+                return ResetResult(
+                    database_name=database_name,
+                    data_rows=0,
+                    semantic_rows=0,
+                    status="skipped_successor",
+                )
         # Both layers in one transaction. Previously each delete autocommitted,
         # so a failure part-way through left the semantic layer gone and the
         # catalog intact -- and the semantic layer is user-authored, so nothing
         # recompiles it. That is exactly the half-state this function's
         # ordering rule exists to avoid, and the ordering alone could not
         # prevent it.
-        with write_transaction():
-            _delete_semantic_rows(database_name)
-            _delete_data_rows(database_name)
+        # Phase-typed failure: pre-commit, nothing wiped and the
+        # caller may retry bounded; post-commit-attempt, the wipe
+        # may already have landed, so convert to the typed terminal
+        # error instead of letting a retry wipe by name again.
+        txn: WriteTransaction | None = None
+        try:
+            with write_transaction() as txn:
+                identity = (
+                    _capture_identity_row(database_name)
+                    if mode is ResetMode.OPERATOR_RESET and database_name is not None
+                    else _NO_IDENTITY_ROW
+                )
+                _delete_semantic_rows(database_name)
+                _delete_data_rows(database_name)
+                if database_name is not None:
+                    _restore_identity_row(database_name, identity)
+        except Exception:
+            if getattr(txn, "commit_attempted", False):
+                raise ResetCommitUnknownError(
+                    ResetResult(
+                        database_name=database_name,
+                        data_rows=0,
+                        semantic_rows=0,
+                        status="commit_unknown",
+                    )
+                ) from None
+            raise
 
         # Outside the transaction on purpose: pgvector is reached over its own
         # connection and cannot be rolled back with the rows. Doing it after
         # the commit means a crash here leaves orphaned vectors, which the next
         # embed pass overwrites -- the tolerable direction of the two.
-        semantic_rows = _delete_semantic_vectors(database_name)
-        data_rows = _delete_data_vectors(database_name)
+        # Retry the vector phase here, still holding the scope lock,
+        # so writers stay out across the backoff and no caller retry
+        # ever re-runs the relational wipe above. Exhaustion raises
+        # the typed partial error: terminal, never a second wipe.
+        delay = _VECTOR_RETRY_BACKOFF_S
+        # Phase ledger: completed phases are skipped on retry and
+        # their counts kept, so the result reports every row this
+        # call removed, including in the vectors-pending partial.
+        semantic_rows = 0
+        semantic_done = False
+        data_ledger: dict[int, int] = {}
+        data_rows = 0
+        for attempt in range(1, _VECTOR_ATTEMPTS + 1):
+            try:
+                if not semantic_done:
+                    semantic_rows = _delete_semantic_vectors(database_name)
+                    semantic_done = True
+                data_rows = _delete_data_vectors(database_name, data_ledger)
+                break
+            except Exception:
+                data_rows = sum(data_ledger.values())
+                if attempt >= _VECTOR_ATTEMPTS:
+                    raise ResetVectorsPendingError(
+                        ResetResult(
+                            database_name=database_name,
+                            data_rows=data_rows,
+                            semantic_rows=semantic_rows,
+                            status="vectors_pending",
+                        )
+                    ) from None
+                logger.exception(
+                    "Vector cleanup attempt %d/%d failed for database %s; "
+                    "retrying under the scope lock",
+                    attempt,
+                    _VECTOR_ATTEMPTS,
+                    database_name,
+                )
+                time.sleep(delay)
+                delay *= 2
 
     result = ResetResult(
         database_name=database_name,
         data_rows=data_rows,
         semantic_rows=semantic_rows,
+        status="deleted",
     )
     logger.info(
         "delete_all_data: removed %d pgvector rows for database %s "
@@ -455,3 +691,43 @@ def delete_all_data(database_name: str | None = None) -> ResetResult:
         result.semantic_rows,
     )
     return result
+
+
+def _capture_identity_row(database_name: str) -> object:
+    """The catalog row's stored connection value, exactly as stored.
+
+    Operator reset deletes the row itself (cascade), which is where
+    legacy connection JSON lives; capturing the value first is what
+    lets the identity survive the wipe. The sentinel means no row
+    existed at all, distinct from every stored JSON value -- SQL
+    NULL (Vault-backed), a bare string, false, 0, [] and {} are all
+    preserved as themselves, corrupt included.
+    """
+    rows = store().query_read(
+        select(s.catalog_database.c.connection).where(
+            s.catalog_database.c.name == database_name
+        )
+    )
+    if not rows:
+        return _NO_IDENTITY_ROW
+    return rows[0]["connection"]
+
+
+def _restore_identity_row(database_name: str, identity: object) -> None:
+    """Re-insert the identity row an operator reset just deleted.
+
+    The Vault secret is untouched throughout; for a Vault-backed
+    connection the payload is empty and the row alone is the
+    identity listing iterates. Runs inside the reset transaction,
+    under the operator lock, so no edit can interleave.
+    """
+    from auto_ontology.dal.connections import insert_connection
+
+    if identity is _NO_IDENTITY_ROW:
+        return
+    # "" is insert_connection's spelling of SQL NULL; every other
+    # stored value round-trips through json.dumps, strings included,
+    # so a bare-string payload is not handed to json.loads raw and
+    # falsey values are not laundered into an empty row.
+    payload = "" if identity is None else json.dumps(identity)
+    insert_connection(connection=payload, database_name=database_name)

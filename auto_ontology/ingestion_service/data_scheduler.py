@@ -25,11 +25,13 @@ from collections.abc import Callable
 from datetime import timedelta
 
 from auto_ontology.connectors.registry import (
-    get_connectors,
+    close_ephemeral_connectors,
+    get_connectors_with_meta,
     invalidate_connectors_cache,
+    validated_kind,
 )
 from auto_ontology.infra.feature_flags import is_flag_enabled
-from auto_ontology.ingestion_service.ingest import run_ingest
+from auto_ontology.ingestion_service.ingest import IngestOutcome, run_ingest
 from auto_ontology.ingestion_service.rules import replay_rules_in_thread
 from auto_ontology.ingestion_service.scheduler import IntervalScheduler
 
@@ -75,9 +77,19 @@ class DataScheduler(IntervalScheduler):
         # Reload connectors each pass so newly added connections are picked up
         # without a restart. get_connectors caches, so invalidate first; the
         # returned connectors carry each connection's schema allowlist and are
-        # owned by the cache (run_ingest must not close them).
+        # owned by the cache (run_ingest must not close them). A
+        # partial load is uncached, so lease the set for the pass: a
+        # concurrent load must not close a pooled connector mid-ingest.
         invalidate_connectors_cache()
-        connectors = get_connectors()
+        connectors, meta = get_connectors_with_meta(lease=True)
+        try:
+            await self._ingest_connectors(connectors, meta)
+        finally:
+            close_ephemeral_connectors(connectors)
+
+    async def _ingest_connectors(
+        self, connectors: list, meta: list[tuple[str, str]] | None = None
+    ) -> None:
         if not connectors:
             logger.info(
                 "ingest: no connections configured. "
@@ -88,12 +100,48 @@ class DataScheduler(IntervalScheduler):
 
         logger.info("ingest: starting (%s connection(s))", len(connectors))
         started = time.monotonic()
-        succeeded = failed = 0
-        for connector in connectors:
+        succeeded = failed = skipped = 0
+        for index, connector in enumerate(connectors):
             database_name = getattr(connector, "database_name", "?")
+            # Kind from the metadata bound to this set, so an env
+            # connector revalidates admissibility inside run_ingest.
+            # Name-checked and fail closed, like the chat path:
+            # misaligned, missing or unrecognised metadata skips the
+            # connector rather than running it with an unknown kind,
+            # which is how an env connector would skip revalidation.
+            kind = validated_kind(meta, index, str(database_name))
+            if kind is None:
+                failed += 1
+                logger.error(
+                    "ingest: skipping connection %s: connector metadata "
+                    "mismatch; refusing to guess its kind",
+                    database_name,
+                )
+                continue
             try:
-                await asyncio.to_thread(run_ingest, connector)
-                succeeded += 1
+                outcome = await asyncio.to_thread(run_ingest, connector, kind=kind)
+                # A stand-down is not an ingest: env dormancy is
+                # expected (skipped), unknown kind is a failure, and
+                # a post-catalog stop wrote only half the graph.
+                if outcome is IngestOutcome.COMPLETED:
+                    succeeded += 1
+                elif outcome is IngestOutcome.SKIPPED_ENV_INADMISSIBLE:
+                    skipped += 1
+                elif outcome in (
+                    IngestOutcome.SKIPPED_UNKNOWN_KIND,
+                    IngestOutcome.STOPPED_AFTER_CATALOG,
+                ):
+                    # Unknown kind is a provenance failure; a
+                    # post-catalog stop wrote only half the graph.
+                    # Neither may ride under a success banner.
+                    failed += 1
+                else:
+                    failed += 1
+                    logger.error(
+                        "ingest: unrecognised outcome %r for connection %s",
+                        outcome,
+                        database_name,
+                    )
             except Exception:
                 failed += 1
                 logger.exception("ingest: failed for connection %s", database_name)
@@ -116,15 +164,18 @@ class DataScheduler(IntervalScheduler):
         if failed:
             logger.warning(
                 "ingest: finished with errors — %d of %d connection(s) succeeded, "
-                "%d failed in %.1fs",
+                "%d skipped, %d failed in %.1fs",
                 succeeded,
                 len(connectors),
+                skipped,
                 failed,
                 elapsed,
             )
         else:
             logger.info(
-                "ingest: finished successfully — %d connection(s) ingested in %.1fs",
+                "ingest: finished successfully — %d connection(s) ingested, "
+                "%d skipped in %.1fs",
                 succeeded,
+                skipped,
                 elapsed,
             )

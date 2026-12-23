@@ -48,6 +48,29 @@ def _serialize_connection(connection: dict[str, Any]) -> PublicConnection:
         for key, value in connection.items()
         if key not in service.SECRET_FIELDS
     }
+    if "sso_federation" in public_connection:
+        # Report the effective mode, not the stored spelling: Settings
+        # compares against ``true``, so a stored "on" would otherwise show
+        # as switched off while chat requires per-user auth. An
+        # unrecognised value is reported as invalid below; chat already
+        # fails closed on it.
+        from auto_ontology.connectors.databricks_oauth import (
+            is_databricks_connection,
+            uses_sso_federation,
+        )
+
+        try:
+            enabled = uses_sso_federation(connection)
+            if enabled and not is_databricks_connection(connection):
+                public_connection["sso_federation"] = None
+                public_connection["sso_federation_invalid"] = True
+            else:
+                public_connection["sso_federation"] = enabled
+        except ValueError:
+            # Invalid must not display as off, and the raw stored value
+            # is arbitrary config that must not echo back.
+            public_connection["sso_federation"] = None
+            public_connection["sso_federation_invalid"] = True
     return {
         "database_name": str(connection.get("database") or ""),
         "connection": public_connection,
@@ -151,6 +174,9 @@ def update_connection(
     triggered only when the ``schemas`` allowlist changed.
 
     404 when no connection carries that ``database_name``.
+    ``legacy_copy_cleared`` is false when the update committed in Vault
+    but the obsolete catalog copy could not be blanked; retrying the
+    update repeats the cleanup.
     """
     require_admin(request)
     try:
@@ -167,7 +193,13 @@ def update_connection(
             detail=f"Failed to update connection: {exc}",
         ) from exc
 
-    return {"data": _serialize_connection(row)}
+    legacy_copy_cleared = row.pop("legacy_copy_cleared", True)
+    return {
+        "data": {
+            **_serialize_connection(row),
+            "legacy_copy_cleared": legacy_copy_cleared,
+        }
+    }
 
 
 class SsoFederationBody(BaseModel):
@@ -193,8 +225,10 @@ def set_sso_federation(
         row = service.set_sso_federation(
             database_name=database_name, enabled=body.enabled
         )
-    except ValueError as exc:
+    except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     except Exception as exc:
         raise HTTPException(
             status_code=422,

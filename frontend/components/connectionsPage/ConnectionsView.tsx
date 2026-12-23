@@ -83,12 +83,26 @@ export const ConnectionsView = ({ envSection = null }: ConnectionsViewProps) => 
 		setSsoError(null);
 		setSsoFederationPending(databaseName);
 
+		// Captured before the optimistic update so a failed write restores
+		// both fields it clears, including a prior invalid-flag warning.
+		const previous = connections.find((c) => c.database_name === databaseName)?.connection;
+		const previousSsoFederation =
+			previous && 'sso_federation' in previous ? previous.sso_federation : undefined;
+		const previousSsoFederationInvalid = previous?.sso_federation_invalid;
+
 		// Optimistic update — applied before the write so the checkbox doesn't
 		// snap back while it is out.
 		await patchConnections((prev) =>
 			prev.map((c) =>
 				c.database_name === databaseName
-					? { ...c, connection: { ...c.connection, sso_federation: enabled } }
+					? {
+							...c,
+							connection: {
+								...c.connection,
+								sso_federation: enabled,
+								sso_federation_invalid: false,
+							},
+						}
 					: c,
 			),
 		);
@@ -96,12 +110,33 @@ export const ConnectionsView = ({ envSection = null }: ConnectionsViewProps) => 
 		const res = await connectionsApi.setSsoFederation(databaseName, enabled);
 		setSsoFederationPending(null);
 
+		if (!res.error && res.data.legacy_copy_cleared === false) {
+			// The flag committed; rolling back would show the old value,
+			// which is false. Keep it and warn: toggling here would flip
+			// the setting back, so cleanup retry is an operator action
+			// (re-send the same value), not another click.
+			setSsoError(
+				'The setting was saved, but the old catalog copy could not be cleared. Please contact an operator to finish cleanup; do not toggle it again.',
+			);
+			return;
+		}
+
 		if (res.error) {
 			// Revert optimistic update on failure.
 			await patchConnections((prev) =>
 				prev.map((c) =>
 					c.database_name === databaseName
-						? { ...c, connection: { ...c.connection, sso_federation: !enabled } }
+						? {
+								...c,
+								connection: {
+									...c.connection,
+									sso_federation:
+										previousSsoFederation !== undefined
+											? previousSsoFederation
+											: !enabled,
+									sso_federation_invalid: previousSsoFederationInvalid,
+								},
+							}
 						: c,
 				),
 			);

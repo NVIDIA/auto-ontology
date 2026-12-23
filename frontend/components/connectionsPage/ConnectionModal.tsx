@@ -195,7 +195,18 @@ export const ConnectionModal = ({
 			? defaultFieldValues(ConnectionType.POSTGRESQL)
 			: toFieldValues(connection.connection),
 	);
-	const [alert, setAlert] = useState<string | null>(null);
+	const [alert, setAlert] = useState<string | null>(
+		connection?.connection.sso_federation_invalid
+			? 'The stored SSO federation value is not recognised, so chat is blocked for this connection. Saving other changes keeps that value; tick Authenticate as Signed-In User to turn it on, or use the toggle on the connection card to turn it off.'
+			: null,
+	);
+	// A save that committed a ticked repair but failed catalog cleanup
+	// stays open with the stale invalid prop; the stored value is a
+	// real true now, so unticking must send explicit false, not the
+	// omission that preserves an unrepaired invalid value.
+	const [ssoFederationRepaired, setSsoFederationRepaired] = useState(false);
+	const ssoFederationInvalid =
+		connection?.connection.sso_federation_invalid === true && !ssoFederationRepaired;
 
 	// The stored allowlist is what the picker reopens on, and what a re-test
 	// falls back to rather than silently dropping the connection's scope.
@@ -286,6 +297,15 @@ export const ConnectionModal = ({
 					: (values[field.key] ?? field.defaultValue ?? '').trim(),
 			]);
 			const base = { type: connectionType, ...Object.fromEntries(entries) };
+			// An unrecognised stored flag arrives as null plus
+			// sso_federation_invalid, so the checkbox cannot represent it
+			// and seeds off. Sending that synthesised false would turn
+			// per-user auth off on an unrelated edit; omit the field so
+			// the backend preserves the stored value. Ticking the box
+			// sends true, an explicit repair.
+			if (ssoFederationInvalid && values.sso_federation !== 'true') {
+				delete (base as Record<string, unknown>).sso_federation;
+			}
 			if (supportsSchemaSelection) {
 				// A named schema is the allowlist; otherwise use whatever was picked.
 				if (explicitSchema) {
@@ -304,7 +324,15 @@ export const ConnectionModal = ({
 			}
 			return base as ConnectionInput;
 		},
-		[connectionType, values, supportsSchemaSelection, selectedSchemas, explicitSchema],
+		[
+			connection,
+			connectionType,
+			values,
+			supportsSchemaSelection,
+			selectedSchemas,
+			explicitSchema,
+			ssoFederationInvalid,
+		],
 	);
 
 	const fieldsComplete = useMemo(() => {
@@ -420,6 +448,20 @@ export const ConnectionModal = ({
 
 		if ('error' in res && res.error) {
 			setAlert(res.message ?? `Failed to ${editing ? 'update' : 'create'} the connection.`);
+			return;
+		}
+
+		if ('data' in res && res.data.legacy_copy_cleared === false) {
+			// The update committed; only blanking the obsolete catalog
+			// copy failed. Stay open so saving again retries the cleanup
+			// instead of reporting a clean success. A ticked repair is
+			// stored now, so the invalid omission no longer applies.
+			if ((input as Record<string, unknown>).sso_federation === true) {
+				setSsoFederationRepaired(true);
+			}
+			setAlert(
+				'The connection was saved, but the old catalog copy could not be cleared. Save again to retry the cleanup.',
+			);
 			return;
 		}
 

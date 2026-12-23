@@ -30,6 +30,11 @@ def test_parse_connection_string() -> None:
         "user": "user@domain",
         "password": "secret/value",
         "database": "beaver db",
+        # Finite waits, so an env ownership probe inside the reset
+        # scope lock cannot hang on a stalled handshake or ping.
+        "connection_timeout": 10,
+        "read_timeout": 120,
+        "write_timeout": 120,
     }
 
 
@@ -318,3 +323,60 @@ def test_read_only_sets_the_session_before_the_statement(
         assert statements == ["SET SESSION TRANSACTION READ ONLY", "SELECT 1"]
     else:
         assert statements == ["SELECT 1"]
+
+
+def test_execute_socket_timeout_derives_from_statement_cap(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    """The probe's 120s socket bound must not cap a longer statement
+    limit, and uncapped introspection gets no socket bound."""
+    connections: list[Connection] = []
+
+    def connect(**kwargs: Any) -> Connection:
+        connection = Connection(connect_kwargs=kwargs)
+        connections.append(connection)
+        return connection
+
+    monkeypatch.setattr(
+        "auto_ontology.connectors.mysql.mysql.connector.connect", connect
+    )
+    database = MySQLDatabase(_connection_string())
+    # Construction ping keeps the bounded probe timeouts.
+    assert connections[0].connect_kwargs["read_timeout"] == 120
+
+    database.execute("SELECT 1", timeout_s=300)
+    assert connections[1].connect_kwargs["read_timeout"] >= 330
+    assert connections[1].connect_kwargs["write_timeout"] >= 330
+
+    database.execute("SELECT 1")
+    assert connections[2].connect_kwargs["read_timeout"] is None
+    assert connections[2].connect_kwargs["write_timeout"] is None
+
+
+def test_socket_timeout_errno_is_not_a_server_cancellation(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    """Driver socket timeouts share errno 3024 with the server cap;
+    type decides, so a stall before the cap is not StatementTimeout."""
+    import mysql.connector.errors
+
+    from auto_ontology.connectors.base import StatementTimeout
+
+    def connect(**kwargs: Any) -> Connection:
+        connection = Connection(connect_kwargs=kwargs)
+
+        def execute(statement: str, parameters: Any = None) -> None:
+            if statement.startswith("SET SESSION"):
+                return
+            raise mysql.connector.errors.ReadTimeoutError("read timed out", errno=3024)
+
+        connection.cursor_instance.execute = execute  # type: ignore[method-assign]
+        return connection
+
+    monkeypatch.setattr(
+        "auto_ontology.connectors.mysql.mysql.connector.connect", connect
+    )
+    database = MySQLDatabase(_connection_string())
+    with pytest.raises(mysql.connector.errors.ReadTimeoutError):
+        database.execute("SELECT 1", timeout_s=300)
+    assert not issubclass(mysql.connector.errors.ReadTimeoutError, StatementTimeout)

@@ -9,6 +9,7 @@ import logging
 import threading
 import time
 from contextlib import contextmanager
+from enum import StrEnum
 from typing import Any, Iterator
 
 from auto_ontology.utils import get_embed_params
@@ -17,10 +18,21 @@ from auto_ontology.connectors.base import SQLDatabase
 
 from auto_ontology.catalog import ingest_catalog
 from auto_ontology.connectors.registry import (
-    get_connectors,
+    CONNECTOR_KINDS,
+    close_ephemeral_connectors,
+    get_connectors_with_meta,
     invalidate_connectors_cache,
+    validated_kind,
 )
-from auto_ontology.dal.reset import delete_all_data, delete_semantic_layer
+from auto_ontology.dal.reset import (
+    ResetCommitUnknownError,
+    ResetMode,
+    ResetVectorsPendingError,
+    delete_all_data,
+    delete_semantic_layer,
+)
+from auto_ontology.dal.scope_lock import hold_connection_writer, share_scope
+from auto_ontology.ingestion_service.connections import env_owns_database
 from auto_ontology.infra.feature_flags import (
     PII_DETECTION_ENABLED_KEY,
     is_flag_enabled,
@@ -30,6 +42,15 @@ from auto_ontology.ingestion_service.pii import run_pii_propagation
 from auto_ontology.pii_detection.service import detect_and_tag_pii
 
 logger = logging.getLogger("ingestion_service.ingest")
+
+
+class IngestOutcome(StrEnum):
+    """How a run ended, so callers never count a stand-down as an ingest."""
+
+    COMPLETED = "completed"
+    SKIPPED_ENV_INADMISSIBLE = "skipped_env_inadmissible"
+    SKIPPED_UNKNOWN_KIND = "skipped_unknown_kind"
+    STOPPED_AFTER_CATALOG = "stopped_after_catalog"
 
 
 @contextmanager
@@ -77,7 +98,7 @@ def _run_pii_detection(columns_df: Any, database_name: str) -> None:
     run_pii_propagation(database_name)
 
 
-def run_ingest(connector: SQLDatabase) -> None:
+def run_ingest(connector: SQLDatabase, *, kind: str) -> IngestOutcome:
     """Extract, embed, and persist a connector's tabular catalog.
 
     The connector's lifecycle is owned by the caller — ``run_ingest`` does not
@@ -93,11 +114,91 @@ def run_ingest(connector: SQLDatabase) -> None:
     seconds for everything else — so the sync writes chunks to pgvector as they
     arrive, and a failure three minutes in has already persisted most of the
     changes, with the untouched rows still in place.
+
+    The whole run shares the scope lock, so a reset drains an active
+    ingest instead of wiping between its catalog and vector halves;
+    the share is held through embedding, so a reset waits for the
+    run rather than the other way round. Catalog writes fan out to
+    a thread pool that does not inherit the shared-scope context,
+    so they must not take ``wait_for_reset`` themselves: a waiting
+    reset would queue behind this share while the pool queued
+    behind the reset.
+
+    *kind* is required and comes from the registry metadata bound to
+    the connector's set. Unknown provenance fails closed, as on the
+    chat path: guessing "stored" is exactly how an env connector
+    would skip revalidation, so an unrecognised kind skips the run.
+
+    An env-kind connector holds the connection-writer lock (the
+    same lock, in the same order, that create/update/delete take;
+    it includes the shared scope) for the whole run and revalidates
+    env admissibility inside it before writing. That makes the
+    recheck atomic against a same-name create: either the create
+    finished first and env stands down, or it waits for the run,
+    half-created empty row and all. The cost is that a same-name
+    create, edit or delete waits through embedding. A UI connection
+    created under a different name after the recheck is not
+    excluded by the per-name lock; the run rechecks after the
+    catalog phase and stops before tagging/embedding if one
+    appeared, and the next pass stands down.
     """
     if connector is None:
         raise ValueError("Connector is not set")
 
     database_name = connector.database_name
+    if not isinstance(kind, str) or kind not in CONNECTOR_KINDS:
+        logger.error(
+            "Data ingestion skipped for database %s: unknown connector "
+            "kind %r; refusing to guess its provenance",
+            database_name,
+            kind,
+        )
+        return IngestOutcome.SKIPPED_UNKNOWN_KIND
+    if kind == "env":
+        with hold_connection_writer(database_name):
+            if not _env_still_admissible(database_name):
+                return IngestOutcome.SKIPPED_ENV_INADMISSIBLE
+            return _run_ingest_locked(connector, database_name, kind=kind)
+    with share_scope(database_name):
+        return _run_ingest_locked(connector, database_name, kind=kind)
+
+
+def _env_still_admissible(database_name: str) -> bool:
+    """Whether an env connector may still write, checked in-lock.
+
+    A proven UI/unreadable/corrupt record means env is dormant and
+    this run skips. A whole-store read failure keeps the registry's
+    named degraded exception (env serves that call when nothing is
+    known), so it logs and proceeds rather than reversing it here.
+    The catch is broad on purpose, mirroring the registry load:
+    per-record failures come back as records and block above, they
+    do not raise, so what raises here is the whole-store read or
+    Vault login, whose exception types span the catalog driver and
+    the Vault client. Type only is logged, never the message.
+    """
+    try:
+        eligible = _env_is_eligible()
+    except Exception as exc:  # noqa: BLE001 - degraded mode, logged below
+        logger.warning(
+            "Env admissibility recheck failed for database %s (%s); "
+            "continuing under the store-outage env fallback",
+            database_name,
+            type(exc).__name__,
+        )
+        return True
+    if not eligible:
+        logger.info(
+            "Data ingestion skipped for database %s: env fallback is "
+            "no longer admissible beside a UI connection",
+            database_name,
+        )
+    return eligible
+
+
+def _run_ingest_locked(
+    connector: SQLDatabase, database_name: str, *, kind: str
+) -> IngestOutcome:
+    """Body of :func:`run_ingest`, scope/writer lock already held."""
     embed_params = get_embed_params()
 
     started = time.monotonic()
@@ -105,6 +206,19 @@ def run_ingest(connector: SQLDatabase) -> None:
 
     with _shared_connection(connector):
         tables_df, columns_df = ingest_catalog(connector)
+
+    # The writer lock excludes a same-name create for the whole env
+    # run, but not a different-name one, and not a writer bypassing
+    # the service (an older replica mid-rollout). Recheck before the
+    # tagging/embedding writes so a UI connection that appeared
+    # during the catalog phase stops the rest of the run.
+    if kind == "env" and not _env_still_admissible(database_name):
+        logger.info(
+            "Data ingestion for database %s stopped after the catalog "
+            "phase: env fallback is no longer admissible",
+            database_name,
+        )
+        return IngestOutcome.STOPPED_AFTER_CATALOG
 
     if is_flag_enabled(PII_DETECTION_ENABLED_KEY):
         _run_pii_detection(columns_df, database_name)
@@ -138,6 +252,7 @@ def run_ingest(connector: SQLDatabase) -> None:
         rows_written,
         time.monotonic() - started,
     )
+    return IngestOutcome.COMPLETED
 
 
 def trigger_ingest(connection: dict[str, Any]) -> None:
@@ -151,21 +266,41 @@ def trigger_ingest(connection: dict[str, Any]) -> None:
             # (schema filter included).
             invalidate_connectors_cache()
             key = database_name.strip().casefold()
-            connector = next(
-                (
-                    c
-                    for c in get_connectors()
-                    if str(getattr(c, "database_name", "")).casefold() == key
-                ),
-                None,
-            )
-            if connector is None:
-                logger.error(
-                    "Ingest skipped: no loaded connector for database %s",
-                    database_name,
+            # Lease the set for the extraction: a partial load is
+            # uncached and a concurrent rebuild must not close the
+            # pooled connector under this ingest.
+            connectors, meta = get_connectors_with_meta(lease=True)
+            try:
+                found = next(
+                    (
+                        (index, c)
+                        for index, c in enumerate(connectors)
+                        if str(getattr(c, "database_name", "")).strip().casefold()
+                        == key
+                    ),
+                    None,
                 )
-                return
-            run_ingest(connector)
+                if found is None:
+                    logger.error(
+                        "Ingest skipped: no loaded connector for database %s",
+                        database_name,
+                    )
+                    return
+                index, connector = found
+                # Name-checked, fail closed like the scheduler and
+                # chat: misaligned metadata must not label this
+                # connector env or stored on a guess.
+                kind = validated_kind(meta, index, database_name)
+                if kind is None:
+                    logger.error(
+                        "Ingest skipped for database %s: connector "
+                        "metadata mismatch; refusing to guess its kind",
+                        database_name,
+                    )
+                    return
+                run_ingest(connector, kind=kind)
+            finally:
+                close_ephemeral_connectors(connectors)
             # Unconditional, unlike the ingest pass's own replay: neither
             # scheduler covers this path. It is a bare thread, and creating a
             # connection asks for an ingest without asking for a compilation
@@ -188,12 +323,129 @@ def trigger_ingest(connection: dict[str, Any]) -> None:
     ).start()
 
 
-def trigger_delete_ingest(database_name: str | None = None) -> None:
+# Bounded retry for delete-cleanup: a transient successor-check
+# failure (Vault blip) must not lose the cleanup forever, but a
+# permanently failing store must not spin a thread forever either.
+# After the bound, operator reset is the recovery (an empty catalog
+# row alone is not detach evidence). No durable tombstone, so a restart
+# between delete and cleanup can still orphan the old graph.
+_DELETE_INGEST_ATTEMPTS = 3
+_DELETE_INGEST_BACKOFF_S = 1.0
+
+
+def _env_is_eligible() -> bool:
+    """Whether env connections may ingest now (no UI record blocks)."""
+    from auto_ontology.dal.connections import (
+        env_fallback_admissible,
+        read_connection_records,
+    )
+
+    return env_fallback_admissible(read_connection_records())
+
+
+def _run_delete_ingest(
+    database_name: str | None,
+    mode: ResetMode,
+    *,
+    attempts: int = _DELETE_INGEST_ATTEMPTS,
+    sleep: Any = time.sleep,
+    preexisting_identities: list[str] | None = None,
+) -> Any:
+    """Run one reset, retrying transient failures with backoff.
+
+    A proven-successor stand-down is a terminal result, not a
+    failure, and is never retried. A vectors-pending partial is
+    terminal too: the relational wipe already committed, and
+    re-running the whole reset could delete data written since.
+    A commit-unknown partial is terminal for the same reason: the
+    wipe may already have landed. Only pre-commit failures retry.
+    Raises after the bound so the trigger thread logs the loss.
+    Operator reset runs once (see below).
+    """
+    # Operator reset is never auto-retried: the operator verified
+    # the target at submit, and a retry after the scope lock
+    # releases could wipe a same-name replacement created during
+    # the backoff. Pre-commit failure wiped nothing; the operator
+    # re-verifies and resubmits. Delete-cleanup retries are safe
+    # because the successor guard re-evaluates on every attempt.
+    if mode is ResetMode.OPERATOR_RESET:
+        attempts = 1
+    delay = _DELETE_INGEST_BACKOFF_S
+    for attempt in range(1, attempts + 1):
+        try:
+
+            def _env_successor() -> bool:
+                # Eligibility first: with a delete-time snapshot and
+                # env dormant (a UI sibling lives), env cannot own
+                # the graph, so a broken unrelated env connector
+                # must not block cleanup. Evaluated by
+                # delete_all_data under the scope lock. Trade: the
+                # probe opens env connectors in-lock, unbounded;
+                # cleanup is rare and writers wait, rather than the
+                # decision reading a stale instant.
+                if preexisting_identities is not None and not _env_is_eligible():
+                    return False
+                return env_owns_database(database_name)  # type: ignore[arg-type]
+
+            result = delete_all_data(
+                database_name,
+                mode=mode,
+                preexisting_identities=preexisting_identities,
+                env_successor_check=(
+                    _env_successor
+                    if mode is ResetMode.DELETE_CLEANUP and database_name is not None
+                    else None
+                ),
+            )
+            if result.status == "skipped_successor":
+                logger.info(
+                    "Delete-ingest for database %s stands down: a "
+                    "successor owns this name now",
+                    database_name,
+                )
+            return result
+        except ResetVectorsPendingError as partial:
+            logger.error(
+                "Delete-ingest for database %s committed its rows; "
+                "vector cleanup pending, not retrying the wipe",
+                database_name,
+            )
+            return partial.result
+        except ResetCommitUnknownError as partial:
+            logger.error(
+                "Delete-ingest for database %s attempted its commit "
+                "and the outcome is unknown; not retrying the wipe, "
+                "operator reset recovers after re-verifying",
+                database_name,
+            )
+            return partial.result
+        except Exception:
+            if attempt >= attempts:
+                raise
+            logger.exception(
+                "Delete-ingest attempt %d/%d failed for database %s; retrying",
+                attempt,
+                attempts,
+                database_name,
+            )
+            sleep(delay)
+            delay *= 2
+
+
+def trigger_delete_ingest(
+    database_name: str | None = None,
+    mode: ResetMode = ResetMode.DELETE_CLEANUP,
+    preexisting_identities: list[str] | None = None,
+) -> None:
     """Delete a database's ingested graph and embeddings without blocking."""
 
     def _run() -> None:
         try:
-            delete_all_data(database_name)
+            _run_delete_ingest(
+                database_name,
+                ResetMode(mode),
+                preexisting_identities=preexisting_identities,
+            )
         except Exception:
             logger.exception(
                 "Background delete-ingest failed for database %s",

@@ -34,6 +34,9 @@ def _run_loop(
     *,
     evidence: str | None = None,
     user_id: str | None = "u1",
+    subject_token: str | None = None,
+    target_db: str | None = None,
+    chat_calls: list[tuple[Any, Any]] | None = None,
 ) -> dict:
     """Drive one ASK through ``_worker_loop`` and return the agent payload it built.
 
@@ -65,6 +68,18 @@ def _run_loop(
         return iter(())
 
     monkeypatch.setattr("auto_ontology.connectors.get_connectors", fake_get_connectors)
+
+    # Per-turn revalidation returns the healed/boot batch in these tests;
+    # the credential rules themselves are covered in the registry tests.
+    def fake_get_chat_connectors(subject_token: Any, target_db: Any) -> list[str]:
+        if chat_calls is not None:
+            chat_calls.append((subject_token, target_db))
+        return list(connector_batches[-1])
+
+    monkeypatch.setattr(
+        "auto_ontology.connectors.registry.get_chat_connectors",
+        fake_get_chat_connectors,
+    )
     monkeypatch.setattr(
         "auto_ontology.utils.get_data_objects_retriever", lambda: "data"
     )
@@ -82,7 +97,12 @@ def _run_loop(
     )
 
     in_q = _FakeQueue(
-        [(worker_module._MSG_ASK, ("q", None, None, None, [], evidence, user_id))]
+        [
+            (
+                worker_module._MSG_ASK,
+                ("q", None, target_db, subject_token, [], evidence, user_id),
+            )
+        ]
     )
     worker_module._worker_loop(in_q, _FakeQueue())
     return captured
@@ -91,12 +111,8 @@ def _run_loop(
 def test_worker_reresolves_connectors_before_building_the_payload(
     monkeypatch: MonkeyPatch,
 ) -> None:
-    """A worker that booted with no connections must heal on the next question.
-
-    Regression: the payload was built from a reference captured *before* the lazy
-    re-resolve, so rebinding the local did not reach it and every question kept
-    failing with "missing required 'connectors'" until the pod restarted.
-    """
+    """A worker that booted with no connections must heal on the next question:
+    per-turn resolution supplies the connectors, not the boot snapshot."""
     payload = _run_loop(monkeypatch, connector_batches=[[], ["healed-connector"]])
 
     assert payload["connectors"] == ["healed-connector"]
@@ -105,7 +121,7 @@ def test_worker_reresolves_connectors_before_building_the_payload(
 def test_worker_reuses_the_boot_connectors_when_they_are_present(
     monkeypatch: MonkeyPatch,
 ) -> None:
-    """The healthy path must not re-resolve — that would query the store per question."""
+    """Healthy boot connectors reach the payload after per-turn revalidation."""
     payload = _run_loop(monkeypatch, connector_batches=[["boot-connector"]])
 
     assert payload["connectors"] == ["boot-connector"]
@@ -373,3 +389,19 @@ def test_standby_that_fails_to_start_is_not_kept(monkeypatch: MonkeyPatch) -> No
     pool._spawn_sync()
 
     assert pool._standby is None
+
+
+def test_worker_passes_subject_token_and_target_db_to_chat_connectors(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    """Per-turn revalidation must receive the caller's token and target."""
+    calls: list[tuple[Any, Any]] = []
+    _run_loop(
+        monkeypatch,
+        connector_batches=[["boot-connector"]],
+        subject_token="sso-jwt",
+        target_db="catalog",
+        chat_calls=calls,
+    )
+
+    assert calls == [("sso-jwt", "catalog")]

@@ -22,7 +22,7 @@ export type DatabricksConnectionParams = {
 	 * Databricks token, instead of using the stored access token. Ingestion is
 	 * unaffected and always uses the stored token.
 	 */
-	sso_federation?: boolean;
+	sso_federation?: boolean | null;
 };
 
 export type PostgresConnectionParams = {
@@ -141,6 +141,8 @@ export type TableFilterParams = {
 	table_allow_regex?: string;
 	/** Skip tables matching this, even when the allowlist matches them too. */
 	table_deny_regex?: string;
+	/** Set by the API when sso_federation is invalid or unsupported for the type. */
+	sso_federation_invalid?: boolean;
 };
 
 /** Structured connection form fields, discriminated by `type`. */
@@ -160,6 +162,11 @@ export type ConnectionParams = (
 export type Connection = {
 	database_name: string;
 	connection: ConnectionParams;
+	/**
+	 * False on an update that committed in Vault while the obsolete
+	 * catalog copy could not be blanked; retrying repeats the cleanup.
+	 */
+	legacy_copy_cleared?: boolean;
 };
 
 /** User-provided fields for testing or creating a connection. */

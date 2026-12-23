@@ -24,6 +24,7 @@ import pytest
 pytest.importorskip("sqlalchemy")
 
 from auto_ontology.dal.scope_lock import (  # noqa: E402
+    hold_connection_writer,
     hold_scope,
     share_scope,
     wait_for_reset,
@@ -36,7 +37,7 @@ _SETTLE_S = 0.5
 _DEADLINE_S = 10.0
 
 
-@pytest.fixture(scope="module", autouse=True)
+@pytest.fixture(scope="module")
 def require_database() -> None:
     if not os.environ.get("POSTGRES_USER"):
         pytest.skip("POSTGRES_* not set")
@@ -66,7 +67,9 @@ class _Holder:
         self._thread.join(_DEADLINE_S)
 
 
-def test_a_reset_waits_for_a_writer_sharing_its_scope(scope: str) -> None:
+def test_a_reset_waits_for_a_writer_sharing_its_scope(
+    scope: str, require_database: None
+) -> None:
     writer = _Holder(share_scope(scope))
     assert writer.entered.wait(_DEADLINE_S)
 
@@ -78,7 +81,9 @@ def test_a_reset_waits_for_a_writer_sharing_its_scope(scope: str) -> None:
     reset.release()
 
 
-def test_a_reset_of_every_scope_waits_for_a_writer(scope: str) -> None:
+def test_a_reset_of_every_scope_waits_for_a_writer(
+    scope: str, require_database: None
+) -> None:
     writer = _Holder(share_scope(scope))
     assert writer.entered.wait(_DEADLINE_S)
 
@@ -90,7 +95,9 @@ def test_a_reset_of_every_scope_waits_for_a_writer(scope: str) -> None:
     reset.release()
 
 
-def test_writers_of_one_scope_do_not_wait_for_each_other(scope: str) -> None:
+def test_writers_of_one_scope_do_not_wait_for_each_other(
+    scope: str, require_database: None
+) -> None:
     first = _Holder(share_scope(scope))
     second = _Holder(share_scope(scope))
 
@@ -101,7 +108,7 @@ def test_writers_of_one_scope_do_not_wait_for_each_other(scope: str) -> None:
 
 
 def test_a_writer_sharing_its_scope_is_not_queued_behind_a_waiting_reset(
-    scope: str,
+    scope: str, require_database: None
 ) -> None:
     done = threading.Event()
     reset: list[_Holder] = []
@@ -121,3 +128,32 @@ def test_a_writer_sharing_its_scope_is_not_queued_behind_a_waiting_reset(
     assert done.is_set()
     assert reset[0].entered.wait(_DEADLINE_S)
     reset[0].release()
+
+
+def test_connection_writer_is_reentrant_for_the_same_name(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A nested writer hold for the name this context already holds
+    joins the outer hold instead of asking Postgres again on a new
+    connection, which would wait on itself. Env ingest holding the
+    writer lock for its whole run relies on callers nested inside a
+    writer not self-deadlocking; a different name still locks."""
+    from contextlib import contextmanager
+
+    import auto_ontology.dal.scope_lock as mod
+
+    acquired: list[tuple[object, ...]] = []
+
+    @contextmanager
+    def fake_locked(statement: str, parameters: tuple[object, ...]) -> Iterator[None]:
+        acquired.append(parameters)
+        yield
+
+    monkeypatch.setattr(mod, "_locked", fake_locked)
+    with hold_connection_writer("Pagila"):
+        with hold_connection_writer(" pagila "):
+            pass
+        assert len(acquired) == 1
+        with hold_connection_writer("other"):
+            pass
+        assert len(acquired) == 2

@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 import pytest
 
+from auto_ontology.dal.connections import ConnectionRecord
 from auto_ontology.server.connections import service
 from auto_ontology.server.connections.router import _serialize_connection
 
@@ -643,47 +644,64 @@ def test_delete_connection_clears_the_stored_record() -> None:
     and the connection came back on the next page load."""
     with (
         patch.object(
-            service, "_stored_connection", return_value=_snowflake_connection()
+            service,
+            "find_connection_records",
+            return_value=[
+                ConnectionRecord(name="database", connection={"database": "database"})
+            ],
         ),
+        patch.object(service, "connection_exists", return_value=True),
         patch.object(service, "is_vault_configured", return_value=False),
-        patch.object(service, "clear_connection") as clear_connection,
+        patch.object(
+            service, "clear_connection", return_value=True
+        ) as clear_connection,
         patch.object(service, "_refresh_connection_caches"),
         patch.object(service, "trigger_reset") as trigger_reset,
     ):
         result = service.delete_connection("database")
 
     clear_connection.assert_called_once_with(database_name="database")
-    trigger_reset.assert_called_once_with("database")
+    trigger_reset.assert_called_once_with("database", preexisting_identities=[])
     assert result == {"database_name": "database"}
 
 
-def test_delete_connection_removes_the_vault_secret_before_the_row() -> None:
-    """`list_connections` prefers a Vault secret over the row, so clearing the
-    row first would resurrect the connection if the secret delete then failed."""
+def test_delete_connection_clears_the_row_before_the_vault_secret() -> None:
+    """Clearing first means a clear failure deletes nothing, and a secret
+    failure after it leaves the connection listed via Vault to retry
+    against. The reverse order resurrects a deleted connection from
+    its obsolete catalog copy when the clear fails."""
     calls: list[str] = []
 
     with (
         patch.object(
-            service, "_stored_connection", return_value=_snowflake_connection()
+            service,
+            "find_connection_records",
+            return_value=[
+                ConnectionRecord(name="database", connection={"database": "database"})
+            ],
         ),
+        patch.object(service, "connection_exists", return_value=True),
         patch.object(service, "is_vault_configured", return_value=True),
         patch.object(
             service, "delete_secrets", side_effect=lambda *_: calls.append("vault")
         ),
         patch.object(
-            service, "clear_connection", side_effect=lambda **_: calls.append("row")
+            service,
+            "clear_connection",
+            side_effect=lambda **_: calls.append("row") or True,
         ),
         patch.object(service, "_refresh_connection_caches"),
         patch.object(service, "trigger_reset"),
     ):
         service.delete_connection("database")
 
-    assert calls == ["vault", "row"]
+    assert calls == ["row", "vault"]
 
 
 def test_delete_connection_reports_an_unknown_database_as_missing() -> None:
     with (
-        patch.object(service, "_stored_connection", return_value=None),
+        patch.object(service, "find_connection_records", return_value=[]),
+        patch.object(service, "connection_exists", return_value=False),
         patch.object(service, "clear_connection") as clear_connection,
         patch.object(service, "trigger_reset") as trigger_reset,
     ):
@@ -1058,6 +1076,539 @@ def test_oracle_explicit_schema_with_single_schema_is_accepted(
             trigger_ingest.assert_called_once()
 
 
+def test_create_connection_rejects_unrecognised_sso_federation() -> None:
+    """A bad flag must fail at write time, not later as a chat outage."""
+    with (
+        patch.object(service, "_database_already_connected", return_value=False),
+        patch.object(service, "insert_connection") as insert_connection,
+        pytest.raises(ValueError, match="sso_federation must be a boolean"),
+    ):
+        service.create_connection(
+            connection=_databricks_connection(sso_federation="enabled")
+        )
+    insert_connection.assert_not_called()
+
+
+def test_create_connection_normalises_sso_federation_to_bool() -> None:
+    """Persisting a real bool keeps Settings and older readers in agreement
+    with the effective mode."""
+    with (
+        patch.object(service, "_database_already_connected", return_value=False),
+        patch.object(service, "is_vault_configured", return_value=False),
+        patch.object(service, "insert_connection") as insert_connection,
+        patch.object(service, "_refresh_connection_caches"),
+        patch.object(service, "trigger_ingest"),
+    ):
+        service.create_connection(
+            connection=_databricks_connection(sso_federation="on")
+        )
+
+    stored = json.loads(insert_connection.call_args.kwargs["connection"])
+    assert stored["sso_federation"] is True
+
+
+def test_create_connection_rejects_sso_federation_on_non_databricks() -> None:
+    connection = {**_snowflake_connection(), "sso_federation": "on"}
+    with (
+        patch.object(service, "_database_already_connected", return_value=False),
+        patch.object(service, "insert_connection") as insert_connection,
+        pytest.raises(ValueError, match="only supported for Databricks"),
+    ):
+        service.create_connection(connection=connection)
+    insert_connection.assert_not_called()
+
+
+def test_update_connection_rejects_unrecognised_sso_federation() -> None:
+    with (
+        patch.object(
+            service, "_stored_connection", return_value=_databricks_connection()
+        ),
+        patch.object(service, "insert_connection") as insert_connection,
+        pytest.raises(ValueError, match="sso_federation must be a boolean"),
+    ):
+        service.update_connection(
+            database_name="main",
+            connection=_databricks_connection(sso_federation="enabled"),
+        )
+    insert_connection.assert_not_called()
+
+
+def test_test_connection_rejects_unrecognised_sso_federation() -> None:
+    with (
+        patch.object(service, "_database_already_connected", return_value=False),
+        patch.object(service, "create_connector") as create_connector,
+        pytest.raises(ValueError, match="sso_federation must be a boolean"),
+    ):
+        service.test_connection(_databricks_connection(sso_federation="enabled"))
+    create_connector.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("stored", "expected"), [("on", True), ("yes", True), (1, True), ("off", False)]
+)
+def test_public_connection_payload_reports_effective_sso_federation(
+    stored: object, expected: bool
+) -> None:
+    """Settings compares against ``true``, so the API must send the effective
+    boolean, not the stored spelling."""
+    serialized = _serialize_connection(
+        _databricks_connection(sso_federation=stored)  # type: ignore[arg-type]
+    )
+    assert serialized["connection"]["sso_federation"] is expected
+
+
+def test_public_connection_payload_sso_federation_off_for_non_databricks() -> None:
+    """A legacy flag on another type blocks that connection at runtime, so
+    Settings must surface it as invalid, not as off."""
+    serialized = _serialize_connection(
+        {**_snowflake_connection(), "sso_federation": "on"}  # type: ignore[dict-item]
+    )
+    assert serialized["connection"]["sso_federation"] is None
+    assert serialized["connection"]["sso_federation_invalid"] is True
+
+
+def test_public_connection_payload_invalid_sso_federation() -> None:
+    """Invalid flag must not display as off, and the raw value must not echo."""
+    serialized = _serialize_connection(
+        _databricks_connection(sso_federation={"access_token": "SECRETVALUE123"})  # type: ignore[arg-type]
+    )
+    assert serialized["connection"]["sso_federation"] is None
+    assert serialized["connection"]["sso_federation_invalid"] is True
+    assert "SECRETVALUE123" not in str(serialized)
+
+
+def test_delete_orphaned_vault_secret_queues_no_reset() -> None:
+    """A secret with no catalog row has no ingested graph under this
+    identity; a name-keyed reset queued for it could erase a same-name
+    successor created and ingested before the reset runs."""
+    with (
+        patch.object(service, "find_connection_records", return_value=[]),
+        patch.object(service, "connection_exists", return_value=True),
+        patch.object(service, "is_vault_configured", return_value=True),
+        patch.object(service, "delete_secrets") as delete_secrets,
+        patch.object(service, "clear_connection", return_value=False),
+        patch.object(service, "_refresh_connection_caches"),
+        patch.object(service, "trigger_reset") as trigger_reset,
+    ):
+        result = service.delete_connection("orphan")
+
+    delete_secrets.assert_called_once_with("orphan")
+    trigger_reset.assert_not_called()
+    assert result == {"database_name": "orphan"}
+
+
+def test_update_connection_reports_legacy_copy_cleanup_failure() -> None:
+    """General update must not claim success while the obsolete catalog
+    copy remains; the toggle already reports this, update must too."""
+    with (
+        patch.object(
+            service, "_stored_connection", return_value=_databricks_connection()
+        ),
+        patch.object(service, "_commit_connection", return_value=False),
+        patch.object(service, "_refresh_connection_caches"),
+        patch.object(service, "trigger_ingest"),
+    ):
+        result = service.update_connection(
+            database_name="main", connection=_databricks_connection()
+        )
+
+    assert result["legacy_copy_cleared"] is False
+
+
+def test_update_unrelated_edit_cannot_turn_off_unrecognised_sso_federation() -> None:
+    """The edit form seeds an invalid flag as off; saving an unrelated
+    change must not silently downgrade per-user auth to the stored token."""
+    stored = _databricks_connection(sso_federation="enabled")
+    with (
+        patch.object(service, "_stored_connection", return_value=stored),
+        patch.object(service, "_commit_connection") as commit,
+        pytest.raises(ValueError, match="sso_federation"),
+    ):
+        service.update_connection(
+            database_name="main",
+            connection=_databricks_connection(sso_federation=False),
+        )
+    commit.assert_not_called()
+
+
+def test_update_without_sso_federation_preserves_the_stored_flag() -> None:
+    """Omitting the flag is not choosing off: an unrelated edit keeps the
+    stored credential mode, invalid values included (chat stays closed)."""
+    for stored_flag in (True, "enabled"):
+        stored = _databricks_connection(sso_federation=stored_flag)
+        with (
+            patch.object(service, "_stored_connection", return_value=stored),
+            patch.object(service, "_commit_connection", return_value=True) as commit,
+            patch.object(service, "_refresh_connection_caches"),
+            patch.object(service, "trigger_ingest"),
+        ):
+            service.update_connection(
+                database_name="main", connection=_databricks_connection()
+            )
+        committed = commit.call_args.args[1]
+        assert committed["sso_federation"] == stored_flag
+
+
+def test_update_strips_client_supplied_legacy_copy_cleared() -> None:
+    """The cleanup flag is API output; echoing it back must not persist
+    it into the stored connection."""
+    with (
+        patch.object(
+            service, "_stored_connection", return_value=_databricks_connection()
+        ),
+        patch.object(service, "_commit_connection", return_value=True) as commit,
+        patch.object(service, "_refresh_connection_caches"),
+        patch.object(service, "trigger_ingest"),
+    ):
+        service.update_connection(
+            database_name="main",
+            connection=_databricks_connection(legacy_copy_cleared=False),
+        )
+    assert "legacy_copy_cleared" not in commit.call_args.args[1]
+
+
+def test_create_connection_trims_padded_database_name() -> None:
+    """A padded name is stored canonical, so it stays editable."""
+    connection = {**_snowflake_connection(), "database": " demo "}
+    with (
+        patch.object(service, "_database_already_connected", return_value=False),
+        patch.object(service, "is_vault_configured", return_value=False),
+        patch.object(service, "insert_connection") as insert_connection,
+        patch.object(service, "_refresh_connection_caches"),
+        patch.object(service, "trigger_ingest") as trigger_ingest,
+    ):
+        result = service.create_connection(connection=connection)
+
+    assert insert_connection.call_args.kwargs["database_name"] == "demo"
+    stored = json.loads(insert_connection.call_args.kwargs["connection"])
+    assert stored["database"] == "demo"
+    assert result["database"] == "demo"
+    assert trigger_ingest.call_args.args[0]["database"] == "demo"
+
+
+def test_stored_connection_reads_legacy_padded_row() -> None:
+    """A legacy padded row is readable under its canonical name, in
+    any case; a payload naming a genuinely different database is not."""
+    stored = {**_snowflake_connection(), "database": " demo "}
+    with patch.object(
+        service,
+        "find_connection_records",
+        return_value=[ConnectionRecord(name=" demo ", connection=stored)],
+    ):
+        assert service._stored_connection("DEMO")["user"] == "user"
+
+    other = {**_snowflake_connection(), "database": "other"}
+    with patch.object(
+        service,
+        "find_connection_records",
+        return_value=[ConnectionRecord(name="demo", connection=other)],
+    ):
+        assert service._stored_connection("demo") is None
+
+
+def test_update_and_toggle_legacy_padded_connection() -> None:
+    """Update/toggle compare canonically and commit under the actual
+    stored identity, so a legacy padded connection is editable."""
+    stored = {**_snowflake_connection(), "database": " demo "}
+    with (
+        patch.object(service, "_stored_connection", return_value=dict(stored)),
+        patch.object(service, "_commit_connection", return_value=True) as commit,
+        patch.object(service, "_refresh_connection_caches"),
+        patch.object(service, "trigger_ingest"),
+    ):
+        service.update_connection(
+            database_name="demo",
+            connection={**_snowflake_connection(), "database": " demo "},
+        )
+    assert commit.call_args.args[0] == " demo "
+    assert commit.call_args.args[1]["database"] == "demo"
+
+    databricks = {**_databricks_connection(), "database": " main "}
+    with (
+        patch.object(service, "_stored_connection", return_value=dict(databricks)),
+        patch.object(service, "_commit_connection", return_value=True) as commit,
+        patch.object(service, "_refresh_connection_caches"),
+    ):
+        service.set_sso_federation(database_name="main", enabled=True)
+    assert commit.call_args.args[0] == " main "
+
+
+def test_delete_connection_empty_row_is_not_detach_evidence() -> None:
+    """An empty catalog row alone (an ingested env database looks
+    exactly like this) must not queue graph cleanup: repeat DELETE
+    404s and no reset is triggered."""
+    with (
+        patch.object(
+            service,
+            "find_connection_records",
+            return_value=[ConnectionRecord(name="demo", connection=None)],
+        ),
+        patch.object(service, "connection_exists", return_value=False),
+        patch.object(service, "clear_connection") as clear_connection,
+        patch.object(service, "trigger_reset") as trigger_reset,
+    ):
+        result = service.delete_connection(" demo ")
+
+    assert result is None
+    trigger_reset.assert_not_called()
+    clear_connection.assert_not_called()
+
+
+def test_update_alias_keeps_stored_database_spelling() -> None:
+    """An alias edit commits under the stored identity and the
+    payload keeps that spelling, not the caller's alias."""
+    stored = {**_snowflake_connection(), "database": "Demo"}
+    with (
+        patch.object(service, "_stored_connection", return_value=dict(stored)),
+        patch.object(service, "_commit_connection", return_value=True) as commit,
+        patch.object(service, "_refresh_connection_caches"),
+        patch.object(service, "trigger_ingest"),
+    ):
+        service.update_connection(
+            database_name="DEMO",
+            connection={**_snowflake_connection(), "database": "DEMO"},
+        )
+    assert commit.call_args.args[0] == "Demo"
+    assert commit.call_args.args[1]["database"] == "Demo"
+
+
+def test_trigger_reset_proxy_cannot_set_operator_mode() -> None:
+    """Delete-cleanup proxy hard-codes delete_cleanup mode; it takes
+    no mode argument an operator reset could be smuggled through."""
+    from unittest.mock import MagicMock
+
+    from auto_ontology.server.ingestion import proxy
+
+    response = MagicMock()
+    with patch.object(proxy.httpx, "post", return_value=response) as post:
+        proxy.trigger_reset("demo")
+
+    assert post.call_args.kwargs["params"] == [
+        ("database_name", "demo"),
+        ("mode", "delete_cleanup"),
+    ]
+
+    # Snapshot travels with its marker, empty included, so the
+    # ingestion guard can tell "nothing pre-existed" from no snapshot.
+    with patch.object(proxy.httpx, "post", return_value=response) as post:
+        proxy.trigger_reset("demo", preexisting_identities=["Demo"])
+    assert post.call_args.kwargs["params"] == [
+        ("database_name", "demo"),
+        ("mode", "delete_cleanup"),
+        ("preexisting_snapshot", "true"),
+        ("preexisting", "Demo"),
+    ]
+    with patch.object(proxy.httpx, "post", return_value=response) as post:
+        proxy.trigger_reset("demo", preexisting_identities=[])
+    assert ("preexisting_snapshot", "true") in post.call_args.kwargs["params"]
+
+
+def _record(name: str, *, empty: bool = False) -> ConnectionRecord:
+    if empty:
+        return ConnectionRecord(name=name, connection=None)
+    return ConnectionRecord(
+        name=name, connection={**_snowflake_connection(), "database": name}
+    )
+
+
+def test_delete_casefold_collision_acts_on_exact_identity_only() -> None:
+    """straße/strasse are distinct stored identities sharing a casefold
+    key: deleting one must not clear, unsecret, or reset the other."""
+    records = [_record("straße"), _record("strasse")]
+    with (
+        patch.object(service, "find_connection_records", return_value=records),
+        patch.object(service, "connection_exists", return_value=True),
+        patch.object(service, "is_vault_configured", return_value=True),
+        patch.object(service, "clear_connection", return_value=True) as clear,
+        patch.object(service, "delete_secrets") as delete_secrets,
+        patch.object(service, "_refresh_connection_caches"),
+        patch.object(service, "trigger_reset") as trigger_reset,
+    ):
+        result = service.delete_connection("straße")
+
+    assert result == {"database_name": "straße"}
+    clear.assert_called_once_with(database_name="straße")
+    delete_secrets.assert_called_once_with("straße")
+    trigger_reset.assert_called_once_with("straße", preexisting_identities=["strasse"])
+
+
+def test_delete_casefold_alias_without_exact_match_is_ambiguous() -> None:
+    """No exact identity and two casefold variants: refuse before any
+    destructive step instead of picking or deleting both."""
+    records = [_record("straße"), _record("strasse")]
+    with (
+        patch.object(service, "find_connection_records", return_value=records),
+        patch.object(service, "connection_exists", return_value=True),
+        patch.object(service, "clear_connection") as clear,
+        patch.object(service, "delete_secrets") as delete_secrets,
+        patch.object(service, "trigger_reset") as trigger_reset,
+        pytest.raises(ValueError, match="ambiguous"),
+    ):
+        service.delete_connection("STRASSE")
+
+    clear.assert_not_called()
+    delete_secrets.assert_not_called()
+    trigger_reset.assert_not_called()
+
+
+def test_delete_exact_empty_row_does_not_hide_variant_connection() -> None:
+    """An exact empty row is not a connection; the single variant UI
+    connection is the identity to delete."""
+    records = [_record("demo", empty=True), _record("Demo")]
+    with (
+        patch.object(service, "find_connection_records", return_value=records),
+        patch.object(service, "connection_exists", return_value=True),
+        patch.object(service, "is_vault_configured", return_value=True),
+        patch.object(service, "has_secret", return_value=False),
+        patch.object(service, "clear_connection", return_value=True) as clear,
+        patch.object(service, "delete_secrets") as delete_secrets,
+        patch.object(service, "_refresh_connection_caches"),
+        patch.object(service, "trigger_reset") as trigger_reset,
+    ):
+        service.delete_connection("demo")
+
+    clear.assert_called_once_with(database_name="Demo")
+    delete_secrets.assert_called_once_with("Demo")
+    trigger_reset.assert_called_once_with("Demo", preexisting_identities=[])
+
+
+def test_stored_connection_casefold_alias_ambiguous() -> None:
+    records = [_record("straße"), _record("strasse")]
+    with (
+        patch.object(service, "find_connection_records", return_value=records),
+        pytest.raises(ValueError, match="ambiguous"),
+    ):
+        service._stored_connection("STRASSE")
+
+
+def test_delete_variant_with_canonical_orphan_secret_is_ambiguous() -> None:
+    """Split identity: variant row plus a canonical-name orphan secret.
+    Deleting only the row would leave the orphan listed; refuse first."""
+    records = [_record("Demo")]
+    with (
+        patch.object(service, "find_connection_records", return_value=records),
+        patch.object(service, "is_vault_configured", return_value=True),
+        patch.object(service, "has_secret", return_value=True),
+        patch.object(service, "clear_connection") as clear,
+        patch.object(service, "delete_secrets") as delete_secrets,
+        patch.object(service, "trigger_reset") as trigger_reset,
+        pytest.raises(ValueError, match="ambiguous"),
+    ):
+        service.delete_connection("demo")
+
+    clear.assert_not_called()
+    delete_secrets.assert_not_called()
+    trigger_reset.assert_not_called()
+
+
+def test_delete_exact_variant_spelling_escapes_orphan_guard() -> None:
+    """Addressing the exact stored spelling is the escape hatch: it
+    deletes that identity only; the canonical orphan can then be
+    deleted by its own name. Without it a padded row whose secret
+    sits under the canonical name would be undeletable."""
+    records = [_record(" demo ")]
+    with (
+        patch.object(service, "find_connection_records", return_value=records),
+        patch.object(service, "is_vault_configured", return_value=True),
+        patch.object(service, "has_secret", return_value=True),
+        patch.object(service, "clear_connection", return_value=True) as clear,
+        patch.object(service, "delete_secrets") as delete_secrets,
+        patch.object(service, "_refresh_connection_caches"),
+        patch.object(service, "trigger_reset") as trigger_reset,
+    ):
+        service.delete_connection(" demo ")
+
+    clear.assert_called_once_with(database_name=" demo ")
+    delete_secrets.assert_called_once_with(" demo ")
+    trigger_reset.assert_called_once_with(" demo ", preexisting_identities=["demo"])
+
+
+def test_stored_connection_variant_with_canonical_orphan_is_ambiguous() -> None:
+    """Split identity must refuse on update/toggle/test too, not just
+    delete: resolving to the variant row would write the wrong
+    identity under the addressed name."""
+    records = [_record("Demo")]
+    with (
+        patch.object(service, "find_connection_records", return_value=records),
+        patch.object(service, "is_vault_configured", return_value=True),
+        patch.object(service, "has_secret", return_value=True),
+        pytest.raises(ValueError, match="ambiguous"),
+    ):
+        service._stored_connection("demo")
+
+    # Addressing the exact stored spelling is the escape hatch.
+    with (
+        patch.object(service, "find_connection_records", return_value=records),
+        patch.object(service, "is_vault_configured", return_value=True),
+        patch.object(service, "has_secret", return_value=True),
+    ):
+        assert service._stored_connection("Demo")["database"] == "Demo"
+
+
+def test_delete_exact_padded_name_acts_on_padded_identity_only() -> None:
+    """Exact spelling wins on DELETE too: requesting the legacy padded
+    identity must not clear, unsecret, or reset its unpadded sibling.
+    Trimming before selection made the sibling the apparent exact
+    match."""
+    records = [_record(" demo "), _record("demo")]
+    with (
+        patch.object(service, "find_connection_records", return_value=records),
+        patch.object(service, "connection_exists", return_value=True),
+        patch.object(service, "is_vault_configured", return_value=True),
+        patch.object(service, "has_secret", return_value=False),
+        patch.object(service, "clear_connection", return_value=True) as clear,
+        patch.object(service, "delete_secrets") as delete_secrets,
+        patch.object(service, "_refresh_connection_caches"),
+        patch.object(service, "trigger_reset") as trigger_reset,
+    ):
+        service.delete_connection(" demo ")
+
+    clear.assert_called_once_with(database_name=" demo ")
+    delete_secrets.assert_called_once_with(" demo ")
+    trigger_reset.assert_called_once_with(" demo ", preexisting_identities=["demo"])
+
+
+def test_delete_exact_padded_name_with_case_variant_sibling() -> None:
+    """A padded exact request succeeds without ambiguity when the
+    sibling is a case variant, and acts only on the padded identity."""
+    records = [_record(" demo "), _record("DEMO")]
+    with (
+        patch.object(service, "find_connection_records", return_value=records),
+        patch.object(service, "connection_exists", return_value=True),
+        patch.object(service, "is_vault_configured", return_value=True),
+        patch.object(service, "has_secret", return_value=False),
+        patch.object(service, "clear_connection", return_value=True) as clear,
+        patch.object(service, "delete_secrets") as delete_secrets,
+        patch.object(service, "_refresh_connection_caches"),
+        patch.object(service, "trigger_reset") as trigger_reset,
+    ):
+        service.delete_connection(" demo ")
+
+    clear.assert_called_once_with(database_name=" demo ")
+    delete_secrets.assert_called_once_with(" demo ")
+    trigger_reset.assert_called_once_with(" demo ", preexisting_identities=["DEMO"])
+
+
+def test_delete_exact_padded_orphan_secret() -> None:
+    """A padded-only orphan secret is deletable by its exact name;
+    trimming first made it a 404 (or deleted the unpadded orphan)."""
+    with (
+        patch.object(service, "find_connection_records", return_value=[]),
+        patch.object(service, "connection_exists", return_value=False),
+        patch.object(service, "is_vault_configured", return_value=True),
+        patch.object(service, "has_secret", side_effect=lambda name: name == " demo "),
+        patch.object(service, "clear_connection", return_value=False),
+        patch.object(service, "delete_secrets") as delete_secrets,
+        patch.object(service, "_refresh_connection_caches"),
+        patch.object(service, "trigger_reset") as trigger_reset,
+    ):
+        result = service.delete_connection(" demo ")
+
+    assert result == {"database_name": "demo"}
+    delete_secrets.assert_called_once_with(" demo ")
+    trigger_reset.assert_not_called()
+
+
 def _odbc_connection(**changes: object) -> dict[str, object]:
     return {
         "type": "odbc",
@@ -1166,3 +1717,119 @@ def test_an_odbc_edit_cannot_repeat_an_attribute() -> None:
     )
     with pytest.raises(ValueError, match="more than once"):
         _update_odbc(stored, incoming)
+
+
+def test_commit_blank_ack_loss_keeps_the_only_copy() -> None:
+    """Blanking committed but lost its ack: compensation must not
+    delete the secret, now the only remaining copy."""
+    with (
+        patch.object(service, "is_vault_configured", return_value=True),
+        patch.object(service, "has_secret", return_value=False),
+        patch.object(service, "write_secret"),
+        patch.object(service, "clear_connection", side_effect=RuntimeError("ack")),
+        patch.object(service, "_catalog_payload_present", return_value="blank"),
+        patch.object(service, "delete_secrets") as delete_secrets,
+    ):
+        assert service._commit_connection("db", {"database": "db"}) is True
+    delete_secrets.assert_not_called()
+
+
+def test_commit_rollback_ack_loss_is_honest_failure() -> None:
+    """Blanking genuinely failed and the rollback delete applied
+    but lost its ack: old copy is authoritative, so raise instead
+    of reporting a committed change."""
+    with (
+        patch.object(service, "is_vault_configured", return_value=True),
+        patch.object(service, "has_secret", side_effect=[False, False]),
+        patch.object(service, "write_secret"),
+        patch.object(service, "clear_connection", return_value=False),
+        patch.object(service, "_catalog_payload_present", return_value="present"),
+        patch.object(service, "delete_secrets", side_effect=RuntimeError("ack")),
+    ):
+        with pytest.raises(ConnectionError, match="rolled"):
+            service._commit_connection("db", {"database": "db"})
+
+
+def test_commit_unknown_blank_outcome_keeps_secret() -> None:
+    with (
+        patch.object(service, "is_vault_configured", return_value=True),
+        patch.object(service, "has_secret", return_value=False),
+        patch.object(service, "write_secret"),
+        patch.object(service, "clear_connection", side_effect=RuntimeError("ack")),
+        patch.object(service, "_catalog_payload_present", return_value=None),
+        patch.object(service, "delete_secrets") as delete_secrets,
+    ):
+        assert service._commit_connection("db", {"database": "db"}) is False
+    delete_secrets.assert_not_called()
+
+
+def test_delete_vault_ack_loss_still_queues_cleanup() -> None:
+    """Secret deleted but ack lost: repeat DELETE cannot resume
+    (blank row, no secret), so cleanup queues on the re-read."""
+    with (
+        patch.object(
+            service,
+            "find_connection_records",
+            return_value=[
+                ConnectionRecord(name="database", connection={"database": "database"})
+            ],
+        ),
+        patch.object(service, "connection_exists", return_value=True),
+        patch.object(service, "is_vault_configured", return_value=True),
+        patch.object(service, "clear_connection", return_value=True),
+        patch.object(service, "delete_secrets", side_effect=RuntimeError("ack")),
+        patch.object(service, "has_secret", return_value=False),
+        patch.object(service, "_refresh_connection_caches"),
+        patch.object(service, "trigger_reset") as trigger_reset,
+    ):
+        result = service.delete_connection("database")
+    assert result == {"database_name": "database"}
+    trigger_reset.assert_called_once_with("database", preexisting_identities=[])
+
+
+def test_delete_vault_failure_with_secret_present_raises() -> None:
+    with (
+        patch.object(
+            service,
+            "find_connection_records",
+            return_value=[
+                ConnectionRecord(name="database", connection={"database": "database"})
+            ],
+        ),
+        patch.object(service, "connection_exists", return_value=True),
+        patch.object(service, "is_vault_configured", return_value=True),
+        patch.object(service, "clear_connection", return_value=True),
+        patch.object(service, "delete_secrets", side_effect=RuntimeError("down")),
+        patch.object(service, "has_secret", return_value=True),
+        patch.object(service, "_refresh_connection_caches"),
+        patch.object(service, "trigger_reset") as trigger_reset,
+    ):
+        with pytest.raises(RuntimeError, match="down"):
+            service.delete_connection("database")
+    trigger_reset.assert_not_called()
+
+
+def test_commit_existing_secret_write_ack_loss_is_a_commit() -> None:
+    updated = {"database": "db", "sso_federation": True}
+    with (
+        patch.object(service, "is_vault_configured", return_value=True),
+        patch.object(service, "has_secret", return_value=True),
+        patch.object(service, "clear_connection", return_value=True),
+        patch.object(service, "write_secret", side_effect=RuntimeError("ack")),
+        patch.object(service, "read_secret_strict", return_value=updated),
+    ):
+        assert service._commit_connection("db", updated) is True
+
+
+def test_commit_row_absent_is_not_success() -> None:
+    with (
+        patch.object(service, "is_vault_configured", return_value=True),
+        patch.object(service, "has_secret", return_value=False),
+        patch.object(service, "write_secret"),
+        patch.object(service, "clear_connection", return_value=False),
+        patch.object(service, "_catalog_payload_present", return_value="absent"),
+        patch.object(service, "delete_secrets") as delete_secrets,
+    ):
+        with pytest.raises(ConnectionError, match="row is gone"):
+            service._commit_connection("db", {"database": "db"})
+    delete_secrets.assert_not_called()
