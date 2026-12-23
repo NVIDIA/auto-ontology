@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
@@ -145,7 +146,9 @@ def main() -> None:
     uvicorn.run(
         app,
         host="0.0.0.0",
-        port=3001,
+        # The image and the Helm chart set PORT, and the container healthcheck
+        # probes it, so the server must listen there too.
+        port=int(os.environ.get("PORT", "3001")),
         log_config=None,
     )
 
