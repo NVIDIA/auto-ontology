@@ -93,6 +93,10 @@ class _World:
         self.lock_free = True
         self.lock_waits: list[bool] = []
         self.during_remember: Callable[[], None] | None = None
+        self.flag_on: Callable[[], bool] = lambda: True
+        monkeypatch.setattr(
+            mod, "is_memory_source_enabled", lambda _key: self.flag_on()
+        )
         d = mod.slack_dal
         monkeypatch.setattr(d, "sync_lock", self._lock)
         monkeypatch.setattr(d, "verified_users", lambda: self.app_users)
@@ -171,11 +175,17 @@ class _World:
             self.fetched_at.pop(sid, None)
         return len(gone)
 
-    def _forget(self, upload_id: str) -> None:
+    def _forget(
+        self, upload_id: str, *, attempt: dict[str, Any] | None = None
+    ) -> dict[str, Any] | None:
         if self.forget_error is not None:
             raise self.forget_error
+        row = next((u for u in self.uploads if u["id"] == upload_id), None)
+        if attempt is not None and row != attempt:
+            return None
         self.forgotten.append(upload_id)
         self.uploads = [u for u in self.uploads if u["id"] != upload_id]
+        return row
 
     def _store(
         self,
@@ -779,6 +789,47 @@ def test_only_transcripts_without_their_channel_are_swept(world: _World) -> None
     ]
     assert mod.forget_removed_channels() == 1
     assert world.forgotten == ["u3"]
+
+
+def test_a_transcript_rewritten_after_the_sweep_listed_it_stays(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    listed = {
+        "id": "u1",
+        "origin": "slack",
+        "conversation_id": "slack:T1:C1",
+        "database_name": "sales",
+        "uploaded_at": _NOW,
+    }
+    world.uploads = [{**listed, "uploaded_at": _NOW + timedelta(minutes=1)}]
+    monkeypatch.setattr(mod.uploads_dal, "list_uploads", lambda: [listed])
+    assert mod.forget_removed_channels() == 0
+    assert world.forgotten == [] and len(world.uploads) == 1
+
+
+def test_turning_the_feature_off_stops_a_running_pass(world: _World) -> None:
+    world.add_channel("cs-1")
+    world.add_channel("cs-2", channel_id="C2")
+    checks = iter([True, False])
+    world.flag_on = lambda: next(checks)
+    client = _FakeClient([_thread(_TS)])
+    assert _pass(world, client).fetched == 1
+    assert [call["channel_id"] for call in client.calls] == ["C1"]
+
+
+@pytest.mark.parametrize("change", ["off", "removed"])
+def test_a_channel_turned_off_or_removed_after_listing_is_not_read(
+    world: _World, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    world.add_channel()
+    listed = list(world.channels.values())
+    monkeypatch.setattr(mod.slack_dal, "list_channels", lambda: listed)
+    world.channels = (
+        {"cs-1": {**listed[0], "enabled": False}} if change == "off" else {}
+    )
+    client = _FakeClient([_thread(_TS)])
+    result = _pass(world, client)
+    assert result == mod.SyncResult() and client.calls == []
 
 
 def test_losing_access_while_listing_members_leaves_no_readers(world: _World) -> None:

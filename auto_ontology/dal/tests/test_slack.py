@@ -172,6 +172,24 @@ def test_choosing_a_channel_again_keeps_its_watermark_and_threads(tag: str) -> N
     assert len(dal.channel_threads(channel["id"])) == 1
 
 
+def test_choosing_a_channel_again_starts_its_unreadable_grace_over(tag: str) -> None:
+    connection = _connection(tag)
+    channel = _channel(tag, connection)
+    dal.record_sync(
+        channel["id"], status="needs_invite", now=_NOW, unreadable_since=_NOW
+    )
+    dal.set_channel_enabled(channel["id"], False)
+    again = dal.add_channel(
+        connection_id=connection["id"],
+        channel_id="C1",
+        channel_name="general",
+        is_private=False,
+        database_id=channel["database_id"],
+        created_by="user-1",
+    )
+    assert again["enabled"] is True and again["unreadable_since"] is None
+
+
 def test_threads_and_the_watermark_move_together(tag: str) -> None:
     channel = _channel(tag, _connection(tag))
     total = dal.store_threads(

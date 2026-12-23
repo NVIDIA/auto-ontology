@@ -282,16 +282,23 @@ def should_remember(
     return row["uploaded_at"] <= now - every
 
 
-def _forget_transcript(row: Mapping[str, Any]) -> bool:
-    """Delete a transcript, or leave it to the next pass while a build holds it."""
+def _forget_transcript(
+    row: Mapping[str, Any], *, attempt: Mapping[str, Any] | None = None
+) -> bool:
+    """Delete a transcript, or leave it to the next pass while a build holds it.
+
+    With *attempt*, only while the row is still that write.
+    """
     try:
-        uploads_service.delete_conversation_upload(str(row["id"]))
+        deleted = uploads_service.delete_conversation_upload(
+            str(row["id"]), attempt=attempt
+        )
     except (
         uploads_service.UploadSupersededError,
         uploads_service.UploadInProgressError,
     ):
         return False
-    return True
+    return attempt is None or deleted is not None
 
 
 def remember_channel(
@@ -365,7 +372,8 @@ def sync_channel(
 
     *app_users* is :func:`link_users` for the channel's workspace; without it
     the readers are left as they were. Records the outcome on the channel's
-    row. The status is ``ok``, ``needs_invite``, or ``busy`` when another pass
+    row. The status is ``ok``, ``needs_invite``, ``skipped`` for a channel
+    turned off or removed since it was listed, or ``busy`` when another pass
     is syncing the channel; a backfill (*since*) waits for that pass instead.
     Anything else is raised for the caller to record. A channel the bot cannot
     read has no readers: its members cannot be listed.
@@ -378,6 +386,11 @@ def sync_channel(
     with slack_dal.sync_lock(sync_id, wait=since is not None) as free:
         if not free:
             return "busy", False
+        # Turned off or removed since the pass listed it, or while it waited.
+        current = slack_dal.get_channel(sync_id)
+        if current is None or not current["enabled"]:
+            return "skipped", False
+        channel = current
         now = now or datetime.now(timezone.utc)
         slack_dal.record_sync(sync_id, status="syncing", now=now)
         try:
@@ -415,7 +428,8 @@ def sync_slack_channels(
 
     A channel is read with its own connection's token, so one connection with
     no token, or a revoked one, fails its own channels and leaves the rest.
-    Transcripts of channels removed since are deleted after.
+    The feature is checked before each channel, so turning it off stops a pass
+    at the next one. Transcripts of channels removed since are deleted after.
     """
     pinned = now
     now = now or datetime.now(timezone.utc)
@@ -427,6 +441,9 @@ def sync_slack_channels(
     for channel in slack_dal.list_channels():
         if only is not None and channel["id"] != only:
             continue
+        if not is_memory_source_enabled(SLACK_CONVERSATION_ENABLED_KEY):
+            # Turned off during the pass: the channels left are not read.
+            break
         if not channel["enabled"]:
             continue
         connection = connections.get(channel["connection_id"])
@@ -501,7 +518,7 @@ def sync_slack_channels(
             )
             failed += 1
             continue
-        if status == "busy":
+        if status in ("busy", "skipped"):
             continue
         if status == "needs_invite":
             needs_invite += 1
@@ -524,7 +541,9 @@ def forget_removed_channels() -> int:
     Removing a channel deletes its memory, but a sync that wrote after, while a
     build held the row, cannot delete it then, and nothing lists the channel
     since. Transcripts are listed before channels: one is written only for a
-    channel that exists, so one listed without its channel was removed.
+    channel that exists, so one listed without its channel was removed. Each
+    is deleted only while it is the write listed: one rewritten since, for the
+    channel chosen again, is that channel's.
     """
     rows = [row for row in uploads_dal.list_uploads() if row.get("origin") == _SLACK]
     if not rows:
@@ -537,7 +556,7 @@ def forget_removed_channels() -> int:
         if (key := channel["connection_id"]) in teams
     }
     return sum(
-        _forget_transcript(row)
+        _forget_transcript(row, attempt=row)
         for row in rows
         if (row["database_name"], row["conversation_id"]) not in kept
     )

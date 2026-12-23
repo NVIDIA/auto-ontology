@@ -119,8 +119,9 @@ and matches them to Auto Ontology users by email (`users.lookupByEmail`):
   whose email an admin typed in is never matched.
 - The person who chose the channel gets it recalled only if they are a member
   too.
-- Someone who leaves the channel stops getting it recalled at the next pass
-  (within 30 minutes). Which Slack user an email belongs to is looked up again
+- Someone who leaves the channel stops getting it recalled once a sync next
+  lists its members, usually within about half an hour of the last pass; there
+  is no fixed deadline. Which Slack user an email belongs to is looked up again
   once a day, or at once when the user's email changes.
 
 ## Things to know

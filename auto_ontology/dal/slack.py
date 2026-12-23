@@ -198,7 +198,8 @@ def add_channel(
     """Choose a channel for sync, or update the name and scope of one chosen.
 
     A repeat keeps the watermark and the cached threads: choosing a channel
-    again is not a reason to read its history again.
+    again is not a reason to read its history again. It starts the unreadable
+    grace over, as turning the channel on does.
     """
     statement = insert(_CHANNEL).values(
         connection_id=connection_id,
@@ -216,6 +217,7 @@ def add_channel(
                 "channel_name": statement.excluded.channel_name,
                 "is_private": statement.excluded.is_private,
                 "enabled": statement.excluded.enabled,
+                "unreadable_since": None,
             },
         ).returning(_CHANNEL)
     )
