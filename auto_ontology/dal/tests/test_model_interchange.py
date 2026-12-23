@@ -804,6 +804,30 @@ def test_a_foreign_key_constraint_name_survives_the_round_trip(world: World) -> 
         _cleanup(f"{world.prefix}-copy")
 
 
+@pytest.mark.parametrize(
+    ("stored", "expected"),
+    [(None, "fk_from_document"), ("fk_from_warehouse", "fk_from_warehouse")],
+    ids=["missing-name-filled", "stored-name-kept"],
+)
+def test_importing_onto_a_stored_foreign_key_fills_only_a_missing_name(
+    world: World, stored: str | None, expected: str
+) -> None:
+    fk = s.column__foreign_key
+    by_source = fk.c.source_column_id == world.customer_ref
+
+    def name_as(value: str | None) -> None:
+        store().query_write(fk.update().where(by_source).values(constraint_name=value))
+
+    name_as("fk_from_document")
+    document = _document(world)
+    name_as(stored)
+
+    mi.apply_import_model(document, replace=False)
+
+    rows = store().query_read(select(fk.c.constraint_name).where(by_source))
+    assert [row["constraint_name"] for row in rows] == [expected]
+
+
 def test_an_unresolvable_reference_is_rejected(world) -> None:
     """A payload naming an id it does not carry must fail, not half-apply."""
     document = _document(world)

@@ -1737,20 +1737,38 @@ def _import_catalog(
 def _import_foreign_keys(
     document: AutoOntologyModelDocument, id_map: dict[str, str]
 ) -> None:
-    _link(
-        s.column__foreign_key,
-        [
-            {
-                "source_column_id": _remap(
-                    id_map, fk.source_column_id, kind="foreign-key source column"
-                ),
-                "target_column_id": _remap(
-                    id_map, fk.target_column_id, kind="foreign-key target column"
-                ),
-                "constraint_name": fk.constraint_name,
-            }
-            for fk in document.data_layer.foreign_keys
-        ],
+    """Link the document's foreign keys; a pair already stored keeps its name.
+
+    A stored pair with no ``constraint_name`` (ingested before names were
+    kept) takes the document's, so its composite key groups again. A stored
+    name is never replaced: it came from the warehouse, the document from a
+    copy of it.
+    """
+    rows = [
+        {
+            "source_column_id": _remap(
+                id_map, fk.source_column_id, kind="foreign-key source column"
+            ),
+            "target_column_id": _remap(
+                id_map, fk.target_column_id, kind="foreign-key target column"
+            ),
+            "constraint_name": fk.constraint_name,
+        }
+        for fk in document.data_layer.foreign_keys
+    ]
+    if not rows:
+        return
+    table = s.column__foreign_key
+    statement = insert(table).values(rows)
+    store().query_write(
+        statement.on_conflict_do_update(
+            index_elements=["source_column_id", "target_column_id"],
+            set_={
+                "constraint_name": func.coalesce(
+                    table.c.constraint_name, statement.excluded.constraint_name
+                )
+            },
+        )
     )
 
 
