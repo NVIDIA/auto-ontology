@@ -110,16 +110,41 @@ def test_snowflake_scope_uppercases() -> None:
     assert not connector.relation_in_ingest_scope(None, "orders")
 
 
-def test_trino_scope_casefolds_and_pin_is_in_filter() -> None:
-    connector = _bare(TrinoDatabase, _schema_filter={"sales"})
+def test_trino_scope_matches_the_exact_server_predicate() -> None:
+    # Ingest pushes table_schema IN ('Sales') to the server, which matches
+    # exactly, so a stored "sales" row is one ingestion never selected.
+    connector = _bare(TrinoDatabase, _schema_filter={"sales"}, _schema_names=["Sales"])
     assert connector.relation_in_ingest_scope("Sales", "orders")
+    assert not connector.relation_in_ingest_scope("sales", "orders")
     assert not connector.relation_in_ingest_scope("hr", "salaries")
 
 
-def test_databricks_scope_casefolds() -> None:
-    connector = _bare(DatabricksDatabase, _schema_filter={"sales"})
-    assert connector.relation_in_ingest_scope("SALES", "orders")
-    assert not connector.relation_in_ingest_scope("hr", "salaries")
+def test_databricks_scope_matches_the_ingest_path_taken() -> None:
+    # One schema ingests through SHOW TABLES, which folds case, so the
+    # reported spelling is in scope. Several schemas ingest through an
+    # exact information_schema IN list, so a case variant is not.
+    single = _bare(
+        DatabricksDatabase, _schema_filter={"sales"}, _schema_names=["Sales"]
+    )
+    assert single.relation_in_ingest_scope("sales", "orders")
+    assert single.relation_in_ingest_scope("Sales", "orders")
+    assert not single.relation_in_ingest_scope("hr", "salaries")
+    several = _bare(
+        DatabricksDatabase,
+        _schema_filter={"sales", "ops"},
+        _schema_names=["Ops", "Sales"],
+    )
+    assert several.relation_in_ingest_scope("Sales", "orders")
+    assert not several.relation_in_ingest_scope("sales", "orders")
+    # The client filter is built from the unstripped entries, so an entry
+    # with stray whitespace drops the rows the server predicate returned.
+    padded = _bare(
+        DatabricksDatabase,
+        _schema_filter={" sales", "ops"},
+        _schema_names=["ops", "sales"],
+    )
+    assert not padded.relation_in_ingest_scope("sales", "orders")
+    assert padded.relation_in_ingest_scope("ops", "orders")
 
 
 def test_postgres_scope_is_exact() -> None:
@@ -170,12 +195,48 @@ def test_odbc_scope_casefolds_and_system_schemas_out() -> None:
     connector = _bare(ODBCDatabase, _schema_filter={"sales"}, _has_schemas=True)
     assert connector.relation_in_ingest_scope("Sales", "orders")
     assert not connector.relation_in_ingest_scope("hr", "salaries")
-    no_schemas = _bare(ODBCDatabase, _schema_filter=None, _has_schemas=False)
+    no_schemas = _bare(
+        ODBCDatabase,
+        _schema_filter=None,
+        _has_schemas=False,
+        _catalog="selected",
+        _catalog_case_sensitive=False,
+    )
     assert no_schemas.relation_in_ingest_scope(None, "orders")
+    assert no_schemas.relation_in_ingest_scope("selected", "orders")
+    assert no_schemas.relation_in_ingest_scope("SELECTED", "orders")
+    # The stand-in schema is the catalog name. Any other stored schema
+    # would be dropped by qualify and probe the bound catalog instead.
+    assert not no_schemas.relation_in_ingest_scope("other", "orders")
+    case_sensitive = _bare(
+        ODBCDatabase,
+        _schema_filter=None,
+        _has_schemas=False,
+        _catalog="selected",
+        _catalog_case_sensitive=True,
+    )
+    assert not case_sensitive.relation_in_ingest_scope("SELECTED", "orders")
+    unbound = _bare(
+        ODBCDatabase,
+        _schema_filter=None,
+        _has_schemas=False,
+        _catalog="",
+        _catalog_case_sensitive=False,
+    )
+    assert not unbound.relation_in_ingest_scope("other", "orders")
+    # Schemas the driver will not write in statements are dropped by
+    # qualify too, so the probe would read the default schema.
+    unwritable = _bare(
+        ODBCDatabase,
+        _schema_filter=None,
+        _has_schemas=True,
+        _schema_in_names=False,
+    )
+    assert not unwritable.relation_in_ingest_scope("sales", "orders")
 
 
 def test_scope_still_applies_table_filter() -> None:
-    connector = _bare(TrinoDatabase, _schema_filter={"sales"})
+    connector = _bare(TrinoDatabase, _schema_filter={"sales"}, _schema_names=["sales"])
     connector.table_filter = TableFilter(
         deny=compile_pattern("^secret", field="Table denylist")
     )

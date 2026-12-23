@@ -348,16 +348,26 @@ class TrinoDatabase(SQLDatabase):
     # ------------------------------------------------------------------
 
     def relation_in_ingest_scope(self, schema: Optional[str], table: str) -> bool:
-        """Ingest scope: the casefolded allowlist, ?schema= pin included."""
+        """Ingest scope: the exact allowlist the server predicate applies.
+
+        ``_schema_condition`` pushes ``table_schema IN (...)`` with the
+        allowlist spelling, and Trino compares those strings exactly, so
+        ingestion never returns a case variant of a listed schema. The
+        casefolded client filter only narrows what the server returned.
+        Matching it here would probe relations ingestion did not select,
+        so this matches the effective predicate instead: exact names,
+        with the ?schema= pin already folded into the same list.
+        """
         if not super().relation_in_ingest_scope(schema, table):
             return False
         if not schema:
             return False
-        if schema is not None and schema.casefold() == _SYSTEM_SCHEMA:
+        if schema.casefold() == _SYSTEM_SCHEMA:
             return False
-        return self._schema_filter is None or (
-            schema is not None and schema.casefold() in self._schema_filter
-        )
+        names = getattr(self, "_schema_names", [])
+        if not names:
+            return self._schema_filter is None
+        return schema in names
 
     @property
     def dialect(self) -> str:

@@ -480,15 +480,28 @@ class DatabricksDatabase(SQLDatabase):
         self._shared_connection: Connection | None = None
 
     def relation_in_ingest_scope(self, schema: Optional[str], table: str) -> bool:
-        """Ingest scope: the casefolded schema allowlist, as in _filter_by_schema."""
+        """Ingest scope: whichever predicate the ingest path applies.
+
+        One listed schema ingests through ``SHOW TABLES``, which folds
+        case, so the reported spelling is in scope. Several listed
+        schemas ingest through the exact ``information_schema`` match in
+        ``_schema_match``, narrowed afterwards by the casefolded client
+        filter, so both must accept the stored name. Matching only the
+        client filter would probe case variants ingestion never read.
+        """
         if not super().relation_in_ingest_scope(schema, table):
             return False
         if not schema:
             return False
-        if schema is not None and schema.casefold() == "information_schema":
+        if schema.casefold() == "information_schema":
             return False
-        return self._schema_filter is None or (
-            schema is not None and schema.casefold() in self._schema_filter
+        names = getattr(self, "_schema_names", [])
+        if not names:
+            return self._schema_filter is None
+        if len(names) == 1:
+            return schema.casefold() == names[0].casefold()
+        return schema in names and (
+            self._schema_filter is None or schema.casefold() in self._schema_filter
         )
 
     @property

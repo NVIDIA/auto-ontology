@@ -850,13 +850,23 @@ class ODBCDatabase(SQLDatabase):
         """Ingest scope: _schema_ok, the predicate listing applies.
 
         A driver with no schemas stores the catalog name as a stand-in
-        schema, and listing applies _schema_ok to that name, so the
-        same check applies here.
+        schema, and listing applies _schema_ok to that name. A stored
+        schema naming anything else is not that stand-in: qualify drops
+        it and the probe would read the bound catalog's table instead,
+        so it is out of scope. The same applies when the driver has
+        schemas but will not write them in statements, where qualify
+        drops the schema and the bare name resolves in the session's
+        default schema.
         """
         if not super().relation_in_ingest_scope(schema, table):
             return False
         if not getattr(self, "_has_schemas", True):
-            return self._schema_ok(schema or getattr(self, "_catalog", "") or "")
+            catalog = getattr(self, "_catalog", "") or ""
+            if schema and not self._same_catalog(schema, catalog):
+                return False
+            return self._schema_ok(catalog)
+        if not getattr(self, "_schema_in_names", True):
+            return False
         return bool(schema) and self._schema_ok(schema)
 
     @property
