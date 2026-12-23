@@ -13,6 +13,8 @@ import threading
 import time
 from collections import Counter, defaultdict
 from contextlib import AbstractContextManager, contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass, field
 from datetime import date, datetime, time as dt_time
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any, Iterator, Sequence
@@ -213,6 +215,42 @@ def _resolve_connector(database_name: str | None) -> "SQLDatabase | None":
     return None
 
 
+@dataclass
+class ProfilingCost:
+    """Source reads and seconds one table's profiling spent, by phase.
+
+    ``sampling`` is the sample itself (a row count or estimate, the random
+    sample, the first-rows fallback); ``category`` is the per-column DISTINCT
+    check that proves a category list complete. Everything else (uniqueness,
+    empty-column counts) is ``other``. A failed read counts too: it cost the
+    source the same.
+    """
+
+    reads: Counter = field(default_factory=Counter)
+    seconds: defaultdict = field(default_factory=lambda: defaultdict(float))
+
+    def summary(self) -> str:
+        return ", ".join(
+            f"{phase} {self.reads[phase]} ({self.seconds[phase]:.1f}s)"
+            for phase in ("sampling", "category", "other")
+        )
+
+
+_profiling_cost: ContextVar[ProfilingCost | None] = ContextVar(
+    "profiling_cost", default=None
+)
+_profiling_phase: ContextVar[str] = ContextVar("profiling_phase", default="other")
+
+
+@contextmanager
+def _phase(name: str) -> Iterator[None]:
+    token = _profiling_phase.set(name)
+    try:
+        yield
+    finally:
+        _profiling_phase.reset(token)
+
+
 def execute_capped(connector: "SQLDatabase", sql: str) -> pd.DataFrame:
     """Run a profiling query, capped on connectors that advertise a free cap.
 
@@ -220,9 +258,17 @@ def execute_capped(connector: "SQLDatabase", sql: str) -> pd.DataFrame:
     every attribute with something truthy, and silently passing ``timeout_s``
     to a connector that does not take it would be a TypeError in production.
     """
-    if getattr(connector, "supports_statement_timeout", False) is True:
-        return connector.execute(sql, timeout_s=_PROFILING_QUERY_TIMEOUT_SECONDS)
-    return connector.execute(sql)
+    cost = _profiling_cost.get()
+    started = time.monotonic()
+    try:
+        if getattr(connector, "supports_statement_timeout", False) is True:
+            return connector.execute(sql, timeout_s=_PROFILING_QUERY_TIMEOUT_SECONDS)
+        return connector.execute(sql)
+    finally:
+        if cost is not None:
+            phase = _profiling_phase.get()
+            cost.reads[phase] += 1
+            cost.seconds[phase] += time.monotonic() - started
 
 
 class _SamplingCircuitBreaker:
@@ -1055,6 +1101,7 @@ def calculate_columns_profiling(
     profile_uniqueness: bool = True,
     capture_sample_values: bool = True,
     detect_date_formats: bool = True,
+    cost: ProfilingCost | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Profile a table's columns from a live sample of up to 1000 rows.
 
@@ -1139,11 +1186,44 @@ def calculate_columns_profiling(
     every other sampled column loses a ``'[]'`` an earlier compilation left. The
     count is an unbounded read like the DISTINCT probe, so it runs under the
     same switches: ``probe_distinct_values`` and ``capture_sample_values``.
+
+    The source reads and seconds spent are logged once per table, sampling and
+    the category check apart; pass *cost* to read them too.
     """
-    schema_name = table.get("schema_name")
-    table_name = table["name"]
     if not (profile_uniqueness or capture_sample_values or detect_date_formats):
         return {}
+    cost = cost if cost is not None else ProfilingCost()
+    token = _profiling_cost.set(cost)
+    try:
+        return _profile_columns(
+            table,
+            columns,
+            connector,
+            probe_distinct_values=probe_distinct_values,
+            pii_columns=pii_columns,
+            profile_uniqueness=profile_uniqueness,
+            capture_sample_values=capture_sample_values,
+            detect_date_formats=detect_date_formats,
+        )
+    finally:
+        _profiling_cost.reset(token)
+        logger.info("[%s] profiling reads: %s", table["name"], cost.summary())
+
+
+def _profile_columns(
+    table: dict[str, Any],
+    columns: list[dict[str, Any]],
+    connector: "SQLDatabase",
+    *,
+    probe_distinct_values: bool,
+    pii_columns: set[str] | None,
+    profile_uniqueness: bool,
+    capture_sample_values: bool,
+    detect_date_formats: bool,
+) -> dict[str, dict[str, Any]]:
+    """The body of :func:`calculate_columns_profiling`, its cost being recorded."""
+    schema_name = table.get("schema_name")
+    table_name = table["name"]
     # Qualification is the connector's rule, not ours: engines with a
     # catalog.schema.table namespace prepend their bound catalog here, and a
     # two-level name would resolve against the wrong catalog.
@@ -1175,11 +1255,12 @@ def calculate_columns_profiling(
 
     # A random sample reads the whole table on some engines, so it runs under
     # the switch that gates the other unbounded reads.
-    df, sampled_share = (
-        _random_sample(connector, table_name, select_list, qualified)
-        if probe_distinct_values
-        else (None, False)
-    )
+    with _phase("sampling"):
+        df, sampled_share = (
+            _random_sample(connector, table_name, select_list, qualified)
+            if probe_distinct_values
+            else (None, False)
+        )
     if df is None:
         try:
             sql = with_row_limit(
@@ -1191,7 +1272,8 @@ def calculate_columns_profiling(
             logger.warning("[%s] column profiling skipped: %s", table_name, exc)
             return {}
         try:
-            df = execute_capped(connector, sql)
+            with _phase("sampling"):
+                df = execute_capped(connector, sql)
         except Exception as exc:
             _sampling_breaker.record_failure(connector, exc)
             logger.warning(
@@ -1298,9 +1380,10 @@ def calculate_columns_profiling(
         ):
             distinct_vals = None
             if probe_distinct_values:
-                distinct_vals = _distinct_values_if_low_cardinality(
-                    connector, qualified, col_name, _LOW_CARDINALITY_MAX
-                )
+                with _phase("category"):
+                    distinct_vals = _distinct_values_if_low_cardinality(
+                        connector, qualified, col_name, _LOW_CARDINALITY_MAX
+                    )
             if distinct_vals is None and not sample_is_partial:
                 distinct_vals = list(first_by_key.values())
             if distinct_vals is not None:

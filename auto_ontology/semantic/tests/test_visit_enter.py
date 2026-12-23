@@ -3465,3 +3465,97 @@ def test_a_list_holding_the_mixed_date_warning_is_not_complete(
     _profile(_TIER_TABLE, _TIER_COLUMNS, connector)
 
     store_samples_complete.assert_called_once_with("t1", {"tier": False})
+
+
+# --------------------------------------------------------------------------
+# Acceptance: a category absent from the first rows of a date-loaded table
+# --------------------------------------------------------------------------
+
+
+def _date_loaded_orders(tiers: int) -> Any:
+    """100,000 orders loaded by day; ``enterprise`` exists only in the last
+    five rows, so the first 1,000 rows never hold it. *tiers* is how many other
+    tier values the earlier rows cycle through."""
+    duckdb = pytest.importorskip("duckdb")
+    db = duckdb.connect()
+    db.execute(
+        "CREATE TABLE orders AS SELECT i AS order_id, i // 1000 AS day, "
+        f"CASE WHEN i >= 99995 THEN 'enterprise' ELSE 'tier' || (i % {tiers}) END "
+        "AS tier FROM range(100000) t(i) ORDER BY i"
+    )
+    return db
+
+
+_ORDERS = {"id": "t-orders", "name": "orders", "schema_name": None}
+_ORDER_COLUMNS = [
+    {"name": "order_id", "data_type": "BIGINT"},
+    {"name": "day", "data_type": "BIGINT"},
+    {"name": "tier", "data_type": "VARCHAR"},
+]
+
+
+@pytest.mark.parametrize(
+    ("case", "tiers", "check_on", "check_fails"),
+    [
+        ("verified", 2, True, False),
+        ("check disabled", 2, False, False),
+        ("over the cap", 40, True, False),
+        ("check timed out", 2, True, True),
+    ],
+)
+@patch("auto_ontology.semantic.visit_enter.store_column_date_formats")
+@patch("auto_ontology.semantic.visit_enter.store_column_uniqueness")
+@patch("auto_ontology.semantic.visit_enter.store_column_sample_values")
+def test_a_category_missing_from_the_first_rows(
+    store_samples: MagicMock,
+    _unique: MagicMock,
+    _dates: MagicMock,
+    store_samples_complete: MagicMock,
+    first_rows_sampling: MagicMock,
+    case: str,
+    tiers: int,
+    check_on: bool,
+    check_fails: bool,
+) -> None:
+    """The model gets ``enterprise`` when the list is verified complete, and is
+    told the list holds only examples whenever it is not, so it looks the value
+    up rather than concluding it does not exist."""
+    from auto_ontology.retrieval.text_to_sql.react.catalog import _sample_values
+    from auto_ontology.semantic.visit_enter import ProfilingCost
+
+    first_rows_sampling.side_effect = _random_sample
+    db = _date_loaded_orders(tiers)
+    reset_sampling_breaker("acceptance")
+    connector = _mock_connector("duckdb")
+    connector.database_name = "acceptance"
+    connector.qualify.side_effect = lambda _schema, name: name
+
+    def execute(sql: str, **_: Any) -> pd.DataFrame:
+        if check_fails and "SELECT DISTINCT" in sql.upper():
+            raise TimeoutError("statement timeout")
+        return db.execute(sql).df()
+
+    connector.execute.side_effect = execute
+    cost = ProfilingCost()
+
+    _profile(
+        _ORDERS, _ORDER_COLUMNS, connector, probe_distinct_values=check_on, cost=cost
+    )
+
+    values = store_samples.call_args.args[1]["tier"]
+    complete = store_samples_complete.call_args.args[1]["tier"]
+    shown = _sample_values(values, complete)
+    if case == "verified":
+        assert complete is True
+        assert "enterprise" in values
+        assert shown.startswith("values (all when profiled): ")
+    else:
+        assert complete is False
+        assert shown.startswith("values (examples, not all): ")
+    if case == "check disabled":
+        # The first rows are all that is read, and they hold no enterprise row.
+        assert "enterprise" not in values
+    # Sampling and the category check are counted apart.
+    assert cost.reads["sampling"] >= 1
+    assert (cost.reads["category"] > 0) == (check_on and tiers <= 25)
+    reset_sampling_breaker("acceptance")
