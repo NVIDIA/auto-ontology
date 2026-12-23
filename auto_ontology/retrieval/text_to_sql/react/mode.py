@@ -20,6 +20,9 @@ class ToolName(StrEnum):
     PREDICT = "predict"
     GREP = "grep"
     ASK_USER = "ask_user"
+    SUBJECTS = "list_subjects"
+    OUTLINE = "outline_conversations"
+    NOTES = "read_session_notes"
 
 
 ANSWERING_TOOLS = frozenset({ToolName.SUBMIT, ToolName.PREDICT})

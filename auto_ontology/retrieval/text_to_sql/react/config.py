@@ -123,6 +123,34 @@ def attribute_descriptions_enabled() -> bool:
     return value.strip().lower() in _TRUTHY
 
 
+def catalog_clipping_enabled() -> bool:
+    """Whether ``retrieve`` clips descriptions, definition SQL and sample values.
+
+    On by default; ``TEXT_TO_SQL_REACT_CLIP_CATALOG=false`` shows each of them
+    whole. The observation ceiling still applies to the result as a whole.
+    """
+    return _bool_env("TEXT_TO_SQL_REACT_CLIP_CATALOG", True)
+
+
+def max_description_chars() -> int:
+    """Characters ``retrieve`` shows of one description before it clips it.
+
+    Applies to table, column, attribute and definition descriptions, and to a
+    Term description shown as its table's description. 160 by default;
+    ``TEXT_TO_SQL_REACT_CLIP_CATALOG=false`` still turns the clip off.
+    """
+    return _int_env("TEXT_TO_SQL_REACT_MAX_DESCRIPTION_CHARS", 160)
+
+
+def max_information_description_chars() -> int:
+    """Characters ``retrieve(purpose="information")`` shows of one description.
+
+    Applies to Term, table, column, attribute and definition descriptions in
+    that view. 200 by default. Sample values keep their own 200-character clip.
+    """
+    return _int_env("TEXT_TO_SQL_REACT_MAX_INFORMATION_DESCRIPTION_CHARS", 200)
+
+
 def max_sibling_counts() -> int:
     """Row counts one ``retrieve`` call may run for its SIMILAR lines.
 
@@ -204,6 +232,22 @@ def requirements_check_enabled() -> bool:
     return value in _TRUTHY
 
 
+def evidence_conflict_check_enabled() -> bool:
+    """Whether ``submit`` checks the query against conflicts between the
+    question and the supplied evidence.
+
+    On by default; ``TEXT_TO_SQL_REACT_EVIDENCE_CONFLICT_CHECK=false`` turns
+    it off. The one extraction call runs only on episodes that carry
+    evidence, so the cost is bounded to those episodes — unlike the
+    requirements check, which is off by default because it charges every
+    question — and what it guards against is a silent wrong answer: a
+    plausible number for a question nobody asked. It may also consume
+    another model turn. A failed extraction still fails open: no conflicts
+    are read and nothing is held back.
+    """
+    return _bool_env("TEXT_TO_SQL_REACT_EVIDENCE_CONFLICT_CHECK", True)
+
+
 def answer_synthesis_enabled() -> bool:
     """Whether final calculation prose is rewritten from the executed rows.
 
@@ -226,7 +270,9 @@ def ask_user_enabled() -> bool:
     """Whether an episode whose caller can reach the user offers ``ask_user``.
 
     Off by default. ``TEXT_TO_SQL_REACT_ASK_USER=true`` turns it on; the tool
-    is still offered only when the caller sets ``ToolContext.ask_user``.
+    is still offered only when the caller sets ``ToolContext.ask_user``. A
+    graded episode (``ToolContext.submit_sql`` set) offers it whenever the
+    caller sets ``ask_user``: its caller is the one paying for the answers.
     """
     return _bool_env("TEXT_TO_SQL_REACT_ASK_USER", False)
 

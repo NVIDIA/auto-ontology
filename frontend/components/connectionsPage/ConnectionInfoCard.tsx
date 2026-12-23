@@ -4,6 +4,7 @@
 
 'use client';
 
+import { Checkbox } from '@/common/Checkbox';
 import { Button } from '@/common/Button';
 import { Size, ButtonTheme } from '@/enums/button';
 import { Icon, IconName } from '@/common/icons';
@@ -60,8 +61,8 @@ export const ConnectionInfoCard = ({
 	const ssoFederationOn = databricks?.sso_federation === true;
 
 	return (
-		<article className="flex h-fit flex-col rounded-lg border border-zinc-200/90 bg-surface-default shadow-sm dark:border-zinc-700/90 dark:bg-zinc-950">
-			<header className="flex w-full items-center justify-between gap-2 px-4 py-5">
+		<article className="flex h-fit flex-col rounded-lg border border-divider bg-surface-default">
+			<header className="flex w-full items-center justify-between gap-2 px-4 py-4">
 				<div className="flex min-w-0 items-center gap-1">
 					<Icon name={IconName.Database} className="h-6 w-6 shrink-0 text-body" />
 					<Text
@@ -94,17 +95,16 @@ export const ConnectionInfoCard = ({
 				</div>
 			</header>
 			{showSsoFederation && (
-				<div className="border-t border-zinc-200/90 px-4 py-3 dark:border-zinc-700/90">
+				<div className="border-t border-divider px-4 py-3">
 					<label className="flex cursor-pointer items-start gap-2">
-						<input
-							type="checkbox"
+						<Checkbox
 							checked={ssoFederationOn}
 							disabled={disabled || ssoFederationPending}
-							onChange={({ target }) =>
-								onSsoFederationChange(connection.database_name, target.checked)
+							onChange={(checked) =>
+								onSsoFederationChange(connection.database_name, checked)
 							}
 							data-testid={`sso-federation-${connection.database_name}`}
-							className="mt-0.5 h-4 w-4 shrink-0 cursor-pointer rounded border-zinc-200 accent-action disabled:cursor-default dark:border-zinc-700"
+							aria-label="SSO federation"
 						/>
 						<span className="min-w-0">
 							<span className="block text-xs font-semibold text-heading">

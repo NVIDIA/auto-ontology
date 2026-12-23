@@ -546,3 +546,33 @@ def test_a_final_run_sql_is_told_to_run_again(
     )
 
     assert "run this version with final=true again" in observation
+
+
+@pytest.mark.parametrize(
+    "sql, dialect, expected",
+    [
+        ("SELECT 1 LIMIT 1", "postgres", "SELECT 1 LIMIT 1"),
+        ("SELECT 1 LIMIT 50", "postgres", "SELECT 1 LIMIT 10"),
+        ("SELECT 1 AS limit", "postgres", "SELECT 1 AS limit LIMIT 10"),
+        ("SELECT TOP 1 1", "tsql", "SELECT TOP 1 1"),
+        ("SELECT TOP 50 1", "tsql", "SELECT TOP 10 1"),
+        ("SELECT TOP 1 PERCENT 1", "tsql", "SELECT TOP 10 1"),
+        ("SELECT TOP 1 WITH TIES 1 ORDER BY 1", "tsql", "SELECT TOP 10 1 ORDER BY 1"),
+        (
+            "SELECT 1 ORDER BY 1 OFFSET 0 ROWS FETCH NEXT 1 ROWS ONLY",
+            "tsql",
+            "SELECT 1 ORDER BY 1 OFFSET 0 ROWS FETCH NEXT 1 ROWS ONLY",
+        ),
+    ],
+)
+def test_probe_limits_use_the_native_cap(sql: str, dialect: str, expected: str) -> None:
+    assert executor_module._ensure_limit(sql, 10, dialect) == expected
+
+
+def test_probe_parse_failure_is_a_structured_error(ctx: ToolContext) -> None:
+    executor = ProbeExecutor(ctx.connectors[0])
+    result = executor.run("SELECT (")
+    assert result["ok"] is False
+    assert result["error"]
+    assert executor.log == [result]
+    assert _executed(ctx) == []

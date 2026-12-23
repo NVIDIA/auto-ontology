@@ -12,11 +12,23 @@ from typing import Optional
 
 import pandas as pd
 import psycopg
+from psycopg.postgres import types as postgres_types
 from psycopg.rows import tuple_row
 from psycopg_pool import ConnectionPool
 
 from auto_ontology.catalog.constants import TableTypes
 from auto_ontology.connectors.base import SQLDatabase, StatementTimeout
+
+# Key positions are produced with ``generate_series`` over the server's own
+# key-width limit and an array subscript, because ``CROSS JOIN LATERAL
+# unnest(...)`` does not parse on Redshift, which reaches this connector through
+# the same wire protocol and catalog tables. ``max_index_keys`` is INDEX_MAX_KEYS
+# as compiled (32 unless rebuilt), so no key is cut short. A subscript past the
+# end of ``conkey`` is NULL, so the join drops it.
+_KEY_POSITIONS = "current_setting('max_index_keys')::int"
+
+
+_INTEGER_TYPES = {postgres_types.get(name).oid for name in ("int2", "int4", "int8")}
 
 
 def _fetch_frame(
@@ -28,7 +40,20 @@ def _fetch_frame(
             return pd.DataFrame()
         rows = cur.fetchall()
         columns = [column[0] for column in cur.description]
-    return pd.DataFrame(rows, columns=columns)
+        integer_positions = [
+            position
+            for position, column in enumerate(cur.description)
+            if column[1] in _INTEGER_TYPES
+        ]
+    frame = pd.DataFrame(rows, columns=columns)
+    dtypes = frame.dtypes
+    # pandas turns an integer column that holds a NULL into float64, which
+    # rounds ids above 2**53 and shows the NULL as NaN.
+    for position in integer_positions:
+        if dtypes.iloc[position] == "float64":
+            values = [row[position] for row in rows]
+            frame.isetitem(position, pd.Series(values, dtype=object))
+    return frame
 
 
 class PostgresDatabase(SQLDatabase):
@@ -157,6 +182,16 @@ class PostgresDatabase(SQLDatabase):
         same rows twice under names no one writes queries against. The parent
         ``p`` must be kept for exactly that reason — excluding both, as this did
         before, made partitioned tables invisible.
+
+        ``description`` is the relation's ``COMMENT ON``, or NULL. It seeds the
+        catalog description of a relation catalogued for the first time; a
+        re-ingest never overwrites a stored description (see ``catalog/diff.py``).
+
+        Views and materialized views an extension owns (``pg_depend`` type ``e``)
+        are left out: the views ``pg_stat_statements`` creates in ``public`` are
+        server telemetry, and ingesting them spends LLM calls on them and offers their columns as
+        foreign-key targets. :meth:`get_columns` and :meth:`get_views` apply the
+        same rule so the three stay consistent.
         """
         view_type = TableTypes.VIEW
         materialized_view_type = TableTypes.MATERIALIZED_VIEW
@@ -169,7 +204,8 @@ class PostgresDatabase(SQLDatabase):
                     WHEN 'v' THEN '{view_type}'
                     WHEN 'm' THEN '{materialized_view_type}'
                     ELSE '{base_table_type}'
-                END AS table_type
+                END AS table_type,
+                pg_catalog.obj_description(c.oid, 'pg_class') AS description
             FROM pg_class c
             JOIN pg_namespace n ON n.oid = c.relnamespace
             WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')
@@ -181,11 +217,28 @@ class PostgresDatabase(SQLDatabase):
               -- text-to-SQL will offer it and every query dies with
               -- "permission denied".
               AND has_table_privilege(c.oid, 'SELECT')
+              -- An extension's own views (pg_stat_statements) live in an
+              -- ordinary schema; they are server telemetry, not business data.
+              -- Extension *tables* stay: PostGIS's spatial_ref_sys is a real
+              -- join target.
+              AND NOT (
+                  c.relkind IN ('v', 'm')
+                  AND EXISTS (
+                      SELECT 1 FROM pg_depend d
+                      WHERE d.classid = 'pg_class'::regclass
+                        AND d.objid = c.oid
+                        AND d.deptype = 'e'
+                  )
+              )
             ORDER BY n.nspname, c.relname
         """)
 
-    def get_columns(self) -> pd.DataFrame:
+    def get_columns(self, timeout_s: float | None = None) -> pd.DataFrame:
         """Columns for every relation :meth:`get_tables` returns.
+
+        With *timeout_s*, the server cancels the lookup after that long, as
+        :meth:`execute` does; without it, it runs as long as it takes, which a
+        large catalog scan during ingestion needs.
 
         Also driven from ``pg_catalog``, and for the same reason: matview
         columns are absent from ``information_schema.columns``, so a matview
@@ -208,8 +261,13 @@ class PostgresDatabase(SQLDatabase):
         applied for free: without it, a role with rights on one schema still
         catalogues, embeds and offers every table it cannot read, and every
         generated query against them dies with ``permission denied``.
+
+        ``description`` is the column's ``COMMENT ON``, or NULL, with the same
+        first-ingest-only rule as :meth:`get_tables`. ``col_description`` takes
+        the real ``attnum``, not ``ordinal_position``.
         """
-        return self.execute("""
+        return self.execute(
+            """
             SELECT
                 n.nspname                        AS table_schema,
                 c.relname                        AS table_name,
@@ -218,7 +276,8 @@ class PostgresDatabase(SQLDatabase):
                 NOT a.attnotnull                 AS is_nullable,
                 row_number() OVER (
                     PARTITION BY c.oid ORDER BY a.attnum
-                )                                AS ordinal_position
+                )                                AS ordinal_position,
+                pg_catalog.col_description(c.oid, a.attnum) AS description
             FROM pg_attribute a
             JOIN pg_class c ON c.oid = a.attrelid
             JOIN pg_namespace n ON n.oid = c.relnamespace
@@ -227,10 +286,25 @@ class PostgresDatabase(SQLDatabase):
               AND c.relispartition = false
               AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
               AND has_table_privilege(c.oid, 'SELECT')
+              -- An extension's own views (pg_stat_statements) live in an
+              -- ordinary schema; they are server telemetry, not business data.
+              -- Extension *tables* stay: PostGIS's spatial_ref_sys is a real
+              -- join target.
+              AND NOT (
+                  c.relkind IN ('v', 'm')
+                  AND EXISTS (
+                      SELECT 1 FROM pg_depend d
+                      WHERE d.classid = 'pg_class'::regclass
+                        AND d.objid = c.oid
+                        AND d.deptype = 'e'
+                  )
+              )
               AND a.attnum > 0
               AND NOT a.attisdropped
             ORDER BY n.nspname, c.relname, a.attnum
-        """)
+        """,
+            timeout_s=timeout_s,
+        )
 
     def get_queries(self, hours: int = 24) -> pd.DataFrame:
         """Return recent queries from ``pg_stat_activity``.
@@ -264,24 +338,49 @@ class PostgresDatabase(SQLDatabase):
                 v.table_name       AS table_name,
                 v.view_definition  AS view_definition
             FROM information_schema.views v
+            JOIN pg_namespace n ON n.nspname = v.table_schema
+            JOIN pg_class c ON c.relnamespace = n.oid AND c.relname = v.table_name
             WHERE v.table_schema NOT IN ('pg_catalog', 'information_schema')
+              -- Skip views an extension owns (see get_tables).
+              AND NOT EXISTS (
+                  SELECT 1 FROM pg_depend d
+                  WHERE d.classid = 'pg_class'::regclass
+                    AND d.objid = c.oid
+                    AND d.deptype = 'e'
+              )
             ORDER BY v.table_schema, v.table_name
         """)
 
     def get_pks(self) -> pd.DataFrame:
-        return self.execute("""
+        """One row per column of every primary key, in key order.
+
+        Read from ``pg_constraint`` for the reason :meth:`get_fks` is:
+        ``information_schema.table_constraints`` hides constraints from a role
+        that only holds ``SELECT``. A read-only catalog user saw no primary keys
+        at all, and since a refresh resets every table's key before writing the
+        ones it read, each refresh cleared them without an error.
+
+        ``conkey`` lists the key's columns in declared order, so the array
+        subscript is the column's position within the key. The subscript comes
+        from ``generate_series`` rather than ``unnest ... WITH ORDINALITY``
+        because ``CROSS JOIN LATERAL`` is a syntax error on Redshift, which this
+        connector also serves; see :data:`_KEY_POSITIONS`.
+        """
+        return self.execute(f"""
             SELECT
-                kcu.table_schema         AS table_schema,
-                kcu.table_name           AS table_name,
-                kcu.column_name          AS column_name,
-                kcu.ordinal_position     AS ordinal_position
-            FROM information_schema.table_constraints tc
-            JOIN information_schema.key_column_usage kcu
-              ON tc.constraint_name = kcu.constraint_name
-             AND tc.table_schema    = kcu.table_schema
-            WHERE tc.constraint_type = 'PRIMARY KEY'
-              AND tc.table_schema NOT IN ('pg_catalog', 'information_schema')
-            ORDER BY kcu.table_schema, kcu.table_name, kcu.ordinal_position
+                ns.nspname          AS table_schema,
+                rel.relname         AS table_name,
+                col.attname         AS column_name,
+                key.i               AS ordinal_position
+            FROM pg_constraint con
+            CROSS JOIN generate_series(1, {_KEY_POSITIONS}) AS key(i)
+            JOIN pg_class rel     ON rel.oid = con.conrelid
+            JOIN pg_namespace ns  ON ns.oid = rel.relnamespace
+            JOIN pg_attribute col ON col.attrelid = con.conrelid
+                                 AND col.attnum = con.conkey[key.i]
+            WHERE con.contype = 'p'
+              AND ns.nspname NOT IN ('pg_catalog', 'information_schema')
+            ORDER BY table_schema, table_name, ordinal_position
         """)
 
     def get_fks(self) -> pd.DataFrame:
@@ -301,10 +400,12 @@ class PostgresDatabase(SQLDatabase):
           keys at all.
 
         ``conkey`` and ``confkey`` list the referencing and referenced columns
-        in declared order; ``unnest`` over both zips them by position. Foreign
+        in declared order; indexing both with the same subscript zips them by
+        position (``generate_series`` instead of ``LATERAL unnest`` for
+        Redshift, as in :meth:`get_pks`). Foreign
         keys whose tables are not catalogued are dropped later, in ``add_fks``.
         """
-        return self.execute("""
+        return self.execute(f"""
             SELECT
                 src_ns.nspname   AS table_schema,
                 src.relname      AS table_name,
@@ -313,16 +414,15 @@ class PostgresDatabase(SQLDatabase):
                 ref.relname      AS referenced_table,
                 ref_col.attname  AS referenced_column
             FROM pg_constraint con
-            CROSS JOIN LATERAL unnest(con.conkey, con.confkey)
-                AS key(src_attnum, ref_attnum)
+            CROSS JOIN generate_series(1, {_KEY_POSITIONS}) AS key(i)
             JOIN pg_class src         ON src.oid = con.conrelid
             JOIN pg_namespace src_ns  ON src_ns.oid = src.relnamespace
             JOIN pg_attribute src_col ON src_col.attrelid = con.conrelid
-                                     AND src_col.attnum = key.src_attnum
+                                     AND src_col.attnum = con.conkey[key.i]
             JOIN pg_class ref         ON ref.oid = con.confrelid
             JOIN pg_namespace ref_ns  ON ref_ns.oid = ref.relnamespace
             JOIN pg_attribute ref_col ON ref_col.attrelid = con.confrelid
-                                     AND ref_col.attnum = key.ref_attnum
+                                     AND ref_col.attnum = con.confkey[key.i]
             WHERE con.contype = 'f'
               AND src_ns.nspname NOT IN ('pg_catalog', 'information_schema')
             ORDER BY table_schema, table_name, column_name,

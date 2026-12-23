@@ -5,6 +5,12 @@ SPDX-License-Identifier: Apache-2.0
 */ -}}
 Installed {{ .Chart.Name }} {{ .Chart.Version }} (app {{ .Chart.AppVersion }}) as release "{{ .Release.Name }}" in namespace "{{ .Release.Namespace }}".
 
-The app is configured for {{ .Values.appUrl }}. Reach the frontend with either:
+The app is configured for {{ .Values.appUrl }}. Reach the frontend with:
   kubectl port-forward -n {{ .Release.Namespace }} svc/frontend {{ .Values.frontend.service.port }}:{{ .Values.frontend.service.port }}
+{{- if eq (toString .Values.frontend.service.type) "NodePort" }}
   http://<node-ip>:{{ .Values.frontend.service.nodePort }}   (NodePort; set appUrl to this origin)
+{{- else if eq (toString .Values.frontend.service.type) "ClusterIP" }}
+
+The frontend Service is ClusterIP (the default). To expose it on a node port, upgrade with
+  --set frontend.service.type=NodePort --set appUrl=http://<node-ip>:{{ .Values.frontend.service.nodePort }}
+{{- end }}

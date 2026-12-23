@@ -38,6 +38,6 @@ export const NoResults = ({
 			unoptimized
 			className="hidden dark:block"
 		/>
-		<p className="text-sm text-[#2b3036] dark:text-[#f0f0f3]">{message}</p>
+		<p className="text-sm text-body">{message}</p>
 	</div>
 );

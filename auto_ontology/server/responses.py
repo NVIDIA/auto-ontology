@@ -27,11 +27,12 @@ from auto_ontology.server.models import (
     ColumnAttribute,
     ColumnAttributeExplorationDetails,
     ColumnExplorationDetails,
+    ConversationUpload,
     CustomAnalysis,
     DataExplorationGraph,
     DatabaseSummary,
+    DeletedConversationUpload,
     GlobalSearchItem,
-    EntityCoverageResult,
     ExplorationEdge,
     ExplorationLinkPath,
     ExplorationRelatedNodes,
@@ -78,13 +79,16 @@ __all__ = [
     "ConnectionListResponse",
     "ConnectionResponse",
     "ConnectionTestResponse",
+    "ConversationUploadPageResponse",
+    "ConversationUploadResponse",
     "CustomAnalysisPageResponse",
     "CustomAnalysisResponse",
     "DataExplorationGraphResponse",
     "DataResponse",
     "DatabaseListResponse",
+    "DeletedConversationUploadResponse",
     "DescriptionSuggestionResponse",
-    "EntityCoverageResponse",
+    "EnvConnectionListResponse",
     "ExplorationEdgeListResponse",
     "ExplorationRelatedNodesResponse",
     "GlobalSearchCountResponse",
@@ -316,6 +320,25 @@ TagChipListResponse = ListResponse[TagChip]
 RuleResponse = DataResponse[Rule]
 RulePageResponse = PagedListResponse[Rule]
 
+# Conversation uploads
+ConversationUploadResponse = DataResponse[ConversationUpload]
+DeletedConversationUploadResponse = DataResponse[DeletedConversationUpload]
+
+
+class ConversationUploadPageResponse(PagedListResponse[ConversationUpload]):
+    """A page of uploaded files, and what the page needs about all of them.
+
+    ``file_types`` and ``states`` are the values present among every uploaded
+    file whatever the filters, for the filters to offer; ``processing`` counts
+    the files still on their way somewhere, for the page to know whether to
+    look again.
+    """
+
+    file_types: list[str]
+    states: list[str]
+    processing: int
+
+
 # Catalog
 DatabaseListResponse = ListResponse[DatabaseSummary]
 TableListResponse = ListResponse[TableSummary]
@@ -359,7 +382,5 @@ TableZonesResponse = DataResponse[dict[str, list[ZoneChip]]]
 # Connections
 ConnectionResponse = DataResponse[PublicConnection]
 ConnectionListResponse = ListResponse[PublicConnection]
+EnvConnectionListResponse = ListResponse[str]
 SsoFederationResponse = DataResponse[SsoFederationState]
-
-# Metadata
-EntityCoverageResponse = DataResponse[EntityCoverageResult]

@@ -58,16 +58,18 @@ import re
 import threading
 from collections.abc import Set
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any, NamedTuple
 
 from langchain_core.messages import HumanMessage, SystemMessage
-import sqlglot
 from sqlglot import exp
 
 from auto_ontology.connectors import get_connectors
 from auto_ontology.connectors.base import SQLDatabase
+from auto_ontology.utils.sql_limits import with_row_limit
 from auto_ontology.dal.attributes import (
+    SemanticFkEvidence,
     fetch_attr_column_contexts,
     fetch_semantic_fk_join_groups,
     fetch_value_key_candidates,
@@ -197,20 +199,26 @@ the schema context is genuinely insufficient. Never invent an ID.
 """
 
 
-def resolve_semantic_fks(database_name: str) -> int:
-    """Create SEMANTIC_FK edges for all unlinked FK columns.
+def resolve_semantic_fks(
+    database_name: str, *, excluded_table_ids: frozenset[str] = frozenset()
+) -> int:
+    """Create SEMANTIC_FK edges for unlinked columns not deferred by failures.
 
     Runs after the taxonomy while-loop in ``compile_semantic_layer``.
     Returns the total number of SEMANTIC_FK edges created.
     """
-    created = _resolve_semantic_fks(database_name)
+    created = _resolve_semantic_fks(database_name, excluded_table_ids)
     select_semantic_fk_join_defaults(database_name)
     return created
 
 
-def _resolve_semantic_fks(database_name: str) -> int:
+def _resolve_semantic_fks(
+    database_name: str, excluded_table_ids: frozenset[str]
+) -> int:
     """Create missing semantic FK edges before default selection."""
-    candidates = find_unlinked_fk_columns(database_name)
+    candidates = find_unlinked_fk_columns(
+        database_name, excluded_table_ids=excluded_table_ids
+    )
     if not candidates:
         logger.info("resolve_semantic_fks: no unlinked FK columns found")
         return 0
@@ -279,7 +287,9 @@ def _resolve_semantic_fks(database_name: str) -> int:
                 # FK, whose target is always a column in the same connected
                 # database, but treat "not written" the same as "no attribute
                 # found" rather than assume.
-                if merge_semantic_fk(col["id"], attr_id):
+                if merge_semantic_fk(
+                    col["id"], attr_id, SemanticFkEvidence(method="declared")
+                ):
                     declared_written += 1
                     logger.debug(
                         "resolve_semantic_fks [declared]: %s.%s → attr %s",
@@ -324,19 +334,27 @@ def _resolve_semantic_fks(database_name: str) -> int:
     else:
         connector = _resolve_connector(database_name)
         if connector is not None:
-            keys = _KeyIndex(database_name, connector)
+            keys = _KeyIndex(
+                database_name,
+                connector,
+                probe=not is_flag_enabled("description_sample_values_enabled"),
+            )
 
     families = _Families(fetch_table_families(database_name))
     inferred_written = 0
 
     def _resolve_one(index: int, col: dict[str, Any]) -> bool:
         _log_start(index, col)
+        trace = _Trace()
         try:
-            attr_id = _resolve_via_vdb(col, retriever, database_name, keys, families)
+            attr_id = _resolve_via_vdb(
+                col, retriever, database_name, keys, families, trace=trace
+            )
             if attr_id and keys is not None:
                 if not _join_returns_rows(keys, col, attr_id):
                     return False
-                if not _passes_coincidence_guard(keys, col, attr_id):
+                trace.join_verified = True
+                if not _passes_coincidence_guard(keys, col, attr_id, trace=trace):
                     return False
             # The VDB where-filter already scopes hits to database_name, but
             # it's a query-time filter over a collection shared by every
@@ -344,7 +362,7 @@ def _resolve_semantic_fks(database_name: str) -> int:
             # mechanism that let Term nodes leak across databases elsewhere.
             # merge_semantic_fk verifies against the catalog before writing
             # rather than trust the filter alone, and logs its own rejection.
-            if attr_id and merge_semantic_fk(col["id"], attr_id):
+            if attr_id and merge_semantic_fk(col["id"], attr_id, trace.evidence()):
                 logger.debug(
                     "resolve_semantic_fks [resolved]: %s.%s → attr %s",
                     col.get("table_name"),
@@ -614,11 +632,16 @@ class _KeyIndex:
 
     A candidate whose values were never stored — compiled before the values
     existed, or its probe failed — is probed when first compared, and the
-    result stored so the next compile need not ask again.
+    result stored so the next compile need not ask again. With *probe* off
+    (the ``description_sample_values_enabled`` flag) it is never probed and
+    only stored values are compared.
     """
 
-    def __init__(self, database_name: str, connector: SQLDatabase) -> None:
+    def __init__(
+        self, database_name: str, connector: SQLDatabase, *, probe: bool = True
+    ) -> None:
         self.connector = connector
+        self._probe = probe
         self._rows = {
             row["attribute_id"]: row
             for row in fetch_value_key_candidates(database_name)
@@ -640,6 +663,8 @@ class _KeyIndex:
             cached = self._values.get(attribute_id)
         if cached is not None:
             return cached or None
+        if not self._probe:
+            return None
         probed = probe_ascending_distinct_values(
             self.connector,
             row.get("schema_name"),
@@ -699,12 +724,63 @@ class _Families:
 _NO_FAMILIES = _Families([])
 
 
+@dataclass
+class _Trace:
+    """What one column's resolution measured, filled in as it goes.
+
+    The resolvers return only the chosen attribute id; a caller that wants to
+    store how it was chosen passes a trace and reads it back afterwards.
+    """
+
+    method: str | None = None
+    containment: float | None = None
+    vector_distance: float | None = None
+    join_verified: bool | None = None
+    rationale: str | None = None
+
+    def evidence(self) -> SemanticFkEvidence | None:
+        if self.method is None:
+            return None
+        return SemanticFkEvidence(
+            method=self.method,
+            containment=self.containment,
+            vector_distance=self.vector_distance,
+            join_verified=self.join_verified,
+            rationale=self.rationale,
+        )
+
+    def confirmed(
+        self,
+        hits: list[dict[str, Any]],
+        attribute_id: str,
+        selected: str | None,
+        share: float | None,
+    ) -> None:
+        self.method = "value_confirmed"
+        self.containment = share
+        self.vector_distance = _hit_distance(hits, attribute_id)
+        if attribute_id != selected:
+            # The model's reason argued for a different column.
+            self.rationale = None
+
+
+def _hit_distance(hits: list[dict[str, Any]], attribute_id: str) -> float | None:
+    """The retriever distance of the hit for *attribute_id*, if it has one."""
+    for hit in hits:
+        if (hit.get("metadata") or {}).get("id") == attribute_id:
+            score = _hit_score(hit)
+            return None if score == float("inf") else score
+    return None
+
+
 def _resolve_via_vdb(
     col: dict[str, Any],
     retriever: Retriever,
     database_name: str,
     keys: _KeyIndex | None = None,
     families: _Families = _NO_FAMILIES,
+    *,
+    trace: _Trace | None = None,
 ) -> str | None:
     """Return the id of the ColumnAttribute *col* references, or ``None``.
 
@@ -716,6 +792,9 @@ def _resolve_via_vdb(
 
     A candidate that is another family's copy of a table the column's own
     family has is never offered (:meth:`_Families.crosses`).
+
+    *trace*, when given, records which of these paths chose the result and
+    what it measured.
     """
     hits = [
         hit
@@ -724,19 +803,24 @@ def _resolve_via_vdb(
             col.get("table_id"), (hit.get("metadata") or {}).get("table_id")
         )
     ]
-    selected = _llm_pick_hit(col, hits) if hits else None
-    if keys is None:
-        return selected
-    fk_values = parse_sample_values(col.get("distinct_values"))
-    if not fk_values:
+    selected = _llm_pick_hit(col, hits, trace=trace) if hits else None
+    fk_values = (
+        parse_sample_values(col.get("distinct_values")) if keys is not None else None
+    )
+    if keys is None or not fk_values:
+        if selected and trace is not None:
+            trace.method = "llm_pick"
+            trace.vector_distance = _hit_distance(hits, selected)
         return selected
     rejected: set[str] = set()
     confirmed = _confirm_by_values(
-        col, fk_values, hits, selected, keys, rejected=rejected
+        col, fk_values, hits, selected, keys, rejected=rejected, trace=trace
     )
     if confirmed:
         return confirmed
-    return _match_by_values_only(col, fk_values, keys, families, rejected=rejected)
+    return _match_by_values_only(
+        col, fk_values, keys, families, rejected=rejected, trace=trace
+    )
 
 
 def _vector_hits(
@@ -799,6 +883,7 @@ def _confirm_by_values(
     keys: _KeyIndex,
     *,
     rejected: set[str] | None = None,
+    trace: _Trace | None = None,
 ) -> str | None:
     """The first hit — the LLM's pick, then by distance — whose values hold *col*'s.
 
@@ -817,9 +902,12 @@ def _confirm_by_values(
     search does not offer them again on their stored values.
     """
     ordered = [selected] if selected else []
-    if is_value_search_ambiguous(str(col.get("name") or ""), fk_values):
-        hits = []
-    for hit in sorted(hits, key=_hit_score):
+    # An ambiguous column may only confirm the pick; *hits* stays whole so the
+    # pick's distance can still be recorded.
+    fallbacks = (
+        [] if is_value_search_ambiguous(str(col.get("name") or ""), fk_values) else hits
+    )
+    for hit in sorted(fallbacks, key=_hit_score):
         hit_id = (hit.get("metadata") or {}).get("id")
         if hit_id and hit_id not in ordered and not _on_own_table(col, hit):
             ordered.append(hit_id)
@@ -833,6 +921,8 @@ def _confirm_by_values(
             if attribute_id != selected or not truncated:
                 continue
         elif attribute_id == selected and share is not None:
+            if trace is not None:
+                trace.confirmed(hits, attribute_id, selected, share)
             return attribute_id
         # Either the stored values cannot be compared (the FK's lowest values
         # lie beyond the key's stored ones), or this hit would overrule the
@@ -860,6 +950,10 @@ def _confirm_by_values(
                     trim=trim,
                 )
             ):
+                if trace is not None:
+                    trace.confirmed(
+                        hits, attribute_id, selected, counts.matched / counts.total
+                    )
                 return attribute_id
             logger.info(
                 "resolve_semantic_fks [values]: %s.%s — hit %s holds %s of its "
@@ -886,6 +980,10 @@ def _confirm_by_values(
                 selected,
                 full * 100,
             )
+        if trace is not None:
+            # A capped count's share is over an arbitrary subset of the values.
+            share = full if counts and counts.complete else None
+            trace.confirmed(hits, attribute_id, selected, share)
         return attribute_id
     if selected:
         logger.info(
@@ -905,6 +1003,7 @@ def _match_by_values_only(
     families: _Families,
     *,
     rejected: Set[str] = frozenset(),
+    trace: _Trace | None = None,
 ) -> str | None:
     """Pick among the key columns whose stored values hold *col*'s.
 
@@ -945,7 +1044,14 @@ def _match_by_values_only(
         candidates,
         system_prompt=_VALUE_SYSTEM_PROMPT,
         source="matched by values",
+        trace=trace,
     )
+    if selected and trace is not None:
+        trace.method = "value_match"
+        trace.containment = next(
+            share for share, row, _ in scored if row["attribute_id"] == selected
+        )
+        trace.vector_distance = None
     if selected:
         logger.info(
             "resolve_semantic_fks [values-only]: %s.%s → attr %s, from %d candidate(s)",
@@ -984,8 +1090,10 @@ def _join_returns_rows(keys: _KeyIndex, col: dict[str, Any], attribute_id: str) 
         f"{target['table_name']}.{target['column_name']}"
     )
     for as_text in (True,) if trim else (False, True):
-        sql = _join_probe_sql(keys.connector, col, target, as_text=as_text, trim=trim)
         try:
+            sql = _join_probe_sql(
+                keys.connector, col, target, as_text=as_text, trim=trim
+            )
             df = execute_capped(keys.connector, sql)
         except Exception as exc:
             logger.info(
@@ -1008,7 +1116,11 @@ def _join_returns_rows(keys: _KeyIndex, col: dict[str, Any], attribute_id: str) 
 
 
 def _passes_coincidence_guard(
-    keys: _KeyIndex, col: dict[str, Any], attribute_id: str
+    keys: _KeyIndex,
+    col: dict[str, Any],
+    attribute_id: str,
+    *,
+    trace: _Trace | None = None,
 ) -> bool:
     """Whether an inferred edge survives the check for coincidental values.
 
@@ -1016,7 +1128,8 @@ def _passes_coincidence_guard(
     FK's range, passes as before. Otherwise its values prove nothing, and the
     meaning-only LLM judgement decides. A PII-tagged FK's range is never read,
     as compilation reads none of its values: unless the names share a word,
-    the meaning decides.
+    the meaning decides. An edge the meaning keeps is traced as
+    ``meaning_judged``, with the judgement's reason.
     """
     target = keys.target(attribute_id)
     if target is None:
@@ -1047,6 +1160,9 @@ def _passes_coincidence_guard(
         "kept" if accepted else "not stored",
         rationale or "no rationale",
     )
+    if accepted and trace is not None:
+        trace.method = "meaning_judged"
+        trace.rationale = (rationale or "").strip() or None
     return accepted
 
 
@@ -1373,16 +1489,16 @@ def _full_counts(
     limits = (None, _CAPPED_FK_VALUES) if capped else (None,)
     for as_text in (True,) if trim else (False, True):
         for limit in limits:
-            sql = _containment_sql(
-                keys.connector,
-                col,
-                target,
-                as_text=as_text,
-                trim=trim,
-                offset=offset,
-                limit=limit,
-            )
             try:
+                sql = _containment_sql(
+                    keys.connector,
+                    col,
+                    target,
+                    as_text=as_text,
+                    trim=trim,
+                    offset=offset,
+                    limit=limit,
+                )
                 df = execute_capped(keys.connector, sql)
             except Exception as exc:
                 logger.info(
@@ -1426,12 +1542,30 @@ def _timed_out(exc: BaseException) -> bool:
     )
 
 
+def _text_cast_type(connector: SQLDatabase) -> str:
+    """The type a join casts both sides to when it compares them as text.
+
+    The connector names it, because only it knows whether its engine's
+    spelling of TEXT can be compared (Oracle's, CLOB, cannot).
+    """
+    cast_type = getattr(connector, "text_cast_type", None)
+    if not isinstance(cast_type, str) or not cast_type:
+        return "TEXT"
+    return cast_type
+
+
 def _compared(
-    expression: exp.Expression, *, as_text: bool, trim: bool
+    expression: exp.Expression,
+    *,
+    as_text: bool,
+    trim: bool,
+    cast_type: str = "TEXT",
 ) -> exp.Expression:
     """*expression* as a join compares it: cast to text, and trimmed."""
     if as_text or trim:
-        expression = exp.cast(expression, "TEXT")
+        # Parsed without a dialect on purpose: reading TEXT as ClickHouse
+        # would drop the Nullable() the rendered cast has always carried.
+        expression = exp.cast(expression, cast_type)
     if trim:
         expression = exp.Trim(this=expression)
     return expression
@@ -1457,15 +1591,18 @@ def _containment_sql(
     ``join_use_nulls`` is set, which would count every FK value as held.
     """
     dialect = getattr(connector, "dialect", None) or None
+    cast_type = _text_cast_type(connector)
     fk = _compared(
         exp.Column(this=exp.to_identifier(str(col["name"]), quoted=True)),
         as_text=as_text,
         trim=trim,
+        cast_type=cast_type,
     )
     key = _compared(
         exp.Column(this=exp.to_identifier(str(target["column_name"]), quoted=True)),
         as_text=as_text,
         trim=trim,
+        cast_type=cast_type,
     )
 
     def render(expression: exp.Expression) -> str:
@@ -1481,7 +1618,7 @@ def _containment_sql(
         f"WHERE {render(exp.column(str(col['name']), quoted=True))} IS NOT NULL"
     )
     if limit:
-        values = _limited(values, limit, dialect)
+        values = with_row_limit(values, limit, dialect)
     shifted = f"f.v {'-' if offset < 0 else '+'} {abs(offset)}" if offset else "f.v"
     return (
         # The membership test sits below the aggregate: SQL Server refuses a
@@ -1493,14 +1630,6 @@ def _containment_sql(
     )
 
 
-def _limited(sql: str, limit: int, dialect: str | None) -> str:
-    """*sql* returning at most *limit* rows, in the dialect's own syntax."""
-    try:
-        return sqlglot.parse_one(sql, read=dialect).limit(limit).sql(dialect=dialect)
-    except (sqlglot.errors.SqlglotError, ValueError):
-        return f"{sql} LIMIT {limit}"
-
-
 def _join_probe_sql(
     connector: SQLDatabase,
     col: dict[str, Any],
@@ -1509,8 +1638,9 @@ def _join_probe_sql(
     as_text: bool,
     trim: bool = False,
 ) -> str:
-    """``SELECT 1 ... JOIN ... LIMIT 1`` over the two columns."""
+    """``SELECT 1 ... JOIN ...`` over the two columns, capped at one row."""
     dialect = getattr(connector, "dialect", None) or None
+    cast_type = _text_cast_type(connector)
     left = _compared(
         exp.Column(
             this=exp.to_identifier(str(col["name"]), quoted=True),
@@ -1518,6 +1648,7 @@ def _join_probe_sql(
         ),
         as_text=as_text,
         trim=trim,
+        cast_type=cast_type,
     )
     right = _compared(
         exp.Column(
@@ -1526,6 +1657,7 @@ def _join_probe_sql(
         ),
         as_text=as_text,
         trim=trim,
+        cast_type=cast_type,
     )
     condition = exp.EQ(this=left, expression=right)
     try:
@@ -1534,8 +1666,10 @@ def _join_probe_sql(
         rendered = condition.sql()
     source = connector.qualify(col.get("schema_name"), col["table_name"])
     target_table = connector.qualify(target.get("schema_name"), target["table_name"])
-    return (
-        f"SELECT 1 AS hit FROM {source} s JOIN {target_table} t ON {rendered} LIMIT 1"
+    return with_row_limit(
+        f"SELECT 1 AS hit FROM {source} s JOIN {target_table} t ON {rendered}",
+        1,
+        dialect,
     )
 
 
@@ -1557,11 +1691,13 @@ def _llm_pick_hit(
     *,
     system_prompt: str = _SYSTEM_PROMPT,
     source: str = "from vector search",
+    trace: _Trace | None = None,
 ) -> str | None:
     """Ask the LLM which candidate column the foreign key references.
 
     Returns the ``column_id`` from the chosen hit's metadata, or ``None`` when
-    the LLM is not confident enough to pick any candidate.
+    the LLM is not confident enough to pick any candidate. A valid pick's
+    stated reason goes to *trace*.
 
     The ``column_id`` label only has to be internally consistent between the
     candidate list and the instruction that references it — but it *is* part of
@@ -1613,4 +1749,6 @@ def _llm_pick_hit(
         )
         return None
 
+    if trace is not None:
+        trace.rationale = (result.rationale or "").strip() or None
     return selected

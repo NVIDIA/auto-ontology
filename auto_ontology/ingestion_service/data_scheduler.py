@@ -15,6 +15,9 @@ the event loop.
 A pass also replays the tagging rules, but only when semantic compilation is
 switched off — with it on, the semantic pass is the better moment and does it
 instead. See ``auto_ontology.ingestion_service.rules``.
+
+*on_finished* is called after every pass, failed or not -- the service uses it
+to bring the memory of app chats up to date with each ingest.
 """
 
 from __future__ import annotations
@@ -25,6 +28,7 @@ import math
 import os
 import threading
 import time
+from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 
 from auto_ontology.connectors.registry import get_connectors
@@ -82,10 +86,33 @@ class DataScheduler(IntervalScheduler):
 
     name = "ingest"
 
-    def __init__(self, interval: timedelta | None = None) -> None:
+    def __init__(
+        self,
+        interval: timedelta | None = None,
+        *,
+        on_finished: Callable[[], None] | None = None,
+    ) -> None:
         super().__init__(
             interval if interval is not None else resolve_ingest_interval()
         )
+        self._on_finished = on_finished
+
+    async def _run_once(self) -> None:
+        try:
+            await self._ingest()
+        except Exception:
+            self._notify_finished()
+            raise
+        self._notify_finished()
+
+    def _notify_finished(self) -> None:
+        # A failing callback must not replace the pass's own outcome.
+        if self._on_finished is None:
+            return
+        try:
+            self._on_finished()
+        except Exception:
+            logger.exception("%s: on_finished callback failed", self.name)
 
     def _ingest_connections(
         self, cancelled: threading.Event
@@ -123,7 +150,7 @@ class DataScheduler(IntervalScheduler):
                     logger.exception("ingest: failed to close its connector")
         return succeeded, failed, started
 
-    async def _run_once(self) -> None:
+    async def _ingest(self) -> None:
         cancelled = threading.Event()
         work = asyncio.create_task(
             asyncio.to_thread(self._ingest_connections, cancelled)

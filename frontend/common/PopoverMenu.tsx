@@ -16,7 +16,7 @@ const itemClassName = (danger: boolean, disabled: boolean): string => {
 	const base = 'flex w-full cursor-pointer items-center gap-1 px-3 py-1 text-left text-sm';
 	if (disabled) return `${base} cursor-not-allowed text-disabled`;
 	if (danger) return `${base} text-error-text hover:bg-error-bg`;
-	return `${base} text-body hover:bg-action-light-hover hover:text-action`;
+	return `${base} text-body hover:bg-action-light-hover hover:text-action-text`;
 };
 
 export type PopoverMenuItem = {
@@ -25,6 +25,8 @@ export type PopoverMenuItem = {
 	onClick: () => void;
 	danger?: boolean;
 	disabled?: boolean;
+	/** Why a disabled item is disabled, shown as its tooltip. */
+	disabledReason?: string;
 };
 
 type PopoverMenuProps = {
@@ -53,15 +55,14 @@ export const PopoverMenu = ({ items, trigger, header, className = '' }: PopoverM
 		{({ close }) => (
 			<>
 				{header != null && (
-					<div className="mb-1 border-b border-zinc-100 pb-1 dark:border-zinc-800">
-						{header}
-					</div>
+					<div className="mb-1 border-b border-divider pb-1">{header}</div>
 				)}
 				{items.map((item) => (
 					<button
 						type="button"
 						className={itemClassName(item.danger === true, item.disabled === true)}
 						disabled={item.disabled}
+						title={item.disabled ? item.disabledReason : undefined}
 						key={item.label}
 						onClick={() => {
 							close();

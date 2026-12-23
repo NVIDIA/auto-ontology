@@ -114,6 +114,21 @@ def _name_rank(table: dict[str, Any], parent: dict[str, Any]) -> int | None:
     return None
 
 
+def _key_names_parent_entity(table: dict[str, Any], parent: dict[str, Any]) -> bool:
+    """Whether *table*'s key names the parent's entity rather than its own.
+
+    ``customer_id`` over ``customers.id`` only qualifies the parent's entity.
+    ``driverStandingsId`` over ``drivers.driverId`` adds ``standing``: the key
+    identifies the child's own rows, and its overlap with the parent's is the
+    coincidence of two surrogate keys both running 1..N.
+    """
+    allowed = set(_core_tokens(parent["table_name"])) | set(
+        _core_tokens(parent["pk_column"])
+    )
+    tokens = set(_core_tokens(table["pk_column"]))
+    return bool(tokens) and tokens <= allowed
+
+
 def _values_contained(table: dict[str, Any], parent: dict[str, Any]) -> bool:
     """Whether *parent*'s key values hold *table*'s, by stored values only.
 
@@ -152,8 +167,11 @@ def shortlist_parents(
     *candidates* are rows of ``fetch_extension_candidates``; *families* maps a
     table id to its ``(family_id, base_name)`` memberships. A candidate is kept
     when its name holds the same entity as *table*'s, or adds nothing *table*'s
-    lacks, or when its key's values hold *table*'s. The table itself and its
-    twins in other term families never are.
+    lacks, or when its key's values hold *table*'s. An added-name match with no
+    value evidence also needs a key naming the parent's entity: a key naming
+    the child's own (``driverStandingsId`` over ``drivers.driverId``) identifies
+    different rows. The table itself and its twins in other term families never
+    are.
     """
     ranked: list[tuple[int, int, str, dict[str, Any]]] = []
     for parent in candidates:
@@ -164,6 +182,12 @@ def shortlist_parents(
         name_rank = _name_rank(table, parent)
         by_values = _values_contained(table, parent)
         if name_rank is None and not by_values:
+            continue
+        if (
+            name_rank == 1
+            and not by_values
+            and not _key_names_parent_entity(table, parent)
+        ):
             continue
         ranked.append(
             (
@@ -327,6 +351,7 @@ def resolve_extension_tables(
                 table["pk_column_id"],
                 table["attribute_ids"],
                 by_id[parent]["key_attribute_id"],
+                rationale=rationales.get(child) or None,
             )
         except ValueError:
             logger.warning(

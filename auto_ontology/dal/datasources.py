@@ -46,7 +46,12 @@ from auto_ontology.dal.sql_fragments import (
     table_description_certified_expr,
     table_description_expr,
 )
-from auto_ontology.dal.tags import TARGET_COLUMN, TARGET_TABLE, fetch_tags_map
+from auto_ontology.dal.tags import (
+    TARGET_COLUMN,
+    TARGET_SCHEMA,
+    TARGET_TABLE,
+    fetch_tags_map,
+)
 from auto_ontology.dal.users import resolve_accessible_catalog_ids
 from auto_ontology.semantic.constants import SQL_ATTR_SOURCE_BRIDGE
 from auto_ontology.utils.sample_values import (
@@ -202,6 +207,7 @@ def fetch_schemas_for_database(
     rows = store().query_read(statement)
     if not rows:
         return None
+    tags = fetch_tags_map(TARGET_SCHEMA, [r["id"] for r in rows])
     return {
         "schemas_count": len(rows),
         "schemas": [
@@ -212,6 +218,7 @@ def fetch_schemas_for_database(
                 "owner_id": r["owner_id"],
                 "created": r["created"],
                 "tables_count": int(r["tables_count"]),
+                "tags": tags.get(r["id"], []),
             }
             for r in rows
         ],
@@ -528,9 +535,65 @@ def store_column_sample_values(table_id: str, samples: dict[str, list]) -> None:
     _set_column_property(table_id, encoded, "sample_values")
 
 
+#: What ``sample_values`` holds for a column profiling proved to have no value.
+#: An empty list reads as "this column has no values", where NULL only says it
+#: was not profiled (see ``dump_sample_values``, which never writes it).
+EMPTY_COLUMN_MARK = "[]"
+#: What an unproven column must not keep: the mark, and the list of JSON nulls
+#: older versions could store, which decodes to an empty list too.
+_READS_AS_EMPTY = (EMPTY_COLUMN_MARK, "[null]")
+
+
+def _stored_sample_values(raw: str | None) -> list[Any] | None:
+    """A column's stored ``sample_values``, with the empty list kept for the mark only.
+
+    ``parse_sample_values`` drops JSON nulls, so a stored ``[null]`` decodes to
+    ``[]`` as well, and an empty list is what a reader takes as proof that the
+    column holds no value. Only :data:`EMPTY_COLUMN_MARK` is that proof; any
+    other text that decodes to nothing says the column was not profiled.
+    """
+    values = parse_sample_values(raw)
+    if values == [] and raw != EMPTY_COLUMN_MARK:
+        return None
+    return values
+
+
+def store_empty_column_marks(
+    table_id: str, empty: Sequence[str], unproven: Sequence[str]
+) -> None:
+    """Record which of a table's columns hold no value.
+
+    Each of *empty* gets :data:`EMPTY_COLUMN_MARK` as its ``sample_values``. A
+    mark is valid only while the latest compilation proves it, so each of
+    *unproven* loses one an earlier compilation left, or a list of JSON nulls;
+    its other sample values stay as they are. A column named in neither is left
+    alone. The marks and the clearing are written in one transaction, so a
+    failure cannot leave the new marks beside the old ones.
+    """
+    names = list(unproven)
+    if not empty and not names:
+        return
+    with write_transaction():
+        _set_column_property(
+            table_id, dict.fromkeys(empty, EMPTY_COLUMN_MARK), "sample_values"
+        )
+        if not names:
+            return
+        store().query_write(
+            update(s.catalog_column)
+            .where(
+                s.catalog_column.c.table_id == table_id,
+                s.catalog_column.c.name.in_(names),
+                s.catalog_column.c.sample_values.in_(_READS_AS_EMPTY),
+            )
+            .values(sample_values=None)
+        )
+
+
 #: The ``catalog_column`` fields profiling derives from a column's values.
 VALUE_PROFILE_COLUMNS = (
     "sample_values",
+    "sample_values_complete",
     "distinct_values",
     "is_unique",
     "distinct_ratio",
@@ -560,6 +623,34 @@ def clear_column_values(table_id: str, column_names: Sequence[str]) -> None:
     )
 
 
+def replace_column_descriptions(
+    table_id: str, replacements: dict[str, tuple[str, str]]
+) -> list[str]:
+    """Replace columns' descriptions, each given as ``name: (current, new)``.
+
+    A column is written only while its description still reads *current*, so
+    an edit saved in the meantime is never replaced. Certification is not a
+    reason to skip one, and is left as it is: a metadata batch certifies the
+    source's own documentation (``apply_metadata_batch(certify=True)``), which
+    is exactly the text these replacements shorten.
+    Returns the names of the columns written.
+    """
+    names: list[str] = []
+    for name, (current, new) in replacements.items():
+        rows = store().query_write(
+            update(s.catalog_column)
+            .where(
+                s.catalog_column.c.table_id == table_id,
+                s.catalog_column.c.name == name,
+                s.catalog_column.c.description == current,
+            )
+            .values(description=new)
+            .returning(s.catalog_column.c.name)
+        )
+        names.extend(row["name"] for row in rows)
+    return names
+
+
 def store_column_uniqueness(table_id: str, uniqueness: dict[str, bool]) -> None:
     """Write ``is_unique`` flags onto a table's columns."""
     if not uniqueness:
@@ -583,6 +674,17 @@ def store_column_distinct_values(table_id: str, values: dict[str, list]) -> None
         if (dumped := dump_sample_values(column_values)) is not None
     }
     _set_column_property(table_id, encoded, "distinct_values")
+
+
+def store_column_sample_values_complete(
+    table_id: str, complete: dict[str, bool]
+) -> None:
+    """Write whether each column's ``sample_values`` hold all of its values."""
+    _set_column_property(
+        table_id,
+        {name: bool(flag) for name, flag in complete.items()},
+        "sample_values_complete",
+    )
 
 
 def store_column_distinct_ratios(table_id: str, ratios: dict[str, float]) -> None:
@@ -1237,6 +1339,7 @@ def fetch_tables_by_ids(table_ids: list[str]) -> list[dict[str, Any]]:
                 table_description_expr().label("description"),
                 table_description_certified_expr().label("description_certified"),
                 s.catalog_table.c.pk,
+                s.catalog_table.c.partition_columns,
                 s.catalog_database.c.name.label("database_name"),
                 s.catalog_schema.c.name.label("schema_name"),
                 s.catalog_column.c.id.label("column_id"),
@@ -1248,6 +1351,7 @@ def fetch_tables_by_ids(table_ids: list[str]) -> list[dict[str, Any]]:
                 column_attribute_certified_expr().label("attribute_certified"),
                 s.catalog_column.c.format,
                 s.catalog_column.c.sample_values,
+                s.catalog_column.c.sample_values_complete,
                 s.catalog_column.c.is_nullable,
                 s.catalog_column.c.is_not_useful,
                 semantic_fk_target.label("semantic_fk"),
@@ -1286,6 +1390,9 @@ def fetch_tables_by_ids(table_ids: list[str]) -> list[dict[str, Any]]:
                 # which costs it every edge and makes it unusable in
                 # `FOR EACH`. It has to survive every path to relevant_tables.
                 "pk": row.get("pk") or [],
+                # NULL is "not settled" and stays None; an empty list is
+                # "settled, not partitioned". Readers render neither.
+                "partition_columns": row.get("partition_columns"),
                 "columns": [],
             },
         )
@@ -1308,7 +1415,8 @@ def fetch_tables_by_ids(table_ids: list[str]) -> list[dict[str, Any]]:
                     "own_description": _joined_descriptions(row["own_description"]),
                     "own_description_certified": bool(row["own_certified"]),
                     "format": row["format"],
-                    "sample_values": parse_sample_values(row["sample_values"]),
+                    "sample_values": _stored_sample_values(row["sample_values"]),
+                    "sample_values_complete": row.get("sample_values_complete"),
                     "is_nullable": row["is_nullable"],
                     "is_not_useful": bool(row["is_not_useful"]),
                     "semantic_fk": row["semantic_fk"],

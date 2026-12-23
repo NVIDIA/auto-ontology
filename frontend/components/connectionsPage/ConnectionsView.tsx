@@ -4,7 +4,7 @@
 
 'use client';
 
-import { useState } from 'react';
+import { type ReactNode, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Placeholders } from '@/assets/images/placeholders';
 import { Button } from '@/common/Button';
@@ -17,6 +17,9 @@ import { ConnectionModal } from '@/components/connectionsPage/ConnectionModal';
 import { ConfirmModal } from '@/common/modal';
 import { Toast } from '@/common/Toast';
 import { Icon, IconName } from '@/common/icons';
+import { Text } from '@/common/Text';
+import { TextVariant } from '@/enums/text';
+import { SettingsSection } from '@/components/settings/SettingsSection';
 import { ProductSpinner } from '@/common/Spinner';
 import { connectionsApi } from '@/api/connections';
 import {
@@ -26,7 +29,12 @@ import {
 } from '@/lib/queries/connections';
 import type { Connection } from '@/types/connection';
 
-export const ConnectionsView = () => {
+export type ConnectionsViewProps = {
+	/** Read-only CONNECTION_STRINGS list, shown above the UI-managed connections. */
+	envSection?: ReactNode;
+};
+
+export const ConnectionsView = ({ envSection = null }: ConnectionsViewProps) => {
 	const queryClient = useQueryClient();
 
 	// Prefetched by the root layout, so the cards are usually drawn on the
@@ -37,7 +45,7 @@ export const ConnectionsView = () => {
 		error: loadError,
 		refetch,
 	} = useQuery(connectionQueries.list());
-	const error = loadError?.message ?? null;
+	const error = loadError ? 'Unable to load connections.' : null;
 
 	/** Where a write puts what it just changed — the list the page reads from. */
 	const patchConnections = (update: Parameters<typeof patchConnectionList>[1]) =>
@@ -130,6 +138,24 @@ export const ConnectionsView = () => {
 		setDeletingConnection(null);
 	};
 
+	const header = (
+		<>
+			<div className="mb-5 flex items-center gap-2">
+				<Icon name={IconName.Connection} className="h-6 w-6 shrink-0 text-body" />
+				<Text as="h1" variant={TextVariant.PageTitle}>
+					Connections
+				</Text>
+			</div>
+			{envSection}
+		</>
+	);
+
+	// CONNECTION_STRINGS is what the app reads while it is set, so connections
+	// made here would not be used: only the connection strings are offered.
+	if (envSection) {
+		return header;
+	}
+
 	// Nothing of the page is shown until the list is known: the title and cards,
 	// or the empty state, would flash and then be swapped out.
 	if (loading) {
@@ -140,30 +166,27 @@ export const ConnectionsView = () => {
 		);
 	}
 
-	const header = (
-		<div className="mb-5 flex items-center gap-3">
-			<Icon name={IconName.Connection} className="h-6 w-6 shrink-0 text-body" />
-			<h1 className="text-xl font-semibold text-heading">Connections</h1>
-		</div>
-	);
-
 	if (error) {
 		return (
 			<>
 				{header}
-				<div className="flex h-full w-full flex-1 flex-col items-center justify-center gap-3 px-6">
-					<p className="text-sm text-error-text">{error}</p>
-					<Button
-						theme={ButtonTheme.Secondary}
-						size={Size.REGULAR}
-						type="button"
-						onClick={() => {
-							void refetch();
-						}}
-					>
-						Retry
-					</Button>
-				</div>
+				<SettingsSection title="Connections">
+					<div className="flex items-center justify-between gap-4">
+						<p className="text-sm text-secondary">
+							We couldn’t load your connections. Check your connection and try again.
+						</p>
+						<Button
+							theme={ButtonTheme.Secondary}
+							size={Size.REGULAR}
+							type="button"
+							onClick={() => {
+								void refetch();
+							}}
+						>
+							Try again
+						</Button>
+					</div>
+				</SettingsSection>
 			</>
 		);
 	}
@@ -171,22 +194,12 @@ export const ConnectionsView = () => {
 	return (
 		<>
 			{header}
-			<div className="flex h-full w-full min-w-0 flex-1 flex-col items-start">
-				{connections.length === 0 ? (
-					<EmptyState
-						variant={EmptyStateVariant.Borderless}
-						illustration={<Placeholders.NoConnections />}
-						title="No Connections Created Yet"
-						action={{
-							shadow: false,
-							label: 'Create New Connection',
-							icon: IconName.Database,
-							onClick: handleCreateConnection,
-						}}
-					/>
-				) : (
-					<div className="flex w-full flex-col items-start gap-5">
-						<div className="flex w-full justify-end">
+			<div className="flex w-full min-w-0 flex-col">
+				<SettingsSection
+					title="Your Connections"
+					hint="Databases this workspace can read from. Passwords are stored securely and never shown."
+					action={
+						connections.length > 0 ? (
 							<Button
 								theme={ButtonTheme.Primary}
 								size={Size.REGULAR}
@@ -195,9 +208,25 @@ export const ConnectionsView = () => {
 								iconPosition="left"
 							>
 								<Icon name={IconName.Database} className="h-6 w-6" />
-								Create New Connection
+								Add Connection
 							</Button>
-						</div>
+						) : undefined
+					}
+				>
+					{connections.length === 0 ? (
+						<EmptyState
+							variant={EmptyStateVariant.Borderless}
+							illustration={<Placeholders.NoConnections />}
+							title="Connect your first database"
+							description="Add a connection to start exploring your data."
+							action={{
+								shadow: false,
+								label: 'Add Connection',
+								icon: IconName.Database,
+								onClick: handleCreateConnection,
+							}}
+						/>
+					) : (
 						<ConnectionsInfoCardView
 							connections={connections}
 							onEdit={handleEditConnection}
@@ -207,8 +236,8 @@ export const ConnectionsView = () => {
 							}}
 							ssoFederationPending={ssoFederationPending}
 						/>
-					</div>
-				)}
+					)}
+				</SettingsSection>
 
 				<ConfirmModal
 					open={deletingConnection !== null}

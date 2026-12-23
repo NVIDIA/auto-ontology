@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
@@ -26,14 +27,21 @@ logger = logging.getLogger(__name__)
 
 from auto_ontology.version import get_app_version  # noqa: E402
 from auto_ontology.dal import close_store  # noqa: E402
+from auto_ontology.vdb.postgres import dispose_engine  # noqa: E402
 from auto_ontology.dal.schema_version import require_current_schema  # noqa: E402
+from auto_ontology.infra.gateway_auth import (  # noqa: E402
+    GatewayAuthMiddleware,
+    require_gateway_secret,
+)
 from auto_ontology.server.chat.router import router as chat_router  # noqa: E402
 from auto_ontology.server.chat.worker import get_pool, shutdown_pool  # noqa: E402
 from auto_ontology.server.connections.router import router as connections_router  # noqa: E402
+from auto_ontology.server.conversation_uploads.router import (  # noqa: E402
+    router as conversation_uploads_router,
+)
 from auto_ontology.server.datasources.router import router as datasources_router  # noqa: E402
 from auto_ontology.server.exploration.router import router as exploration_router  # noqa: E402
 from auto_ontology.server.health.router import router as health_router  # noqa: E402
-from auto_ontology.server.metadata.router import router as metadata_router  # noqa: E402
 from auto_ontology.server.rules.router import router as rules_router  # noqa: E402
 from auto_ontology.server.semantic_compilation.router import (  # noqa: E402
     router as semantic_compilation_router,
@@ -58,6 +66,7 @@ async def lifespan(_app: FastAPI):
     # lifespan runs only when the app is actually served, which covers both
     # documented commands: `python -m auto_ontology.server` and `uvicorn ... --factory`.
     require_current_schema()
+    require_gateway_secret()
 
     # Kick off the chat worker pool's initial warm spawn at boot. The pool
     # itself is lazy on first use, but eagerly initialising here means the
@@ -69,6 +78,13 @@ async def lifespan(_app: FastAPI):
         # Tear down warm subprocesses before exiting so we don't leak them.
         shutdown_pool()
         close_store()
+        # Off the event loop: disposal waits on the engine's own loop thread.
+        await asyncio.to_thread(dispose_engine)
+
+
+# Probes carry no credentials and return only a status. Everything else under
+# /api, the OpenAPI document included, needs the gateway token.
+HEALTH_PATHS = ("/api/health", "/api/health/live")
 
 
 def create_app() -> FastAPI:
@@ -80,6 +96,9 @@ def create_app() -> FastAPI:
     """
     app = FastAPI(title="Auto Ontology API", lifespan=lifespan)
 
+    # Added before CORS, which makes CORS the outer layer: a preflight is
+    # answered there, and a refused request still carries CORS headers.
+    app.add_middleware(GatewayAuthMiddleware, exempt_paths=HEALTH_PATHS)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=[
@@ -97,7 +116,6 @@ def create_app() -> FastAPI:
     app.include_router(exploration_router, prefix="/api", tags=["exploration"])
     app.include_router(connections_router, prefix="/api", tags=["connections"])
     app.include_router(chat_router, prefix="/api", tags=["chat"])
-    app.include_router(metadata_router, prefix="/api", tags=["metadata"])
     app.include_router(health_router, prefix="/api", tags=["health"])
     app.include_router(sql_attributes_router, prefix="/api", tags=["sql-attributes"])
     app.include_router(
@@ -112,6 +130,9 @@ def create_app() -> FastAPI:
         model_interchange_router, prefix="/api", tags=["model-interchange"]
     )
     app.include_router(search_router, prefix="/api", tags=["search"])
+    app.include_router(
+        conversation_uploads_router, prefix="/api", tags=["conversation-uploads"]
+    )
 
     return app
 

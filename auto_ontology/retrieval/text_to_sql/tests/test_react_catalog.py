@@ -2,6 +2,7 @@
 # All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+import sqlite3
 from types import SimpleNamespace
 from typing import Any
 
@@ -9,6 +10,7 @@ import pandas as pd
 import pytest
 
 from auto_ontology.retrieval.text_to_sql.react import catalog as tool
+from auto_ontology.retrieval.text_to_sql.react import config
 from auto_ontology.retrieval.text_to_sql.react import siblings
 from auto_ontology.retrieval.text_to_sql.react.context import ToolContext
 
@@ -326,6 +328,44 @@ def test_the_cast_names_the_dialects_text_type() -> None:
     )
 
 
+@pytest.mark.parametrize(
+    ("method", "suffix"),
+    [
+        ("declared", ""),
+        ("value_match", ""),
+        ("meaning_judged", " /* unverified */"),
+        ("llm_pick", " /* unverified */"),
+        (None, ""),
+    ],
+)
+def test_a_join_is_marked_unverified_only_when_its_method_is_unbacked(
+    method, suffix
+) -> None:
+    hop = {**_TEXT_TO_INTEGER, "source_type": "integer", "method": method}
+    assert tool._hop_text(hop) == (
+        f"public.orders.customer_ref = public.customers.id{suffix}"
+    )
+
+
+def test_a_condition_copied_with_its_unverified_mark_still_runs() -> None:
+    hop = {**_TEXT_TO_INTEGER, "source_type": "integer", "method": "llm_pick"}
+    condition = tool._hop_text(hop)
+    db = sqlite3.connect(":memory:")
+    db.execute("ATTACH ':memory:' AS public")
+    db.execute("CREATE TABLE public.orders (customer_ref INTEGER)")
+    db.execute("CREATE TABLE public.customers (id INTEGER)")
+    db.execute("INSERT INTO public.orders VALUES (1)")
+    db.execute("INSERT INTO public.customers VALUES (1)")
+
+    rows = db.execute(
+        "SELECT public.customers.id FROM public.orders "
+        f"JOIN public.customers ON {condition} LIMIT 1"
+    ).fetchall()
+
+    assert "unverified" in condition
+    assert rows == [(1,)]
+
+
 def test_columns_of_the_same_non_text_type_are_joined_as_they_are() -> None:
     hop = {**_TEXT_TO_INTEGER, "source_type": "bigint", "trim": True}
     assert tool._hop_text(hop, "postgres") == (
@@ -359,6 +399,21 @@ def test_only_the_first_few_stored_values_of_a_column_are_shown() -> None:
     assert "BANNED" not in text
 
 
+def test_every_stored_value_is_shown_when_clipping_is_off(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_CLIP_CATALOG", "false")
+    statuses = ["ACTIVE", "CHURNED", "PENDING", "PAUSED", "TRIAL", "BANNED", "CLOSED"]
+    table = {
+        **CUSTOMERS,
+        "columns": [{"name": "status", "data_type": "TEXT", "sample_values": statuses}],
+    }
+
+    text = tool._table_block(table, set(), seen_before=False)
+
+    assert "values: " + ", ".join(repr(s) for s in statuses) in text
+
+
 def test_stored_values_are_left_out_when_the_question_has_value_anchors(
     calls: dict,
 ) -> None:
@@ -385,6 +440,92 @@ def test_a_long_description_is_clipped() -> None:
 
     clipped = " ".join(long.split())[:159] + "…"
     assert text.count(clipped) == 2
+
+
+def _text(length: int) -> str:
+    """Words of *length* characters once whitespace is collapsed, stored with
+    extra spaces and line breaks, as a hand-written description often is."""
+    text = ("word " * length)[:length]
+    if text.endswith(" "):
+        text = text[:-1] + "s"
+    return text.replace(" ", "  \n ")
+
+
+def _collapsed(text: str) -> str:
+    return " ".join(text.split())
+
+
+def test_the_description_clip_is_160_characters_by_default() -> None:
+    assert config.max_description_chars() == 160
+    whole = tool._definition_block({**REVENUE, "description": _text(160)})
+    cut = tool._definition_block({**REVENUE, "description": _text(161)})
+
+    assert _collapsed(_text(160)) in whole
+    assert "…" not in whole
+    assert _collapsed(_text(161))[:159] + "…" in cut
+
+
+def test_the_description_clip_follows_its_setting(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_MAX_DESCRIPTION_CHARS", "2000")
+
+    def block(length: int) -> str:
+        table = {
+            **CUSTOMERS,
+            "description": _text(length),
+            "columns": [
+                {"name": "status", "data_type": "TEXT", "description": _text(length)}
+            ],
+        }
+        return tool._table_block(table, set(), seen_before=False)
+
+    whole, cut = block(2000), block(2001)
+
+    assert whole.count(_collapsed(_text(2000))) == 2
+    assert "…" not in whole
+    assert cut.count(_collapsed(_text(2001))[:1999] + "…") == 2
+    assert _collapsed(_text(2001)) not in cut
+
+
+def test_a_definition_description_follows_the_clip_setting(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_MAX_DESCRIPTION_CHARS", "2000")
+    whole = tool._definition_block({**REVENUE, "description": _text(2000)})
+    cut = tool._definition_block({**REVENUE, "description": _text(2001)})
+
+    assert _collapsed(_text(2000)) in whole
+    assert "…" not in whole
+    assert _collapsed(_text(2001))[:1999] + "…" in cut
+
+
+def test_a_long_description_is_shown_whole_when_the_clip_is_raised_and_off(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_MAX_DESCRIPTION_CHARS", "2000")
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_CLIP_CATALOG", "false")
+    whole = tool._definition_block({**REVENUE, "description": _text(3000)})
+
+    assert _collapsed(_text(3000)) in whole
+    assert "…" not in whole
+
+
+def test_a_long_description_is_shown_whole_when_clipping_is_off(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_CLIP_CATALOG", "false")
+    long = "word " * 60
+    table = {
+        **CUSTOMERS,
+        "description": long,
+        "columns": [{"name": "status", "data_type": "TEXT", "description": long}],
+    }
+
+    text = tool._table_block(table, set(), seen_before=False)
+
+    assert text.count(" ".join(long.split())) == 2
+    assert "…" not in text
 
 
 def test_a_column_flagged_not_useful_is_left_out(
@@ -423,6 +564,132 @@ def test_the_columns_of_a_composite_key_are_not_marked() -> None:
     assert "PRIMARY KEY" not in text
     assert "  order_id INT\n" in text
     assert "cust_ref INT — Who placed" in text
+
+
+def test_a_column_that_holds_no_value_says_so_first_on_its_line() -> None:
+    bare = {"name": "fld_08", "data_type": "TEXT", "sample_values": []}
+    described = {
+        **bare,
+        "description": "Second address line",
+        "format": "A9",
+        "semantic_fk": "crm.sites.code",
+    }
+
+    assert tool._column_line(bare, {}) == f"  fld_08 TEXT — {tool._EMPTY_COLUMN_MARK}"
+    assert tool._column_line(described, {}) == (
+        f"  fld_08 TEXT — {tool._EMPTY_COLUMN_MARK}; Second address line; "
+        "format: A9; references crm.sites.code"
+    )
+    assert tool._column_line(bare, {}, frozenset({"fld_08"})) == (
+        f"  fld_08 TEXT ← matches the query — {tool._EMPTY_COLUMN_MARK}"
+    )
+
+
+@pytest.mark.parametrize(
+    ("column", "line"),
+    [
+        ({"name": "fld_08", "data_type": "TEXT"}, "  fld_08 TEXT"),
+        (
+            {"name": "fld_08", "data_type": "TEXT", "sample_values": None},
+            "  fld_08 TEXT",
+        ),
+        (
+            {"name": "fld_08", "data_type": "TEXT", "sample_values": ["a", "b"]},
+            "  fld_08 TEXT — values: 'a', 'b'",
+        ),
+        # Values that are falsy are still values.
+        (
+            {"name": "fld_08", "data_type": "INT", "sample_values": [0]},
+            "  fld_08 INT — values: 0",
+        ),
+        (
+            {"name": "fld_08", "data_type": "TEXT", "sample_values": [""]},
+            "  fld_08 TEXT — values: ''",
+        ),
+        # Free text in a description is no record.
+        (
+            {"name": "fld_08", "data_type": "TEXT", "description": "No values yet"},
+            "  fld_08 TEXT — No values yet",
+        ),
+    ],
+)
+def test_only_the_record_marks_a_column_as_empty(column: dict, line: str) -> None:
+    assert tool._column_line(column, {}) == line
+
+
+_TIERS = ["Low", "Medium", "Medium2", "High", "Highest", "Highest2", "Highest3"]
+
+
+def test_a_complete_list_is_shown_whole_and_says_so() -> None:
+    # Past the 5-value clip: a full list cut to 5 would hide 'Highest2' and
+    # 'Highest3' and still read as the column's values.
+    column = {
+        "name": "tier",
+        "data_type": "TEXT",
+        "sample_values": _TIERS,
+        "sample_values_complete": True,
+    }
+    assert tool._column_line(column, {}) == (
+        "  tier TEXT — values (all when profiled): "
+        + ", ".join(repr(t) for t in _TIERS)
+    )
+
+
+def test_a_partial_list_says_it_holds_examples() -> None:
+    column = {
+        "name": "zone",
+        "data_type": "TEXT",
+        "sample_values": ["GS-1", "GS-2"],
+        "sample_values_complete": False,
+    }
+    assert tool._column_line(column, {}) == (
+        "  zone TEXT — values (examples, not all): 'GS-1', 'GS-2'"
+    )
+
+
+def test_a_shortened_table_marks_its_empty_columns() -> None:
+    table = {
+        **ORDERS,
+        "columns": [
+            {"name": "order_id", "data_type": "INT", "sample_values": [1, 2]},
+            {"name": "fld_07", "data_type": "TEXT", "sample_values": []},
+            {
+                "name": "fld_08",
+                "data_type": "TEXT",
+                "sample_values": [],
+                "semantic_fk": "crm.sites.code",
+            },
+        ],
+    }
+
+    lines = tool._short_table_block(table, {"fld_07"}).splitlines()
+
+    assert lines[1:] == [
+        "  order_id INT PRIMARY KEY",
+        f"  fld_07 TEXT ← matches the query — {tool._EMPTY_COLUMN_MARK}",
+        f"  fld_08 TEXT — references crm.sites.code — {tool._EMPTY_COLUMN_MARK}",
+    ]
+
+
+def test_the_mark_stays_when_the_question_has_value_anchors(
+    calls: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Stored values give way to the anchors; "this column is empty" is no value."""
+    customers = {
+        **CUSTOMERS,
+        "columns": [
+            {"name": "status", "data_type": "TEXT", "sample_values": ["ACTIVE"]},
+            {"name": "fax", "data_type": "TEXT", "sample_values": []},
+        ],
+    }
+    monkeypatch.setitem(TABLES, "t-customers", customers)
+    ctx = _ctx()
+    ctx.value_anchors_shown = True
+
+    text = tool.retrieve(ctx, "customer status")
+
+    assert "ACTIVE" not in text
+    assert f"fax TEXT — {tool._EMPTY_COLUMN_MARK}" in text
 
 
 def test_a_shortened_table_still_marks_its_key() -> None:
@@ -1052,6 +1319,27 @@ def test_a_table_named_only_past_the_clipped_sql_is_not_in_view(
     assert not ctx.was_shown("finance", "hidden_ledger")
 
 
+def test_a_long_definition_sql_is_shown_whole_when_clipping_is_off(
+    calls: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_CLIP_CATALOG", "false")
+    padding = ", ".join(f"c{i}" for i in range(300))
+    long_sql = (
+        f"SELECT {padding} FROM finance.refunds r "
+        "JOIN finance.hidden_ledger h ON h.id = r.id"
+    )
+    long = {**REVENUE, "sql": long_sql}
+    monkeypatch.setattr(
+        tool, "_get_candidates_information", lambda *a, **k: [dict(long)]
+    )
+    ctx = _ctx()
+
+    text = tool.retrieve(ctx, "refunds")
+
+    assert "JOIN finance.hidden_ledger h ON h.id = r.id" in text
+    assert ctx.was_shown("finance", "hidden_ledger")
+
+
 ORDERS_ARCHIVE = {
     "id": "t-orders-archive",
     "name": "orders_archive",
@@ -1431,3 +1719,400 @@ def test_the_flag_lets_a_column_show_its_attribute_description(
 
     assert "[certified] [attribute] Lifecycle stage of the customer." in text
     assert "Account status code." not in text
+
+
+# ----------------------------------------------------------------------
+# Partition columns
+# ----------------------------------------------------------------------
+
+EVENTS = {
+    "id": "t-events",
+    "name": "events",
+    "schema_name": "web",
+    "database_name": "shop",
+    "description": "One row per page view",
+    "pk": ["event_id"],
+    "partition_columns": ["event_day"],
+    "columns": [
+        {"name": "event_id", "data_type": "INT"},
+        {"name": "page", "data_type": "TEXT", "description": "Page shown"},
+        {"name": "visitor", "data_type": "INT"},
+        {"name": "event_day", "data_type": "DATE", "description": "Day of the view"},
+        {"name": "event_hour", "data_type": "INT"},
+    ],
+}
+NOTE_ONE = (
+    " [partition column: event_day — filter on it only when the question bounds "
+    "this column's own values; never invent a filter or guess a value]"
+)
+NOTE_TWO = (
+    " [partition columns: event_day, event_hour — filter on one only when the "
+    "question bounds that column's own values; never invent a filter or guess a "
+    "value]"
+)
+
+
+def test_a_full_block_states_the_partition_column_before_the_description() -> None:
+    text = tool._table_block(EVENTS, set(), False)
+
+    assert text.splitlines() == [
+        f"TABLE web.events{NOTE_ONE} — One row per page view",
+        "  event_id INT PRIMARY KEY",
+        "  page TEXT — Page shown",
+        "  visitor INT",
+        "  event_day DATE — partition column; Day of the view",
+        "  event_hour INT",
+    ]
+
+
+def test_several_partition_columns_are_all_listed_and_marked() -> None:
+    table = {**EVENTS, "partition_columns": ["event_day", "event_hour"]}
+
+    text = tool._table_block(table, set(), False)
+
+    assert text.splitlines() == [
+        f"TABLE web.events{NOTE_TWO} — One row per page view",
+        "  event_id INT PRIMARY KEY",
+        "  page TEXT — Page shown",
+        "  visitor INT",
+        "  event_day DATE — partition column; Day of the view",
+        "  event_hour INT — partition column",
+    ]
+
+
+def test_the_note_stands_alone_when_the_table_has_no_description() -> None:
+    table = {**EVENTS, "description": None}
+
+    assert tool._table_block(table, set(), False).splitlines()[0] == (
+        f"TABLE web.events{NOTE_ONE}"
+    )
+
+
+def test_the_note_is_not_clipped_with_a_long_description() -> None:
+    table = {**EVENTS, "description": "word " * 100}
+
+    header = tool._table_block(table, set(), False).splitlines()[0]
+
+    assert header.startswith(f"TABLE web.events{NOTE_ONE} — word word")
+    assert header.endswith("…")
+
+
+def test_a_matched_partition_column_carries_both_marks() -> None:
+    text = tool._table_block(EVENTS, {"event_day"}, False)
+
+    assert (
+        "  event_day DATE ← matches the query — partition column; Day of the view"
+        in text.splitlines()
+    )
+
+
+def test_partition_names_match_columns_whatever_their_case() -> None:
+    table = {**EVENTS, "partition_columns": ["EVENT_DAY"]}
+
+    text = tool._table_block(table, set(), False)
+
+    assert "  event_day DATE — partition column; Day of the view" in text.splitlines()
+
+
+def test_a_shortened_block_states_and_keeps_the_partition_column() -> None:
+    text = tool._short_table_block(EVENTS, set())
+
+    assert text.splitlines() == [
+        "TABLE web.events [partitioned by: event_day] — One row per page view "
+        "(shortened to fit)",
+        "  event_id INT PRIMARY KEY",
+        "  event_day DATE",
+        "  … 3 more columns not shown; retrieve web.events to see all of them",
+    ]
+
+
+def test_an_earlier_shown_block_states_the_partition_column() -> None:
+    text = tool._table_block(EVENTS, {"event_day", "page"}, True)
+
+    assert text.splitlines() == [
+        "TABLE web.events [partitioned by: event_day] — One row per page view "
+        "(shown earlier; matched columns only)",
+        "  page TEXT — Page shown",
+        "  event_day DATE — partition column; Day of the view",
+    ]
+
+
+def test_a_wide_table_shows_its_partition_column_like_a_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_MAX_COLUMNS_PER_TABLE", "3")
+
+    text = tool._table_block(EVENTS, {"visitor"}, False)
+
+    assert text.splitlines() == [
+        f"TABLE web.events{NOTE_ONE} — One row per page view",
+        "  visitor INT ← matches the query",
+        "  event_id INT PRIMARY KEY",
+        "  event_day DATE — partition column; Day of the view",
+        "  … 2 more columns not shown; retrieve with a narrower query to see them",
+    ]
+
+
+def test_the_matches_and_the_key_fill_the_cap_before_a_partition_column(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two matches and a cap of three leave one place, and the key takes it.
+
+    The table line still names the partition column.
+    """
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_MAX_COLUMNS_PER_TABLE", "3")
+
+    text = tool._table_block(EVENTS, {"page", "visitor"}, False)
+
+    assert text.splitlines() == [
+        f"TABLE web.events{NOTE_ONE} — One row per page view",
+        "  page TEXT ← matches the query — Page shown",
+        "  visitor INT ← matches the query",
+        "  event_id INT PRIMARY KEY",
+        "  … 2 more columns not shown; retrieve with a narrower query to see them",
+    ]
+
+
+def test_more_matches_than_the_cap_leave_out_the_partition_columns(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_MAX_COLUMNS_PER_TABLE", "2")
+    table = {**EVENTS, "partition_columns": ["event_day", "event_hour"]}
+
+    text = tool._table_block(table, {"page", "visitor", "event_id"}, False)
+
+    shown = [line.split()[0] for line in text.splitlines()[1:-1]]
+    assert shown == ["event_id", "page"]
+    assert text.splitlines()[0].startswith(f"TABLE web.events{NOTE_TWO}")
+
+
+#: A wide table with four partition columns and a reference to another table.
+_WIDE = {
+    **EVENTS,
+    "partition_columns": ["p1", "p2", "p3", "p4"],
+    "columns": [
+        {"name": "event_id", "data_type": "INT"},
+        {"name": "page", "data_type": "TEXT"},
+        {"name": "visitor", "data_type": "INT", "semantic_fk": "crm.visitors.id"},
+        {"name": "p1", "data_type": "INT"},
+        {"name": "p2", "data_type": "INT"},
+        {"name": "p3", "data_type": "INT"},
+        {"name": "p4", "data_type": "INT"},
+        {"name": "other", "data_type": "INT"},
+    ],
+}
+
+
+def test_the_partition_columns_take_at_most_half_the_cap_before_the_references(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Cap six: a match, the key, three partition columns, the reference."""
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_MAX_COLUMNS_PER_TABLE", "6")
+
+    text = tool._table_block(_WIDE, {"page"}, False)
+
+    shown = [line.split()[0] for line in text.splitlines()[1:-1]]
+    assert shown == ["page", "event_id", "p1", "p2", "p3", "visitor"]
+    assert "2 more columns not shown" in text.splitlines()[-1]
+
+
+def test_places_the_references_leave_go_to_the_remaining_partition_columns(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_MAX_COLUMNS_PER_TABLE", "7")
+
+    text = tool._table_block(_WIDE, {"page"}, False)
+
+    shown = [line.split()[0] for line in text.splitlines()[1:-1]]
+    assert shown == ["page", "event_id", "p1", "p2", "p3", "p4", "visitor"]
+
+
+def test_a_matched_partition_column_takes_a_place_as_a_match(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """It counts as a match, so the partition share still has its places."""
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_MAX_COLUMNS_PER_TABLE", "4")
+
+    text = tool._table_block(_WIDE, {"p4"}, False)
+
+    shown = [line.split()[0] for line in text.splitlines()[1:-1]]
+    assert shown == ["p4", "event_id", "p1", "p2"]
+
+
+def test_a_wide_table_without_the_field_hides_that_column(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_MAX_COLUMNS_PER_TABLE", "3")
+    table = {**EVENTS, "partition_columns": None}
+
+    text = tool._table_block(table, {"visitor"}, False)
+
+    assert text.splitlines() == [
+        "TABLE web.events — One row per page view",
+        "  visitor INT ← matches the query",
+        "  event_id INT PRIMARY KEY",
+        "  … 3 more columns not shown; retrieve with a narrower query to see them",
+    ]
+
+
+@pytest.mark.parametrize(
+    "unset",
+    [{}, {"partition_columns": None}, {"partition_columns": []}],
+    ids=["no field", "not settled", "not partitioned"],
+)
+def test_a_table_without_partition_columns_renders_as_before(unset: dict) -> None:
+    table = {
+        key: value for key, value in EVENTS.items() if key != "partition_columns"
+    } | unset
+
+    assert tool._table_block(table, {"page"}, False).splitlines() == [
+        "TABLE web.events — One row per page view",
+        "  event_id INT PRIMARY KEY",
+        "  page TEXT ← matches the query — Page shown",
+        "  visitor INT",
+        "  event_day DATE — Day of the view",
+        "  event_hour INT",
+    ]
+    assert tool._short_table_block(table, {"page"}).splitlines() == [
+        "TABLE web.events — One row per page view (shortened to fit)",
+        "  event_id INT PRIMARY KEY",
+        "  page TEXT ← matches the query",
+        "  … 3 more columns not shown; retrieve web.events to see all of them",
+    ]
+    assert tool._table_block(table, {"page"}, True).splitlines() == [
+        "TABLE web.events — One row per page view (shown earlier; matched columns only)",
+        "  page TEXT — Page shown",
+    ]
+
+
+@pytest.mark.parametrize("stored", ["event_day", 7, {"event_day": True}])
+def test_a_field_that_is_not_a_list_is_not_rendered(stored: object) -> None:
+    table = {**EVENTS, "partition_columns": stored}
+
+    assert "partition" not in tool._table_block(table, set(), False)
+
+
+@pytest.mark.parametrize(
+    "stored", [["gone_col"], ["gone_col", "also_gone"]], ids=["one", "two"]
+)
+def test_a_stored_name_that_is_no_longer_a_column_is_not_rendered(
+    stored: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The record can be older than the columns, which are current."""
+    stale = {**EVENTS, "partition_columns": stored}
+    plain = {key: value for key, value in EVENTS.items() if key != "partition_columns"}
+
+    for matched in (set(), {"page"}, {"gone_col"}):
+        assert tool._table_block(stale, matched, False) == tool._table_block(
+            plain, matched, False
+        )
+        assert tool._short_table_block(stale, matched) == tool._short_table_block(
+            plain, matched
+        )
+        assert tool._table_block(stale, matched, True) == tool._table_block(
+            plain, matched, True
+        )
+
+    # Nor does it take a place among the columns of a wide table.
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_MAX_COLUMNS_PER_TABLE", "3")
+    assert tool._table_block(stale, {"visitor"}, False) == tool._table_block(
+        plain, {"visitor"}, False
+    )
+
+
+def test_of_two_stored_names_the_one_still_a_column_is_rendered() -> None:
+    table = {**EVENTS, "partition_columns": ["gone_col", "event_hour"]}
+
+    assert tool._table_block(table, set(), False).splitlines()[0] == (
+        "TABLE web.events [partition column: event_hour — filter on it only when "
+        "the question bounds this column's own values; never invent a filter or "
+        "guess a value] — One row per page view"
+    )
+
+
+def test_a_table_given_without_columns_states_no_partition_column() -> None:
+    table = {**EVENTS, "columns": []}
+
+    assert tool._table_block(table, set(), False) == (
+        "TABLE web.events — One row per page view"
+    )
+
+
+def test_retrieve_renders_the_partition_column_of_a_found_table(
+    calls: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setitem(TABLES, "t-orders", {**ORDERS, "partition_columns": ["amount"]})
+    ctx = _ctx()
+
+    first = tool.retrieve(ctx, "how is revenue calculated")
+    again = tool.retrieve(ctx, "order amount")
+
+    note = (
+        "[partition column: amount — filter on it only when the question bounds "
+        "this column's own values; never invent a filter or guess a value]"
+    )
+    assert f"TABLE sales.orders {note} — One row per order" in first
+    assert "  amount REAL — partition column" in first.splitlines()
+    assert (
+        "TABLE sales.orders [partitioned by: amount] — One row per order "
+        "(shown earlier; matched columns only)\n"
+        "  amount REAL — partition column"
+    ) in again
+
+
+def test_retrieve_is_unchanged_for_tables_without_the_field(calls: dict) -> None:
+    text = tool.retrieve(_ctx(), "how is revenue calculated")
+
+    assert "partition" not in text
+    assert (
+        "TABLE sales.orders — One row per order\n  order_id INT PRIMARY KEY\n" in text
+    )
+
+
+def test_the_partition_columns_take_precedence_over_the_not_useful_flag() -> None:
+    table = {
+        **EVENTS,
+        "columns": [
+            {"name": "event_id", "data_type": "INT"},
+            {"name": "event_day", "data_type": "DATE", "is_not_useful": True},
+            {"name": "event_hour", "data_type": "INT", "is_not_useful": True},
+        ],
+    }
+
+    kept = tool._without_flagged_columns(table)
+
+    assert [c["name"] for c in kept["columns"]] == ["event_id", "event_day"]
+
+
+def test_a_partition_column_flagged_not_useful_is_still_shown(
+    calls: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The flag drops a column from the table, but not one the table line names."""
+    flagged = {"name": "load_day", "data_type": "DATE", "is_not_useful": True}
+    other = {"name": "rtype", "data_type": "TEXT", "is_not_useful": True}
+    customers = {
+        **CUSTOMERS,
+        "partition_columns": ["load_day"],
+        "columns": [*CUSTOMERS["columns"], flagged, other],
+    }
+    monkeypatch.setattr(
+        tool,
+        "fetch_tables_by_ids",
+        lambda ids: [customers for i in ids if i == customers["id"]],
+    )
+    ctx = _ctx()
+
+    text = tool.retrieve(ctx, "customer status")
+
+    assert (
+        "TABLE crm.customers [partition column: load_day — filter on it only when "
+        "the question bounds this column's own values; never invent a filter or "
+        "guess a value]"
+    ) in text
+    assert "  load_day DATE — partition column" in text.splitlines()
+    assert "rtype" not in text
+    assert [c["name"] for c in ctx.seen_tables["t-customers"]["columns"]] == [
+        "customer_id",
+        "status",
+        "load_day",
+    ]

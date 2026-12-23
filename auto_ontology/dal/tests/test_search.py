@@ -121,6 +121,11 @@ class World:
                 attribute_id=self.attribute, term_id=self.term
             )
         )
+        store().query_write(
+            s.column__has_attribute.insert().values(
+                column_id=self.column, attribute_id=self.attribute
+            )
+        )
         # An attribute has no page of its own, so these two are as unreachable
         # as an unrepresented Term: one has no Term at all, the other's Term is
         # itself hidden.
@@ -267,10 +272,16 @@ def test_short_tokens_still_match_here(world: World) -> None:
     assert search.fetch_global_search(["am"], ALL_TYPES, include_description=False)
 
 
-def test_no_tokens_matches_nothing() -> None:
-    """An empty token list ANDs to true, which would return the whole catalog."""
-    assert search.fetch_global_search([], ALL_TYPES, include_description=False) == []
-    assert search.count_global_search([], ALL_TYPES, include_description=False) == {}
+def test_no_tokens_matches_every_row(world: World) -> None:
+    """An empty token list is "browse by filter alone", so it is every row.
+
+    The service is what turns an unsearchable term (one character, or only
+    separators) into an empty answer before it gets here; see
+    ``_tokens_or_empty``.
+    """
+    names = _names(search.fetch_global_search([], ALL_TYPES, include_description=False))
+    assert f"{world.prefix}_total_amount" in names
+    assert search.count_global_search([], ALL_TYPES, include_description=False)
 
 
 # --------------------------------------------------------------------------
@@ -349,14 +360,38 @@ def test_any_one_of_the_tags_is_enough(world: World) -> None:
 def test_a_tag_filter_leaves_out_the_kinds_that_cannot_carry_one(
     world: World,
 ) -> None:
-    """``tag_target`` has no column for a Database or a Schema.
+    """``tag_target`` has no column for a Database.
 
-    So neither can ever satisfy a tag, and a search narrowed to one has no
-    reason to scan them — which is ``_tag_filter_rules_out`` dropping the
+    So it can never satisfy a tag, and a search narrowed to one has no
+    reason to scan it — which is ``_tag_filter_rules_out`` dropping the
     branch rather than the union filtering its rows away.
     """
     hits = _find(world, world.prefix, include_description=False, tag_ids=[world.tag])
-    assert {Labels.DB, Labels.SCHEMA}.isdisjoint({row["label"] for row in hits})
+    assert Labels.DB not in {row["label"] for row in hits}
+
+
+def test_a_tag_filter_finds_a_tagged_schema_and_only_that(world: World) -> None:
+    """Uses a tag of its own, so the shared fixture's other tests see no change."""
+    schema_tag = _add(s.tag, name=f"{world.prefix}_governed")
+
+    def tagged_schemas() -> list[dict]:
+        return _find(
+            world,
+            world.prefix,
+            {Labels.SCHEMA},
+            include_description=False,
+            tag_ids=[schema_tag],
+        )
+
+    try:
+        assert tagged_schemas() == []
+        store().query_write(
+            s.tag_target.insert().values(tag_id=schema_tag, schema_id=world.schema)
+        )
+        assert _names(tagged_schemas()) == {f"{world.prefix}_public"}
+    finally:
+        # The label goes with the tag.
+        store().query_write(s.tag.delete().where(s.tag.c.id == schema_tag))
 
 
 def test_the_untagged_sentinel_returns_what_carries_no_tag(world: World) -> None:
@@ -451,6 +486,25 @@ def test_a_tag_is_a_hit_in_its_own_right(world: World) -> None:
     assert [(row["name"], row["label"]) for row in hits] == [
         (f"{world.prefix}_curated", search.LABEL_TAG)
     ]
+
+
+def test_tag_names_match_what_carries_the_tag_only_when_asked(world: World) -> None:
+    query = f"{world.prefix}_pii"
+    tag_only = _find(world, query, include_description=False)
+    assert _names(tag_only) == {query}
+
+    widened = _find(world, query, include_description=False, include_tag_names=True)
+    assert _names(widened) == {
+        query,
+        f"{world.prefix}_rental",
+        f"{world.prefix}_Revenue",
+    }
+
+
+def test_matching_tag_names_leaves_untagged_objects_out(world: World) -> None:
+    query = f"{world.prefix}_curated"
+    widened = _find(world, query, include_description=False, include_tag_names=True)
+    assert _names(widened) == {query, f"{world.prefix}_total_amount"}
 
 
 def test_searching_descriptions_does_not_break_the_tag_branch(world: World) -> None:
@@ -791,6 +845,30 @@ def test_attribute_certification_stays_a_boolean(world: World) -> None:
         include_description=False,
     )
     assert [row["certified"] for row in hits] == [True]
+
+
+def test_an_attribute_its_source_no_longer_binds_is_not_certified(
+    world: World,
+) -> None:
+    store().query_write(
+        s.column_attribute_review.insert().values(
+            attribute_id=world.attribute, incompatible=True
+        )
+    )
+    try:
+        hits = _find(
+            world,
+            f"{world.prefix}_net_total",
+            {LABEL_COLUMN_ATTRIBUTE},
+            include_description=False,
+        )
+        assert [row["certified"] for row in hits] == [False]
+    finally:
+        store().query_write(
+            s.column_attribute_review.delete().where(
+                s.column_attribute_review.c.attribute_id == world.attribute
+            )
+        )
 
 
 def test_synonyms_match_whole_words_not_substrings(world: World) -> None:

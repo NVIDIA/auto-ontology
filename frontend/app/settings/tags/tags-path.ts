@@ -38,3 +38,15 @@ const TAGS_PANEL_FRAME = 'min-h-0 min-w-0 flex-1 bg-surface-system ';
  * past it.
  */
 export const TAGS_PANEL_CLASSNAME = `${TAGS_PANEL_FRAME} flex flex-col`;
+
+// The page holds as many rows as fit, so a tag list never scrolls. Heights in px:
+// a body row is the Table's h-9 plus its 1px divider; the rest is what surrounds
+// the rows — the panel's padding, the title, the toolbar, the pagination bar, the
+// gaps between them, the card's borders and its header — plus a little slack.
+// Nothing is counted under the pagination bar: it sits at the bottom of the
+// column, and the panel's own 40px padding (counted in the 80 below) is the
+// space under it.
+export const TAG_ROW_HEIGHT = 37;
+export const TAG_PAGE_CHROME = 80 + 28 + 36 + 40 + 3 * 20 + 2 + 33 + 8;
+export const MIN_TAG_PAGE_SIZE = 5;
+export const MAX_TAG_PAGE_SIZE = 50;

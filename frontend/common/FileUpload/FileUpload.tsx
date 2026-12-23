@@ -26,6 +26,10 @@ export type FileUploadProps = {
 	description?: string;
 	/** Return an error message to reject a file (e.g. wrong extension), or `null` to accept it. */
 	validate?: (file: File) => string | null;
+	/** An upload failure, shown under the zone with the design system's error mark. */
+	error?: string | null;
+	/** A confirmation, such as "File uploaded successfully", shown under the zone with the success mark. */
+	success?: string | null;
 	/** Called with the message returned by `validate` when a file is rejected. */
 	onError?: (message: string) => void;
 	'aria-label'?: string;
@@ -41,6 +45,8 @@ export const FileUpload = ({
 	label = 'Click to upload',
 	description,
 	validate,
+	error = null,
+	success = null,
 	onError,
 	'aria-label': ariaLabel = 'Upload a file',
 	className = '',
@@ -91,73 +97,93 @@ export const FileUpload = ({
 	};
 
 	return (
-		<div
-			role="button"
-			tabIndex={disabled ? -1 : 0}
-			onClick={handleBrowseClick}
-			onKeyDown={(event) => {
-				if (event.key !== 'Enter' && event.key !== ' ') return;
-				event.preventDefault();
-				handleBrowseClick();
-			}}
-			onDragOver={handleDragOver}
-			onDragLeave={handleDragLeave}
-			onDrop={handleDrop}
-			aria-disabled={disabled || undefined}
-			aria-busy={uploading || undefined}
-			aria-label={ariaLabel}
-			className={`flex flex-col items-center justify-center gap-2 rounded-lg border-2 border-dashed px-4 py-8 text-center transition-colors focus-visible:ring-2 focus-visible:ring-action/40 focus-visible:outline-none ${
-				disabled
-					? `cursor-default border-zinc-200 bg-white dark:border-zinc-800 dark:bg-[#18181b] ${uploading ? '' : 'opacity-60'}`
-					: `cursor-pointer ${
-							isDragOver
-								? 'border-action bg-action-light-hover'
-								: 'border-zinc-200 bg-white hover:border-secondary dark:border-zinc-700 dark:bg-[#18181b] dark:hover:border-secondary'
-						}`
-			} ${className}`}
-		>
-			{uploading ? (
-				<Spinner aria-label="Uploading" />
-			) : (
-				<Icon name={IconName.Upload} className="h-6 w-6 text-secondary" />
-			)}
-			{value ? (
-				<div className="flex items-center gap-2">
-					<span className="text-sm font-semibold text-heading">{value.name}</span>
-					<Button
-						theme={ButtonTheme.IconNeutral}
-						size={Size.SMALL}
-						iconOnly
-						type="button"
-						disabled={disabled}
-						onClick={(event) => {
-							event.stopPropagation();
-							handleClear();
-						}}
-						aria-label="Remove selected file"
-					>
-						<Icon name={IconName.Close} className="h-6 w-6" />
-					</Button>
-				</div>
-			) : (
-				<>
-					<p className="text-sm text-body">
-						<span className="font-semibold text-action-fill dark:text-action">
+		<div className="flex flex-col items-stretch gap-2">
+			<div
+				onDragOver={handleDragOver}
+				onDragLeave={handleDragLeave}
+				onDrop={handleDrop}
+				aria-disabled={disabled || undefined}
+				aria-busy={uploading || undefined}
+				className={`flex min-h-[166px] flex-col items-center justify-center gap-2 rounded-lg border border-dashed px-4 py-6 text-center transition-colors focus-visible:ring-2 focus-visible:ring-action/40 focus-visible:outline-none ${
+					disabled
+						? `cursor-default border-link bg-surface-upload ${uploading ? '' : 'opacity-60'}`
+						: isDragOver
+							? 'border-link-hover bg-surface-upload'
+							: `border-link bg-surface-upload hover:border-link-hover ${value ? '' : 'hover:[&_button:enabled]:text-link-hover'}`
+				} ${className}`}
+			>
+				{value ? (
+					<div className="flex items-center gap-1 text-sm text-link transition-colors has-[button:enabled:hover]:text-link-hover">
+						<span>{value.name}</span>
+						<button
+							type="button"
+							disabled={disabled}
+							onClick={(event) => {
+								event.stopPropagation();
+								handleClear();
+							}}
+							aria-label="Remove selected file"
+							className="cursor-pointer disabled:cursor-default"
+						>
+							<Icon name={IconName.Trash} className="h-6 w-6" />
+						</button>
+					</div>
+				) : (
+					<>
+						<div className="flex flex-col items-center gap-2 text-sm text-body">
+							<p className="text-sm/5 font-semibold text-body">Drag and drop</p>
+							<p className="text-xs/[18px] text-secondary">-or-</p>
+						</div>
+						<Button
+							theme={ButtonTheme.HyperlinkOutline}
+							size={Size.REGULAR}
+							type="button"
+							iconPosition="left"
+							disabled={disabled}
+							onClick={handleBrowseClick}
+							aria-label={ariaLabel}
+						>
+							<Icon name={IconName.Upload} className="h-6 w-6" />
 							{label}
-						</span>{' '}
-						or drag and drop
-					</p>
-					{description ? <p className="text-xs text-secondary">{description}</p> : null}
-				</>
-			)}
-			<input
-				ref={fileInputRef}
-				type="file"
-				accept={accept}
-				disabled={disabled}
-				onChange={handleInputChange}
-				className="hidden"
-			/>
+						</Button>
+						{description ? (
+							<p className="text-xs/[18px] text-secondary">{description}</p>
+						) : null}
+					</>
+				)}
+				<input
+					ref={fileInputRef}
+					type="file"
+					accept={accept}
+					disabled={disabled}
+					onChange={handleInputChange}
+					className="hidden"
+				/>
+			</div>
+			{uploading ? (
+				<div className="flex items-center gap-1 text-sm text-body">
+					<Spinner aria-hidden />
+					<span>Uploading file</span>
+				</div>
+			) : error ? (
+				<div role="alert" className="flex items-center gap-1 text-sm text-body">
+					<Icon
+						name={IconName.StatusError}
+						className="h-6 w-6 shrink-0 opacity-60"
+						aria-hidden
+					/>
+					<span>{error}</span>
+				</div>
+			) : success ? (
+				<div role="status" className="flex items-center gap-1 text-sm text-body">
+					<Icon
+						name={IconName.StatusSuccess}
+						className="h-6 w-6 shrink-0 opacity-60"
+						aria-hidden
+					/>
+					<span>{success}</span>
+				</div>
+			) : null}
 		</div>
 	);
 };
