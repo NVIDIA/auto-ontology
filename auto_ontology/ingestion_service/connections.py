@@ -38,8 +38,8 @@ def resolve_connection_strings() -> list[str]:
     except Exception:
         logger.exception("connections: failed to load from the store")
         return []
-    # One at a time, as in ``registry.get_connectors``: a saved connection that
-    # cannot be built is skipped, not allowed to take the others with it.
+    # Build each connection separately, as ``registry.get_connectors`` does,
+    # so one bad record does not drop the rest.
     built: list[str] = []
     for conn in saved:
         try:

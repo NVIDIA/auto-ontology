@@ -16,8 +16,7 @@ from auto_ontology.ingestion_service import connections
 def test_one_unbuildable_saved_connection_does_not_drop_the_others(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """Dropping them all for one bad record would leave the semantic pass
-    reporting that no connections are configured."""
+    """One bad record used to empty the list for the semantic pass."""
     healthy = {
         "type": "athena",
         "region": "us-east-1",

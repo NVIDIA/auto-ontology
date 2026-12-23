@@ -112,7 +112,7 @@ _QUERY_HISTORY_LIMIT = 10_000
 # each batch of 50 is two API calls, one to list it and one to read it.
 _QUERY_HISTORY_SCAN_LIMIT = 50_000
 
-# The most digits a ``DECIMAL`` holds, before or after the point.
+# Maximum precision of a ``DECIMAL``.
 _DECIMAL_DIGITS = 38
 
 # Hosts an ``endpoint_url`` may name over plain HTTP.
@@ -225,8 +225,8 @@ def _positive_int(text: str | None, default: int, name: str) -> int:
 def _region_of(host: str) -> str:
     """Return the region named by *host*, which is a region or a service endpoint.
 
-    A FIPS endpoint is refused: only the region is kept, so the client would
-    connect to the regular endpoint without saying so.
+    A FIPS host is rejected: only the region is kept, so the client would
+    silently use the non-FIPS endpoint.
     """
     endpoint = _ENDPOINT_HOST.match(host)
     region = endpoint.group(2) if endpoint else host
@@ -301,9 +301,9 @@ def _parse_connection_string(connection_string: str) -> dict[str, Any]:
         # would cross the network in the clear. A loopback address is the
         # exception, for a local emulator.
         endpoint = urlparse(endpoint_url)
-        # ``urlparse`` and the HTTP client can read these differently: in
-        # ``http://other.example\@127.0.0.1`` the first sees a loopback host
-        # and the second connects to ``other.example``.
+        # ``urlparse`` and the HTTP client disagree on such URLs: for
+        # ``http://other.example\@127.0.0.1`` urlparse reports 127.0.0.1, but
+        # the client connects to ``other.example``.
         if "\\" in endpoint_url or "@" in endpoint.netloc:
             raise ValueError(
                 "Athena endpoint_url must not contain a backslash, a user name "
@@ -320,8 +320,8 @@ def _parse_connection_string(connection_string: str) -> dict[str, Any]:
             )
 
     workgroup = _first(query, "workgroup", "work_group") or DEFAULT_WORKGROUP
-    # Repeatable rather than comma-separated: CONNECTION_STRINGS itself is split
-    # on commas, so a comma inside one URL would cut it in two.
+    # Repeat the parameter to name several workgroups; commas do not separate
+    # them.
     history_workgroups = [
         name.strip() for name in query.get("history_workgroup", []) if name.strip()
     ]
@@ -364,13 +364,13 @@ def _to_date(text: str) -> date:
 
 
 def _to_timestamp(text: str) -> datetime:
-    """Read a ``timestamp`` value without losing fractional digits.
+    """Parse a ``timestamp`` cell without dropping fractional digits.
 
-    ``datetime.fromisoformat`` accepts more than six and drops the rest, which
-    would make two ``timestamp(9)`` values equal. Trailing zeros hold nothing,
-    so they are not counted. Up to nine significant digits fit a pandas
-    ``Timestamp``; a value with more, or outside its range, raises and is kept
-    as the text Athena sent.
+    ``datetime.fromisoformat`` silently drops digits after the sixth, so a
+    value with 7 to 9 significant digits is parsed as a ``pd.Timestamp``.
+    Trailing zeros are ignored. More than nine digits, or a 7 to 9 digit value
+    outside the pandas range, raises ``ValueError`` and the caller keeps the
+    original text.
     """
     digits = len(text.partition(".")[2].rstrip("0"))
     if digits <= 6:
@@ -405,7 +405,8 @@ def _converter_for(type_name: str) -> Callable[[str], Any] | None:
 
     Any parameters are dropped first, so ``decimal(10,2)`` reads as ``decimal``
     whether Athena reports them in the name or in separate precision fields.
-    Only the parameters: ``timestamp(3) with time zone`` is still a zoned type.
+    The rest of the name is kept, so ``timestamp(3) with time zone`` is not
+    mistaken for ``timestamp``.
     """
     return _CONVERTERS.get(re.sub(r"\(.*\)", "", type_name).strip().lower())
 
@@ -425,8 +426,8 @@ def _timestamp_text(value: datetime) -> str:
 
     Milliseconds, Athena's own precision, unless the value holds finer ones:
     cut to milliseconds it would no longer equal the ``timestamp(6)`` value it
-    was read from, and a comparison with it would match nothing. Only a pandas
-    ``Timestamp`` goes down to nanoseconds, and it keeps them for that reason.
+    was read from, and a comparison with it would match nothing. A pandas
+    ``Timestamp`` with nanoseconds is written with all nine digits.
     """
     if isinstance(value, pd.Timestamp) and value.nanosecond:
         return value.isoformat(sep=" ", timespec="nanoseconds")
@@ -444,12 +445,12 @@ def _literal(value: Any) -> str:
     would be compared as text.
 
     Raises:
-        ValueError: *value* is NaN or infinite, or a number with more digits
-            than a ``DECIMAL`` holds. None has a literal form, and written out
-            bare ``nan`` would be read as a column name.
+        ValueError: *value* is NaN or infinite, or has more digits than a
+            ``DECIMAL`` can hold. A bare ``nan`` would be read as a column
+            name.
     """
     if isinstance(value, np.datetime64):
-        # Not a ``datetime``, and its own "NaT" is not ``pd.NaT``.
+        # Convert first, so NaT and nanoseconds are handled below.
         value = pd.Timestamp(value)
     if value is None or value is pd.NaT or value is pd.NA:
         return "NULL"
@@ -458,18 +459,21 @@ def _literal(value: Any) -> str:
     if isinstance(value, Decimal):
         if not value.is_finite():
             raise ValueError(f"Athena has no literal for {value!r}")
+        if not value:
+            # Zero fits whatever its exponent says (``0E+50``).
+            return "DECIMAL '0'"
         digits, exponent = value.as_tuple()[1:]
         if max(len(digits) + exponent, -exponent, len(digits)) > _DECIMAL_DIGITS:
             raise ValueError(f"Athena has no literal for {value!r}")
-        # Never with an exponent: ``1E-7`` and ``1E+5`` are doubles to the
-        # engine. A whole number is typed: bare it is an integer, and past
-        # BIGINT not even that.
+        # No exponent notation: the engine reads ``1E-7`` as a double. Whole
+        # numbers get an explicit DECIMAL, otherwise they are read as integers
+        # and fail once they are larger than BIGINT.
         text = format(value, "f")
         return text if exponent < 0 else f"DECIMAL {_quoted_literal(text)}"
     if isinstance(value, numbers.Integral):
         number = int(value)
-        # BIGINT, less its lowest value: the engine reads that one as a
-        # negated literal, and the literal alone is one too many.
+        # -2**63 is left out: the engine parses it as -(2**63), and 2**63
+        # does not fit in BIGINT.
         if abs(number) < 2**63:
             return str(number)
         if abs(number) >= 10**_DECIMAL_DIGITS:
@@ -519,11 +523,11 @@ def _relation_unavailable(error: AthenaQueryError) -> bool:
 
 @contextmanager
 def _naming_connection_errors() -> Iterator[None]:
-    """Word a connection that stalled or dropped so callers can recognise it.
+    """Re-raise botocore connection errors with a message ``db_errors`` knows.
 
-    ``auto_ontology.connectors.db_errors`` classifies by message text, and
-    botocore's own words for these three match none of its phrases. Profiling
-    would then keep sampling an endpoint that does not answer.
+    ``auto_ontology.connectors.db_errors`` classifies errors by message text,
+    and botocore's messages for these three do not match it. Without this,
+    profiling keeps sampling an endpoint that is down.
     """
     from botocore.exceptions import (
         ConnectionClosedError,
@@ -634,9 +638,9 @@ class AthenaDatabase(SQLDatabase):
                 session = boto3.session.Session(**session_arguments)
                 endpoint_url = self._settings["endpoint_url"]
                 config_arguments: dict[str, Any] = {}
-                # Plain HTTP is allowed only because loopback traffic stays on
-                # this machine. A proxy named in the environment would carry it
-                # off again, session token included, so none is used.
+                # Plain HTTP is only allowed for loopback. Turn off proxies
+                # from the environment for it, otherwise the request and its
+                # session token would go to the proxy in clear text.
                 if endpoint_url and urlparse(endpoint_url).scheme == "http":
                     config_arguments["proxies"] = {}
                 self._athena = session.client(
@@ -647,9 +651,9 @@ class AthenaDatabase(SQLDatabase):
                         connect_timeout=_CONNECT_TIMEOUT_S,
                         read_timeout=_READ_TIMEOUT_S,
                         retries={"mode": "standard", "max_attempts": 5},
-                        # An endpoint set through AWS_ENDPOINT_URL or the AWS
-                        # config file would skip the checks made on the URL's
-                        # ``endpoint_url``, so that option is the only override.
+                        # Ignore AWS_ENDPOINT_URL and the config file's
+                        # endpoint: they would bypass the checks on the URL's
+                        # ``endpoint_url``.
                         ignore_configured_endpoint_urls=True,
                         **config_arguments,
                     ),

@@ -686,7 +686,7 @@ def test_a_numpy_datetime_is_a_timestamp_or_null() -> None:
     ],
 )
 def test_a_timestamp_keeps_its_nanoseconds(value: object) -> None:
-    """Cut to milliseconds it would be another instant, and match nothing."""
+    """Cut to milliseconds it would no longer equal the stored value."""
     assert _literal(value) == "TIMESTAMP '2026-01-02 03:04:05.123000001'"
 
 
@@ -696,12 +696,12 @@ def test_a_small_decimal_is_not_written_with_an_exponent() -> None:
 
 
 def test_a_whole_decimal_is_typed_so_it_stays_a_decimal() -> None:
-    """Bare, ``1E+5`` is a double, ``100`` an integer, and thirty digits pass
-    BIGINT."""
+    """Without the type, ``1E+5`` is a double and ``100`` an integer."""
     assert _literal(Decimal("1E+5")) == "DECIMAL '100000'"
     assert _literal(Decimal("100")) == "DECIMAL '100'"
     assert _literal(Decimal("1E+30")) == f"DECIMAL '1{'0' * 30}'"
     assert _literal(Decimal("1.50")) == "1.50"
+    assert _literal(Decimal("0E+50")) == "DECIMAL '0'"
 
 
 def test_an_integer_past_bigint_is_a_decimal() -> None:
@@ -737,14 +737,14 @@ def test_a_number_with_more_digits_than_a_decimal_holds_is_refused(
             "2026-01-02 03:04:05.123456789",
             pd.Timestamp("2026-01-02 03:04:05.123456789"),
         ),
-        # Trailing zeros hold nothing: still a datetime, whatever the year.
+        # Trailing zeros are ignored, so these are still plain datetimes.
         ("9999-12-31 23:59:59.000000000", datetime(9999, 12, 31, 23, 59, 59)),
         (
             "2026-01-02 03:04:05.123456000000",
             datetime(2026, 1, 2, 3, 4, 5, 123456),
         ),
-        # More than a Timestamp holds, and a year outside its range: kept as
-        # the text Athena sent, not as a nearby instant.
+        # Too many digits for a Timestamp, or a year outside its range: the
+        # original text is kept.
         ("2026-01-02 03:04:05.123456789012", "2026-01-02 03:04:05.123456789012"),
         ("9999-12-31 23:59:59.1234567", "9999-12-31 23:59:59.1234567"),
     ],
@@ -965,8 +965,7 @@ def test_max_rows_defaults_and_can_be_set() -> None:
 
 
 def test_the_row_cap_is_declared_for_readers_that_judge_a_short_result() -> None:
-    """Profiling takes fewer rows than it asked for to mean "that is all of
-    them", unless the connector says where it cuts a result."""
+    """Profiling uses this to tell a cut result from a complete one."""
     assert AthenaDatabase(URL).result_row_cap == 50_000
     assert AthenaDatabase(f"{URL}?max_rows=20").result_row_cap == 20
 
