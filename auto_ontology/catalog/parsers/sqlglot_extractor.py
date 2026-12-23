@@ -26,6 +26,7 @@ and rely solely on ``qualify()``.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 import logging
 
@@ -36,6 +37,10 @@ from sqlglot.optimizer.qualify import qualify
 from sqlglot.optimizer.scope import traverse_scope, walk_in_scope
 
 logger = logging.getLogger(__name__)
+
+
+# The caller owns the source snapshot and its connector's naming rules.
+CatalogCheck = Callable[[exp.Table, str], None]
 
 
 class SQLSyntaxError(ValueError):
@@ -693,6 +698,8 @@ def extract_tables_and_columns(
     sql: str,
     dialects: list[str],
     all_schemas: dict,
+    *,
+    check_catalog: CatalogCheck | None = None,
 ) -> ExtractionResult:
     """Return an :class:`ExtractionResult` for all real source tables in *sql*.
 
@@ -707,6 +714,9 @@ def extract_tables_and_columns(
     all_schemas:
         ``{schema_name: Schema}`` dict from the catalog.  Pass ``{}`` (default) to
         skip schema-assisted resolution and rely solely on ``qualify()``.
+    check_catalog:
+        Validate each explicit catalog against its schema owner before
+        collapsing references to the catalog's schema/table keys.
 
     Returns
     -------
@@ -752,17 +762,18 @@ def extract_tables_and_columns(
     dialect = dialect_used
 
     for table in statement.find_all(exp.Table):
-        if not table.db:
+        if not table.db and not table.catalog:
             continue
         candidates = (
             [table.db]
             if table.db in all_schemas
             else [key for key in all_schemas if key.casefold() == table.db.casefold()]
         )
+        schema_name = candidates[0] if len(candidates) == 1 else table.db
+        if table.catalog and check_catalog is not None:
+            check_catalog(table, schema_name)
         if all_schemas:
-            table.meta["catalog_schema"] = (
-                candidates[0] if len(candidates) == 1 else table.db
-            )
+            table.meta["catalog_schema"] = schema_name
 
     ast_node_count = sum(1 for _ in statement.walk())
 

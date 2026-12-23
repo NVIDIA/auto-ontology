@@ -26,6 +26,7 @@ from auto_ontology.catalog.store.queries import (
 from auto_ontology.catalog.model.query import Query
 from auto_ontology.catalog.constants import Props
 from auto_ontology.catalog.parsers.sqlglot_extractor import (
+    CatalogCheck,
     ExtractionResult,
     extract_tables_and_columns,
 )
@@ -42,6 +43,8 @@ def parse_query_slim(
     query_obj: Query,
     schemas: dict,
     dialects: list[str],
+    *,
+    check_catalog: CatalogCheck | None = None,
 ) -> bool:
     """Parse a SQL query using sqlglot extraction.
 
@@ -56,6 +59,7 @@ def parse_query_slim(
         sql=sql_text,
         dialects=dialects,
         all_schemas=schemas,
+        check_catalog=check_catalog,
     )
 
     query_obj.ast_node_count = extraction.ast_node_count
@@ -176,6 +180,8 @@ def parse_query_single(
     sql: str,
     schemas: dict,
     dialects: list[str],
+    *,
+    check_catalog: CatalogCheck | None = None,
 ) -> Query | None:
     """Parse a single SQL string and return a populated :class:`Query`, or ``None`` if no
     recognised tables were found."""
@@ -193,6 +199,7 @@ def parse_query_single(
         query_obj=query_obj,
         schemas=schemas,
         dialects=dialects,
+        check_catalog=check_catalog,
     )
     if not is_parsed:
         return None
