@@ -7,6 +7,8 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Iterator
+from contextlib import contextmanager, nullcontext
 from typing import Any
 
 import pytest
@@ -37,6 +39,9 @@ def rows(monkeypatch: pytest.MonkeyPatch) -> dict[str, str | None]:
     kept: dict[str, str | None] = {}
     monkeypatch.setattr(slack_token.slack_dal, "set_token", kept.__setitem__)
     monkeypatch.setattr(slack_token.slack_dal, "read_token", kept.get)
+    monkeypatch.setattr(
+        slack_token.slack_dal, "connection_lock", lambda _name: nullcontext()
+    )
     return kept
 
 
@@ -98,6 +103,26 @@ def test_a_failed_move_to_vault_keeps_the_token_on_the_row(
         assert slack_token.read_token("nvidia") == "xoxb-1"
     assert rows["nvidia"] == "xoxb-1"
     assert "xoxb-1" not in caplog.text
+
+
+@pytest.mark.parametrize("meanwhile", [None, "xoxb-new"])
+def test_a_move_does_not_outlive_a_disconnect_or_replace_a_new_token(
+    monkeypatch: pytest.MonkeyPatch, rows: dict[str, Any], meanwhile: str | None
+) -> None:
+    """The row changed while the move waited: disconnected, or connected again."""
+    vault = _vault(monkeypatch, configured=False)
+    slack_token.store_token("nvidia", "xoxb-old")
+    vault.configured = True
+
+    @contextmanager
+    def lock(_name: str) -> Iterator[None]:
+        rows["nvidia"] = meanwhile
+        yield
+
+    monkeypatch.setattr(slack_token.slack_dal, "connection_lock", lock)
+    slack_token.read_token("nvidia")
+    assert "slack-nvidia" not in vault.secrets
+    assert rows["nvidia"] == meanwhile
 
 
 def test_a_move_that_reached_vault_but_not_the_row_is_finished_on_read(

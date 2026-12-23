@@ -257,6 +257,17 @@ def test_a_channel_is_synced_by_one_pass_at_a_time(tag: str) -> None:
         assert again is True
 
 
+def test_a_connection_lock_is_held_until_the_block_ends(tag: str) -> None:
+    name = f"lock-{tag}"
+    with dal.connection_lock(name):
+        with dal._advisory(
+            f"auto_ontology.slack_connection:{name}", wait=False
+        ) as other:
+            assert other is False
+    with dal._advisory(f"auto_ontology.slack_connection:{name}", wait=False) as free:
+        assert free is True
+
+
 def test_a_sync_records_its_outcome_and_keeps_the_watermark_on_failure(
     tag: str,
 ) -> None:

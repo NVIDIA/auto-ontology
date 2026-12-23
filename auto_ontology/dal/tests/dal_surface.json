@@ -284,6 +284,7 @@
     "add_connection": "(*, name: 'str', team_id: 'str', team_name: 'str', bot_user_id: 'str', workspace_url: 'str', created_by: 'str | None') -> 'dict[str, Any]'",
     "channel_readers": "(channel_sync_id: 'str') -> 'set[str]'",
     "channel_threads": "(channel_sync_id: 'str') -> 'list[dict[str, Any]]'",
+    "connection_lock": "(name: 'str') -> 'Iterator[None]'",
     "delete_channel": "(channel_sync_id: 'str') -> 'bool'",
     "delete_connection": "(connection_id: 'str') -> 'bool'",
     "delete_threads": "(channel_sync_id: 'str', thread_ts: 'Sequence[str]', *, now: 'datetime') -> 'int'",

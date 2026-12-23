@@ -47,6 +47,7 @@ __all__ = [
     "add_channel",
     "channel_readers",
     "channel_threads",
+    "connection_lock",
     "delete_channel",
     "delete_connection",
     "delete_threads",
@@ -426,22 +427,41 @@ def delete_threads(
 
 
 @contextmanager
+def _advisory(key: str, *, wait: bool) -> Iterator[bool]:
+    """Hold the session advisory lock *key*; yields whether it was taken."""
+    if get_engine().dialect.name != "postgresql":
+        yield True
+        return
+    take = "pg_advisory_lock" if wait else "pg_try_advisory_lock"
+    with psycopg.connect(get_postgres_connection_string(), autocommit=True) as conn:
+        row = conn.execute(
+            f"SELECT {take}(hashtextextended(%s, 0))::text", (key,)
+        ).fetchone()
+        # Closing the connection releases the lock.
+        yield wait or bool(row and row[0] == "true")
+
+
+@contextmanager
 def sync_lock(channel_sync_id: str) -> Iterator[bool]:
     """Hold a channel for one sync; yields whether it was free.
 
     Two passes over one channel (the timer's and a "Sync now") would each move
     the watermark and overwrite the other's threads with what it read earlier.
     """
-    if get_engine().dialect.name != "postgresql":
-        yield True
-        return
-    with psycopg.connect(get_postgres_connection_string(), autocommit=True) as conn:
-        row = conn.execute(
-            "SELECT pg_try_advisory_lock(hashtextextended(%s, 0))",
-            (f"auto_ontology.slack_sync:{channel_sync_id}",),
-        ).fetchone()
-        # Closing the connection releases the lock.
-        yield bool(row and row[0])
+    with _advisory(f"auto_ontology.slack_sync:{channel_sync_id}", wait=False) as free:
+        yield free
+
+
+@contextmanager
+def connection_lock(name: str) -> Iterator[None]:
+    """Hold a connection name while its token is stored, moved or deleted.
+
+    The token is keyed by name, so a move to Vault that read the row before a
+    disconnect would otherwise write it back after, or over the token of a
+    connection made since under the same name.
+    """
+    with _advisory(f"auto_ontology.slack_connection:{name}", wait=True):
+        yield
 
 
 # -- readers ---------------------------------------------------------------

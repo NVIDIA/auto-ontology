@@ -29,6 +29,7 @@ from auto_ontology.conversations.sources.slack_api import conversation_id
 from auto_ontology.conversations.store import SLACK_MEMORY
 from auto_ontology.dal import conversation_uploads as uploads_dal
 from auto_ontology.dal import slack as slack_dal
+from auto_ontology.dal.schema import ConversationOrigin
 from auto_ontology.server.conversation_uploads import service as uploads_service
 
 logger = logging.getLogger(__name__)
@@ -130,22 +131,23 @@ def create_connection(
             f"({_host(found.url) or found.team_id}), not {configured}"
         )
     name = connection_name(found)
-    connection = slack_dal.add_connection(
-        name=name,
-        team_id=found.team_id,
-        team_name=found.team_name,
-        bot_user_id=found.bot_user_id,
-        workspace_url=found.url,
-        created_by=created_by,
-    )
-    try:
-        in_vault = slack_token.store_token(name, token)
-    except Exception:
-        # Vault may hold the token even though keeping it failed after. Until
-        # it is gone the connection stays, so disconnecting it tries again.
-        slack_token.delete_token(name)
-        slack_dal.delete_connection(str(connection["id"]))
-        raise
+    with slack_dal.connection_lock(name):
+        connection = slack_dal.add_connection(
+            name=name,
+            team_id=found.team_id,
+            team_name=found.team_name,
+            bot_user_id=found.bot_user_id,
+            workspace_url=found.url,
+            created_by=created_by,
+        )
+        try:
+            in_vault = slack_token.store_token(name, token)
+        except Exception:
+            # Vault may hold the token even though keeping it failed after.
+            # Until it is gone the connection stays, so disconnecting retries.
+            slack_token.delete_token(name)
+            slack_dal.delete_connection(str(connection["id"]))
+            raise
     return {**connection, "token_in_database": not in_vault}
 
 
@@ -250,11 +252,16 @@ def set_channel_enabled(channel_sync_id: str, enabled: bool) -> dict[str, Any]:
 
 
 def _forget(channel: Mapping[str, Any], team_id: str) -> None:
-    """Remove the memory a channel wrote: its turns, graph and vectors."""
+    """Remove the memory a channel wrote: its turns, graph and vectors.
+
+    Only what a sync wrote: an upload can carry any conversation id, so one
+    that happens to share the channel's is not the channel's to delete.
+    """
     wanted = conversation_id(team_id, str(channel["channel_id"]))
     for upload in uploads_dal.list_uploads():
         if (
-            upload["database_name"] == channel["database_name"]
+            upload.get("origin") == ConversationOrigin.SLACK.value
+            and upload["database_name"] == channel["database_name"]
             and upload["conversation_id"] == wanted
         ):
             uploads_service.delete_conversation_upload(str(upload["id"]))
@@ -302,6 +309,7 @@ def delete_connection(connection_id: str) -> None:
     channels = slack_dal.list_channels(connection_id)
     for channel in channels:
         _forget(channel, str(connection["team_id"]))
-    slack_token.delete_token(str(connection["name"]))
-    slack_dal.delete_connection(connection_id)
+    with slack_dal.connection_lock(str(connection["name"])):
+        slack_token.delete_token(str(connection["name"]))
+        slack_dal.delete_connection(connection_id)
     _forget_late_writes(channels, str(connection["team_id"]))

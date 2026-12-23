@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 from typing import Any
 
 import pytest
@@ -25,6 +26,13 @@ class FakeClient:
 
     def list_channels(self) -> list[SlackChannel]:
         return [SlackChannel("C1", "oncall", False)]
+
+
+@pytest.fixture(autouse=True)
+def no_locks(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        service.slack_dal, "connection_lock", lambda _name: nullcontext()
+    )
 
 
 @pytest.fixture
@@ -206,10 +214,23 @@ def test_deleting_a_channel_forgets_only_its_own_conversation(
     monkeypatch.setattr(
         service.slack_dal, "get_connection", lambda _id: {"id": "c1", "team_id": "T1"}
     )
+
+    def row(
+        id_: str, database: str, conversation: str, origin: str = "slack"
+    ) -> dict[str, str]:
+        return {
+            "id": id_,
+            "database_name": database,
+            "conversation_id": conversation,
+            "origin": origin,
+        }
+
     uploads = [
-        {"id": "u1", "database_name": "ops", "conversation_id": "slack:T1:C1"},
-        {"id": "u2", "database_name": "ops", "conversation_id": "slack:T1:C2"},
-        {"id": "u3", "database_name": "other", "conversation_id": "slack:T1:C1"},
+        row("u1", "ops", "slack:T1:C1"),
+        row("u2", "ops", "slack:T1:C2"),
+        row("u3", "other", "slack:T1:C1"),
+        # Uploaded by hand under the channel's id: not the channel's to delete.
+        row("u5", "ops", "slack:T1:C1", origin="upload"),
     ]
     monkeypatch.setattr(service.uploads_dal, "list_uploads", lambda: list(uploads))
 
@@ -223,9 +244,7 @@ def test_deleting_a_channel_forgets_only_its_own_conversation(
     def delete_row(_id: str) -> None:
         order.append("row")
         # A sync that wrote between the first sweep and the row's delete.
-        uploads.append(
-            {"id": "u4", "database_name": "ops", "conversation_id": "slack:T1:C1"}
-        )
+        uploads.append(row("u4", "ops", "slack:T1:C1"))
 
     monkeypatch.setattr(service.slack_dal, "delete_channel", delete_row)
     service.delete_channel("s1")

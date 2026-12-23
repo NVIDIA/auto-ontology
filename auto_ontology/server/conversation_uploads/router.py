@@ -63,9 +63,11 @@ def _visible(upload: Mapping[str, Any], request: Request) -> bool:
     An uploaded file is any upload manager's. An app chat's memory is private
     to the user who had the chat: managing uploads is not a say over someone
     else's chats, and deleting the chat is what removes its memory. A Slack
-    channel's is private to the user who chose it; removing the channel is what
-    deletes it.
+    channel's is nobody's here: it is read by the channel's members, which
+    who chose it need not be one of, and removing the channel deletes it.
     """
+    if upload.get("origin") == ConversationOrigin.SLACK.value:
+        return False
     if upload.get("origin") not in _PRIVATE_ORIGINS:
         return True
     user = resolve_internal_user(request, required=False)

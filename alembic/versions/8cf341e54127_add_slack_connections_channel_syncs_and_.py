@@ -156,11 +156,21 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     """Downgrade schema."""
-    # The turns of a synced channel stay: they are listed as uploads, which is
-    # what the older constraint allows, rather than deleted with the tables.
-    op.execute(
-        "UPDATE conversation_upload SET origin = 'upload' WHERE origin = 'slack'"
+    # A synced channel's memory is private to its members. Relabelled as an
+    # upload it would be any upload manager's, and deleting it here would leave
+    # its graph and vectors, so removing the channels first is what deletes it.
+    held = (
+        op.get_bind()
+        .execute(
+            sa.text("SELECT count(*) FROM conversation_upload WHERE origin = 'slack'")
+        )
+        .scalar()
     )
+    if held:
+        raise RuntimeError(
+            f"{held} Slack channel memory(ies) remain: disconnect the Slack "
+            "workspace, which deletes them, before downgrading"
+        )
     op.drop_constraint(
         op.f("ck_conversation_upload_origin_value"),
         "conversation_upload",

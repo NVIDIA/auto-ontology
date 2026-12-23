@@ -77,7 +77,7 @@ def read_token(connection_name: str) -> str | None:
     token = slack_dal.read_token(connection_name)
     if token and vault.is_vault_configured():
         try:
-            store_token(connection_name, token)
+            _move_to_vault(connection_name, token)
         except Exception:
             logger.warning(
                 "Could not move the Slack bot token of connection %r to Vault; "
@@ -86,6 +86,18 @@ def read_token(connection_name: str) -> str | None:
                 exc_info=True,
             )
     return token
+
+
+def _move_to_vault(connection_name: str, token: str) -> None:
+    """Move *token* from the row to Vault, unless the row changed since it was read.
+
+    A disconnect or a new connection under the name in between has the row
+    no longer holding *token*, and writing it then would bring a removed
+    token back or replace the new one.
+    """
+    with slack_dal.connection_lock(connection_name):
+        if slack_dal.read_token(connection_name) == token:
+            store_token(connection_name, token)
 
 
 def is_reserved_name(database_name: str) -> bool:

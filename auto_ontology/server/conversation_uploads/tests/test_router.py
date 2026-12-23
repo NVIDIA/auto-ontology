@@ -272,6 +272,36 @@ def test_another_users_app_chat_memory_is_not_found(
     assert response.status_code == 404
 
 
+@pytest.mark.parametrize(
+    ("method", "path"),
+    [
+        ("get", "/api/conversation-uploads/slack-1"),
+        ("post", "/api/conversation-uploads/slack-1/rebuild"),
+        ("delete", "/api/conversation-uploads/slack-1"),
+    ],
+)
+def test_slack_memory_is_not_found_even_by_who_chose_the_channel(
+    client: TestClient,
+    stored: dict[str, dict[str, Any]],
+    monkeypatch: pytest.MonkeyPatch,
+    method: str,
+    path: str,
+) -> None:
+    """Its readers are the channel's members, so the upload routes serve it to no one."""
+    stored["slack-1"] = {**CHAT, "id": "slack-1", "origin": "slack"}
+    monkeypatch.setattr(
+        uploads_router.uploads_dal, "list_uploads", lambda: list(stored.values())
+    )
+    for name in ("rebuild_conversation_graph", "delete_conversation_upload"):
+        monkeypatch.setattr(service, name, lambda *_a, **_k: pytest.fail("acted"))
+
+    response = getattr(client, method)(path, headers={_USER_HEADER: "user-7"})
+    listed = client.get("/api/conversation-uploads", headers={_USER_HEADER: "user-7"})
+
+    assert response.status_code == 404
+    assert "slack-1" not in [row["id"] for row in listed.json()["data"]]
+
+
 def test_the_owner_may_delete_their_app_chat_memory(
     client: TestClient, role: list[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
