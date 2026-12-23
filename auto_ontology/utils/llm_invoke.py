@@ -163,9 +163,12 @@ _RETRYABLE_TOKENS = (
     "429",
     "Too Many Requests",
     "503",
-    # A reverse proxy in front of a self-hosted model answers 502 while the
-    # model server restarts or reloads. The SDK puts the status in brackets,
-    # so "[502]" does not match a 502 that is only part of the message text.
+    # A self-hosted model server, or a reverse proxy in front of it, answers
+    # 500/502 while it restarts or reloads; the SDK raises those as a plain
+    # Exception, so no typed-error name matches. The SDK puts the status in
+    # brackets, so "[500]"/"[502]" do not match a 500/502 that is only part
+    # of the message text.
+    "[500]",
     "[502]",
     "Bad Gateway",
     "ResourceExhausted",
@@ -505,27 +508,44 @@ def _structured_output_kwargs(llm: BaseChatModel) -> dict:
     return {}
 
 
-def _is_hosted_chat_nvidia(llm: object) -> bool:
+def _chat_nvidia_is_hosted(llm: object) -> bool | None:
     """Whether *llm* is a ``ChatNVIDIA`` client for the hosted NVIDIA API,
     including a ``.bind()`` wrapper.
 
-    Self-hosted NIMs are left to ``with_structured_output``, whose format
-    negotiation can fall back to ``response_format`` where ``guided_json`` is
-    not supported.
+    Returns ``None`` when *llm* is not a ``ChatNVIDIA`` client at all, so
+    callers can tell a non-hosted ``ChatNVIDIA`` endpoint (``False``) apart
+    from other clients, which keep ``with_structured_output``.
     """
     try:
         from langchain_nvidia_ai_endpoints import ChatNVIDIA
     except ImportError:
-        return False
+        return None
     current = llm
     for _ in range(_MAX_BINDING_DEPTH):
         if isinstance(current, ChatNVIDIA):
             return bool(getattr(current._client, "is_hosted", False))
         bound = getattr(current, "bound", None)
         if bound is None or isinstance(bound, (str, bytes, int, float, bool)):
-            return False
+            return None
         current = bound
-    return False
+    return None
+
+
+def _non_hosted_nvidia_format() -> str:
+    """The single structured-output format for non-hosted ``ChatNVIDIA``.
+
+    Defaults to OpenAI ``response_format`` json_schema, which any
+    OpenAI-compatible endpoint understands. Self-hosted NIMs that only
+    support top-level ``guided_json`` can opt back into it with
+    ``LLM_NVIDIA_STRUCTURED_FORMAT=guided_json``.
+    """
+    fmt = os.environ.get("LLM_NVIDIA_STRUCTURED_FORMAT", "response_format")
+    if fmt not in ("response_format", "guided_json"):
+        raise ValueError(
+            "LLM_NVIDIA_STRUCTURED_FORMAT must be 'response_format' or "
+            f"'guided_json', got {fmt!r}"
+        )
+    return fmt
 
 
 def _response_text(response: object) -> str:
@@ -539,39 +559,66 @@ def _response_text(response: object) -> str:
     return content if isinstance(content, str) else str(content)
 
 
-def _invoke_guided_json(
-    llm: BaseChatModel, messages: list[BaseMessage], schema: Type[T]
+def _invoke_nvidia_structured(
+    llm: BaseChatModel, messages: list[BaseMessage], schema: Type[T], fmt: str
 ) -> T | None:
-    """Structured call for ``ChatNVIDIA`` with ``guided_json`` at the payload top level.
+    """One structured request to a ``ChatNVIDIA`` endpoint, in format *fmt*.
 
     ``ChatNVIDIA.with_structured_output`` (langchain-nvidia-ai-endpoints 1.4.3)
-    tries OpenAI ``response_format``, then top-level ``guided_json``, then
-    ``nvext.guided_json``, re-raising only the last failure. Against the hosted
-    ``integrate.api.nvidia.com`` endpoint ``response_format`` comes back with
-    empty content and ``nvext.guided_json`` is rejected with HTTP 400 ("unknown
-    field `guided_json`"), so every failed attempt cost three requests and
-    surfaced the misleading ``nvext`` 400. Top-level ``guided_json`` is the shape
-    the endpoint accepts, and the one self-hosted NIMs are tried with first.
+    negotiates the format by trying several shapes in turn and moving on
+    whenever a call raises or its forgiving parser returns ``None``. Against
+    the hosted ``integrate.api.nvidia.com`` endpoint ``response_format`` comes
+    back with empty content and ``nvext.guided_json`` is rejected with HTTP
+    400 ("unknown field `guided_json`"), so every failed attempt cost three
+    requests and surfaced the misleading ``nvext`` 400. Against a non-hosted
+    OpenAI-compatible endpoint that ignores ``guided_json``/``nvext`` and
+    answers in plain text, the same negotiation burns two full generations
+    that are thrown away before ``response_format`` succeeds. Picking the one
+    format the endpoint speaks up front — top-level ``guided_json`` for the
+    hosted API, ``response_format`` json_schema elsewhere (see
+    :func:`_non_hosted_nvidia_format`) — makes each attempt a single request.
 
     Parsing here instead of in langchain's forgiving parser means a malformed
     answer raises ``ValidationError`` and reaches the self-correcting retry,
-    rather than turning into ``None``. Empty content returns ``None``.
+    rather than turning into ``None`` and silently trying another format.
+    Empty content returns ``None``.
 
-    Thinking is turned off: a hybrid-reasoning model otherwise spends its token
-    budget and the request timeout reasoning before it writes any JSON, which
-    comes back as empty content or a timeout.
+    Thinking is turned off for ``guided_json``: a hybrid-reasoning model
+    otherwise spends its token budget and the request timeout reasoning
+    before it writes any JSON, which comes back as empty content or a
+    timeout.
     """
-    response = llm.bind(
-        guided_json=schema.model_json_schema(),
-        chat_template_kwargs={"enable_thinking": False},
-    ).invoke(messages)
+    if fmt == "guided_json":
+        bound = llm.bind(
+            guided_json=schema.model_json_schema(),
+            chat_template_kwargs={"enable_thinking": False},
+        )
+    else:
+        bound = llm.bind(
+            response_format={
+                "type": "json_schema",
+                "json_schema": {
+                    "name": schema.__name__,
+                    "schema": schema.model_json_schema(),
+                },
+            }
+        )
+    response = bound.invoke(messages)
     text = _response_text(response).strip()
     if text.startswith("```"):
         text = text.split("\n", 1)[1] if "\n" in text else ""
         text = text.rsplit("```", 1)[0].strip()
     if not text:
         return None
-    return schema.model_validate_json(text)
+    try:
+        return schema.model_validate_json(text)
+    except ValidationError:
+        logger.warning(
+            "Structured reply for %s was not valid JSON for the schema; "
+            "discarding it and letting the retry handle it",
+            schema.__name__,
+        )
+        raise
 
 
 def _invoke_text_once(llm: BaseChatModel, prompt: str) -> str:
@@ -646,14 +693,23 @@ def safe_invoke_with_structured_output(
     current_messages = _ensure_non_system_message(messages.copy())
     schema_name = getattr(schema, "__name__", str(schema))
     structured_kwargs = _structured_output_kwargs(llm)
-    guided_json = _is_hosted_chat_nvidia(llm)
+    nvidia_hosted = _chat_nvidia_is_hosted(llm)
+    # ChatNVIDIA endpoints get exactly one format per attempt instead of
+    # langchain's try-each-shape negotiation; other clients are unchanged.
+    nvidia_format = None
+    if nvidia_hosted is True:
+        nvidia_format = "guided_json"
+    elif nvidia_hosted is False:
+        nvidia_format = _non_hosted_nvidia_format()
 
     for attempt in range(RETRY_MAX_ATTEMPTS):
         try:
             ordered = _system_messages_first(llm, current_messages)
-            if guided_json:
+            if nvidia_format is not None:
                 with _inflight_guard():
-                    result = _invoke_guided_json(llm, ordered, schema)
+                    result = _invoke_nvidia_structured(
+                        llm, ordered, schema, nvidia_format
+                    )
             else:
                 model_llm = llm.with_structured_output(schema, **structured_kwargs)
                 with _inflight_guard():
