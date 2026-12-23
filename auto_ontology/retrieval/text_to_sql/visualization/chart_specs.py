@@ -145,6 +145,19 @@ def _is_constant(data: list[dict[str, Any]], key: str) -> bool:
     return len(values) > 1 and len(set(values)) == 1
 
 
+def _is_near_constant(data: list[dict[str, Any]], key: str) -> bool:
+    """True when the frontend would replace a one-series chart with a KPI card.
+
+    The card has no "Show data" or CSV export, so a result that had several
+    series is better left to the result table. Mirrors ``degenerateKpis`` in
+    ``frontend/components/ResultChart/normalize.ts``.
+    """
+    values = [row[key] for row in data if row[key] is not None]
+    if len(values) < 3 or min(values) < 0:
+        return False
+    return max(values) - min(values) < 0.005 * max(values)
+
+
 def _aggregate(
     df: pd.DataFrame,
     x_col: str,
@@ -192,15 +205,21 @@ def _aggregate(
         safe_keys: list[str] = []
         for i, key in enumerate(series_keys):
             safe = "".join(ch if ch.isalnum() or ch in "_-" else "_" for ch in key)
-            if not safe or safe in safe_keys:
-                safe = f"series_{i}"
+            suffix = i
+            while not safe or safe in safe_keys or safe == x_col:
+                safe = f"series_{suffix}"
+                suffix += 1
             safe_keys.append(safe)
 
+        # The pivot fills combinations the result has no value for with 0, which
+        # keeps integers integers. Emit those as null so they draw as gaps: a
+        # segment with no closed deals has no win rate, not a 0% one.
+        present = set(zip(work[x_col], work[hue_col]))
         data: list[dict[str, Any]] = []
         for idx, row in pivot.iterrows():
             item: dict[str, Any] = {x_col: _to_cell(idx)}
             for safe, col in zip(safe_keys, pivot.columns):
-                item[safe] = _to_cell(row[col])
+                item[safe] = _to_cell(row[col]) if (idx, col) in present else None
             data.append(item)
 
         series = [
@@ -313,6 +332,20 @@ def build_chart_spec(
     }
     if notes:
         spec["subtitle"] = " · ".join(notes)
+
+    # The frontend rejects a chart if any series has no number in it, which a
+    # series can be left with once rows are dropped.
+    spec["series"] = [
+        s for s in series if any(row[s["key"]] is not None for row in data)
+    ]
+    if not spec["series"]:
+        logger.info("build_chart_spec: no values left for %s — skip", plot.title)
+        return None
+    if len(spec["series"]) == 1 < len(series) and _is_near_constant(
+        data, str(spec["series"][0]["key"])
+    ):
+        logger.info("build_chart_spec: one flat series left — skip (%s)", plot.title)
+        return None
     return spec
 
 

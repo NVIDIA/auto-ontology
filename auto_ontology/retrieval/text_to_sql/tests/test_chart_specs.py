@@ -7,8 +7,10 @@
 from __future__ import annotations
 
 import json
+from typing import Any
 
 import pandas as pd
+import pytest
 
 from auto_ontology.retrieval.text_to_sql.visualization.chart_specs import (
     build_chart_spec,
@@ -179,6 +181,141 @@ def test_varying_measure_is_unaffected() -> None:
 
     assert spec is not None
     assert len(spec["data"]) == 3
+
+
+# --- a missing series/x combination is a gap, not a zero ---------------------
+
+
+def _by_segment(
+    rows: list[tuple[str, str, float | int | None]], plot_type: str = "line"
+) -> dict[str, Any] | None:
+    df = pd.DataFrame(rows, columns=["quarter", "segment", "value"])
+    return build_chart_spec(
+        df, _plot(plot_type=plot_type, x="quarter", y="value", hue="segment")
+    )
+
+
+@pytest.mark.parametrize("plot_type", ["line", "area", "bar", "hbar"])
+@pytest.mark.parametrize("null_row", [False, True])
+def test_a_missing_combination_is_null(plot_type: str, null_row: bool) -> None:
+    """Enterprise closed nothing in Q3, so it has no win rate, not a 0% one.
+
+    The query may leave that row out or return it with a NULL value.
+    """
+    rows: list[tuple[str, str, float | int | None]] = [
+        ("Q1", "Enterprise", 0.4),
+        ("Q1", "SMB", 0.3),
+        ("Q2", "Enterprise", 0.5),
+        ("Q2", "SMB", 0.33),
+        ("Q3", "SMB", 0.35),
+        ("Q4", "Enterprise", 0.6),
+        ("Q4", "SMB", 0.36),
+    ]
+    if null_row:
+        rows.insert(4, ("Q3", "Enterprise", None))
+    spec = _by_segment(rows, plot_type)
+
+    assert spec is not None
+    assert spec["data"] == [
+        {"quarter": "Q1", "Enterprise": 0.4, "SMB": 0.3},
+        {"quarter": "Q2", "Enterprise": 0.5, "SMB": 0.33},
+        {"quarter": "Q3", "Enterprise": None, "SMB": 0.35},
+        {"quarter": "Q4", "Enterprise": 0.6, "SMB": 0.36},
+    ]
+
+
+def test_a_real_zero_stays_zero_and_integers_stay_integers_beside_a_gap() -> None:
+    spec = _by_segment(
+        [("Q1", "A", 4), ("Q1", "B", 9007199254740993), ("Q2", "B", 0), ("Q3", "A", 7)]
+    )
+
+    assert spec is not None
+    # Compared as JSON text because 4 == 4.0 in Python; NaN would raise.
+    assert json.dumps(spec["data"], allow_nan=False) == (
+        '[{"quarter": "Q1", "A": 4, "B": 9007199254740993}, '
+        '{"quarter": "Q2", "A": null, "B": 0}, '
+        '{"quarter": "Q3", "A": 7, "B": null}]'
+    )
+
+
+def test_series_cap_ranks_by_total_and_leaves_an_empty_row_as_a_gap() -> None:
+    """Q2 only has the smallest series, which the cap of six drops."""
+    rows: list[tuple[str, str, float | int | None]] = [
+        ("Q1", f"s{i}", i) for i in range(2, 8)
+    ]
+    spec = _by_segment([*rows, ("Q2", "s1", 1), ("Q3", "s7", 1)])
+
+    assert spec is not None
+    assert [s["key"] for s in spec["series"]] == ["s7", "s6", "s5", "s4", "s3", "s2"]
+    assert spec["data"][1:] == [
+        {"quarter": "Q2", **dict.fromkeys(["s7", "s6", "s5", "s4", "s3", "s2"])},
+        {"quarter": "Q3", "s7": 1, **dict.fromkeys(["s6", "s5", "s4", "s3", "s2"])},
+    ]
+
+
+def test_a_series_with_no_value_in_the_kept_rows_is_left_out() -> None:
+    """The frontend refuses to draw a spec holding a series with no number."""
+    days = [f"d{i:02d}" for i in range(70)]
+    live = [(day, "Live", i) for i, day in enumerate(days)]
+    spec = _by_segment([("d00", "Old", 5), *live])
+
+    assert spec is not None
+    assert spec["subtitle"] == "Last 60 of 70 rows"
+    assert [s["key"] for s in spec["series"]] == ["Live"]
+
+
+@pytest.mark.parametrize(
+    ("low", "high", "charted"),
+    [(1, 1, False), (1000, 1004, False), (1000, 1006, True), (-1, -1, True)],
+)
+def test_no_chart_when_only_a_flat_series_is_left(
+    low: int, high: int, charted: bool
+) -> None:
+    """The frontend draws a flat series (spread under 0.5%) as a KPI card.
+
+    That card has no "Show data" or CSV export, so the result table is used.
+    """
+    live = [(f"d{i:02d}", "Live", high if i % 2 else low) for i in range(70)]
+    spec = _by_segment([("d00", "Old", 5), *live])
+
+    assert (spec is not None) is charted
+
+
+def test_a_series_named_like_the_x_column_does_not_replace_the_axis() -> None:
+    """Rows are keyed by column, so both would write the same cell."""
+    spec = _by_segment([("Q1", "quarter", 5), ("Q1", "SMB", 3), ("Q2", "SMB", 4)])
+
+    assert spec is not None
+    key = next(s["key"] for s in spec["series"] if s["label"] == "quarter")
+    assert [row["quarter"] for row in spec["data"]] == ["Q1", "Q2"]
+    assert [row[key] for row in spec["data"]] == [5, None]
+
+
+def test_a_generated_series_key_does_not_reuse_another_series_key() -> None:
+    """ "series_1" comes first, so "zz" cannot take that key as its fallback."""
+    df = pd.DataFrame(
+        [("Q1", "series_1", 5), ("Q1", "zz", 3), ("Q2", "series_1", 4)],
+        columns=["zz", "segment", "value"],
+    )
+    spec = build_chart_spec(
+        df, _plot(plot_type="line", x="zz", y="value", hue="segment")
+    )
+
+    assert spec is not None
+    keys = {s["label"]: s["key"] for s in spec["series"]}
+    assert [row["zz"] for row in spec["data"]] == ["Q1", "Q2"]
+    assert [row[keys["series_1"]] for row in spec["data"]] == [5, 4]
+    assert [row[keys["zz"]] for row in spec["data"]] == [3, None]
+
+
+def test_no_chart_when_the_kept_rows_hold_no_value_at_all() -> None:
+    """Six large series on day one push the only recent series past the cap."""
+    rows: list[tuple[str, str, float | int | None]] = [
+        ("d00", f"s{i}", 1000) for i in range(6)
+    ]
+    rows += [(f"d{i:02d}", "Live", 1) for i in range(1, 70)]
+
+    assert _by_segment(rows) is None
 
 
 # --- truncation must not misrepresent the x axis -----------------------------
