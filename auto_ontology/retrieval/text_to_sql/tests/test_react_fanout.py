@@ -834,6 +834,51 @@ def test_count_with_one_row_per_order(
     assert answer.db_response.result == [f'[{{"n":{expected}}}]']
 
 
+GROUPED_COUNT = (
+    "SELECT s.name, COUNT({argument}) AS n FROM suppliers s "
+    "JOIN asn a ON a.supplier_id = s.id GROUP BY s.name ORDER BY s.name"
+)
+
+
+@pytest.mark.parametrize("argument", ["*", "1", "s.id", "a.id"])
+def test_grouped_parent_count_needs_repair_on_retry(
+    ctx: ToolContext, db: sqlite3.Connection, argument: str
+) -> None:
+    ctx.question = "Count suppliers by name."
+    sql = GROUPED_COUNT.format(argument=argument)
+    assert _rows(db, sql) == {f"s{k}": (v,) for k, v in ASNS_PER_SUPPLIER.items()}
+    for _ in range(2):
+        _, answer = loop.submit(ctx, sql, "x")
+        assert answer is None
+    repaired = GROUPED_COUNT.format(argument="DISTINCT s.id")
+    _, fixed = loop.submit(ctx, repaired, "x")
+    assert fixed.db_response.result == [
+        '[{"name":"s1","n":1},{"name":"s2","n":1},{"name":"s3","n":1}]'
+    ]
+
+
+@pytest.mark.parametrize(
+    ("question", "enabled"),
+    [
+        ("Count suppliers by name.", "false"),
+        ("Count asn by name.", "true"),
+        ("Count suppliers once per matching asn by name.", "true"),
+        ("Count suppliers by rate.", "true"),
+    ],
+)
+def test_grouped_count_requires_opt_in_and_explicit_parent_dimension(
+    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch, question: str, enabled: str
+) -> None:
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_ENTITY_COUNT_CHECK", enabled)
+    ctx.question = question
+    sql = GROUPED_COUNT.format(argument="*")
+    for _ in range(2):
+        _, answer = loop.submit(ctx, sql, "x")
+        assert answer.db_response.result == [
+            '[{"name":"s1","n":1},{"name":"s2","n":2},{"name":"s3","n":19}]'
+        ]
+
+
 def test_supplier_count_repaired_during_episode(ctx: ToolContext) -> None:
     join = " FROM asn a JOIN suppliers s ON s.id = a.supplier_id"
     model = ScriptedModel(

@@ -32,9 +32,9 @@ other condition, such as ``a.qty > 0``, ``a.status = 'OPEN'``, ``IN (1, 2)`` or
 a validity window, can keep several rows per key, so the report stands.
 
 Normally a repeat submission is accepted: the question may want one value
-per detail row. A scalar count explicitly asking for the parent table is
-different. Counting the joined rows still counts matches on retry. Give the
-model a chance to repair that query while there are turns left.
+per detail row. For an explicit parent count, either scalar or grouped by
+one direct parent column, counting the joined rows still counts matches on
+retry. Give the model a chance to repair that query while there are turns left.
 """
 
 from __future__ import annotations
@@ -261,15 +261,14 @@ class _ScopeCheck:
 
     def _entity_count(self, question: str) -> tuple[exp.Count, str, str] | None:
         """The single requested count and parent/detail aliases, when explicit."""
-        if (
-            len(self.sources) != 2
-            or len(self.select.expressions) != 1
-            or self.select.args.get("group")
-            or not all(s.physical for s in self.sources.values())
-        ):
+        if len(self.sources) != 2 or not all(s.physical for s in self.sources.values()):
             return None
-        count = self.select.expressions[0].unalias()
-        if not isinstance(count, exp.Count) or not (
+        projections = [e.unalias() for e in self.select.expressions]
+        counts = [e for e in projections if isinstance(e, exp.Count)]
+        if len(counts) != 1:
+            return None
+        count = counts[0]
+        if not (
             isinstance(count.this, (exp.Star, exp.Column))
             or (isinstance(count.this, exp.Literal) and count.this.is_number)
         ):
@@ -279,7 +278,9 @@ class _ScopeCheck:
         text = " ".join(question.lower().split()).rstrip("?.!")
         if re.search(r"[.,;:?!]|\b(per|each|duplicates?|repeated|every)\b", text):
             return None
-        match = _COUNT_TARGET.match(text)
+        group = self.select.args.get("group")
+        target_text = text.rsplit(" by ", 1)[0] if group is not None else text
+        match = _COUNT_TARGET.match(target_text)
         if not match:
             return None
         target = match[1].replace("_", " ")
@@ -292,6 +293,29 @@ class _ScopeCheck:
             return None
         parent = parents[0]
         detail = next(a for a in self.sources if a != parent)
+        if group is not None:
+            # Require the same direct parent column in the projection,
+            # GROUP BY and question. Do not infer expressions or ordinals.
+            dimensions = [e for e in projections if e is not count]
+            if (
+                len(dimensions) != 1
+                or len(group.expressions) != 1
+                or any(v for k, v in group.args.items() if k != "expressions")
+            ):
+                return None
+            dimension = dimensions[0]
+            grouped = group.expressions[0]
+            if (
+                not isinstance(dimension, exp.Column)
+                or not isinstance(grouped, exp.Column)
+                or self._alias_of(dimension) != parent
+                or self._alias_of(grouped) != parent
+                or dimension.name.lower() != grouped.name.lower()
+                or not text.endswith(" by " + dimension.name.lower().replace("_", " "))
+            ):
+                return None
+        elif len(projections) != 1:
+            return None
         return count, parent, detail
 
     # -- columns ---------------------------------------------------------

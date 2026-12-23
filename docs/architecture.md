@@ -287,9 +287,10 @@ repeats the rows an aggregate adds up. It flags only what profiling proves: a
 single-column join on a column whose sampled values repeat.
 Count-specific refusals are separately opt-in with
 `TEXT_TO_SQL_REACT_ENTITY_COUNT_CHECK=true` (off by default, and subject to the
-fanout switch). They keep refusing an unchanged entity count until corrected,
-except on the last answer attempt. This does not enable grouped-count expansion
-or change ordinary fanout checks, their unchanged-query retry, or anti-join handling.
+fanout switch). The check covers a scalar count or a count grouped by one
+parent column explicitly named in the question. It keeps refusing an unchanged
+entity count except on the last answer attempt. Ordinary fanout checks, their
+unchanged-query retry, and anti-join handling are unchanged.
 `TEXT_TO_SQL_REACT_EMPTY_RESULT_CHECK=false` disables running up to four filters
 of an empty result on their own and, once per query, sending back the stored values for
 those that match nothing. Neither runs on the last answer attempt, and the
