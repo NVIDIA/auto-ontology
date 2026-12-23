@@ -50,12 +50,17 @@ import logging
 import threading
 import time
 from contextlib import contextmanager
-from typing import TYPE_CHECKING, Any, Iterator, Optional
+from typing import TYPE_CHECKING, Any, Callable, Iterator, Optional
 from urllib.parse import parse_qs, unquote, urlparse
 
 import pandas as pd
 from auto_ontology.catalog.constants import TableTypes
-from auto_ontology.connectors.base import SQLDatabase, StatementTimeout
+from auto_ontology.connectors.base import (
+    SQLDatabase,
+    StatementTimeout,
+    StatementTimeoutUnavailable,
+    raise_if_cancelled,
+)
 
 if TYPE_CHECKING:
     from trino.dbapi import Connection
@@ -237,6 +242,9 @@ class TrinoDatabase(SQLDatabase):
     """
 
     supports_statement_timeout = True
+    supports_required_timeout = True
+    parameter_placeholder = "?"
+    supports_cancel_check = True
 
     def __init__(
         self,
@@ -339,6 +347,28 @@ class TrinoDatabase(SQLDatabase):
     # Identity
     # ------------------------------------------------------------------
 
+    def relation_in_ingest_scope(self, schema: Optional[str], table: str) -> bool:
+        """Ingest scope: the exact allowlist the server predicate applies.
+
+        ``_schema_condition`` pushes ``table_schema IN (...)`` with the
+        allowlist spelling, and Trino compares those strings exactly, so
+        ingestion never returns a case variant of a listed schema. The
+        casefolded client filter only narrows what the server returned.
+        Matching it here would probe relations ingestion did not select,
+        so this matches the effective predicate instead: exact names,
+        with the ?schema= pin already folded into the same list.
+        """
+        if not super().relation_in_ingest_scope(schema, table):
+            return False
+        if not schema:
+            return False
+        if schema.casefold() == _SYSTEM_SCHEMA:
+            return False
+        names = getattr(self, "_schema_names", [])
+        if not names:
+            return self._schema_filter is None
+        return schema in names
+
     @property
     def dialect(self) -> str:
         """Return this engine's sqlglot dialect name.
@@ -381,6 +411,8 @@ class TrinoDatabase(SQLDatabase):
         parameters: Optional[list] = None,
         *,
         timeout_s: float | None = None,
+        require_timeout: bool = False,
+        cancel_check: Callable[[], bool] | None = None,
     ) -> pd.DataFrame:
         """Run *sql* and return the result as a DataFrame.
 
@@ -393,10 +425,25 @@ class TrinoDatabase(SQLDatabase):
         costs no extra round trip and cannot outlive the statement. A cluster
         whose access control refuses the property gets the statement uncapped,
         as before the cap existed, instead of failing every query.
+
+        With *require_timeout*, that fallback is not acceptable to the
+        caller: a refused cap raises :class:`StatementTimeoutUnavailable`
+        before the statement runs, whether the refusal is learned on this
+        call or was cached from an earlier one.
         """
+        raise_if_cancelled(cancel_check)
+        if require_timeout and timeout_s is None:
+            raise ValueError("require_timeout needs a timeout_s cap to enforce")
         with self._lock:
+            if require_timeout and not self._run_time_property_allowed:
+                raise StatementTimeoutUnavailable(
+                    f"Trino on {self._catalog} denies setting "
+                    f"{_RUN_TIME_PROPERTY}, so the statement timeout "
+                    "cannot be enforced"
+                )
             if timeout_s is None or not self._run_time_property_allowed:
                 with self._cursor() as cursor:
+                    raise_if_cancelled(cancel_check)
                     return _run(cursor, sql, parameters)
             started = time.monotonic()
             try:
@@ -404,6 +451,7 @@ class TrinoDatabase(SQLDatabase):
                     _RUN_TIME_PROPERTY, f"{max(1, int(timeout_s))}s"
                 ):
                     with self._cursor() as cursor:
+                        raise_if_cancelled(cancel_check)
                         return _run(cursor, sql, parameters)
             except Exception as exc:
                 # ``TrinoQueryError.error_name``; read by attribute so the
@@ -418,7 +466,14 @@ class TrinoDatabase(SQLDatabase):
                         self._catalog,
                     )
                     self._run_time_property_allowed = False
+                    if require_timeout:
+                        raise StatementTimeoutUnavailable(
+                            f"Trino on {self._catalog} denies setting "
+                            f"{_RUN_TIME_PROPERTY}, so the statement "
+                            "timeout cannot be enforced"
+                        ) from exc
                     with self._cursor() as cursor:
+                        raise_if_cancelled(cancel_check)
                         return _run(cursor, sql, parameters)
                 raise
 

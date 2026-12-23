@@ -35,7 +35,7 @@ from __future__ import annotations
 
 import time
 from abc import ABC, abstractmethod
-from typing import TYPE_CHECKING, Any, Mapping, Optional
+from typing import TYPE_CHECKING, Any, Callable, Mapping, Optional
 
 import pandas as pd
 
@@ -82,6 +82,40 @@ class StatementTimeout(TimeoutError):
         return cls(timeout_s, elapsed_s=time.monotonic() - started)
 
 
+class StatementTimeoutUnavailable(RuntimeError):
+    """A required statement timeout cannot be enforced on this connector.
+
+    Raised before the statement runs, by a connector that advertises
+    ``supports_required_timeout`` when the engine refuses the cap (Trino
+    access control denying ``query_max_run_time``, a MySQL server with no
+    timeout variable). Deliberately not a :class:`StatementTimeout`: the
+    statement was not slow, it never ran, and telling the user to raise a
+    limit would be wrong. Callers that asked for the cap because running
+    uncapped is not acceptable skip the work; callers that did not ask
+    keep the best-effort fallback.
+    """
+
+
+class StatementCancelled(RuntimeError):
+    """A caller's cancel check fired before the statement was sent.
+
+    Raised by a connector that advertises ``supports_cancel_check`` when
+    the check it was handed returns true on entry or after session setup,
+    immediately before dispatch. The statement never ran and its
+    parameters were never sent, so this is neither a failure nor a
+    timeout: callers stop the pass and leave the work unchecked.
+    Deliberately not a :class:`StatementTimeout`.
+    """
+
+
+def raise_if_cancelled(cancel_check: "Callable[[], bool] | None") -> None:
+    """Raise :class:`StatementCancelled` when *cancel_check* says stop."""
+    if cancel_check is not None and cancel_check():
+        raise StatementCancelled(
+            "statement not sent: the caller's cancel check fired during setup"
+        )
+
+
 def _timeout_message(timeout_s: float, elapsed_s: float | None) -> str:
     if elapsed_s is not None and elapsed_s < timeout_s * _OWN_CAP_FRACTION:
         return (
@@ -122,6 +156,17 @@ class SQLDatabase(ABC):
     #: statement, which during ingestion costs far more than the cap saves.
     supports_statement_timeout: bool = False
 
+    #: Whether :meth:`execute` takes ``require_timeout=True`` alongside
+    #: ``timeout_s`` and then either enforces the cap or raises
+    #: :class:`StatementTimeoutUnavailable` before the statement runs.
+    #: Only a connector whose cap can be refused needs this: where the
+    #: cap always applies, ``supports_statement_timeout`` alone is the
+    #: guarantee. A connector that can silently drop the cap must either
+    #: implement this or not advertise a timeout at all — guardrail
+    #: capabilities are promises, not hints, and a caller that needs the
+    #: guardrail must never get a statement run without it.
+    supports_required_timeout: bool = False
+
     #: The most rows :meth:`execute` returns, when the connector cuts a result
     #: short without raising; ``None`` when it returns every row. A reader that
     #: judges "fewer rows than I asked for" to mean "that is all of them" has to
@@ -132,6 +177,26 @@ class SQLDatabase(ABC):
     #: refuse writes for that statement. Agent-issued SQL passes it when this is
     #: set; a parse-level check alone cannot see what a called function does.
     supports_read_only: bool = False
+
+    #: Whether :meth:`execute` takes ``cancel_check`` — a zero-argument
+    #: callable returning true when the caller wants the statement not
+    #: sent — and calls it before opening a session and again after all
+    #: session setup, immediately before sending the caller's statement,
+    #: raising :class:`StatementCancelled` instead of dispatching. Setup
+    #: statements that carry no caller parameters and read no data are
+    #: not dispatch. Like the timeout flags this is a promise, not a
+    #: hint: do not advertise it unless both checkpoints exist, because a
+    #: caller that needs the stop honoured cannot see inside ``execute``.
+    #: In-process connectors (SQLite, DuckDB) leave it unset: their
+    #: setup is not a network round trip a stop can arrive during.
+    supports_cancel_check: bool = False
+
+    #: The positional placeholder :meth:`execute` binds, when known. This is
+    #: a driver property, not a dialect property: ODBC reports the DBMS
+    #: dialect but pyodbc binds only ``?``, while another connector can
+    #: report a neighbouring dialect whose placeholder its driver rejects.
+    #: ``None`` means unknown, so callers must not guess a probe statement.
+    parameter_placeholder: str | None = None
 
     #: The type the semantic FK join check casts both columns to when their
     #: own types will not compare. It goes to sqlglot, which spells it for
@@ -329,6 +394,34 @@ class SQLDatabase(ABC):
             A reference safe to interpolate into SQL for this dialect.
         """
         return qualified_name(schema, table, dialect=self.dialect)
+
+    def relation_in_ingest_scope(self, schema: Optional[str], table: str) -> bool:
+        """Whether ingestion would read ``schema.table`` on this connector.
+
+        Guardrails a caller relies on are enforced at dispatch or
+        declared, never assumed. A statement built from stored catalog
+        rows — an imported model can name relations the operator never
+        selected — must read nothing ingestion would not, so the caller
+        asks here before qualifying or probing. The method does no I/O
+        and must not be looser than ingest; when it cannot decide it
+        returns ``False``.
+
+        It covers the operator's selection and system schemas, not
+        per-object type exclusions ingestion also applies (partition
+        children, extension-owned views): those need I/O to see, and a
+        stored row naming one reads only what the account grant allows,
+        as profiling does.
+
+        This base implementation applies ``table_filter`` only, with the
+        same unqualified-name, case-sensitive matching extract uses.
+        That is the whole scope only for connectors that ignore the
+        schema allowlist. A connector that narrows what ingestion reads
+        — a schema allowlist, a URL-pinned schema, a resolved schema
+        set — MUST override this with the same normalisation its ingest
+        path applies, calling ``super()`` for the table filter.
+        """
+        table_filter = getattr(self, "table_filter", None)
+        return table_filter is None or table_filter.keep(table)
 
     # ------------------------------------------------------------------
     # Lifecycle

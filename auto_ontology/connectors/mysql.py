@@ -16,7 +16,12 @@ import pandas as pd
 from mysql.connector import FieldType
 
 from auto_ontology.catalog.constants import TableTypes
-from auto_ontology.connectors.base import SQLDatabase, StatementTimeout
+from auto_ontology.connectors.base import (
+    SQLDatabase,
+    StatementTimeout,
+    StatementTimeoutUnavailable,
+    raise_if_cancelled,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -89,6 +94,9 @@ class MySQLDatabase(SQLDatabase):
     """Concrete :class:`SQLDatabase` backed by ``mysql-connector-python``."""
 
     supports_statement_timeout = True
+    supports_required_timeout = True
+    parameter_placeholder = "%s"
+    supports_cancel_check = True
     supports_read_only = True
 
     def __init__(self, connection_string: str) -> None:
@@ -101,13 +109,23 @@ class MySQLDatabase(SQLDatabase):
         self._timeout_variable: str | None = _NOT_PROBED
         self.ping()
 
-    def _set_statement_timeout(self, cursor: Any, timeout_s: float) -> None:
+    def _set_statement_timeout(
+        self, cursor: Any, timeout_s: float, *, require_timeout: bool = False
+    ) -> None:
         """Cap statements on *cursor*'s session at *timeout_s* seconds.
 
         A server that knows neither variable (MySQL < 5.7.8, MariaDB < 10.1,
         other MySQL-protocol engines) runs the statement uncapped, as it did
-        before the cap existed, rather than failing every query.
+        before the cap existed, rather than failing every query. With
+        *require_timeout* that fallback is not acceptable to the caller, so
+        it raises :class:`StatementTimeoutUnavailable` instead, whether the
+        missing variable is learned now or was cached from an earlier call.
         """
+        if require_timeout and self._timeout_variable is None:
+            raise StatementTimeoutUnavailable(
+                f"MySQL server for {self._database_name} supports no "
+                "statement timeout variable, so the cap cannot be enforced"
+            )
         for variable, to_value in _TIMEOUT_VARIABLES:
             if self._timeout_variable not in (_NOT_PROBED, variable):
                 continue
@@ -119,6 +137,17 @@ class MySQLDatabase(SQLDatabase):
                 continue
             self._timeout_variable = variable
             return
+        if require_timeout:
+            logger.warning(
+                "MySQL server for %s supports no statement timeout variable; "
+                "statements on it run uncapped",
+                self._database_name,
+            )
+            self._timeout_variable = None
+            raise StatementTimeoutUnavailable(
+                f"MySQL server for {self._database_name} supports no "
+                "statement timeout variable, so the cap cannot be enforced"
+            )
         if self._timeout_variable is not None:
             logger.warning(
                 "MySQL server for %s supports no statement timeout variable; "
@@ -126,6 +155,16 @@ class MySQLDatabase(SQLDatabase):
                 self._database_name,
             )
         self._timeout_variable = None
+
+    def relation_in_ingest_scope(self, schema: Optional[str], table: str) -> bool:
+        """Ingest scope: the bound database only.
+
+        get_tables reads TABLE_SCHEMA = DATABASE(); a stored row naming
+        another database on the same server is outside the selection.
+        """
+        if not super().relation_in_ingest_scope(schema, table):
+            return False
+        return schema is None or schema == self._database_name
 
     @property
     def dialect(self) -> str:
@@ -147,6 +186,8 @@ class MySQLDatabase(SQLDatabase):
         *,
         timeout_s: float | None = None,
         read_only: bool = False,
+        require_timeout: bool = False,
+        cancel_check: Callable[[], bool] | None = None,
     ) -> pd.DataFrame:
         """Run *sql*; with *timeout_s*, the server stops it after that long.
 
@@ -159,7 +200,18 @@ class MySQLDatabase(SQLDatabase):
 
         Raises:
             StatementTimeout: the server stopped the statement at the cap.
+            StatementTimeoutUnavailable: *require_timeout* was set and the
+                server knows no timeout variable, so the statement was
+                not run at all.
         """
+        raise_if_cancelled(cancel_check)
+        if require_timeout and timeout_s is None:
+            raise ValueError("require_timeout needs a timeout_s cap to enforce")
+        if require_timeout and self._timeout_variable is None:
+            raise StatementTimeoutUnavailable(
+                f"MySQL server for {self._database_name} supports no "
+                "statement timeout variable, so the cap cannot be enforced"
+            )
         connection = mysql.connector.connect(**self._connect_kwargs)
         try:
             cursor = connection.cursor()
@@ -168,7 +220,12 @@ class MySQLDatabase(SQLDatabase):
                 if read_only:
                     cursor.execute("SET SESSION TRANSACTION READ ONLY")
                 if timeout_s is not None:
-                    self._set_statement_timeout(cursor, timeout_s)
+                    self._set_statement_timeout(
+                        cursor, timeout_s, require_timeout=require_timeout
+                    )
+                # Setup carried no parameters; a stop that arrived
+                # during it must still keep the statement unsent.
+                raise_if_cancelled(cancel_check)
                 cursor.execute(sql, parameters)
                 if cursor.description is None:
                     return pd.DataFrame()

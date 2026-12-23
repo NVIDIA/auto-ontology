@@ -920,6 +920,159 @@ def fetch_attributes_to_describe(database_name: str) -> list[dict[str, Any]]:
     return [dict(row) for row in store().query_read(statement)]
 
 
+def fetch_columns_for_literal_validation(
+    database_name: str,
+) -> list[dict[str, Any]]:
+    """Every description of *database_name* the literal check reads.
+
+    Two kinds of row, catalog columns first, each carrying ``column_id``,
+    ``column_name``, ``description``, ``data_type``, ``sample_values``,
+    ``distinct_values``, ``table_id``, ``table_name`` and ``schema_name`` —
+    the text a description presents literals in, and the profile evidence
+    stored for the column it is checked against:
+
+    - ``description_source == "column"``: the catalog column's own
+      description, with ``attribute_name`` None.
+    - ``description_source == "attribute"``: a ColumnAttribute's
+      description, with ``attribute_name`` set, mapped through
+      ``column__has_attribute`` to the physical column that owns the
+      attribute — the column the attribute's literals are checked against,
+      whose profile evidence and live values settle them.
+
+    Attribute descriptions are included because the attribute stage is the
+    last one that writes descriptions in a compilation; checking only the
+    column rows would leave the ontology-level text unchecked.
+    """
+    statement = (
+        select(
+            s.catalog_column.c.id.label("column_id"),
+            s.catalog_column.c.name.label("column_name"),
+            s.catalog_column.c.description,
+            s.catalog_column.c.data_type,
+            s.catalog_column.c.sample_values,
+            s.catalog_column.c.distinct_values,
+            s.catalog_table.c.id.label("table_id"),
+            s.catalog_table.c.name.label("table_name"),
+            s.catalog_schema.c.name.label("schema_name"),
+        )
+        .select_from(
+            s.catalog_column.join(
+                s.catalog_table, s.catalog_table.c.id == s.catalog_column.c.table_id
+            )
+            .join(
+                s.catalog_schema, s.catalog_schema.c.id == s.catalog_table.c.schema_id
+            )
+            .join(
+                s.catalog_database,
+                s.catalog_database.c.id == s.catalog_schema.c.database_id,
+            )
+        )
+        .where(
+            s.catalog_database.c.name == database_name,
+            func.trim(func.coalesce(s.catalog_column.c.description, "")) != "",
+        )
+        .order_by(s.catalog_table.c.name, s.catalog_column.c.ordinal_position)
+    )
+    rows: list[dict[str, Any]] = []
+    for row in store().query_read(statement):
+        entry = dict(row)
+        entry["description_source"] = "column"
+        entry["attribute_name"] = None
+        rows.append(entry)
+
+    attribute_statement = (
+        select(
+            s.catalog_column.c.id.label("column_id"),
+            s.catalog_column.c.name.label("column_name"),
+            s.column_attribute.c.description.label("description"),
+            s.column_attribute.c.name.label("attribute_name"),
+            s.catalog_column.c.data_type,
+            s.catalog_column.c.sample_values,
+            s.catalog_column.c.distinct_values,
+            s.catalog_table.c.id.label("table_id"),
+            s.catalog_table.c.name.label("table_name"),
+            s.catalog_schema.c.name.label("schema_name"),
+        )
+        .select_from(
+            s.column_attribute.join(
+                s.column__has_attribute,
+                s.column__has_attribute.c.attribute_id == s.column_attribute.c.id,
+            )
+            .join(
+                s.catalog_column,
+                s.catalog_column.c.id == s.column__has_attribute.c.column_id,
+            )
+            .join(s.catalog_table, s.catalog_table.c.id == s.catalog_column.c.table_id)
+            .join(
+                s.catalog_schema, s.catalog_schema.c.id == s.catalog_table.c.schema_id
+            )
+            .join(
+                s.catalog_database,
+                s.catalog_database.c.id == s.catalog_schema.c.database_id,
+            )
+        )
+        .where(
+            s.catalog_database.c.name == database_name,
+            func.trim(func.coalesce(s.column_attribute.c.description, "")) != "",
+        )
+        .order_by(
+            s.catalog_table.c.name,
+            s.catalog_column.c.ordinal_position,
+            s.column_attribute.c.name,
+        )
+    )
+    for row in store().query_read(attribute_statement):
+        entry = dict(row)
+        entry["description_source"] = "attribute"
+        rows.append(entry)
+    return rows
+
+
+def fetch_column_identities(database_name: str) -> list[dict[str, Any]]:
+    """Identity of every catalog column of *database_name*, described or not.
+
+    Rows carry ``column_id``, ``schema_name``, ``table_name`` and
+    ``column_name``. The literal check reads this beside
+    :func:`fetch_columns_for_literal_validation`: a column whose name
+    another catalog column could resolve to in SQL — a case or accent
+    variant an import stored under its own id — must not be probed on
+    its own id's PII decision, and the sibling that makes it ambiguous
+    may carry no description, so it is not among the described rows.
+    Databases whose names differ only by case are included for the same
+    reason: an import can store one datasource under both spellings,
+    and a sibling under the other spelling is the same physical column.
+    """
+    matching = [
+        str(row["name"])
+        for row in store().query_read(select(s.catalog_database.c.name))
+        if str(row["name"]).casefold() == database_name.casefold()
+    ]
+    if not matching:
+        return []
+    statement = (
+        select(
+            s.catalog_column.c.id.label("column_id"),
+            s.catalog_schema.c.name.label("schema_name"),
+            s.catalog_table.c.name.label("table_name"),
+            s.catalog_column.c.name.label("column_name"),
+        )
+        .select_from(
+            s.catalog_column.join(
+                s.catalog_table, s.catalog_table.c.id == s.catalog_column.c.table_id
+            )
+            .join(
+                s.catalog_schema, s.catalog_schema.c.id == s.catalog_table.c.schema_id
+            )
+            .join(
+                s.catalog_database,
+                s.catalog_database.c.id == s.catalog_schema.c.database_id,
+            )
+        )
+        .where(s.catalog_database.c.name.in_(matching))
+    )
+    return [dict(row) for row in store().query_read(statement)]
+
+
 def fetch_semantic_fk_ends(database_name: str) -> list[dict[str, Any]]:
     """Both ends of every SEMANTIC_FK whose source column is in *database_name*.
 
