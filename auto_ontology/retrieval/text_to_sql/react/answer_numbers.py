@@ -110,9 +110,11 @@ _NEGATIVE_BEFORE = re.compile(
     re.IGNORECASE,
 )
 # "profit/loss was 5" and "gain or loss of 5" do not say which of the two it is.
-# "Income - down 5%" does: a spaced hyphen separates a heading from its text.
+# "Income - down 5%" does: after a spaced hyphen, only "loss" is part of the label.
 _EITHER_WAY = re.compile(
-    r"\b(?:profits?|gains?|income)(?:-|\s*(?:/|&|\b(?:and|or)\b)\s*)(?:net\s+)?$",
+    r"\b(?:profits?|gains?|income)"
+    r"(?:(?:[-\u2013]|\s*(?:/|&|\b(?:and|or)\b)\s*)(?:net\s+)?"
+    r"|\s+[-\u2013\u2014]\s+(?:net\s+)?(?=loss))",
     re.IGNORECASE,
 )
 # "a 5% decline", but not "500 loss claims", which is a count.
@@ -161,7 +163,9 @@ def _is_negative(before: str, after: str) -> bool:
     if before.endswith("\u2212"):
         return _MINUS_BEFORE.search(before, near) is not None
     word = _NEGATIVE_BEFORE.search(before, near)
-    if word and _EITHER_WAY.search(before[near : word.start()]):
+    if word and any(
+        label.end() == word.start() for label in _EITHER_WAY.finditer(before, near)
+    ):
         word = None
     if not (word or _NEGATIVE_AFTER.match(after)):
         return False
