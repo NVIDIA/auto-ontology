@@ -106,6 +106,9 @@ def _redact_query(query: str) -> str:
     return "&".join(pairs)
 
 
+_UNPARSEABLE = "<unparseable>"
+
+
 def redact_connection_string(connection_string: str) -> str:
     """Mask every credential in a connection string before logging or showing it.
 
@@ -120,8 +123,15 @@ def redact_connection_string(connection_string: str) -> str:
     """
     base, question, query = connection_string.partition("?")
     connection_string = base + question + _redact_query(query)
-    parsed = urlparse(connection_string)
-    if not parsed.password:
+    try:
+        parsed = urlparse(connection_string)
+        has_password = bool(parsed.password)
+    except ValueError:
+        # Without a parse there is no telling where a password ends, so show
+        # only the scheme.
+        scheme = re.match(r"[A-Za-z][A-Za-z0-9+.-]*(?=://)", connection_string)
+        return f"{scheme.group(0)}://{_UNPARSEABLE}" if scheme else _UNPARSEABLE
+    if not has_password:
         return connection_string
     userinfo, hostinfo = parsed.netloc.rsplit("@", 1)
     username = userinfo.split(":", 1)[0]
@@ -223,9 +233,13 @@ def create_connector(
         return connector
 
     except Exception:
-        logger.exception(
+        redacted = redact_connection_string(connection_string)
+        # urlparse quotes the netloc it rejects, password included, in its
+        # error, so that case is logged without the traceback.
+        logger.error(
             "Failed to initialize connector for connection string: %s",
-            redact_connection_string(connection_string),
+            redacted,
+            exc_info=not redacted.endswith(_UNPARSEABLE),
         )
         raise
 
