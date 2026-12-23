@@ -32,6 +32,8 @@ from psycopg import sql
 from langchain_core.embeddings import Embeddings
 from langchain_postgres import Column, PGEngine, PGVectorStore
 
+from auto_ontology.infra.postgres import is_postgres_unreachable
+
 logger = logging.getLogger(__name__)
 
 _DATABASE_METADATA_COLUMN = "database_name"
@@ -1290,6 +1292,10 @@ class PostgresVDB:
                     ]
                 )
             except Exception as e:
+                # An outage isn't "no matches": callers such as the semantic FK
+                # stage would read it as an empty search and carry on (#1016).
+                if is_postgres_unreachable(e):
+                    raise
                 logger.error(f"Error in retrieval: {e}")
                 return [[] for _ in queries]
 
@@ -1365,6 +1371,8 @@ class PostgresVDB:
                     )
                     rows = cur.fetchall()
         except Exception as e:
+            if is_postgres_unreachable(e):
+                raise
             logger.error(f"Error in retrieval_within: {e}")
             return []
 
