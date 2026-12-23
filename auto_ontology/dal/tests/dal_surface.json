@@ -277,6 +277,7 @@
     "dispose_engine": "() -> 'None'",
     "get_engine": "() -> 'Engine'",
     "in_write_transaction": "() -> 'bool'",
+    "read_snapshot": "() -> 'Iterator[None]'",
     "savepoint": "() -> 'Iterator[None]'",
     "sqlalchemy_url": "() -> 'str'",
     "store": "() -> 'StoreConn'",
