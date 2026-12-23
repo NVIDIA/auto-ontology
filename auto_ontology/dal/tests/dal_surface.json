@@ -343,7 +343,7 @@
     "fetch_table_terms": "(table_ids: 'Iterable[str]') -> 'list[dict[str, Any]]'",
     "fetch_undigested_supplements": "(database_name: 'str') -> 'list[dict[str, Any]]'",
     "mark_supplement_digested": "(prompt_id: 'str', database_name: 'str', content: 'str', result: 'dict[str, Any]') -> 'bool'",
-    "mark_supplement_failed": "(prompt_id: 'str', database_name: 'str', content: 'str', error: 'str') -> 'bool'",
+    "mark_supplement_failed": "(prompt_id: 'str', database_name: 'str', content: 'str', error: 'str', pending: 'dict[str, Any] | None' = None) -> 'bool'",
     "replace_supplement_notes": "(prompt_id: 'str', table_ids: 'Iterable[str]', notes: 'list[dict[str, Any]]') -> 'int'",
     "set_attribute_description": "(attribute_id: 'str', description: 'str') -> 'bool'",
     "set_attribute_description_suggestion": "(attribute_id: 'str', suggestion: 'str') -> 'None'",

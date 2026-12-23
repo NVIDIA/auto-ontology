@@ -29,7 +29,9 @@ Each database digests a Supplement once per text, so one naming tables of
 two databases is digested by the compile of each. A Supplement whose digest
 left something undone — an SQL attribute whose table has no Term yet, a
 reference whose values could not be compared, a description rewrite that
-failed — is recorded as failed instead, and the next compile digests it again.
+failed — is recorded as failed instead, with its classification and what it
+finished, and the next compile resumes from there: it asks the model nothing
+and redoes only what was left undone.
 """
 
 from __future__ import annotations
@@ -37,6 +39,7 @@ from __future__ import annotations
 import logging
 import re
 from collections import Counter
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any
@@ -248,7 +251,13 @@ class _Catalog:
 
 @dataclass
 class _Pending:
-    """One classified Supplement, waiting for the table stage."""
+    """One classified Supplement, waiting for the table stage.
+
+    A Supplement resumed from a failed digest carries what that digest
+    finished: the entry of each item it wrote or refused (``None`` for one
+    to redo), the descriptions it rewrote, and in ``redo`` the table and
+    column ids whose rewrite is still to do. A fresh one does everything.
+    """
 
     prompt_id: str
     #: The text classified: the record applies only while it is still the text.
@@ -257,6 +266,27 @@ class _Pending:
     notes: list[dict[str, Any]]
     foreign_keys: list[_ForeignKey]
     dropped: list[str]
+    sql_done: list[dict[str, Any] | None] = field(default_factory=list)
+    fk_done: list[dict[str, Any] | None] = field(default_factory=list)
+    redescribed_before: list[str] = field(default_factory=list)
+    redo: set[str] | None = None
+
+    def __post_init__(self) -> None:
+        self.sql_done += [None] * (len(self.sql_attributes) - len(self.sql_done))
+        self.fk_done += [None] * (len(self.foreign_keys) - len(self.fk_done))
+
+    def note_keys(self) -> set[str]:
+        """The table and column ids its notes are on."""
+        return {
+            key
+            for n in self.notes
+            for key in (n["table_id"], n.get("column_id"))
+            if key
+        }
+
+    def rewrite_keys(self) -> set[str]:
+        """The table and column ids whose descriptions are still to rewrite."""
+        return self.note_keys() if self.redo is None else self.redo & self.note_keys()
 
 
 @dataclass
@@ -280,7 +310,11 @@ class SupplementDigestCounts:
 
 
 def start_supplement_digest(database_name: str) -> SupplementDigest:
-    """Classify the Supplements *database_name* has not digested and store their notes."""
+    """Classify the Supplements *database_name* has not digested and store their notes.
+
+    One whose last digest here failed after its classification resumes from
+    it, without asking the model again.
+    """
     digest = SupplementDigest(database_name)
     if removed := delete_orphan_supplement_notes():
         logger.info("Supplements: removed %d note(s) of deleted Supplements", removed)
@@ -300,7 +334,10 @@ def start_supplement_digest(database_name: str) -> SupplementDigest:
     def classify(supplement: dict[str, Any]) -> _Pending | None:
         if is_cancelled():
             return None
+        state = (supplement.get("previous") or {}).get("pending")
         try:
+            if state is not None:
+                return _resume(supplement, state, catalog)
             return _classify(supplement, catalog)
         except Exception as exc:
             logger.exception("Supplements: classifying %s failed", supplement["id"])
@@ -324,7 +361,7 @@ def start_supplement_digest(database_name: str) -> SupplementDigest:
 
 
 def finish_supplement_digest(digest: SupplementDigest) -> SupplementDigestCounts:
-    """Write what the classified Supplements state, then stamp each one."""
+    """Write what the classified Supplements state, then record each one."""
     counts = SupplementDigestCounts()
     if not digest.pending or is_cancelled():
         return counts
@@ -342,61 +379,72 @@ def finish_supplement_digest(digest: SupplementDigest) -> SupplementDigestCounts
     for pending in digest.pending:
         if is_cancelled():
             break
-        try:
-            result: dict[str, Any] = {
-                "database": database_name,
-                "notes": [
-                    {
-                        "table": catalog.tables[n["table_id"]].qualified,
-                        "column": n.get("column_name"),
-                        "text": n["text"],
-                    }
-                    for n in pending.notes
-                ],
-                "sql_attributes": [
-                    _write_sql_attribute(attr, catalog, attribute_terms, database_name)
-                    for attr in pending.sql_attributes
-                ],
-                "foreign_keys": [
-                    _write_foreign_key(fk, catalog, database_name, validate_fks)
-                    for fk in pending.foreign_keys
-                ],
-                "redescribed": sorted(
-                    {
-                        name
-                        for n in pending.notes
-                        for key in (n["table_id"], n.get("column_id"))
-                        for name in redescribed.get(key or "", [])
-                    }
+        sql_entries = [
+            done
+            or _attempt(
+                {"name": attr.name, "expression": attr.expression},
+                lambda attr=attr: _write_sql_attribute(
+                    attr, catalog, attribute_terms, database_name
                 ),
-                "dropped": pending.dropped,
-            }
-        except Exception as exc:
-            logger.exception("Supplements: writing %s failed", pending.prompt_id)
-            mark_supplement_failed(
-                pending.prompt_id,
-                database_name,
-                pending.content,
-                f"writing failed: {exc}",
             )
-            continue
-        undone = _undone(pending, result, not_redescribed)
+            for attr, done in zip(pending.sql_attributes, pending.sql_done)
+        ]
+        fk_entries = [
+            done
+            or _attempt(
+                {"column": fk.column, "references": fk.references, "written": False},
+                lambda fk=fk: _write_foreign_key(
+                    fk, catalog, database_name, validate_fks
+                ),
+            )
+            for fk, done in zip(pending.foreign_keys, pending.fk_done)
+        ]
+        names = set(pending.redescribed_before) | {
+            name for key in pending.note_keys() for name in redescribed.get(key, [])
+        }
+        rewrites_left = pending.rewrite_keys() & not_redescribed
+        undone = _undone(sql_entries, fk_entries, rewrites_left)
         if undone:
             mark_supplement_failed(
                 pending.prompt_id,
                 database_name,
                 pending.content,
                 "left undone, retried next compile: " + "; ".join(undone),
+                _pending_state(pending, sql_entries, fk_entries, names, rewrites_left),
             )
             continue
+        result: dict[str, Any] = {
+            "database": database_name,
+            "notes": [
+                {
+                    "table": catalog.tables[n["table_id"]].qualified,
+                    "column": n.get("column_name"),
+                    "text": n["text"],
+                }
+                for n in pending.notes
+                if n["table_id"] in catalog.tables
+            ],
+            "sql_attributes": sql_entries,
+            "foreign_keys": fk_entries,
+            "redescribed": sorted(names),
+            "dropped": pending.dropped,
+        }
         if not mark_supplement_digested(
             pending.prompt_id, database_name, pending.content, result
         ):
             continue
         counts.supplements += 1
         counts.notes += len(result["notes"])
-        counts.sql_attributes += sum(1 for a in result["sql_attributes"] if a.get("id"))
-        counts.foreign_keys += sum(1 for f in result["foreign_keys"] if f["written"])
+        counts.sql_attributes += sum(
+            1
+            for entry, done in zip(sql_entries, pending.sql_done)
+            if done is None and entry.get("id")
+        )
+        counts.foreign_keys += sum(
+            1
+            for entry, done in zip(fk_entries, pending.fk_done)
+            if done is None and entry["written"]
+        )
     counts.redescribed = len({name for names in redescribed.values() for name in names})
     logger.info(
         "Supplements digested: %d — %d note(s), %d SqlAttribute(s), "
@@ -410,26 +458,101 @@ def finish_supplement_digest(digest: SupplementDigest) -> SupplementDigestCounts
     return counts
 
 
+def _attempt(
+    base: dict[str, Any], write: Callable[[], dict[str, Any]]
+) -> dict[str, Any]:
+    """The entry *write* returns; *base* marked for retry when it raises."""
+    try:
+        return write()
+    except Exception as exc:
+        logger.exception("Supplements: writing %s failed", base)
+        return {**base, "error": f"writing failed: {exc}", "retry": True}
+
+
 def _undone(
-    pending: _Pending, result: dict[str, Any], not_redescribed: set[str]
+    sql_entries: list[dict[str, Any]],
+    fk_entries: list[dict[str, Any]],
+    rewrites_left: set[str],
 ) -> list[str]:
-    """What the digest of *pending* could not do yet and a later compile may."""
+    """What the digest could not do yet and a later compile may."""
     undone = [
         f"SQL attribute {a['name']!r}: {a['error']}"
-        for a in result["sql_attributes"]
+        for a in sql_entries
         if a.get("retry")
     ]
     undone += [
-        f"foreign key {f['column']} -> {f['references']}: {f['reason']}"
-        for f in result["foreign_keys"]
+        f"foreign key {f['column']} -> {f['references']}: "
+        f"{f.get('reason') or f.get('error')}"
+        for f in fk_entries
         if f.get("retry")
     ]
-    keys = {
-        key for n in pending.notes for key in (n["table_id"], n.get("column_id")) if key
-    }
-    if keys & not_redescribed:
+    if rewrites_left:
         undone.append("a description rewrite failed")
     return undone
+
+
+def _pending_state(
+    pending: _Pending,
+    sql_entries: list[dict[str, Any]],
+    fk_entries: list[dict[str, Any]],
+    redescribed: set[str],
+    rewrites_left: set[str],
+) -> dict[str, Any]:
+    """What a retry of *pending* resumes from; see :func:`_resume`."""
+
+    def finished(entry: dict[str, Any]) -> dict[str, Any] | None:
+        return None if entry.get("retry") else entry
+
+    return {
+        "notes": pending.notes,
+        "dropped": pending.dropped,
+        "sql_attributes": [
+            {"item": attr.model_dump(), "entry": finished(entry)}
+            for attr, entry in zip(pending.sql_attributes, sql_entries)
+        ],
+        "foreign_keys": [
+            {"item": fk.model_dump(), "entry": finished(entry)}
+            for fk, entry in zip(pending.foreign_keys, fk_entries)
+        ],
+        "redescribed": sorted(redescribed),
+        "redo": sorted(rewrites_left),
+    }
+
+
+def _resume(
+    supplement: dict[str, Any], state: dict[str, Any], catalog: _Catalog
+) -> _Pending:
+    """Rebuild a failed digest's :class:`_Pending` from what :func:`_pending_state` saved.
+
+    Notes on a table or column no longer in the catalog are dropped.
+    """
+    column_ids = {
+        column.id
+        for table in catalog.tables.values()
+        for column in table.columns.values()
+    }
+    notes, dropped = [], list(state.get("dropped", []))
+    for note in state.get("notes", []):
+        if note["table_id"] in catalog.tables and (
+            not note.get("column_id") or note["column_id"] in column_ids
+        ):
+            notes.append(note)
+        else:
+            dropped.append(f"note on {note.get('column_name') or note['table_id']}")
+    sql = state.get("sql_attributes", [])
+    fks = state.get("foreign_keys", [])
+    return _Pending(
+        supplement["id"],
+        supplement["content"],
+        [_SqlAttribute.model_validate(s["item"]) for s in sql],
+        notes,
+        [_ForeignKey.model_validate(f["item"]) for f in fks],
+        dropped,
+        sql_done=[s.get("entry") for s in sql],
+        fk_done=[f.get("entry") for f in fks],
+        redescribed_before=list(state.get("redescribed", [])),
+        redo=set(state.get("redo", [])),
+    )
 
 
 def _classify(supplement: dict[str, Any], catalog: _Catalog) -> _Pending:
@@ -634,14 +757,21 @@ def _redescribe(
     suggestion instead, a certified Term is left alone. Returns the names
     rewritten, by the table id (for a Term) or column id (for an attribute)
     whose note caused it, and the ids whose rewrite failed or was cancelled.
+    A Supplement resumed from a failed digest only redoes what failed.
     """
-    noted_tables = {n["table_id"] for p in digest.pending for n in p.notes}
-    noted_columns = {
-        n["column_id"] for p in digest.pending for n in p.notes if n.get("column_id")
-    }
-    if not noted_tables:
+    noted_tables: set[str] = set()
+    noted_columns: set[str] = set()
+    for pending in digest.pending:
+        keys = pending.rewrite_keys()
+        noted_tables |= keys & {n["table_id"] for n in pending.notes}
+        noted_columns |= keys & {
+            n["column_id"] for n in pending.notes if n.get("column_id")
+        }
+    if not noted_tables and not noted_columns:
         return {}, set()
-    notes = fetch_notes_for_tables(noted_tables)
+    notes = fetch_notes_for_tables(
+        {n["table_id"] for p in digest.pending for n in p.notes}
+    )
     jobs: list[tuple[str, str, Any]] = [
         ("term", table_id, term)
         for table_id in noted_tables & digest.terms_before.keys()

@@ -182,6 +182,19 @@ def test_a_failed_supplement_stays_undigested(prompts) -> None:
     assert _undigested("a") == [pid]
 
 
+def test_a_retry_reads_back_what_the_failed_digest_saved(prompts) -> None:
+    pid = _prompt("x")
+    pending = {"notes": [], "sql_attributes": [{"item": {}, "entry": None}]}
+
+    sup.mark_supplement_failed(pid, "a", "x", "no Term yet", pending)
+
+    (row,) = sup.fetch_undigested_supplements("a")
+    assert row["previous"]["error"] == "no Term yet"
+    assert row["previous"]["pending"] == pending
+    (other,) = sup.fetch_undigested_supplements("b")
+    assert other["previous"] is None
+
+
 def test_text_edited_during_the_digest_is_not_recorded(prompts) -> None:
     pid = _prompt("edited text")
 

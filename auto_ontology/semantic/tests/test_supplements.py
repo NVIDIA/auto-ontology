@@ -494,9 +494,25 @@ def test_an_edit_during_the_digest_is_not_counted(dal) -> None:
 
 def _failed_reason(dal: dict[str, MagicMock]) -> str:
     dal["mark_supplement_digested"].assert_not_called()
-    prompt_id, database, content, error = dal["mark_supplement_failed"].call_args.args
+    prompt_id, database, content, error, _ = dal[
+        "mark_supplement_failed"
+    ].call_args.args
     assert (prompt_id, database, content) == ("p1", "gfn", _PAID)
     return error
+
+
+def _saved_state(dal: dict[str, MagicMock]) -> dict[str, Any]:
+    return dal["mark_supplement_failed"].call_args.args[4]
+
+
+def _retry(dal: dict[str, MagicMock], state: dict[str, Any]) -> None:
+    """Make the next digest find the failed one's record, as the DAL returns it."""
+    dal["fetch_undigested_supplements"].return_value = [
+        {"id": "p1", "content": _PAID, "previous": {"error": "x", "pending": state}}
+    ]
+    for name in ("mark_supplement_failed", "mark_supplement_digested"):
+        dal[name].reset_mock()
+    dal["invoke_with_structured_output"].reset_mock()
 
 
 def test_an_sql_attribute_whose_table_has_no_term_yet_is_retried(dal) -> None:
@@ -590,3 +606,94 @@ def test_a_term_certified_during_the_digest_is_not_reembedded(dal) -> None:
 
     dal["refresh_term_embeddings"].assert_not_called()
     assert counts.supplements == 1 and counts.redescribed == 0
+
+
+# --------------------------------------------------------------------------
+# a retry resumes the failed digest: no new classification, no second write
+# --------------------------------------------------------------------------
+
+
+def test_a_retry_redoes_only_what_was_left_undone(dal) -> None:
+    written = _paid_tiers()
+    waiting = _paid_tiers().model_copy(
+        update={"name": "Zone Seats", "table": "gfn.balance_v", "term": "nope"}
+    )
+    _classified(dal, _Classification(sql_attributes=[written, waiting]))
+    dal["create_sql_attribute"].side_effect = [{"id": "sa1"}, RuntimeError("lost")]
+    sup.finish_supplement_digest(sup.start_supplement_digest("gfn"))
+    state = _saved_state(dal)
+    assert [s["entry"] and s["entry"]["id"] for s in state["sql_attributes"]] == [
+        "sa1",
+        None,
+    ]
+
+    _retry(dal, state)
+    dal["create_sql_attribute"].reset_mock(side_effect=True)
+    dal["create_sql_attribute"].return_value = {"id": "sa2"}
+    counts = sup.finish_supplement_digest(sup.start_supplement_digest("gfn"))
+
+    dal["invoke_with_structured_output"].assert_not_called()
+    (call,) = dal["create_sql_attribute"].call_args_list
+    assert call.kwargs["name"] == "Zone Seats"
+    assert counts.sql_attributes == 1
+    result = dal["mark_supplement_digested"].call_args.args[3]
+    assert [a["id"] for a in result["sql_attributes"]] == ["sa1", "sa2"]
+
+
+def test_a_retry_does_not_repeat_finished_description_rewrites(dal) -> None:
+    _noted(dal)
+    dal["fetch_attributes_of_columns"].return_value = _described(certified=False)
+    digest = sup.start_supplement_digest("gfn")
+
+    def rewrite(_llm, messages, _schema):
+        if "Column:" in messages[1].content:
+            raise RuntimeError("LLM down")
+        return MagicMock(description="new")
+
+    dal["invoke_with_structured_output"].side_effect = rewrite
+    sup.finish_supplement_digest(digest)
+    state = _saved_state(dal)
+    assert state["redo"] == ["c:balance_v.High_SeatsDesired"]
+    assert state["redescribed"] == ["Seat Demand", "Zone"]
+
+    _retry(dal, state)
+    dal["invoke_with_structured_output"].side_effect = None
+    dal["invoke_with_structured_output"].return_value = MagicMock(description="new")
+    dal["set_term_description"].reset_mock()
+    sup.finish_supplement_digest(sup.start_supplement_digest("gfn"))
+
+    dal["set_term_description"].assert_not_called()
+    dal["set_attribute_description"].assert_called_with("a:high", "new")
+    result = dal["mark_supplement_digested"].call_args.args[3]
+    assert result["redescribed"] == ["High Seats Desired", "Seat Demand", "Zone"]
+
+
+def test_a_retry_drops_notes_on_tables_no_longer_in_the_catalog(dal) -> None:
+    state = {
+        "notes": [
+            {
+                "table_id": "t:gone",
+                "column_id": None,
+                "column_name": None,
+                "text": "x",
+            },
+            {
+                "table_id": "t:zones",
+                "column_id": None,
+                "column_name": None,
+                "text": "Kept.",
+            },
+        ],
+        "dropped": [],
+        "sql_attributes": [],
+        "foreign_keys": [],
+        "redescribed": [],
+        "redo": [],
+    }
+    _retry(dal, state)
+
+    (pending,) = sup.start_supplement_digest("gfn").pending
+
+    assert [n["text"] for n in pending.notes] == ["Kept."]
+    assert pending.dropped == ["note on t:gone"]
+    dal["invoke_with_structured_output"].assert_not_called()

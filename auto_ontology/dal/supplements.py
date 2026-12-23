@@ -56,17 +56,22 @@ _PROMPTS = table(
 def fetch_undigested_supplements(database_name: str) -> list[dict[str, Any]]:
     """The Supplements *database_name* has not digested in their current text, oldest first.
 
-    Rows carry ``id`` and ``content``; blank ones are left out, and so are
-    those whose ``digests`` entry for *database_name* has ``digested_at``. An
-    instance whose frontend has not created the table or its ``digests``
-    column yet has nothing to digest.
+    Rows carry ``id``, ``content`` and ``previous``: the ``digests`` entry for
+    *database_name* — what a failed digest of this text left, or ``None``.
+    Blank ones are left out, and so are those whose entry has
+    ``digested_at``. An instance whose frontend has not created the table or
+    its ``digests`` column yet has nothing to digest.
     """
     digested = func.coalesce(
         _PROMPTS.c.digests[database_name].has_key("digested_at"), false()
     )
     try:
         return store().query_read(
-            select(cast(_PROMPTS.c.id, Text).label("id"), _PROMPTS.c.content)
+            select(
+                cast(_PROMPTS.c.id, Text).label("id"),
+                _PROMPTS.c.content,
+                _PROMPTS.c.digests[database_name].label("previous"),
+            )
             .where(
                 not_(digested),
                 func.trim(func.coalesce(_PROMPTS.c.content, "")) != "",
@@ -129,18 +134,25 @@ def mark_supplement_digested(
 
 
 def mark_supplement_failed(
-    prompt_id: str, database_name: str, content: str, error: str
+    prompt_id: str,
+    database_name: str,
+    content: str,
+    error: str,
+    pending: dict[str, Any] | None = None,
 ) -> bool:
     """Record why *database_name*'s digest of *content* failed; the next compile retries it.
 
-    ``False``, recording nothing, when the text is no longer *content*.
+    *pending* is what the retry resumes from — the classification and what
+    was already written — so it neither asks the model again nor writes
+    twice. ``False``, recording nothing, when the text is no longer *content*.
     """
-    return _record_digest(
-        prompt_id,
-        database_name,
-        content,
-        {"failed_at": datetime.now(timezone.utc).isoformat(), "error": error},
-    )
+    entry: dict[str, Any] = {
+        "failed_at": datetime.now(timezone.utc).isoformat(),
+        "error": error,
+    }
+    if pending is not None:
+        entry["pending"] = pending
+    return _record_digest(prompt_id, database_name, content, entry)
 
 
 def _live_prompt_ids(prompt_ids: Iterable[str]) -> set[str]:
