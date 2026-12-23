@@ -1,0 +1,138 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES.
+# All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""Generic ODBC connector, against a real DBMS (opt-in).
+
+These run only when ``AUTO_ONTOLOGY_ODBC_TEST_URL`` names a reachable ``odbc://``
+connection; otherwise the whole module is skipped once, the way each other
+connector's live test is a single skip, so CI's skip-count check stays meaningful.
+The unit tests, against a fake pyodbc, are in ``test_odbc.py``.
+"""
+
+from __future__ import annotations
+
+import os
+from decimal import Decimal
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from auto_ontology.connectors.base import StatementTimeout
+from auto_ontology.connectors.odbc import ODBCDatabase
+from auto_ontology.connectors.registry import create_connector
+
+# ----------------------------------------------------------------------
+# Live: the same checks run unchanged on unixODBC and on iODBC
+# ----------------------------------------------------------------------
+#
+# AUTO_ONTOLOGY_ODBC_TEST_URL   an odbc:// URL for a reachable DBMS (opt-in)
+# AUTO_ONTOLOGY_ODBC_TEST_SLOW_SQL   optional: a statement that runs for several
+#                                    seconds, to exercise the statement timeout
+#
+# Run once per driver manager; nothing here depends on which one is loaded. See
+# docs/connections.md, "Testing with both driver managers".
+
+_LIVE_URL = os.environ.get("AUTO_ONTOLOGY_ODBC_TEST_URL")
+if not _LIVE_URL:
+    pytest.skip(
+        "Set AUTO_ONTOLOGY_ODBC_TEST_URL to run the live ODBC tests",
+        allow_module_level=True,
+    )
+
+
+@pytest.fixture
+def live_db():  # type: ignore[no-untyped-def]
+    db = create_connector(_LIVE_URL)  # type: ignore[arg-type]
+    try:
+        yield db
+    finally:
+        db.close()
+
+
+def test_live_catalog_round_trip(live_db: ODBCDatabase) -> None:
+    tables = live_db.get_tables()
+    assert isinstance(tables, pd.DataFrame) and not tables.empty
+    columns = live_db.get_columns()
+    assert set(columns["is_nullable"].dropna()) <= {True, False}
+    assert live_db.execute("SELECT 1").shape == (1, 1)
+
+
+def test_live_every_column_belongs_to_an_ingested_table(live_db: ODBCDatabase) -> None:
+    tables = {
+        tuple(r)
+        for r in live_db.get_tables()[["table_schema", "table_name"]].to_numpy()
+    }
+    columns = {
+        tuple(r)
+        for r in live_db.get_columns()[["table_schema", "table_name"]].to_numpy()
+    }
+    assert columns <= tables, sorted(columns - tables)[:5]
+    schemas = set(live_db.get_schemas())
+    assert {schema for schema, _ in tables} <= schemas
+
+
+def test_live_keys_reference_ingested_tables(live_db: ODBCDatabase) -> None:
+    tables = {
+        tuple(r)
+        for r in live_db.get_tables()[["table_schema", "table_name"]].to_numpy()
+    }
+    for frame in (live_db.get_pks(),):
+        assert {
+            tuple(r) for r in frame[["table_schema", "table_name"]].to_numpy()
+        } <= tables
+
+
+def test_live_non_ascii_text_round_trips(live_db: ODBCDatabase) -> None:
+    sent = "Taquer\u00eda \u2713 \u65e5\u672c"
+    got = live_db.execute("SELECT ? AS x", [sent]).iloc[0, 0]
+    # Some drivers pad a bound string with a NUL terminator; the text is what counts.
+    assert str(got).rstrip("\x00") == sent
+
+
+@pytest.mark.parametrize(
+    ("literal", "sql_type", "expected"),
+    [
+        ("12345.6789", "DECIMAL(10,4)", "12345.6789"),
+        ("-0.000001", "NUMERIC(18,6)", "-0.000001"),
+        # More digits than a float64 holds: a float on the way would round it.
+        ("123456789012345678.123456", "DECIMAL(24,6)", "123456789012345678.123456"),
+        ("42", "NUMERIC(5,0)", "42"),
+        ("0.10", "DECIMAL(4,2)", "0.10"),
+    ],
+)
+def test_live_decimal_and_numeric_values_come_back_exact(
+    live_db: ODBCDatabase, literal: str, sql_type: str, expected: str
+) -> None:
+    got = live_db.execute(f"SELECT CAST({literal} AS {sql_type}) AS x").iloc[0, 0]
+    # Never through a float. A scale-0 value may come back as an integer, which
+    # some drivers report NUMERIC(p, 0) as; that is exact too.
+    assert not isinstance(got, (float, np.floating)), type(got)
+    assert Decimal(str(got)) == Decimal(expected)
+
+
+def test_live_a_bound_decimal_round_trips_exactly(live_db: ODBCDatabase) -> None:
+    sent = Decimal("1234567890.123456789")
+    got = live_db.execute("SELECT CAST(? AS DECIMAL(19,9)) AS x", [sent]).iloc[0, 0]
+    assert isinstance(got, Decimal), type(got)
+    assert got == sent
+
+
+def test_live_connection_is_usable_after_a_failed_statement(
+    live_db: ODBCDatabase,
+) -> None:
+    for _ in range(3):
+        with pytest.raises(Exception):  # noqa: B017, PT011 - any driver error will do
+            live_db.execute("SELECT * FROM table_that_does_not_exist_zzz")
+        assert live_db.execute("SELECT 1").iloc[0, 0] == 1
+
+
+@pytest.mark.skipif(
+    not os.environ.get("AUTO_ONTOLOGY_ODBC_TEST_SLOW_SQL"),
+    reason="AUTO_ONTOLOGY_ODBC_TEST_SLOW_SQL not set",
+)
+def test_live_statement_timeout_is_a_statement_timeout(live_db: ODBCDatabase) -> None:
+    with pytest.raises(StatementTimeout):
+        live_db.execute(os.environ["AUTO_ONTOLOGY_ODBC_TEST_SLOW_SQL"], timeout_s=1)
+    assert live_db.execute("SELECT 1").iloc[0, 0] == 1

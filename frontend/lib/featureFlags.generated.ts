@@ -10,6 +10,7 @@ export const FEATURE_FLAG_DEFAULTS = {
 	data_profiling_enabled: true,
 	columns_sample_values_enabled: true,
 	distinct_value_probing_enabled: true,
+	description_sample_values_enabled: false,
 	description_generation_enabled: true,
 	date_time_format_detection_enabled: true,
 	pii_detection_enabled: false,
@@ -56,6 +57,12 @@ export const FEATURE_FLAG_DETAILS: Record<FeatureFlagKey, FeatureFlagDetails> = 
 		group: "Catalog Ingest",
 		category: "Structured - population",
 		description: "Captures the distinct value set per column to detect enum-like fields.",
+	},
+	description_sample_values_enabled: {
+		name: "Sample Values From Descriptions",
+		group: "Catalog Ingest",
+		category: "Structured - population",
+		description: "Takes each column's sample values from its description (e.g. 'Possible values: \u2026', 'Example: \u2026') and removes them from it. Sample values are no longer taken from the warehouse, and the distinct and key value probes are skipped. Data Profiling and Date Time Fields - Date Format may still read a bounded sample of rows. Edits descriptions even when certified, so use it only on stores no one curates by hand (e.g. benchmark datasets).",
 	},
 	description_generation_enabled: {
 		name: "Description Generation",
