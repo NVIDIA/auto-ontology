@@ -212,6 +212,34 @@ export type TableExplorationDetails = {
 	}>;
 
 	terms_total: number;
+	/** Semantic FKs leaving or reaching the table, outgoing first; capped by the server. */
+	semantic_fks?: TableSemanticFk[];
+};
+
+/**
+ * One semantic FK leaving or reaching a table, and how it was made
+ * (`TableSemanticFk` in auto_ontology/server/models.py). Each measurement is
+ * `null` when it was not taken or the edge predates it.
+ */
+export type TableSemanticFk = {
+	source_table_id: string;
+	source_table_name: string | null;
+	source_schema_name: string | null;
+	source_column_id: string;
+	source_column_name: string | null;
+	target_table_id: string;
+	target_table_name: string | null;
+	target_schema_name: string | null;
+	target_column_id: string;
+	target_column_name: string | null;
+	column_attribute_id: string;
+	use_in_join_paths: boolean;
+	method: string | null;
+	containment: number | null;
+	vector_distance: number | null;
+	join_verified: boolean | null;
+	rationale: string | null;
+	data_backed: boolean;
 };
 
 /** Server DTO for one page of Tables linked to a Term — the reverse of `TableExplorationDetails`. */
@@ -577,4 +605,27 @@ export type PendingReveal = {
 	nodes: ExpansionNodeInput[];
 	edges: ExpansionEdgeInput[];
 	entities: Map<string, ExpansionEntity>;
+};
+
+/** Whether a semantic FK leaves the table being viewed or reaches it. */
+export type SemanticFkDirection = 'outgoing' | 'incoming';
+
+/** One row of the table-detail Semantic FKs list, ready to render. */
+export type SemanticFkRow = {
+	key: string;
+	direction: SemanticFkDirection;
+	/** `schema.table.column` on this table's side. */
+	here: string;
+	/** `schema.table.column` on the other table's side. */
+	there: string;
+	method: string;
+	/** Plain-language meaning of `method`, for a tooltip. */
+	methodHint: string;
+	dataBacked: boolean;
+	containment: string;
+	distance: string;
+	joinVerified: string;
+	rationale: string | null;
+	/** Edges compile left out of join routes, e.g. a self-reference. */
+	usedInJoinPaths: boolean;
 };
