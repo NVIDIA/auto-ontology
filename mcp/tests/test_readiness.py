@@ -17,6 +17,7 @@ from fastmcp.exceptions import ToolError
 from auto_ontology_mcp import readiness
 from auto_ontology_mcp.config import DEFAULT_SPEC_PATH, Settings
 from auto_ontology_mcp.readiness import (
+    CONNECTION_SOURCE_PATH,
     CONNECTIONS_PATH,
     DATABASES_PATH,
     STATUS_PATH,
@@ -52,6 +53,8 @@ def _routed(**bodies: Any) -> Callable[[httpx.Request], httpx.Response]:
     routes = {
         STATUS_PATH: bodies.get("status", _COMPILED),
         CONNECTIONS_PATH: bodies.get("connections", _ONE_CONNECTION),
+        # The bare boolean the backend returns: is CONNECTION_STRINGS set?
+        CONNECTION_SOURCE_PATH: bodies.get("source", False),
         DATABASES_PATH: bodies.get("databases", _ONE_DATABASE),
     }
 
@@ -59,7 +62,8 @@ def _routed(**bodies: Any) -> Callable[[httpx.Request], httpx.Response]:
         body = routes[request.url.path]
         if body is None:
             raise httpx.ConnectError("boom", request=request)
-        if isinstance(body, int):
+        # bool is an int subclass, so exclude it: True/False are bodies.
+        if isinstance(body, int) and not isinstance(body, bool):
             return httpx.Response(body, json={"detail": "nope"})
         return httpx.Response(200, json=body)
 
@@ -106,6 +110,38 @@ def test_a_compiled_layer_with_no_connection_is_not_ready() -> None:
     # that a question can be answered.
     assert result.databases == ["dw"]
     assert any("No database connection" in blocker for blocker in result.blockers)
+
+
+def test_connection_strings_alone_can_execute() -> None:
+    """A deployment configured by CONNECTION_STRINGS saves no connection, so
+    /api/connections is empty, yet the backend runs SQL through the env."""
+    result = _check(_routed(connections=_NO_CONNECTIONS, source=True))
+
+    assert result.ready is True
+    assert result.can_execute_sql is True
+    assert result.blockers == []
+
+
+def test_saved_connections_do_not_depend_on_the_source_probe() -> None:
+    # Saved connections take precedence over CONNECTION_STRINGS in the backend,
+    # so an unreadable source probe changes nothing once one exists.
+    result = _check(_routed(source=503))
+
+    assert result.ready is True
+    assert result.can_execute_sql is True
+
+
+@pytest.mark.parametrize("source", [503, None, 403], ids=["5xx", "transport", "403"])
+def test_an_unknown_source_keeps_the_blocker_and_says_why(source: Any) -> None:
+    """With nothing saved, an unanswered source probe cannot prove SQL runs."""
+    result = _check(_routed(connections=_NO_CONNECTIONS, source=source))
+
+    assert result.ready is False
+    assert result.can_execute_sql is False
+    assert any(
+        "No database connection" in b and "CONNECTION_STRINGS" in b
+        for b in result.blockers
+    )
 
 
 def test_an_uncompiled_layer_says_to_compile_it() -> None:
