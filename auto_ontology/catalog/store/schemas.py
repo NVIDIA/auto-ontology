@@ -17,21 +17,34 @@ import logging
 from threading import Lock
 
 import pandas as pd
-from sqlalchemy import ARRAY, Text, and_, cast, column, delete, func, select, update
+from sqlalchemy import (
+    ARRAY,
+    Text,
+    and_,
+    cast,
+    column,
+    delete,
+    func,
+    or_,
+    select,
+    tuple_,
+    update,
+)
 from sqlalchemy import values as sa_values
 
 # The dialect insert, not sqlalchemy.insert: only this one has
 # on_conflict_do_update.
 from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.sql.elements import ColumnElement
 
-from auto_ontology.catalog.constants import Labels
+from auto_ontology.catalog.constants import Labels, TableTypes
 from auto_ontology.catalog.model.node import CatalogNode
 from auto_ontology.catalog.model.schema import Schema
 from auto_ontology.catalog.normalize import normalize_columns, normalize_tables
 from auto_ontology.catalog.store.registry import entity_spec
 from auto_ontology.catalog.store.rows import upsert_row
 from auto_ontology.dal import schema as s
-from auto_ontology.dal.session import store, write_transaction
+from auto_ontology.dal.session import savepoint, store, write_transaction
 
 logger = logging.getLogger(__name__)
 
@@ -361,6 +374,10 @@ def merge_schema_edges(edges, from_label, to_label, pending: PendingRows):
         )
 
 
+#: Pairs per statement when replacing foreign-key names.
+_FK_BATCH = 1000
+
+
 def add_fks(fks_df, last_seen, database_name: str):
     """Record each foreign key, stamping *last_seen* so stale ones can be found.
 
@@ -369,6 +386,10 @@ def add_fks(fks_df, last_seen, database_name: str):
     trips each, and each id lookup a four-table join. A warehouse schema has
     thousands of foreign keys, so that was the ingest's cost, not a detail of
     it.
+
+    An optional ``constraint_name`` column names the key each row belongs to,
+    so the pairs of a composite key can be read back as one key. A pair two
+    keys share comes once per key and is stored once, with both names.
     """
     if fks_df is None or fks_df.empty:
         return
@@ -376,7 +397,8 @@ def add_fks(fks_df, last_seen, database_name: str):
     ids = _column_ids_by_name(database_name)
 
     rows = []
-    seen = set()
+    seen: set[tuple[str, str]] = set()
+    names: set[tuple[str, str, str]] = set()
     for row in fks_df.to_dict(orient="records"):
         source = ids.get((row["table_schema"], row["table_name"], row["column_name"]))
         target = ids.get(
@@ -394,6 +416,11 @@ def add_fks(fks_df, last_seen, database_name: str):
         # same row twice ("cannot affect row a second time"), so a pair repeated
         # in the source data has to be collapsed here rather than left to the
         # database. The row-at-a-time version simply upserted it twice.
+        # A pair in two composite keys repeats with each key's name: one pair
+        # row, one membership row per name.
+        name = row.get("constraint_name")
+        if name and not pd.isna(name):
+            names.add((source, target, str(name)))
         if (source, target) in seen:
             continue
         seen.add((source, target))
@@ -415,6 +442,30 @@ def add_fks(fks_df, last_seen, database_name: str):
             set_={"last_seen": statement.excluded.last_seen},
         )
     )
+    # The source database is the truth for the pairs it reports: their names
+    # are replaced, so a renamed or dropped constraint leaves no stale row.
+    membership = s.column__foreign_key_constraint
+    pairs = sorted(seen)
+    for offset in range(0, len(pairs), _FK_BATCH):
+        store().query_write(
+            delete(membership).where(
+                tuple_(
+                    membership.c.source_column_id, membership.c.target_column_id
+                ).in_(pairs[offset : offset + _FK_BATCH])
+            )
+        )
+    named = [
+        {
+            "source_column_id": source,
+            "target_column_id": target,
+            "constraint_name": name,
+        }
+        for source, target, name in sorted(names)
+    ]
+    for offset in range(0, len(named), _FK_BATCH):
+        store().query_write(
+            insert(membership).values(named[offset : offset + _FK_BATCH])
+        )
 
 
 def delete_old_fks(last_seen, database_name: str):
@@ -528,6 +579,106 @@ def add_pks(pks_df, database_name: str):
             + incoming.c.key_columns
         )
     )
+
+
+#: Tables per UPDATE of :func:`replace_partition_columns`. Each row binds two
+#: parameters, and PostgreSQL takes at most 65,535 in one statement.
+_PARTITION_ROWS_PER_STATEMENT = 5000
+
+#: Relations whose partition columns ingestion never settles. A view has no
+#: partitions of its own, and what it passes through of the partitions of what
+#: it reads is not read from the source's metadata.
+_UNPARTITIONED_TYPES = (TableTypes.VIEW, TableTypes.MATERIALIZED_VIEW)
+
+
+def _tables_of(database_name: str) -> ColumnElement[bool]:
+    """The condition on ``catalog_table``: of *database_name*."""
+    return s.catalog_table.c.schema_id.in_(
+        select(s.catalog_schema.c.id)
+        .select_from(
+            s.catalog_schema.join(
+                s.catalog_database,
+                s.catalog_schema.c.database_id == s.catalog_database.c.id,
+            )
+        )
+        .where(s.catalog_database.c.name == database_name)
+    )
+
+
+def _partitionable_tables_of(database_name: str) -> ColumnElement[bool]:
+    """The condition on ``catalog_table``: of *database_name*, and not a view."""
+    return and_(
+        _tables_of(database_name),
+        or_(
+            s.catalog_table.c.table_type.is_(None),
+            s.catalog_table.c.table_type.notin_(_UNPARTITIONED_TYPES),
+        ),
+    )
+
+
+def replace_partition_columns(
+    partitions_df: pd.DataFrame | None, database_name: str
+) -> None:
+    """Store the partition columns of the tables this ingest settled.
+
+    Each table with a row in *partitions_df* gets its list, an empty one for
+    "settled, not partitioned", in place of what is stored: a table no longer
+    partitioned gets ``[]``, and a column that left the partitioning leaves the
+    list. Every other table keeps what is stored: one in a schema this ingest
+    did not read, and one the connector read but left unsettled (a format it
+    does not interpret, or a DESCRIBE that failed or was refused). Only such
+    an unsettled table can keep an outdated list, which is a hint, until a
+    read settles it again; that cost is accepted knowingly. A dropped table
+    keeps nothing: the re-ingest diff deletes its row, and the list with it.
+    Retrieval also leaves out a stored name that is no longer a column of the
+    table.
+
+    A view never holds a list: nothing here settles a view, and every view of
+    the database is set to NULL, so that a table re-created as a view does not
+    keep the table's answer. This holds for a frame with no rows too, a read
+    that settled no table; only ``None``, a connector that reports nothing,
+    changes nothing at all.
+
+    The writes run as one unit under :func:`savepoint`: inside an open
+    :func:`write_transaction` as a SAVEPOINT, otherwise in a transaction of
+    their own, so a failed batch leaves every stored list as it was.
+    """
+    if partitions_df is None:
+        return
+    with savepoint():
+        store().query_write(
+            update(s.catalog_table)
+            .where(
+                _tables_of(database_name),
+                s.catalog_table.c.table_type.in_(_UNPARTITIONED_TYPES),
+                s.catalog_table.c.partition_columns.is_not(None),
+            )
+            .values(partition_columns=None)
+        )
+        if partitions_df.empty:
+            return
+
+        ids = _table_ids_by_name(database_name)
+        settled: dict[str, list[str]] = {}
+        for row in partitions_df.to_dict(orient="records"):
+            table_id = ids.get((row["table_schema"], row["table_name"]))
+            if table_id is not None:
+                settled[table_id] = [str(name) for name in row["partition_columns"]]
+        rows = list(settled.items())
+        for start in range(0, len(rows), _PARTITION_ROWS_PER_STATEMENT):
+            incoming = sa_values(
+                column("table_id", Text),
+                column("partition_columns", ARRAY(Text)),
+                name="incoming",
+            ).data(rows[start : start + _PARTITION_ROWS_PER_STATEMENT])
+            store().query_write(
+                update(s.catalog_table)
+                .where(
+                    s.catalog_table.c.id == incoming.c.table_id,
+                    _partitionable_tables_of(database_name),
+                )
+                .values(partition_columns=incoming.c.partition_columns)
+            )
 
 
 def _append_to_pk(column, value):

@@ -28,6 +28,7 @@ _VARS = (
     "AUTO_ONTOLOGY_MCP_TIMEOUT_S",
     "AUTO_ONTOLOGY_MCP_CHAT_TIMEOUT_S",
     "AUTO_ONTOLOGY_MCP_PUBLIC_URL",
+    "AUTO_ONTOLOGY_API_INTERNAL_URL",
 )
 
 
@@ -128,3 +129,34 @@ def test_public_url_can_be_set_explicitly(monkeypatch: MonkeyPatch) -> None:
     monkeypatch.setenv("AUTO_ONTOLOGY_MCP_PUBLIC_URL", "https://mcp.example/")
 
     assert load_settings().public_url == "https://mcp.example"
+
+
+def test_reaches_the_api_at_its_public_url_by_default(monkeypatch: MonkeyPatch) -> None:
+    monkeypatch.setenv("AUTO_ONTOLOGY_API_URL", "https://auto_ontology.example.com")
+
+    settings = load_settings()
+
+    assert settings.upstream_url == "https://auto_ontology.example.com"
+
+
+def test_an_internal_url_is_used_for_calls_but_not_advertised(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    # Behind a proxy the public address may not route from where this server
+    # runs; callers are still sent to the public one to sign in.
+    monkeypatch.setenv("AUTO_ONTOLOGY_API_URL", "https://auto_ontology.example.com")
+    monkeypatch.setenv("AUTO_ONTOLOGY_API_INTERNAL_URL", "http://frontend:3000/")
+
+    settings = load_settings()
+
+    assert settings.api_url == "https://auto_ontology.example.com"
+    assert settings.upstream_url == "http://frontend:3000"
+
+
+def test_a_blank_internal_url_falls_back_to_the_public_one(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("AUTO_ONTOLOGY_API_URL", "https://auto_ontology.example.com")
+    monkeypatch.setenv("AUTO_ONTOLOGY_API_INTERNAL_URL", "   ")
+
+    assert load_settings().upstream_url == "https://auto_ontology.example.com"

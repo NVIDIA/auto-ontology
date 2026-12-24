@@ -9,12 +9,9 @@
 // owns ("Authenticate as signed-in user"). We just supply the token when one is
 // available; the backend decides whether it is required.
 //
-// Two kinds of caller reach the chat API:
-//   * Service callers (e.g. AI-Q) already present `Authorization: Bearer <jwt>` —
-//     that token is forwarded verbatim.
-//   * Browser users authenticate with a Better Auth session cookie and carry no
-//     bearer token, so we read the JWT Better Auth stored on their SSO account
-//     link at sign-in.
+// Browser users authenticate with a Better Auth session cookie and carry no
+// bearer token, so we read the JWT Better Auth stored on their SSO account link
+// at sign-in.
 //
 // Id tokens are short-lived (an hour at NVIDIA's IdP) and Better Auth only writes
 // them at sign-in, so the stored copy goes stale mid-session and Databricks
@@ -39,14 +36,6 @@ type OidcConfig = {
 	token_endpoint?: string;
 	clientId?: string;
 	clientSecret?: string;
-};
-
-const extractBearer = (headers: Headers): string | null => {
-	const header = headers.get('authorization');
-	if (!header) return null;
-	const [scheme, token] = header.split(' ');
-	if (scheme?.toLowerCase() !== 'bearer' || !token) return null;
-	return token.trim() || null;
 };
 
 /**
@@ -179,16 +168,9 @@ const refreshIdToken = async (accountId: string, refreshToken: string): Promise<
  * Return a currently-valid SSO JWT for the request, or null when none can be
  * obtained.
  *
- * Prefers a forwarded bearer token, then the account's id token, refreshing it
- * when stale, then the account's access token while it is still valid.
+ * Prefers the account's id token, refreshing it when stale, then the account's access token while it is still valid.
  */
-export async function resolveSubjectToken(
-	headers: Headers,
-	userId: string,
-): Promise<string | null> {
-	const forwarded = extractBearer(headers);
-	if (forwarded) return forwarded;
-
+export async function resolveSubjectToken(userId: string): Promise<string | null> {
 	const account = await getPrisma().account.findFirst({
 		where: { userId, providerId: { not: CREDENTIAL_PROVIDER } },
 		select: {

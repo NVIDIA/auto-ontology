@@ -40,10 +40,18 @@ from sqlalchemy import values as sa_values
 from auto_ontology.dal import schema as s
 from auto_ontology.dal.session import store, write_transaction
 from auto_ontology.dal.sql_fragments import (
+    column_attribute_certified_expr,
+    column_attribute_description_expr,
     column_description_expr,
+    table_description_certified_expr,
     table_description_expr,
 )
-from auto_ontology.dal.tags import TARGET_COLUMN, TARGET_TABLE, fetch_tags_map
+from auto_ontology.dal.tags import (
+    TARGET_COLUMN,
+    TARGET_SCHEMA,
+    TARGET_TABLE,
+    fetch_tags_map,
+)
 from auto_ontology.dal.users import resolve_accessible_catalog_ids
 from auto_ontology.semantic.constants import SQL_ATTR_SOURCE_BRIDGE
 from auto_ontology.utils.sample_values import (
@@ -100,6 +108,9 @@ def fetch_databases(zone_ids: list[str] | None = None) -> list[dict[str, Any]]:
             s.catalog_database.c.id,
             s.catalog_database.c.name,
             s.catalog_database.c.owner_id,
+            s.catalog_database.c.dialect,
+            s.catalog_database.c.created,
+            s.catalog_database.c.pulled,
             func.count(s.catalog_schema.c.id).label("schema_count"),
         )
         .select_from(
@@ -112,6 +123,9 @@ def fetch_databases(zone_ids: list[str] | None = None) -> list[dict[str, Any]]:
             s.catalog_database.c.id,
             s.catalog_database.c.name,
             s.catalog_database.c.owner_id,
+            s.catalog_database.c.dialect,
+            s.catalog_database.c.created,
+            s.catalog_database.c.pulled,
         )
         .order_by(s.catalog_database.c.name)
     )
@@ -131,6 +145,9 @@ def fetch_databases(zone_ids: list[str] | None = None) -> list[dict[str, Any]]:
             # Kept in the shape because callers read the key.
             "description": None,
             "owner_id": r["owner_id"],
+            "dialect": r["dialect"],
+            "created": r["created"],
+            "pulled": r["pulled"],
             "num_of_schemas": int(r["schema_count"]),
             "schemas": [],
         }
@@ -160,6 +177,8 @@ def fetch_schemas_for_database(
             s.catalog_schema.c.id,
             s.catalog_schema.c.name.label("schema_name"),
             s.catalog_schema.c.owner_id,
+            s.catalog_schema.c.description,
+            s.catalog_schema.c.created,
             func.count(s.catalog_table.c.id).label("tables_count"),
         )
         .select_from(
@@ -172,6 +191,8 @@ def fetch_schemas_for_database(
             s.catalog_schema.c.id,
             s.catalog_schema.c.name,
             s.catalog_schema.c.owner_id,
+            s.catalog_schema.c.description,
+            s.catalog_schema.c.created,
         )
         .order_by(s.catalog_schema.c.name)
     )
@@ -186,15 +207,18 @@ def fetch_schemas_for_database(
     rows = store().query_read(statement)
     if not rows:
         return None
+    tags = fetch_tags_map(TARGET_SCHEMA, [r["id"] for r in rows])
     return {
         "schemas_count": len(rows),
         "schemas": [
             {
                 "id": r["id"],
                 "schema_name": r["schema_name"],
-                "description": None,
+                "description": r["description"],
                 "owner_id": r["owner_id"],
+                "created": r["created"],
                 "tables_count": int(r["tables_count"]),
+                "tags": tags.get(r["id"], []),
             }
             for r in rows
         ],
@@ -511,9 +535,65 @@ def store_column_sample_values(table_id: str, samples: dict[str, list]) -> None:
     _set_column_property(table_id, encoded, "sample_values")
 
 
+#: What ``sample_values`` holds for a column profiling proved to have no value.
+#: An empty list reads as "this column has no values", where NULL only says it
+#: was not profiled (see ``dump_sample_values``, which never writes it).
+EMPTY_COLUMN_MARK = "[]"
+#: What an unproven column must not keep: the mark, and the list of JSON nulls
+#: older versions could store, which decodes to an empty list too.
+_READS_AS_EMPTY = (EMPTY_COLUMN_MARK, "[null]")
+
+
+def _stored_sample_values(raw: str | None) -> list[Any] | None:
+    """A column's stored ``sample_values``, with the empty list kept for the mark only.
+
+    ``parse_sample_values`` drops JSON nulls, so a stored ``[null]`` decodes to
+    ``[]`` as well, and an empty list is what a reader takes as proof that the
+    column holds no value. Only :data:`EMPTY_COLUMN_MARK` is that proof; any
+    other text that decodes to nothing says the column was not profiled.
+    """
+    values = parse_sample_values(raw)
+    if values == [] and raw != EMPTY_COLUMN_MARK:
+        return None
+    return values
+
+
+def store_empty_column_marks(
+    table_id: str, empty: Sequence[str], unproven: Sequence[str]
+) -> None:
+    """Record which of a table's columns hold no value.
+
+    Each of *empty* gets :data:`EMPTY_COLUMN_MARK` as its ``sample_values``. A
+    mark is valid only while the latest compilation proves it, so each of
+    *unproven* loses one an earlier compilation left, or a list of JSON nulls;
+    its other sample values stay as they are. A column named in neither is left
+    alone. The marks and the clearing are written in one transaction, so a
+    failure cannot leave the new marks beside the old ones.
+    """
+    names = list(unproven)
+    if not empty and not names:
+        return
+    with write_transaction():
+        _set_column_property(
+            table_id, dict.fromkeys(empty, EMPTY_COLUMN_MARK), "sample_values"
+        )
+        if not names:
+            return
+        store().query_write(
+            update(s.catalog_column)
+            .where(
+                s.catalog_column.c.table_id == table_id,
+                s.catalog_column.c.name.in_(names),
+                s.catalog_column.c.sample_values.in_(_READS_AS_EMPTY),
+            )
+            .values(sample_values=None)
+        )
+
+
 #: The ``catalog_column`` fields profiling derives from a column's values.
 VALUE_PROFILE_COLUMNS = (
     "sample_values",
+    "sample_values_complete",
     "distinct_values",
     "is_unique",
     "distinct_ratio",
@@ -543,6 +623,34 @@ def clear_column_values(table_id: str, column_names: Sequence[str]) -> None:
     )
 
 
+def replace_column_descriptions(
+    table_id: str, replacements: dict[str, tuple[str, str]]
+) -> list[str]:
+    """Replace columns' descriptions, each given as ``name: (current, new)``.
+
+    A column is written only while its description still reads *current*, so
+    an edit saved in the meantime is never replaced. Certification is not a
+    reason to skip one, and is left as it is: a metadata batch certifies the
+    source's own documentation (``apply_metadata_batch(certify=True)``), which
+    is exactly the text these replacements shorten.
+    Returns the names of the columns written.
+    """
+    names: list[str] = []
+    for name, (current, new) in replacements.items():
+        rows = store().query_write(
+            update(s.catalog_column)
+            .where(
+                s.catalog_column.c.table_id == table_id,
+                s.catalog_column.c.name == name,
+                s.catalog_column.c.description == current,
+            )
+            .values(description=new)
+            .returning(s.catalog_column.c.name)
+        )
+        names.extend(row["name"] for row in rows)
+    return names
+
+
 def store_column_uniqueness(table_id: str, uniqueness: dict[str, bool]) -> None:
     """Write ``is_unique`` flags onto a table's columns."""
     if not uniqueness:
@@ -566,6 +674,17 @@ def store_column_distinct_values(table_id: str, values: dict[str, list]) -> None
         if (dumped := dump_sample_values(column_values)) is not None
     }
     _set_column_property(table_id, encoded, "distinct_values")
+
+
+def store_column_sample_values_complete(
+    table_id: str, complete: dict[str, bool]
+) -> None:
+    """Write whether each column's ``sample_values`` hold all of its values."""
+    _set_column_property(
+        table_id,
+        {name: bool(flag) for name, flag in complete.items()},
+        "sample_values_complete",
+    )
 
 
 def store_column_distinct_ratios(table_id: str, ratios: dict[str, float]) -> None:
@@ -651,15 +770,52 @@ def mark_table_as_junction(table_id: str) -> None:
     )
 
 
+def set_not_useful_columns(table_id: str, names: set[str]) -> None:
+    """Flag exactly *names* among the table's columns as not useful."""
+    store().query_write(
+        update(s.catalog_column)
+        .where(s.catalog_column.c.table_id == table_id)
+        .values(is_not_useful=s.catalog_column.c.name.in_(sorted(names)))
+    )
+
+
+def _certified_by_metadata(
+    incoming: ColumnElement, existing_certified: ColumnElement, certify: bool
+) -> ColumnElement:
+    """``description_certified`` after a metadata batch writes *incoming*.
+
+    Without *certify* the flag is left as it is. With it, the caller vouches
+    for its descriptions as reviewed documentation: one of more than one word
+    is certified, and a single word -- often just the column name again -- is
+    not. With nothing incoming the existing description is kept, and so is
+    its flag.
+    """
+    if not certify:
+        return existing_certified
+    words = func.array_length(
+        func.regexp_split_to_array(func.trim(incoming), r"\s+"), 1
+    )
+    return case(
+        (incoming.is_(None), existing_certified),
+        else_=func.coalesce(words, 0) > 1,
+    )
+
+
 def apply_metadata_batch(
     database_name: str,
     table_rows: list[dict],
     column_rows: list[dict],
+    *,
+    certify: bool = False,
 ) -> None:
     """Write descriptions and sample values, **without overwriting existing ones**.
 
     ``coalesce(new, existing)``, and the direction matters: a curated
     description survives a batch that has nothing to say about it.
+
+    Certification is the caller's to grant: only with *certify* is a written
+    description of more than one word marked certified; see
+    :func:`_certified_by_metadata`. Off, the batch leaves every flag alone.
 
     Two statements, both ``UPDATE ... FROM (VALUES ...)``, in one transaction.
     A row-at-a-time loop was one autocommitted round trip per table *and* per
@@ -701,7 +857,12 @@ def apply_metadata_batch(
                 .values(
                     description=func.coalesce(
                         incoming.c.description, s.catalog_table.c.description
-                    )
+                    ),
+                    description_certified=_certified_by_metadata(
+                        incoming.c.description,
+                        s.catalog_table.c.description_certified,
+                        certify,
+                    ),
                 )
             )
 
@@ -743,6 +904,11 @@ def apply_metadata_batch(
                 .values(
                     description=func.coalesce(
                         incoming.c.description, s.catalog_column.c.description
+                    ),
+                    description_certified=_certified_by_metadata(
+                        incoming.c.description,
+                        s.catalog_column.c.description_certified,
+                        certify,
                     ),
                     sample_values=func.coalesce(
                         incoming.c.sample_values, s.catalog_column.c.sample_values
@@ -1098,8 +1264,43 @@ def _semantic_fk_target_expr() -> ColumnElement:
     )
 
 
+def _joined_descriptions(*texts: str | None) -> str | None:
+    """*texts* in order as one description, blanks and repeats left out."""
+    parts: list[str] = []
+    for text in texts:
+        cleaned = (text or "").strip()
+        if cleaned and cleaned.casefold() not in {p.casefold() for p in parts}:
+            parts.append(cleaned)
+    if not parts:
+        return None
+    return " ".join(p if p.endswith((".", "!", "?")) else f"{p}." for p in parts)
+
+
+def _shown_description(
+    own: str | None,
+    own_certified: bool,
+    attribute: str | None,
+    attribute_certified: bool,
+) -> tuple[str | None, bool]:
+    """The description a column shows, and whether it is certified.
+
+    A certified description is shown alone, or beside the other when both are
+    certified. Without certification the attribute's is shown, and the
+    column's own only when there is no attribute description.
+    """
+    own_certified = own_certified and bool((own or "").strip())
+    attribute_certified = attribute_certified and bool((attribute or "").strip())
+    if own_certified and attribute_certified:
+        return _joined_descriptions(own, attribute), True
+    if own_certified:
+        return _joined_descriptions(own), True
+    if attribute_certified:
+        return _joined_descriptions(attribute), True
+    return _joined_descriptions(attribute) or _joined_descriptions(own), False
+
+
 def fetch_tables_by_ids(table_ids: list[str]) -> list[dict[str, Any]]:
-    """Tables with a name/type/description/sample_values summary of each column.
+    """Tables with catalog column IDs, names, types, descriptions, and samples.
 
     Returns ``[]`` rather than raising if the query fails: this decorates
     retrieval results, and losing the decoration beats losing the results.
@@ -1116,8 +1317,16 @@ def fetch_tables_by_ids(table_ids: list[str]) -> list[dict[str, Any]]:
     without sample_values from the vector-index hit can be back-filled. ``is_nullable`` is included
     alongside it so projection rules can tell when a requested item may be
     missing; ``None`` means the connector could not determine it.
+    ``is_not_useful`` is the column's flag; text-to-SQL leaves such columns out.
     ``semantic_fk`` resolves the referenced attribute back to its owning column
     and returns that target as ``schema.table.column`` for SQL prompts.
+    A column's description is chosen between its own and its attribute's --
+    the one it owns, else the one it references -- by certification; see
+    :func:`_shown_description`. ``description_certified`` says whether the
+    shown description is certified, on tables (their own or their Term's) and
+    on columns. ``own_description`` and ``own_description_certified`` are the
+    column's alone, for callers that leave attributes out. Its sample values
+    are always its own.
     """
     if not table_ids:
         return []
@@ -1128,15 +1337,23 @@ def fetch_tables_by_ids(table_ids: list[str]) -> list[dict[str, Any]]:
                 s.catalog_table.c.id,
                 s.catalog_table.c.name,
                 table_description_expr().label("description"),
+                table_description_certified_expr().label("description_certified"),
                 s.catalog_table.c.pk,
+                s.catalog_table.c.partition_columns,
                 s.catalog_database.c.name.label("database_name"),
                 s.catalog_schema.c.name.label("schema_name"),
+                s.catalog_column.c.id.label("column_id"),
                 s.catalog_column.c.name.label("column_name"),
                 s.catalog_column.c.data_type,
-                column_description_expr().label("column_description"),
+                s.catalog_column.c.description.label("own_description"),
+                s.catalog_column.c.description_certified.label("own_certified"),
+                column_attribute_description_expr().label("attribute_description"),
+                column_attribute_certified_expr().label("attribute_certified"),
                 s.catalog_column.c.format,
                 s.catalog_column.c.sample_values,
+                s.catalog_column.c.sample_values_complete,
                 s.catalog_column.c.is_nullable,
+                s.catalog_column.c.is_not_useful,
                 semantic_fk_target.label("semantic_fk"),
             )
             .select_from(
@@ -1146,7 +1363,11 @@ def fetch_tables_by_ids(table_ids: list[str]) -> list[dict[str, Any]]:
                 )
             )
             .where(s.catalog_table.c.id.in_(list(table_ids)))
-            .order_by(s.catalog_table.c.id, s.catalog_column.c.ordinal_position)
+            .order_by(
+                s.catalog_table.c.id,
+                s.catalog_column.c.ordinal_position,
+                s.catalog_column.c.id,
+            )
         )
     except Exception:
         logger.warning("fetch_tables_by_ids: query failed", exc_info=True)
@@ -1160,6 +1381,7 @@ def fetch_tables_by_ids(table_ids: list[str]) -> list[dict[str, Any]]:
                 "id": row["id"],
                 "name": row["name"] or "",
                 "description": row["description"] or "",
+                "description_certified": bool(row["description_certified"]),
                 "database_name": row["database_name"] or "",
                 "schema_name": row["schema_name"] or "",
                 "label": "Table",
@@ -1168,24 +1390,133 @@ def fetch_tables_by_ids(table_ids: list[str]) -> list[dict[str, Any]]:
                 # which costs it every edge and makes it unusable in
                 # `FOR EACH`. It has to survive every path to relevant_tables.
                 "pk": row.get("pk") or [],
+                # NULL is "not settled" and stays None; an empty list is
+                # "settled, not partitioned". Readers render neither.
+                "partition_columns": row.get("partition_columns"),
                 "columns": [],
             },
         )
         # `name` is NOT NULL, so this cannot fire today -- kept so the shape
         # stays the same if that ever changes.
         if row["column_name"]:
+            description, certified = _shown_description(
+                row["own_description"],
+                bool(row["own_certified"]),
+                row["attribute_description"],
+                bool(row["attribute_certified"]),
+            )
             table["columns"].append(
                 {
+                    "id": row["column_id"],
                     "name": row["column_name"],
                     "data_type": row["data_type"],
-                    "description": row["column_description"],
+                    "description": description,
+                    "description_certified": certified,
+                    "own_description": _joined_descriptions(row["own_description"]),
+                    "own_description_certified": bool(row["own_certified"]),
                     "format": row["format"],
-                    "sample_values": parse_sample_values(row["sample_values"]),
+                    "sample_values": _stored_sample_values(row["sample_values"]),
+                    "sample_values_complete": row.get("sample_values_complete"),
                     "is_nullable": row["is_nullable"],
+                    "is_not_useful": bool(row["is_not_useful"]),
                     "semantic_fk": row["semantic_fk"],
                 }
             )
     return list(tables.values())
+
+
+def fetch_composite_foreign_keys(table_ids: list[str]) -> list[dict[str, Any]]:
+    """Declared foreign keys of more than one column touching *table_ids*.
+
+    Each key is ``{table_id, referenced_table_id, referenced_schema,
+    referenced_table, pairs}``, where ``pairs`` lists every
+    ``{source_column_id, source_column, source_type, target_column_id,
+    target_column, target_type}`` of the key in the source table's column
+    order. A key is included when either end is in *table_ids*. Its pairs are
+    stored as separate rows; the shared constraint name is what groups them,
+    so a key whose connector reports no name is never composite here. A pair
+    two keys share appears in both, and every pair carries ``shared``: whether
+    it belongs to more than one declared key, one-column keys included.
+
+    Returns ``[]`` rather than raising if the query fails, like
+    :func:`fetch_tables_by_ids`, whose output it decorates.
+    """
+    if not table_ids:
+        return []
+    source = s.catalog_column.alias("fk_source_column")
+    target = s.catalog_column.alias("fk_target_column")
+    target_table = s.catalog_table.alias("fk_target_table")
+    target_schema = s.catalog_schema.alias("fk_target_schema")
+    ids = list(table_ids)
+    member = s.column__foreign_key_constraint
+    try:
+        rows = store().query_read(
+            select(
+                member.c.constraint_name,
+                source.c.table_id,
+                source.c.id.label("source_column_id"),
+                source.c.name.label("source_column"),
+                source.c.data_type.label("source_type"),
+                target.c.id.label("target_column_id"),
+                target.c.name.label("target_column"),
+                target.c.data_type.label("target_type"),
+                target_table.c.id.label("referenced_table_id"),
+                target_table.c.name.label("referenced_table"),
+                target_schema.c.name.label("referenced_schema"),
+            )
+            .select_from(
+                member.join(source, source.c.id == member.c.source_column_id)
+                .join(target, target.c.id == member.c.target_column_id)
+                .join(target_table, target_table.c.id == target.c.table_id)
+                .join(target_schema, target_schema.c.id == target_table.c.schema_id)
+            )
+            .where(or_(source.c.table_id.in_(ids), target.c.table_id.in_(ids)))
+            .order_by(
+                source.c.table_id,
+                member.c.constraint_name,
+                source.c.ordinal_position,
+                source.c.id,
+            )
+        )
+    except Exception:
+        logger.warning("fetch_composite_foreign_keys: query failed", exc_info=True)
+        return []
+
+    keys: dict[tuple[str, str, str], dict[str, Any]] = {}
+    for row in rows:
+        key = keys.setdefault(
+            (row["table_id"], row["constraint_name"], row["referenced_table_id"]),
+            {
+                "table_id": row["table_id"],
+                "referenced_table_id": row["referenced_table_id"],
+                "referenced_schema": row["referenced_schema"] or "",
+                "referenced_table": row["referenced_table"] or "",
+                "pairs": [],
+            },
+        )
+        key["pairs"].append(
+            {
+                "source_column_id": row["source_column_id"],
+                "source_column": row["source_column"],
+                "source_type": row["source_type"],
+                "target_column_id": row["target_column_id"],
+                "target_column": row["target_column"],
+                "target_type": row["target_type"],
+            }
+        )
+    # Counted before one-column keys are dropped: x in both fk_x (x) and
+    # fk_xy (x, y) is joined on x alone under fk_x, so it is shared too.
+    memberships: dict[tuple[str, str], int] = {}
+    for key in keys.values():
+        for pair in key["pairs"]:
+            ids = (pair["source_column_id"], pair["target_column_id"])
+            memberships[ids] = memberships.get(ids, 0) + 1
+    composite = [key for key in keys.values() if len(key["pairs"]) > 1]
+    for key in composite:
+        for pair in key["pairs"]:
+            ids = (pair["source_column_id"], pair["target_column_id"])
+            pair["shared"] = memberships[ids] > 1
+    return composite
 
 
 def fetch_table_column_names(database_name: str | None) -> list[dict[str, Any]]:
@@ -1308,8 +1639,33 @@ def fetch_tables_and_columns_by_node_ids(
     ``database_name``, and the third return value is the first one found — the
     caller assumes a single database and there is nothing here that enforces it.
     """
-    conn = store()
     ids = list(node_ids)
+    return _fetch_embedding_frames(
+        columns_where=s.catalog_table.c.id.in_(ids) | s.catalog_column.c.id.in_(ids),
+        tables_where=s.catalog_table.c.id.in_(ids),
+    )
+
+
+def fetch_tables_and_columns_by_database(
+    database_name: str,
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Every table and column of *database_name*, shaped like the by-id fetch.
+
+    What the stored catalog holds -- curated descriptions included -- rather than
+    what the source just reported, so the text built from it is the text a
+    retrieval hit should be matched against.
+    """
+    tables_df, columns_df, _ = _fetch_embedding_frames(
+        columns_where=s.catalog_database.c.name == database_name,
+        tables_where=s.catalog_database.c.name == database_name,
+    )
+    return tables_df, columns_df
+
+
+def _fetch_embedding_frames(
+    *, columns_where: Any, tables_where: Any
+) -> tuple[pd.DataFrame, pd.DataFrame, str]:
+    conn = store()
 
     columns_df = pd.DataFrame(
         [
@@ -1317,7 +1673,10 @@ def fetch_tables_and_columns_by_node_ids(
             # rendered here: the operator downstream slices it to five and
             # renders the result into embedding text, and on a string that
             # takes five *characters* rather than five values.
-            {**dict(r), "sample_values": stringify_sample_values(r["sample_values"])}
+            {
+                **{k: v for k, v in dict(r).items() if k != "ordinal_position"},
+                "sample_values": stringify_sample_values(r["sample_values"]),
+            }
             for r in conn.query_read(
                 select(
                     s.catalog_column.c.id,
@@ -1328,10 +1687,18 @@ def fetch_tables_and_columns_by_node_ids(
                     column_description_expr().label("description"),
                     s.catalog_column.c.sample_values,
                     s.catalog_database.c.name.label("database_name"),
+                    # Selected because DISTINCT requires it for the ORDER BY, and
+                    # dropped from the rows below: the recorded output of this
+                    # read (dal/tests/golden) has no such key.
+                    s.catalog_column.c.ordinal_position,
                 )
                 .select_from(_catalog_join())
-                .where(s.catalog_table.c.id.in_(ids) | s.catalog_column.c.id.in_(ids))
+                .where(columns_where)
                 .distinct()
+                # A table's embedded text lists its columns in this order. Left
+                # to the planner it can differ between two reads of the same
+                # catalog, which would read as a changed table and re-embed it.
+                .order_by(s.catalog_column.c.ordinal_position, s.catalog_column.c.id)
             )
         ]
     )
@@ -1345,15 +1712,14 @@ def fetch_tables_and_columns_by_node_ids(
                     s.catalog_schema.c.name.label("table_schema"),
                     s.catalog_table.c.table_type,
                     # The table's own description, not the fallback -- unlike
-                    # the columns three lines earlier. Asymmetric on purpose:
-                    # these frames feed embeddings, and widening what gets
-                    # embedded would shift retrieval results with no test
-                    # noticing.
+                    # the columns above. Asymmetric on purpose: these frames
+                    # feed embeddings, and widening what gets embedded would
+                    # shift retrieval results with no test noticing.
                     s.catalog_table.c.description,
                     s.catalog_database.c.name.label("database_name"),
                 )
                 .select_from(_table_join())
-                .where(s.catalog_table.c.id.in_(ids))
+                .where(tables_where)
             )
         ]
     )
@@ -1537,65 +1903,14 @@ def fetch_bridge_table_candidates(database_name: str) -> list[dict[str, Any]]:
     return [{**dict(c), "fk_pairs": pairs.get(c["table_id"], [])} for c in candidates]
 
 
-def find_column_id_by_table_and_name(
-    table_name: str,
-    column_name: str,
-    database_name: str | None = None,
-) -> str | None:
-    """Resolve a ``table.column`` reference from generated SQL to its Column id.
-
-    Case-insensitive on both table and column name, since the SQL came from an
-    LLM and may not match the catalog's stored casing exactly. When
-    *database_name* is given, scopes the match to that database only — the
-    same table/column name can exist in multiple co-resident databases
-    (see :func:`auto_ontology.dal.attributes.find_unlinked_fk_columns`), and an unscoped
-    match could silently resolve to the wrong database's column. Returns
-    ``None`` (not an exception) on no match or an ambiguous multi-database
-    match without *database_name*, so callers can treat "can't verify" the
-    same as "no known edge" rather than crash.
-    """
-    if not table_name or not column_name:
-        return None
-    join = s.catalog_column.join(
-        s.catalog_table, s.catalog_table.c.id == s.catalog_column.c.table_id
-    )
-    where = [
-        func.lower(s.catalog_table.c.name) == table_name.lower(),
-        func.lower(s.catalog_column.c.name) == column_name.lower(),
-    ]
-    if database_name:
-        join = join.join(
-            s.catalog_schema, s.catalog_schema.c.id == s.catalog_table.c.schema_id
-        ).join(
-            s.catalog_database,
-            s.catalog_database.c.id == s.catalog_schema.c.database_id,
-        )
-        where.append(s.catalog_database.c.name == database_name)
-        limit = 1
-    else:
-        limit = 2
-    rows = store().query_read(
-        select(s.catalog_column.c.id).select_from(join).where(*where).limit(limit)
-    )
-    if not database_name and len(rows) > 1:
-        logger.info(
-            "find_column_id_by_table_and_name: ambiguous match for %s.%s "
-            "with no database_name given — treating as unresolved",
-            table_name,
-            column_name,
-        )
-        return None
-    return rows[0]["id"] if rows else None
-
-
 def find_table_id_by_name(
     table_name: str, database_name: str | None = None
 ) -> str | None:
     """Resolve a bare table name (from a join-path hop) to its Table id.
 
-    Same database-scoping rationale as :func:`find_column_id_by_table_and_name`
-    — an unscoped lookup (e.g. :func:`fetch_table_by_name`) risks matching a
-    same-named table in a different co-resident database.
+    Scoped to *database_name* because an unscoped lookup (e.g.
+    :func:`fetch_table_by_name`) risks matching a same-named table in a
+    different co-resident database.
     """
     if not table_name:
         return None
@@ -1682,3 +1997,34 @@ def find_table_key_columns(
         dict.fromkeys(r["name"].lower() for r in unique_rows if r["name"])
     )
     return {"pk": pk_cols, "unique": unique_cols}
+
+
+def fetch_table_key_profile(table_id: str) -> dict[str, Any] | None:
+    """Declared key and profiled uniqueness of one catalog table, by id.
+
+    ``{"pk": [...], "columns": {name: (is_unique, distinct_ratio)}}``, names
+    lowercased, or ``None`` when no table has *table_id*. Unlike
+    :func:`find_table_key_columns` it keeps the columns that are *not* unique:
+    a ``distinct_ratio`` below 1.0 means profiling saw a value repeat, which
+    is what proves a join on that column can match several rows.
+    """
+    rows = store().query_read(
+        select(s.catalog_table.c.pk).where(s.catalog_table.c.id == table_id)
+    )
+    if not rows:
+        return None
+    column_rows = store().query_read(
+        select(
+            s.catalog_column.c.name,
+            s.catalog_column.c.is_unique,
+            s.catalog_column.c.distinct_ratio,
+        ).where(s.catalog_column.c.table_id == table_id)
+    )
+    return {
+        "pk": [str(c).lower() for c in (rows[0]["pk"] or [])],
+        "columns": {
+            r["name"].lower(): (r["is_unique"], r["distinct_ratio"])
+            for r in column_rows
+            if r["name"]
+        },
+    }

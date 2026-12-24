@@ -44,7 +44,7 @@ from auto_ontology.connectors.bigquery import (
 from auto_ontology.connectors.connection_string_factory import build_connection_string
 from auto_ontology.connectors.registry import (
     CONNECTOR_REGISTRY,
-    _redact,
+    redact_connection_string,
     create_connector,
 )
 
@@ -237,10 +237,58 @@ def test_the_url_carries_location_and_dataset() -> None:
     assert query["schema"] == ["sales"]
 
 
-def test_a_ui_connection_requires_a_key() -> None:
-    """Without one the connector would run as the pod's own identity."""
+def test_service_account_mode_requires_a_key_by_default() -> None:
+    """Legacy payloads must not silently start using the backend identity."""
     with pytest.raises(ValueError, match="credentials_json"):
         build_connection_string(_connection(credentials_json=""))
+
+
+def test_adc_mode_uses_the_backend_identity_without_a_key() -> None:
+    url = build_connection_string(
+        _connection(
+            auth_mode="adc",
+            credentials_json="",
+            location="US",
+            schema="analytics",
+        )
+    )
+
+    assert url == f"bigquery://{PROJECT}?location=US&schema=analytics"
+
+
+def test_adc_mode_without_optional_settings_has_no_empty_query() -> None:
+    assert (
+        build_connection_string(_connection(auth_mode="adc", credentials_json=""))
+        == f"bigquery://{PROJECT}"
+    )
+
+
+def test_named_adc_connection_can_use_external_datasets() -> None:
+    url = build_connection_string(
+        {
+            "type": "bigquery",
+            "database": "austin",
+            "project": "billing-project",
+            "auth_mode": "adc",
+            "datasets": [
+                "bigquery-public-data.austin_311",
+                "bigquery-public-data.austin_crime",
+            ],
+            "location": "US",
+        }
+    )
+
+    assert url == (
+        "bigquery://billing-project/austin"
+        "?dataset=bigquery-public-data.austin_311"
+        "&dataset=bigquery-public-data.austin_crime"
+        "&location=US"
+    )
+
+
+def test_an_unknown_auth_mode_is_rejected() -> None:
+    with pytest.raises(ValueError, match="Unsupported BigQuery auth mode"):
+        build_connection_string(_connection(auth_mode="user_oauth"))
 
 
 def test_a_ui_connection_requires_a_project() -> None:
@@ -386,7 +434,7 @@ def test_a_url_without_a_project_is_rejected() -> None:
 
 def test_the_key_is_masked_in_logs() -> None:
     url = build_connection_string(_connection(location="US"))
-    redacted = _redact(url)
+    redacted = redact_connection_string(url)
 
     assert "credentials=***" in redacted
     assert "location=US" in redacted
@@ -864,6 +912,7 @@ def test_get_fks_pairs_composite_key_columns_exactly() -> None:
             "referenced_schema": "sales",
             "referenced_table": "orders",
             "referenced_column": "id",
+            "constraint_name": "fk_line_order",
         },
         {
             "table_schema": "sales",
@@ -872,6 +921,7 @@ def test_get_fks_pairs_composite_key_columns_exactly() -> None:
             "referenced_schema": "sales",
             "referenced_table": "orders",
             "referenced_column": "region",
+            "constraint_name": "fk_line_order",
         },
         {
             "table_schema": "sales",
@@ -880,6 +930,7 @@ def test_get_fks_pairs_composite_key_columns_exactly() -> None:
             "referenced_schema": "catalog",
             "referenced_table": "products",
             "referenced_column": "id",
+            "constraint_name": "fk_line_product",
         },
     ]
 

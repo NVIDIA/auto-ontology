@@ -30,6 +30,21 @@ _PROGRESS_INTERVAL = 10_000
 _ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
 
 
+#: SQLite storage classes, as the catalog type of a column declared without one.
+_STORAGE_CLASS_TYPES = {
+    "integer": "INTEGER",
+    "real": "REAL",
+    "text": "TEXT",
+    "blob": "BLOB",
+}
+#: Non-null values sampled to infer the type of a column declared without one.
+_TYPE_SAMPLE_ROWS = 1000
+
+
+def _quote(identifier: str) -> str:
+    return '"' + identifier.replace('"', '""') + '"'
+
+
 def _fold_identifier(name: str) -> str:
     return name.translate(_ASCII_LOWER)
 
@@ -58,6 +73,7 @@ class SQLiteDatabase(SQLDatabase):
     """
 
     supports_statement_timeout = True
+    supports_read_only = True
 
     def __init__(self, connection_string: str) -> None:
         db_path = _sqlite_path_from_connection_string(connection_string)
@@ -110,13 +126,28 @@ class SQLiteDatabase(SQLDatabase):
         parameters: Optional[list] = None,
         *,
         timeout_s: float | None = None,
+        read_only: bool = False,
     ) -> pd.DataFrame:
         """Run *sql*; with *timeout_s*, abort it and raise :class:`StatementTimeout`.
+
+        *read_only* turns on ``PRAGMA query_only`` for the call, so SQLite
+        refuses writes; it is switched back off afterwards.
 
         SQLite has no statement timeout, so a progress handler checks the clock
         every few thousand VM instructions and aborts once the deadline passes.
         Connections are per thread, so the handler only ever sees this call.
         """
+        if read_only:
+            conn = self._conn
+            previous = conn.execute("PRAGMA query_only").fetchone()[0]
+            conn.execute("PRAGMA query_only = ON")
+            try:
+                return self.execute(sql, parameters, timeout_s=timeout_s)
+            finally:
+                try:
+                    conn.execute(f"PRAGMA query_only = {int(previous)}")
+                except sqlite3.Error:
+                    logger.warning("Could not restore PRAGMA query_only")
         if timeout_s is None:
             return self._execute(sql, parameters)
 
@@ -177,7 +208,8 @@ class SQLiteDatabase(SQLDatabase):
                             "table_schema": "main",
                             "table_name": table_name,
                             "column_name": name,
-                            "data_type": data_type or "TEXT",
+                            "data_type": data_type
+                            or self._stored_type(table_name, name),
                             "is_nullable": not notnull,
                             "ordinal_position": cid + 1,
                         }
@@ -193,13 +225,35 @@ class SQLiteDatabase(SQLDatabase):
                         "table_schema": "main",
                         "table_name": table_name,
                         "column_name": name,
-                        "data_type": data_type or "TEXT",
+                        "data_type": data_type or self._stored_type(table_name, name),
                         "is_nullable": not notnull,
                         "ordinal_position": position,
                     }
                 )
                 position += 1
         return pd.DataFrame(rows)
+
+    def _stored_type(self, table_name: str, column_name: str) -> str:
+        """The storage class most of an undeclared column's values have.
+
+        SQLite gives a column declared without a type no type affinity, so each
+        value keeps the type it was written with, and ``'1'`` never equals
+        ``1``. Calling such a column TEXT tells a query writer to quote its
+        integer keys, which then match no rows. A sample of the stored values
+        gives the type comparisons against the column need. An empty column, or
+        one that can't be read, stays TEXT.
+        """
+        column = _quote(column_name)
+        try:
+            row = self._conn.execute(
+                f"SELECT typeof({column}) FROM "
+                f"(SELECT {column} FROM {_quote(table_name)} "
+                f"WHERE {column} IS NOT NULL LIMIT {_TYPE_SAMPLE_ROWS}) "
+                f"GROUP BY typeof({column}) ORDER BY COUNT(*) DESC LIMIT 1"
+            ).fetchone()
+        except sqlite3.Error:
+            return "TEXT"
+        return _STORAGE_CLASS_TYPES.get(row[0], "TEXT") if row else "TEXT"
 
     def get_queries(self, hours: int = 24) -> pd.DataFrame:
         return pd.DataFrame(columns=["end_time", "query_text"])
@@ -272,7 +326,7 @@ class SQLiteDatabase(SQLDatabase):
             fks = self._conn.execute(
                 f'PRAGMA foreign_key_list("{table_name}")'
             ).fetchall()
-            for _id, seq, ref_table, from_col, ref_col, *_rest in fks:
+            for key_id, seq, ref_table, from_col, ref_col, *_rest in fks:
                 parent = declared.get(_fold_identifier(ref_table))
                 if parent is not None:
                     if ref_col is None:
@@ -291,6 +345,9 @@ class SQLiteDatabase(SQLDatabase):
                         "referenced_schema": "main",
                         "referenced_table": parent or ref_table,
                         "referenced_column": ref_col,
+                        # SQLite names no constraint; the pragma numbers them
+                        # per table, and a composite key's rows share the number.
+                        "constraint_name": f"fk_{key_id}",
                     }
                 )
         return pd.DataFrame(rows)

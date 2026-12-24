@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import logging
+import math
 import re
 import time
 from contextlib import contextmanager
@@ -94,6 +95,270 @@ def _split_qualified(reference: str) -> tuple[str, str]:
     table = parts[-1]
     schema = parts[-2] if len(parts) > 1 else ""
     return schema, table
+
+
+#: The wording of a failure that says a column does not exist: the error class
+#: and SQLSTATE of current runtimes, and the message of older ones.
+_MISSING_COLUMN_RE = re.compile(
+    r"UNRESOLVED_COLUMN|\bSQLSTATE\W{0,3}42703\b|cannot resolve", re.IGNORECASE
+)
+
+#: Hint columns that a catalog's ``information_schema`` was found to lack, as
+#: ``(server hostname, catalog, column)``. Kept for the process, not the
+#: connector: the scheduler builds new connectors on every pass, and a Hive
+#: metastore catalog lacks the column on every one of them. Only a failure
+#: that says the column is missing is kept here; any other failure is tried
+#: again on the next read.
+_MISSING_HINT_COLUMNS: dict[tuple[str, str, str], float] = {}
+
+#: How long a missing hint column is remembered, in seconds, so that a catalog
+#: that gains the column is read in full again without a restart.
+_MISSING_HINT_TTL = 3600.0
+
+
+def _says_column_missing(error: BaseException, column: str) -> bool:
+    """Whether *error* says that *column* itself does not exist.
+
+    The column must stand as a quoted (usually backticked) name, alone or as the last part of a
+    qualified one, so an unresolved-column error about another column that
+    merely echoes the text does not count.
+    """
+    # What follows "Did you mean" lists other columns of the table.
+    text = str(error)
+    named = re.search(
+        r"[`'\"]" + re.escape(column) + r"[`'\"](?!\.)",
+        re.split(r"did you mean", text, maxsplit=1, flags=re.IGNORECASE)[0],
+        re.IGNORECASE,
+    )
+    return named is not None and _MISSING_COLUMN_RE.search(text) is not None
+
+
+#: ``Type`` values of ``DESCRIBE TABLE EXTENDED``, and ``table_type`` values of
+#: ``information_schema.tables``, that are read as a table.
+_DESCRIBED_TABLE_TYPES = frozenset({"MANAGED", "EXTERNAL"})
+
+#: The table format, ``Provider`` in DESCRIBE and ``data_source_format`` in
+#: ``information_schema.tables``, whose partition layout is read here.
+_DESCRIBED_FORMAT = "delta"
+
+
+def _partitions_are_read(relation_type: str, table_format: str) -> bool:
+    """Whether partition columns are settled for a relation of this type and format.
+
+    Only a managed or external Delta table. Both paths of
+    :meth:`DatabricksDatabase.get_partition_columns` apply this rule, so that
+    an Iceberg, Parquet or foreign table, a view or a relation of unknown kind
+    is left unsettled whichever path read it.
+    """
+    return (
+        relation_type.strip().upper() in _DESCRIBED_TABLE_TYPES
+        and table_format.strip().casefold() == _DESCRIBED_FORMAT
+    )
+
+
+#: The ``#`` headings of ``DESCRIBE TABLE EXTENDED`` whose meaning is known
+#: here. ``# col_name`` is a fourth, accepted only as the sub-heading that
+#: follows ``# Partition Information``. Any other ``#`` row before ``# Detailed
+#: Table Information`` refuses the result: the partition section stands there,
+#: and a section there that is not understood may be the one that says how the
+#: relation is partitioned. Sections after the table details are not read.
+_DESCRIBED_HEADINGS = frozenset(
+    {"# partition information", "# detailed table information", "# constraints"}
+)
+
+#: The columns of :meth:`DatabricksDatabase.get_partition_columns`.
+_PARTITION_FIELDS = ["table_schema", "table_name", "partition_columns"]
+
+
+class _DescribeLayoutError(ValueError):
+    """A DESCRIBE result is not laid out the way ``_described_partitions`` reads."""
+
+
+def _cell(value: Any, *, strip: bool = True) -> str:
+    """One DESCRIBE cell as text, stripped when *strip* is set; a missing value is empty."""
+    if value is None:
+        return ""
+    try:
+        if pd.isna(value):
+            return ""
+    except (TypeError, ValueError):
+        pass
+    return str(value).strip() if strip else str(value)
+
+
+def _described_partitions(described: pd.DataFrame) -> list[str] | None:
+    """The partition columns ``DESCRIBE TABLE EXTENDED`` lists for a table.
+
+    The layout read is the one the statement gives for a Delta table: the
+    column rows first; for a partitioned table a ``# Partition Information``
+    heading, a ``# col_name`` sub-heading and one row per partition column;
+    then ``# Detailed Table Information``, whose rows carry ``Type`` and
+    ``Provider``. An empty list is a table with no partition section.
+
+    Returns ``None`` for a view: what a view passes through of the partitions
+    of what it reads is not decided here.
+
+    Raises:
+        _DescribeLayoutError: the result departs from that layout, or is of a
+            kind whose layout is not established here (a relation type other
+            than a table or a view, a format other than Delta, a ``#``
+            heading other than the known ones, such as clustering
+            information before the table details). The caller records
+            nothing for the table: a partition column read out of a
+            misunderstood result would be worse than none.
+    """
+    if described.empty or not {"col_name", "data_type"} <= set(described.columns):
+        raise _DescribeLayoutError("the result has no col_name and data_type")
+    # A column name is kept as the column rows give it, as the columns of the
+    # catalog are: Delta column mapping allows spaces at either end. Only the
+    # headings, blank rows and detail values are read stripped.
+    identifiers = [
+        _cell(value, strip=False) for value in described["col_name"].tolist()
+    ]
+    names = [identifier.strip() for identifier in identifiers]
+    values = [_cell(value) for value in described["data_type"].tolist()]
+
+    columns: list[str] = []
+    for name, identifier in zip(names, identifiers):
+        if not name or name.startswith("#"):
+            break
+        columns.append(identifier)
+    by_folded = {name.casefold(): name for name in columns}
+    if not columns or len(by_folded) != len(columns):
+        raise _DescribeLayoutError(
+            "the result has no column rows, or columns that differ only by case"
+        )
+
+    headings = [
+        (index, name.casefold())
+        for index, name in enumerate(names)
+        if name.startswith("#")
+    ]
+    details_at = next(
+        (
+            index
+            for index, heading in headings
+            if heading == "# detailed table information"
+        ),
+        len(names),
+    )
+    for index, heading in headings:
+        if index > details_at:
+            # What follows the table details, such as storage or statistics
+            # information, does not say how the relation is partitioned,
+            # except a partition section that is out of place.
+            if heading == "# partition information":
+                raise _DescribeLayoutError(
+                    "a partition section after the table details"
+                )
+            continue
+        if heading == "# col_name":
+            if names[index - 1].casefold() != "# partition information":
+                raise _DescribeLayoutError(
+                    "a '# col_name' row outside the partition section"
+                )
+        elif heading not in _DESCRIBED_HEADINGS:
+            raise _DescribeLayoutError(
+                f"the heading {names[index]!r} is not interpreted"
+            )
+    # Between the column rows and the first heading only blank rows stand; a
+    # row there belongs to no section read here, and could be a partition
+    # specification that this reading would miss.
+    for name in names[len(columns) :]:
+        if name.startswith("#"):
+            break
+        if name:
+            raise _DescribeLayoutError(
+                f"the row {name!r} after the column rows belongs to no section"
+            )
+
+    def start_of(title: str) -> int | None:
+        starts = [index for index, heading in headings if heading == title]
+        if len(starts) > 1:
+            raise _DescribeLayoutError(f"more than one {title!r} heading")
+        return starts[0] if starts else None
+
+    partitions: list[str] = []
+    start = start_of("# partition information")
+    if start is not None:
+        if [name.casefold() for name in names[start + 1 : start + 2]] != ["# col_name"]:
+            raise _DescribeLayoutError(
+                "the partition section has no '# col_name' sub-heading"
+            )
+        for name, identifier in zip(names[start + 2 :], identifiers[start + 2 :]):
+            if not name or name.startswith("#"):
+                break
+            partitions.append(identifier)
+        # Only blank rows may stand between the last partition row and the
+        # next heading; a row after a blank is a layout not understood, and the
+        # partition columns read before it are then not the whole section.
+        for name in names[start + 2 + len(partitions) :]:
+            if name.startswith("#"):
+                break
+            if name:
+                raise _DescribeLayoutError(
+                    "a row after a blank row in the partition section"
+                )
+        folded = {name.casefold() for name in partitions}
+        if (
+            not partitions
+            or len(folded) != len(partitions)
+            or not folded <= set(by_folded)
+        ):
+            raise _DescribeLayoutError(
+                "the partition section does not list columns of the relation"
+            )
+
+    start = start_of("# detailed table information")
+    if start is None:
+        raise _DescribeLayoutError("the result has no detailed table information")
+    details: dict[str, list[str]] = {}
+    for name, value in zip(names[start + 1 :], values[start + 1 :]):
+        if name.startswith("#"):
+            break
+        if name:
+            details.setdefault(name.casefold(), []).append(value)
+
+    def detail(key: str) -> str:
+        found = details.get(key, [])
+        if len(found) != 1 or not found[0]:
+            raise _DescribeLayoutError(f"the result has no single {key!r} row")
+        return found[0]
+
+    relation_type = detail("type").upper()
+    if relation_type == "VIEW":
+        if partitions:
+            raise _DescribeLayoutError("a view with a partition section")
+        return None
+    if relation_type not in _DESCRIBED_TABLE_TYPES:
+        raise _DescribeLayoutError(f"relation type {relation_type} is not interpreted")
+    provider = detail("provider")
+    if not _partitions_are_read(relation_type, provider):
+        raise _DescribeLayoutError(f"table format {provider} is not interpreted")
+    return [by_folded[name.casefold()] for name in partitions]
+
+
+def _indexed_partitions(columns: pd.DataFrame) -> pd.DataFrame:
+    """Partition columns per relation from ``information_schema.columns`` rows.
+
+    ``partition_index`` is the column's place in its table's partitioning,
+    NULL for a column that is not a partition column. Every relation with a
+    row gets a list, an empty one when none of its columns has an index;
+    :meth:`DatabricksDatabase.get_partition_columns` then keeps only the
+    relations whose type and format :func:`_partitions_are_read` accepts.
+    """
+    if columns.empty:
+        return pd.DataFrame(columns=_PARTITION_FIELDS)
+    rows = []
+    for (schema, table), group in columns.groupby(
+        ["table_schema", "table_name"], sort=False, observed=True
+    ):
+        indexed = group.assign(
+            _index=pd.to_numeric(group["partition_index"], errors="coerce")
+        ).dropna(subset=["_index"])
+        names = indexed.sort_values("_index", kind="stable")["column_name"]
+        rows.append((str(schema), str(table), [str(name) for name in names]))
+    return pd.DataFrame(rows, columns=_PARTITION_FIELDS)
 
 
 def _parse_connection_string(
@@ -189,7 +454,8 @@ class DatabricksDatabase(SQLDatabase):
             if schemas
             else set()
         )
-        # Columns/PKs/FKs from one DESCRIBE EXTENDED pass; see :meth:`_describe_pass`.
+        # Columns/PKs/FKs/partitions from one DESCRIBE EXTENDED pass; see
+        # :meth:`_describe_pass`.
         self._describe_cache: tuple[pd.DataFrame, ...] | None = None
         # Raw SHOW TABLES result from get_tables(); reused by _describe_pass to avoid
         # a second round-trip to the warehouse for the same metadata.
@@ -198,6 +464,12 @@ class DatabricksDatabase(SQLDatabase):
         # listed but absent from this set is withheld from get_tables()/get_views();
         # see :meth:`_describe_pass`.
         self._described_relations: set[tuple[str, str]] = set()
+        # Partition columns read by the catalog-wide get_columns(); see
+        # :meth:`get_partition_columns`.
+        self._indexed_partitions: pd.DataFrame | None = None
+        # Relations the catalog-wide get_tables() lists as managed or external
+        # Delta tables; only these are settled from _indexed_partitions.
+        self._partition_readable: set[tuple[str, str]] = set()
         # Connection held open across a batch of statements; see :meth:`reuse_connection`.
         self._shared_connection: Connection | None = None
 
@@ -297,7 +569,7 @@ class DatabricksDatabase(SQLDatabase):
         return self._shared_connection
 
     @contextmanager
-    def _connect(self, timeout_s: int | None = None) -> Iterator[Connection]:
+    def _connect(self, timeout_s: float | None = None) -> Iterator[Connection]:
         # Inside reuse_connection, statements share that connection and must not close
         # it. A per-statement cap needs its own session, so it opens one regardless.
         if self._shared_connection is not None and timeout_s is None:
@@ -310,7 +582,9 @@ class DatabricksDatabase(SQLDatabase):
             # returns an error, so a runaway query cannot pin the caller.
             # It bounds execution only — connect and warehouse scheduling
             # happen outside it.
-            kwargs["session_configuration"] = {"statement_timeout": int(timeout_s)}
+            kwargs["session_configuration"] = {
+                "statement_timeout": max(1, math.ceil(timeout_s))
+            }
         connection = sql.connect(**kwargs)
         try:
             yield connection
@@ -426,7 +700,7 @@ class DatabricksDatabase(SQLDatabase):
         sql_text: str,
         parameters: Optional[list] = None,
         *,
-        timeout_s: int | None = None,
+        timeout_s: float | None = None,
     ) -> pd.DataFrame:
         """Run *sql_text* on its own connection, optionally capped at *timeout_s*.
 
@@ -600,10 +874,11 @@ class DatabricksDatabase(SQLDatabase):
         "referenced_schema",
         "referenced_table",
         "referenced_column",
+        "constraint_name",
     ]
 
     def _describe_pass(self, schema: str) -> tuple[pd.DataFrame, ...]:
-        """One ``DESCRIBE TABLE EXTENDED`` per table, yielding columns, PKs and FKs.
+        """One ``DESCRIBE TABLE EXTENDED`` per table: columns, PKs, FKs, partitions.
 
         The extended form carries both the column list and the declared constraints, so
         a single pass replaces three separate sources: two ``information_schema`` joins
@@ -632,6 +907,7 @@ class DatabricksDatabase(SQLDatabase):
         column_frames: list[pd.DataFrame] = []
         pk_rows: list[dict[str, Any]] = []
         fk_rows: list[dict[str, Any]] = []
+        partition_rows: list[tuple[str, str, list[str]]] = []
         described_relations: set[tuple[str, str]] = set()
 
         started = time.perf_counter()
@@ -719,10 +995,37 @@ class DatabricksDatabase(SQLDatabase):
                 column_frames.append(pd.DataFrame(frame))
                 described_relations.add((row_schema, table_name))
 
-                for _name, definition in self._describe_constraints(described):
+                for name, definition in self._describe_constraints(described):
                     self._collect_constraint(
-                        definition, row_schema, table_name, pk_rows, fk_rows
+                        definition,
+                        row_schema,
+                        table_name,
+                        pk_rows,
+                        fk_rows,
+                        constraint_name=name,
                     )
+
+                try:
+                    partitions = _described_partitions(described)
+                except _DescribeLayoutError as error:
+                    logger.warning(
+                        "databricks: partition columns of %s.%s not recorded: %s",
+                        row_schema,
+                        table_name,
+                        error,
+                    )
+                    partitions = None
+                except Exception as error:  # noqa: BLE001 - a hint must not stop the ingest
+                    logger.info(
+                        "databricks: partition columns of %s.%s not recorded: "
+                        "the result could not be read (%s)",
+                        row_schema,
+                        table_name,
+                        type(error).__name__,
+                    )
+                    partitions = None
+                if partitions is not None:
+                    partition_rows.append((row_schema, table_name, partitions))
 
         self._described_relations = described_relations
         self._describe_cache = (
@@ -731,6 +1034,7 @@ class DatabricksDatabase(SQLDatabase):
             else pd.DataFrame(columns=self._COLUMN_FIELDS),
             pd.DataFrame(pk_rows, columns=self._PK_FIELDS),
             pd.DataFrame(fk_rows, columns=self._FK_FIELDS),
+            pd.DataFrame(partition_rows, columns=_PARTITION_FIELDS),
         )
         if pk_rows or fk_rows:
             logger.info(
@@ -748,6 +1052,7 @@ class DatabricksDatabase(SQLDatabase):
         table_name: str,
         pk_rows: list[dict[str, Any]],
         fk_rows: list[dict[str, Any]],
+        constraint_name: str | None = None,
     ) -> None:
         """Append the rows one constraint definition contributes."""
         primary = _PRIMARY_KEY_RE.search(definition)
@@ -784,6 +1089,7 @@ class DatabricksDatabase(SQLDatabase):
                     "referenced_schema": referenced_schema or schema,
                     "referenced_table": referenced_table,
                     "referenced_column": referenced,
+                    "constraint_name": constraint_name,
                 }
             )
 
@@ -804,6 +1110,8 @@ class DatabricksDatabase(SQLDatabase):
         self._describe_cache = None
         self._show_tables_cache = None
         self._described_relations = set()
+        self._indexed_partitions = None
+        self._partition_readable = set()
         schema = self._single_schema()
         if schema:
             logger.info("databricks: listing tables via SHOW TABLES IN %s", schema)
@@ -822,21 +1130,104 @@ class DatabricksDatabase(SQLDatabase):
         view = TableTypes.VIEW
         materialized_view = TableTypes.MATERIALIZED_VIEW
         catalog = _quoted_identifier(self._database_name)
-        return self._filter_by_schema(
-            self.execute(f"""
-                SELECT
-                    table_schema,
-                    table_name,
-                    CASE table_type
-                        WHEN 'VIEW' THEN '{view}'
-                        WHEN 'MATERIALIZED_VIEW' THEN '{materialized_view}'
-                        ELSE '{base_table}'
-                    END AS table_type
-                FROM {catalog}.information_schema.tables
-                WHERE {self._schema_condition()}
-                ORDER BY table_schema, table_name
-            """)
+
+        def read(*, formats: bool) -> pd.DataFrame:
+            # Before the CASE, so that table_type here is the source column and
+            # never the alias the CASE defines.
+            extra = "table_type AS source_type, data_source_format," if formats else ""
+            return self._filter_by_schema(
+                self.execute(f"""
+                    SELECT
+                        table_schema,
+                        table_name,{extra}
+                        CASE table_type
+                            WHEN 'VIEW' THEN '{view}'
+                            WHEN 'MATERIALIZED_VIEW' THEN '{materialized_view}'
+                            ELSE '{base_table}'
+                        END AS table_type
+                    FROM {catalog}.information_schema.tables
+                    WHERE {self._schema_condition()}
+                    ORDER BY table_schema, table_name
+                """)
+            )
+
+        # The source type and format decide which relations get_partition_columns
+        # settles, as Type and Provider do on the one-schema path. They ride on
+        # the listing the ingest already runs. If that query fails for any
+        # reason (a warehouse whose information_schema lacks data_source_format,
+        # a denial, a wording not foreseen here), the plain listing runs, and
+        # then no relation is settled: the tables are what the ingest needs, the
+        # partitions only a hint. Only a failure of the plain listing fails it.
+        # A catalog found to lack the column gets the plain listing alone from
+        # then on (see _hint_query_failed).
+        if self._lacks_hint_column("data_source_format"):
+            return read(formats=False)
+        try:
+            listed = read(formats=True)
+        except Exception as error:  # noqa: BLE001 - a hint must not fail the listing
+            self._hint_query_failed(
+                "data_source_format",
+                error,
+                "listing the tables with table_type and data_source_format "
+                "failed (%s); listing them without, so no partition columns "
+                "are settled",
+            )
+            return read(formats=False)
+        extra = ["source_type", "data_source_format"]
+        if not set(extra) <= set(listed.columns):
+            return listed
+        self._partition_readable = {
+            (str(row_schema), str(table_name))
+            for row_schema, table_name, source_type, table_format in zip(
+                listed["table_schema"],
+                listed["table_name"],
+                listed["source_type"],
+                listed["data_source_format"],
+            )
+            if _partitions_are_read(_cell(source_type), _cell(table_format))
+        }
+        return listed.drop(columns=extra)
+
+    def _hint_key(self, column: str) -> tuple[str, str, str]:
+        return (
+            str(self._connect_kwargs.get("server_hostname", "")),
+            self._database_name,
+            column,
         )
+
+    def _lacks_hint_column(self, column: str) -> bool:
+        """Whether an earlier read found that this catalog has no *column*."""
+        key = self._hint_key(column)
+        noted = _MISSING_HINT_COLUMNS.get(key)
+        if noted is None:
+            return False
+        if time.monotonic() - noted > _MISSING_HINT_TTL:
+            del _MISSING_HINT_COLUMNS[key]
+            return False
+        return True
+
+    def _hint_query_failed(
+        self, column: str, error: BaseException, message: str
+    ) -> None:
+        """Log the failure of the query that adds the hint *column*.
+
+        A failure that says the column is missing is what a Hive metastore
+        catalog, or any warehouse whose ``information_schema`` lacks the
+        column, gives on every read. It is logged at INFO and remembered, so
+        that later reads of this catalog run the plain query alone. Any other
+        failure, such as a denial or a transient error, is logged as a warning
+        and not remembered.
+        """
+        if _says_column_missing(error, column):
+            _MISSING_HINT_COLUMNS[self._hint_key(column)] = time.monotonic()
+            logger.info(
+                "databricks: " + message + "; later reads of catalog %s skip "
+                "the column",
+                error,
+                self._database_name,
+            )
+            return
+        logger.warning("databricks: " + message, error)
 
     def get_columns(self) -> pd.DataFrame:
         schema = self._single_schema()
@@ -845,20 +1236,79 @@ class DatabricksDatabase(SQLDatabase):
             return self._describe_pass(schema)[0]
 
         catalog = _quoted_identifier(self._database_name)
-        return self._filter_by_schema(
-            self.execute(f"""
-                SELECT
-                    table_schema,
-                    table_name,
-                    column_name,
-                    full_data_type AS data_type,
-                    is_nullable = 'YES' AS is_nullable,
-                    ordinal_position
-                FROM {catalog}.information_schema.columns
-                WHERE {self._schema_condition()}
-                ORDER BY table_schema, table_name, ordinal_position
-            """)
-        )
+
+        def read(*, partition_index: bool) -> pd.DataFrame:
+            extra = ", partition_index" if partition_index else ""
+            return self._filter_by_schema(
+                self.execute(f"""
+                    SELECT
+                        table_schema,
+                        table_name,
+                        column_name,
+                        full_data_type AS data_type,
+                        is_nullable = 'YES' AS is_nullable,
+                        ordinal_position{extra}
+                    FROM {catalog}.information_schema.columns
+                    WHERE {self._schema_condition()}
+                    ORDER BY table_schema, table_name, ordinal_position
+                """)
+            )
+
+        # partition_index is a column of Unity Catalog's information_schema,
+        # which this query already needs (a Hive metastore catalog has none),
+        # so the partitions cost no statement of their own. If the query with it
+        # fails for any reason, the plain query runs: the columns are what the
+        # ingest needs, the partitions only a hint. Only a failure of the plain
+        # query fails the column read. A catalog found to lack the column gets
+        # the plain query alone from then on (see _hint_query_failed).
+        if self._lacks_hint_column("partition_index"):
+            return read(partition_index=False)
+        try:
+            columns = read(partition_index=True)
+        except Exception as error:  # noqa: BLE001 - a hint must not fail the read
+            self._hint_query_failed(
+                "partition_index",
+                error,
+                "reading the columns with partition_index failed (%s); reading "
+                "them without partition columns",
+            )
+            return read(partition_index=False)
+        if "partition_index" not in columns.columns:
+            return columns
+        self._indexed_partitions = _indexed_partitions(columns)
+        return columns.drop(columns=["partition_index"])
+
+    def get_partition_columns(self) -> pd.DataFrame | None:
+        """Partition columns of the tables this extraction read.
+
+        For one schema they come from the ``DESCRIBE TABLE EXTENDED`` pass that
+        already reads the columns; for several, from ``partition_index`` in the
+        ``information_schema.columns`` query of :meth:`get_columns`, which must
+        have run first. It issues no statement of its own once the extraction
+        has read the columns.
+
+        Both paths give a row only for a managed or external Delta table (see
+        :func:`_partitions_are_read`): a view, another table format, a foreign
+        table or a relation whose kind is not known has no row, so it is left
+        unsettled. On the one-schema path that is read from ``Type`` and
+        ``Provider`` in the DESCRIBE result, and a result that is not
+        understood has no row either; on the catalog-wide path from
+        ``table_type`` and ``data_source_format`` in the listing of
+        :meth:`get_tables`.
+        """
+        schema = self._single_schema()
+        if schema:
+            return self._describe_pass(schema)[3]
+        partitions = self._indexed_partitions
+        if partitions is None:
+            return None
+        keep = [
+            (str(row_schema), str(table_name)) in self._partition_readable
+            for row_schema, table_name in zip(
+                partitions["table_schema"], partitions["table_name"]
+            )
+        ]
+        return partitions.loc[keep].reset_index(drop=True)
 
     def get_queries(self, hours: int = 24) -> pd.DataFrame:
         """Query history — disabled, returns nothing.
@@ -955,7 +1405,8 @@ class DatabricksDatabase(SQLDatabase):
                     foreign_keys.column_name,
                     referenced_keys.table_schema AS referenced_schema,
                     referenced_keys.table_name AS referenced_table,
-                    referenced_keys.column_name AS referenced_column
+                    referenced_keys.column_name AS referenced_column,
+                    foreign_keys.constraint_name
                 FROM {catalog}.information_schema.key_column_usage AS foreign_keys
                 JOIN {catalog}.information_schema.table_constraints AS constraints
                   ON foreign_keys.constraint_catalog = constraints.constraint_catalog

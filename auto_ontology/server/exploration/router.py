@@ -10,6 +10,7 @@ from typing import Literal
 
 from fastapi import APIRouter, Path, Query
 
+from auto_ontology.infra.feature_flags import is_flag_enabled
 from auto_ontology.server.exploration import service
 from auto_ontology.server.pagination import LIMIT_QUERY, SKIP_QUERY
 from auto_ontology.server.responses import (
@@ -171,7 +172,10 @@ def get_sql_attribute_exploration_details(attr_id: str) -> dict:
 )
 def get_sql_exploration_details(sql_id: str) -> dict:
     """CustomAnalysis, Column, Table and SqlAttribute nodes hanging off this Sql node, for expanding it on the Exploration graph."""
-    return {"data": service.fetch_sql_exploration_details(sql_id, zone_ids=None)}
+    details = service.fetch_sql_exploration_details(sql_id, zone_ids=None)
+    if not is_flag_enabled("custom_analysis_enabled"):
+        details = {**details, "custom_analyses": []}
+    return {"data": details}
 
 
 @router.get(

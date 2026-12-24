@@ -19,20 +19,28 @@ type GlobalSearchTabsProps = {
 	counts: Record<string, number>;
 	selected: string;
 	onSelect: (tabId: string) => void;
+	/** The row's padding; the default is the Discovery page's. */
+	className?: string;
 };
 
+// AO-IL Tabs Items / V2: a 32px pill with 4px / 8px padding, an icon, a semibold
+// label and a regular count. Normal is the surface with the primary text; hover
+// takes the light action fill and turns the icon and text the action green;
+// selected is the button green with on-action text.
 const tabClass = (selected: boolean) =>
 	selected
-		? 'inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-lg bg-[#76b900] px-2.5 py-1.5 text-white'
-		: 'inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-lg bg-white px-2.5 py-1.5 text-body shadow-sm ring-1 ring-zinc-200 hover:bg-[#76b900]/10 hover:text-[#4d7a00] dark:bg-zinc-800 dark:text-zinc-200 dark:ring-zinc-700 dark:hover:bg-[#76b900]/15';
+		? 'inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-lg bg-action-button px-2 py-1 text-on-button shadow-sm'
+		: 'inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-lg bg-surface-default px-2 py-1 text-heading shadow-sm transition-colors hover:bg-action-light-hover hover:text-action-text';
 
 export const totalGlobalSearchCount = (counts: Record<string, number>): number =>
 	Object.values(counts).reduce((sum, value) => sum + value, 0);
 
 const TAB_SKELETON_WIDTHS = ['w-16', 'w-20', 'w-28', 'w-24', 'w-16', 'w-20'] as const;
 
-export const GlobalSearchTabsSkeleton = () => (
-	<div className="flex flex-wrap gap-2 px-2 pb-2" aria-hidden>
+const TABS_PADDING = 'px-2';
+
+export const GlobalSearchTabsSkeleton = ({ className = TABS_PADDING }: { className?: string }) => (
+	<div className={`flex flex-wrap gap-2 ${className}`} aria-hidden>
 		{TAB_SKELETON_WIDTHS.map((width, index) => (
 			<SkeletonBlock
 				key={`${width}-${index}`}
@@ -43,7 +51,12 @@ export const GlobalSearchTabsSkeleton = () => (
 	</div>
 );
 
-export const GlobalSearchTabs = ({ counts, selected, onSelect }: GlobalSearchTabsProps) => {
+export const GlobalSearchTabs = ({
+	counts,
+	selected,
+	onSelect,
+	className = TABS_PADDING,
+}: GlobalSearchTabsProps) => {
 	const allCount = totalGlobalSearchCount(counts);
 	const typeTabs = SEARCH_TYPE_TAB_ORDER.filter((type) => (counts[type] ?? 0) > 0);
 
@@ -53,7 +66,7 @@ export const GlobalSearchTabs = ({ counts, selected, onSelect }: GlobalSearchTab
 		<div
 			role="tablist"
 			aria-label="Search result types"
-			className="flex flex-wrap gap-2 px-2 pb-2"
+			className={`flex flex-wrap gap-2 ${className}`}
 		>
 			<button
 				type="button"
@@ -62,8 +75,8 @@ export const GlobalSearchTabs = ({ counts, selected, onSelect }: GlobalSearchTab
 				onClick={() => onSelect(GLOBAL_SEARCH_ALL_TAB)}
 				className={tabClass(selected === GLOBAL_SEARCH_ALL_TAB)}
 			>
-				<Icon name={IconName.Exploration} className="h-3.5 w-3.5 shrink-0" />
-				<span className="text-sm font-medium">All</span>
+				<Icon name={IconName.Exploration} className="h-6 w-6 shrink-0" />
+				<span className="text-sm font-semibold">All</span>
 				<span className="text-sm font-normal">{allCount.toLocaleString()}</span>
 			</button>
 			{typeTabs.map((type) => {
@@ -77,8 +90,8 @@ export const GlobalSearchTabs = ({ counts, selected, onSelect }: GlobalSearchTab
 						onClick={() => onSelect(type)}
 						className={tabClass(isSelected)}
 					>
-						<Icon name={SEARCH_TYPE_ICON[type]} className="h-3.5 w-3.5 shrink-0" />
-						<span className="text-sm font-medium">{SEARCH_TYPE_TAB_LABEL[type]}</span>
+						<Icon name={SEARCH_TYPE_ICON[type]} className="h-6 w-6 shrink-0" />
+						<span className="text-sm font-semibold">{SEARCH_TYPE_TAB_LABEL[type]}</span>
 						<span className="text-sm font-normal">
 							{(counts[type] ?? 0).toLocaleString()}
 						</span>
