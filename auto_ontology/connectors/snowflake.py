@@ -478,8 +478,12 @@ class SnowflakeDatabase(SQLDatabase):
                 "pk_schema_name": "referenced_schema",
                 "pk_table_name": "referenced_table",
                 "pk_column_name": "referenced_column",
+                "fk_name": "constraint_name",
             }
-        )[
+        )
+        if "constraint_name" not in df.columns:
+            df["constraint_name"] = None
+        df = df[
             [
                 "table_schema",
                 "table_name",
@@ -487,6 +491,7 @@ class SnowflakeDatabase(SQLDatabase):
                 "referenced_schema",
                 "referenced_table",
                 "referenced_column",
+                "constraint_name",
             ]
         ]
         return self._filter_by_schema(df)

@@ -32,6 +32,8 @@ export type PostgresConnectionParams = {
 	user: string;
 	password: string;
 	database: string;
+	/** Optional ingestion allowlist: only these schemas are ingested. Empty/absent = all. */
+	schemas?: string[];
 };
 
 export type MySqlConnectionParams = {
@@ -107,6 +109,28 @@ export type BigQueryConnectionParams = {
 	location?: string;
 };
 
+export type OdbcConnectionParams = {
+	type: ConnectionType.ODBC;
+	/** Unique connection identity; becomes the connector's database name. */
+	database: string;
+	/** An ODBC data source name. Exactly one of `dsn`, `filedsn` and `driver` is set. */
+	dsn?: string;
+	/** The path of an ODBC File DSN (`FILEDSN=`). */
+	filedsn?: string;
+	/** An installed ODBC driver name, for a DSN-less connection. */
+	driver?: string;
+	/** The catalog (qualifier) this connection covers; the driver's default when absent. */
+	catalog?: string;
+	/** `KEY=VALUE` lines passed to the driver verbatim (never the password). */
+	attributes?: string | Record<string, string>;
+	user?: string;
+	password?: string;
+	/** sqlglot dialect override; inferred from the driver's DBMS name when absent. */
+	dialect?: string;
+	/** Optional ingestion allowlist. Empty/absent = every schema in the catalog. */
+	schemas?: string[];
+};
+
 /**
  * Ingestion filters offered on every connector, regardless of type.
  *
@@ -130,6 +154,7 @@ export type ConnectionParams = (
 	| SnowflakeConnectionParams
 	| HeavyDBConnectionParams
 	| BigQueryConnectionParams
+	| OdbcConnectionParams
 ) &
 	TableFilterParams;
 

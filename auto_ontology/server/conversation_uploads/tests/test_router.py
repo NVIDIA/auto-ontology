@@ -62,10 +62,10 @@ def stored(monkeypatch: pytest.MonkeyPatch) -> dict[str, dict[str, Any]]:
 def client() -> TestClient:
     app = FastAPI()
     app.include_router(uploads_router.router, prefix="/api")
-    return TestClient(app)
+    return TestClient(app, headers={_USER_HEADER: "admin-1"})
 
 
-@pytest.fixture
+@pytest.fixture(autouse=True)
 def role(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     """The caller's role; admin unless a test says otherwise."""
     current = ["admin"]
@@ -127,6 +127,7 @@ def test_an_upload_with_no_user_is_refused(
     response = client.post(
         "/api/conversation-uploads",
         files={"file": ("Launch Plan.json", b'{"chat": []}', "application/json")},
+        headers={_USER_HEADER: ""},
     )
 
     assert response.status_code == 401
@@ -207,11 +208,27 @@ def test_a_narrower_conflict_keeps_its_code(
     assert response.json() == {"detail": str(error), "code": "lost"}
 
 
+SUMMARY = {"file_types": ["JSON"], "states": ["ingested"], "processing": 1}
+
+
+@pytest.fixture
+def listing(monkeypatch: pytest.MonkeyPatch) -> dict[str, MagicMock]:
+    """The DAL reads the list route makes, answering with one upload."""
+    calls = {
+        "page_uploads": MagicMock(return_value=[UPLOAD]),
+        "count_uploads": MagicMock(return_value=7),
+        "upload_summary": MagicMock(return_value=SUMMARY),
+    }
+    for name, mock in calls.items():
+        monkeypatch.setattr(uploads_router.uploads_dal, name, mock)
+    return calls
+
+
 def test_scheduling_fields_stay_out_of_the_response(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch
+    client: TestClient, listing: dict[str, MagicMock]
 ) -> None:
     row = {**UPLOAD, "build_heartbeat_at": None, "build_claimed_at": None}
-    monkeypatch.setattr(uploads_router.uploads_dal, "list_uploads", lambda: [row])
+    listing["page_uploads"].return_value = [row]
 
     listed = client.get("/api/conversation-uploads").json()["data"][0]
 
@@ -219,32 +236,79 @@ def test_scheduling_fields_stay_out_of_the_response(
     assert "build_claimed_at" not in listed
 
 
-def test_uploads_are_listed_with_a_count(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch
+def test_an_unpaged_list_is_its_own_total(
+    client: TestClient, listing: dict[str, MagicMock]
 ) -> None:
-    monkeypatch.setattr(uploads_router.uploads_dal, "list_uploads", lambda: [UPLOAD])
-
     body = client.get("/api/conversation-uploads").json()
 
-    assert body["count"] == 1
-    assert body["data"][0]["id"] == "u1"
+    assert body == {
+        "data": [{**UPLOAD, "uploaded_at": "2026-12-07T00:00:00Z"}],
+        "count": 1,
+        "total": 1,
+        **SUMMARY,
+    }
+    listing["count_uploads"].assert_not_called()
 
 
-def test_app_chat_memory_is_listed_only_to_its_owner(
-    client: TestClient, role: list[str], monkeypatch: pytest.MonkeyPatch
+def test_a_page_is_read_with_its_filters_and_counted(
+    client: TestClient, listing: dict[str, MagicMock]
 ) -> None:
-    monkeypatch.setattr(
-        uploads_router.uploads_dal, "list_uploads", lambda: [UPLOAD, CHAT]
+    body = client.get(
+        "/api/conversation-uploads",
+        params={
+            "query": "plan",
+            "file_types": "JSON, none,",
+            "states": "ready,ingest_failed",
+            "sort_by": "uploaded_by",
+            "descending": "false",
+            "skip": 10,
+            "limit": 10,
+        },
+    ).json()
+
+    filters = {
+        "search": "plan",
+        "file_types": ["JSON", "none"],
+        "states": ["ready", "ingest_failed"],
+    }
+    listing["page_uploads"].assert_called_once_with(
+        **filters, sort_by="uploaded_by", descending=False, skip=10, limit=10
+    )
+    listing["count_uploads"].assert_called_once_with(**filters)
+    assert (body["count"], body["total"]) == (1, 7)
+
+
+def test_an_unknown_sort_is_refused(
+    client: TestClient, listing: dict[str, MagicMock]
+) -> None:
+    response = client.get("/api/conversation-uploads", params={"sort_by": "turns"})
+
+    assert response.status_code == 422
+    listing["page_uploads"].assert_not_called()
+
+
+def test_an_unknown_state_is_refused(
+    client: TestClient, listing: dict[str, MagicMock]
+) -> None:
+    response = client.get(
+        "/api/conversation-uploads", params={"states": "ready,readyy"}
     )
 
-    def listed(user: str) -> list[str]:
-        headers = {_USER_HEADER: user}
-        body = client.get("/api/conversation-uploads", headers=headers).json()
-        assert body["count"] == len(body["data"])
-        return [row["id"] for row in body["data"]]
+    assert response.status_code == 422
+    assert "readyy" in response.json()["detail"]
+    listing["page_uploads"].assert_not_called()
 
-    assert listed("user-7") == ["u1", "chat-1"]
-    assert listed("admin-1") == ["u1"]
+
+def test_file_types_are_read_in_upper_case(
+    client: TestClient, listing: dict[str, MagicMock]
+) -> None:
+    client.get("/api/conversation-uploads", params={"file_types": "csv,none,Json"})
+
+    assert listing["page_uploads"].call_args.kwargs["file_types"] == [
+        "CSV",
+        "none",
+        "JSON",
+    ]
 
 
 @pytest.mark.parametrize(
