@@ -594,31 +594,32 @@ _EMPTY_COLUMN_MARK = (
 _CERTIFIED_MARK = "[certified]"
 
 
-def _described(text: Any, certified: Any) -> str:
+def _compact_scale(text: str, limit: int) -> str:
+    """Shorten comparisons only if the complete definition then fits."""
+    direction = re.search(r"\b(?:same|opposite) directions?\b", text, re.I)
+    if not direction or direction.end() < limit:
+        return text
+    # Quoted bands may be stored labels that must match a filter verbatim.
+    if re.search(r"""['"`‘’“”«»「」『』]""", text):
+        return text
+    compact = re.sub(r"\bbelow (\d+)(?=,|\.(?:\s|$)|$)", r"<\1", text, flags=re.I)
+    compact = re.sub(
+        r"\bfrom (\d+) through (\d+)(?=,|\.(?:\s|$)|$)", r"\1–\2", compact, flags=re.I
+    )
+    compact = re.sub(
+        r"\bat (\d+) or above(?=\.(?:\s|$)|$)", r"≥\1", compact, flags=re.I
+    )
+    return compact if len(compact) <= limit else text
+
+
+def _described(text: Any, certified: Any, *, data_type: str | None = None) -> str:
     """*text* clipped for display, marked when it is certified."""
     limit = config.max_description_chars()
-    whole = " ".join(str(text or "").split())
-    clipped = whole
-    if config.catalog_clipping_enabled() and len(whole) > limit:
-        clipped = whole[: limit - 1] + "…"
-        # Units and scope can precede the bands. Only shorten the comparison
-        # notation when it lets us keep the entire definition.
-        direction = re.search(r"\b(?:same|opposite) directions?\b", whole, re.I)
-        if direction and direction.end() >= limit:
-            compact = re.sub(
-                r"\bbelow (\d+)(?=,|\.(?:\s|$)|$)", r"<\1", whole, flags=re.I
-            )
-            compact = re.sub(
-                r"\bfrom (\d+) through (\d+)(?=,|\.(?:\s|$)|$)",
-                r"\1–\2",
-                compact,
-                flags=re.I,
-            )
-            compact = re.sub(
-                r"\bat (\d+) or above(?=\.(?:\s|$)|$)", r"≥\1", compact, flags=re.I
-            )
-            if len(compact) <= limit:
-                clipped = compact
+    if data_type and not certified and not is_string_type(data_type):
+        whole = " ".join(str(text or "").split())
+        if config.catalog_clipping_enabled() and len(whole) > limit:
+            text = _compact_scale(whole, limit)
+    clipped = _clip(text, limit)
     return f"{_CERTIFIED_MARK} {clipped}" if certified else clipped
 
 
@@ -710,7 +711,11 @@ def _column_line(
         )
     elif column.get("description"):
         details.append(
-            _described(column["description"], column.get("description_certified"))
+            _described(
+                column["description"],
+                column.get("description_certified"),
+                data_type=column.get("data_type"),
+            )
         )
     if samples := _sample_values(
         column.get("sample_values"), sample_values_complete(column)

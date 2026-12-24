@@ -458,12 +458,19 @@ def test_showing_scale_direction_keeps_units_and_scope(
         "at 70 or above. Timeliness and delay risk use the same cutoffs in opposite directions."
     )
     monkeypatch.setenv("TEXT_TO_SQL_REACT_CLIP_CATALOG", "true")
-    shown = tool._described(description, False)
+    shown = tool._described(description, False, data_type="INT")
     assert shown.startswith(lead)
     assert len(shown) <= 160
+    prefix = description[:159] + "…"
+    assert tool._described(description, False, data_type="TEXT") == prefix
+    assert (
+        tool._described(description, True, data_type="INT") == "[certified] " + prefix
+    )
 
     monkeypatch.setenv("TEXT_TO_SQL_REACT_CLIP_CATALOG", "false")
-    assert tool._described(description + "…", False) == description + "…"
+    assert (
+        tool._described(description + "…", False, data_type="INT") == description + "…"
+    )
 
 
 def test_a_separate_comparison_after_or_above_keeps_its_operand(
@@ -476,7 +483,25 @@ def test_a_separate_comparison_after_or_above_keeps_its_operand(
     limit = len(text) - 5
     monkeypatch.setenv("TEXT_TO_SQL_REACT_CLIP_CATALOG", "true")
     monkeypatch.setenv("TEXT_TO_SQL_REACT_MAX_DESCRIPTION_CHARS", str(limit))
-    assert tool._described(text, True) == "[certified] " + text[: limit - 1] + "…"
+    assert tool._described(text, False, data_type="INT") == text[: limit - 1] + "…"
+    assert (
+        tool._described(text, True, data_type="INT")
+        == "[certified] " + text[: limit - 1] + "…"
+    )
+
+
+@pytest.mark.parametrize(
+    "quoted", ["'below 30, review'", '"below 30, review"', "“below 30, review”"]
+)
+def test_a_scale_description_keeps_literal_labels(
+    monkeypatch: pytest.MonkeyPatch, quoted: str
+) -> None:
+    text = f"Status {quoted} applies. The scores move in opposite directions."
+    limit = len(text) - 3
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_CLIP_CATALOG", "true")
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_MAX_DESCRIPTION_CHARS", str(limit))
+    column = {"name": "score", "data_type": "INT", "description": text}
+    assert tool._column_line(column, {}) == f"  score INT — {text[: limit - 1]}…"
 
 
 def _text(length: int) -> str:
