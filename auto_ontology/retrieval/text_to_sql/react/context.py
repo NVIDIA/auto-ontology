@@ -21,6 +21,7 @@ from auto_ontology.retrieval.conversation.cutoff import RecordedCutoff
 from auto_ontology.retrieval.evidence import Citations, Reference
 
 if TYPE_CHECKING:
+    from auto_ontology.retrieval.text_to_sql.agents.sql_execution import QueryResponse
     from auto_ontology.retrieval.text_to_sql.react.loop import Submission
 
 
@@ -174,7 +175,9 @@ class ToolContext:
 
     ``requirements`` is what the question states, read once on the first SQL
     submission (``None`` until then); ``requirements_checked`` holds the queries
-    ``submit`` held back once for missing one of them.
+    ``submit`` held back once for missing one of them. ``precision_results``
+    stores a scalar sent back over decimal places or the frame from a
+    subsequent read. It is independent of the empty-result diagnostic.
 
     ``evidence_conflicts`` is where the question and the supplied evidence
     cannot both hold, read once on the first SQL submission (``None`` until
@@ -295,6 +298,9 @@ class ToolContext:
     last_run: SqlRun | None = None
     requirements: list[Any] | None = None
     requirements_checked: set[str] = field(default_factory=set)
+    precision_results: dict[str, tuple[SQLDatabase, QueryResponse | SqlRun]] = field(
+        default_factory=dict
+    )
     evidence_conflicts: list[Any] | None = None
     evidence_denominator_refused: set[int] = field(default_factory=set)
     evidence_population_refused: set[int] = field(default_factory=set)
