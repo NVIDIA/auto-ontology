@@ -6,7 +6,7 @@
 
 from typing import Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 ChartType = Literal["bar", "hbar", "line", "area", "grouped-bar", "delta", "kpi"]
 ValueFormat = Literal["number", "compact", "percent", "currency"]
@@ -46,20 +46,33 @@ class PlotRecommendation(BaseModel):
         default=None,
         description="Column for the category / time axis. Required except for kpi.",
     )
-    y: Optional[str] = Field(
-        default=None,
-        description="Numeric value column. Required except for kpi.",
+    y: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Numeric value columns, usually one. List several when the question "
+            "compares columns that share a unit; each is drawn as its own series. "
+            "Required except for kpi."
+        ),
     )
     hue: Optional[str] = Field(
         default=None,
         description=(
-            "Optional series/group column (maps to multiple series, e.g. grouped-bar)."
+            "Optional column whose values name the series, such as a region or a "
+            "year (e.g. for grouped-bar). Never one of the measures."
         ),
     )
     y_format: ValueFormat = Field(
         default="compact",
         description="How to format Y values on the axis.",
     )
+
+    @field_validator("y", mode="before")
+    @classmethod
+    def _y_as_list(cls, value: object) -> object:
+        """Accept a bare column name too, which is how models write a single one."""
+        if value is None:
+            return []
+        return [value] if isinstance(value, str) else value
 
 
 class VisualizationRecommendation(BaseModel):
@@ -97,6 +110,8 @@ Use "table" when:
 - Multiple descriptive columns are essential to answering the question.
 - A chart would select only one numeric field and omit other requested fields.
 - The user explicitly requests tabular output.
+- The question asks for several measures in different units, such as a weight and a
+  price. A chart has one value axis.
 
 Use "chart" when:
 - The user asks for a comparison, trend, ranking, distribution, aggregate, change
@@ -138,6 +153,8 @@ for rankings or long category labels; use grouped-bar when a hue column splits s
 - Ordinal categorical X with many categories (> 10): line is acceptable; otherwise \
 prefer bar/hbar.
 - Never return a line chart for a single value.
+- When the question compares several numeric columns, list them all in y and leave \
+hue null.
 - CRITICAL: Do NOT modify or reinterpret the original question. ONLY visualize \
 exactly what was asked. If the question asks for individual values, counts, or \
 totals, do NOT create proportion/percentage/share charts.
