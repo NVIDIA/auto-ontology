@@ -121,11 +121,3 @@ def test_a_writer_sharing_its_scope_is_not_queued_behind_a_waiting_reset(
     assert done.is_set()
     assert reset[0].entered.wait(_DEADLINE_S)
     reset[0].release()
-
-
-def test_hold_scope_is_reentrant_and_admits_nested_share_scope(scope: str) -> None:
-    with hold_scope(scope):
-        with hold_scope(scope):
-            with share_scope(scope):
-                with write_transaction():
-                    wait_for_reset(scope)

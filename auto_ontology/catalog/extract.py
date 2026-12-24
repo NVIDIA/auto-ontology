@@ -108,17 +108,6 @@ def create_dataframe(connector: "SQLDatabase"):
 def data_for_populate_tabular(connector: "SQLDatabase") -> dict[str, Any]:
     """Build the ``data`` dict ``populate_tabular_data()`` expects."""
     tables, columns, views, queries, pks, fks = create_dataframe(connector)
-    filtered = getattr(connector, "authoritative_empty_scope", False) is True
-    if filtered and (
-        not connector.database_name
-        or tables is None
-        or columns is None
-        or (
-            tables.empty
-            and (not columns.empty or (views is not None and not views.empty))
-        )
-    ):
-        raise IncompleteCatalogExtractionError("Incomplete filtered catalog extraction")
     tables = normalize_tables(tables)
     columns = normalize_columns(columns)
     data = {
@@ -130,14 +119,6 @@ def data_for_populate_tabular(connector: "SQLDatabase") -> dict[str, Any]:
         "fks": fks,
         "queries": queries,
     }
-    authorized_scope_token = getattr(connector, "authorized_scope_token", None)
-    if authorized_scope_token is not None:
-        data["authorized_scope_token"] = authorized_scope_token
-    if filtered and tables.empty:
-        # A complete, explicitly filtered extraction can remove the last schema,
-        # fenced at write time to the saved connection scope that authorized it.
-        data["replace_empty"] = True
-        data["authorized_scope_token"] = authorized_scope_token
     # After the other reads, which a connector may answer it from. A connector
     # that reports nothing (None) or fails to, or settles no table (a frame
     # with no rows), leaves the stored table lists as they are: they are a

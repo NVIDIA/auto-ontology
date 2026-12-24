@@ -27,7 +27,6 @@ from collections.abc import Callable
 from datetime import timedelta
 
 from auto_ontology.connectors.registry import (
-    StaleScopeError,
     get_connector_snapshot,
     invalidate_connectors_cache,
 )
@@ -151,19 +150,12 @@ class DataScheduler(IntervalScheduler):
         else:
             logger.info("ingest: starting (%s connection(s))", len(connectors))
         started = time.monotonic()
-        succeeded = failed = skipped = 0
+        succeeded = failed = 0
         for connector in connectors:
             database_name = getattr(connector, "database_name", "?")
             try:
                 await asyncio.to_thread(run_ingest, connector)
                 succeeded += 1
-            except StaleScopeError as exc:
-                skipped += 1
-                logger.warning(
-                    "ingest: skipped stale run for connection %s: %s",
-                    database_name,
-                    exc,
-                )
             except Exception:
                 failed += 1
                 logger.exception("ingest: failed for connection %s", database_name)
@@ -178,32 +170,20 @@ class DataScheduler(IntervalScheduler):
         if not is_flag_enabled("semantic_compilation_enabled"):
             await replay_rules_in_thread(self.name)
 
-        # A per-connection failure, stale skip, or unavailable source is caught
+        # A per-connection failure or unavailable source is caught
         # above so the remaining healthy connections still run, which means
         # reaching this point says nothing on its own. Report the full tally so
         # partial passes are never mistaken for complete success.
         elapsed = time.monotonic() - started
         unavailable_suffix = f", {unavailable} unavailable" if unavailable else ""
         if failed:
-            skipped_suffix = f", {skipped} skipped" if skipped else ""
             logger.warning(
                 "ingest: finished with errors — %d of %d connection(s) succeeded, "
-                "%d failed%s%s in %.1fs",
+                "%d failed%s in %.1fs",
                 succeeded,
                 total,
                 failed,
-                skipped_suffix,
                 unavailable_suffix,
-                elapsed,
-            )
-        elif skipped and unavailable:
-            logger.warning(
-                "ingest: finished with incomplete runs — %d of %d connection(s) "
-                "ingested, %d skipped, %d unavailable in %.1fs",
-                succeeded,
-                total,
-                skipped,
-                unavailable,
                 elapsed,
             )
         elif unavailable:
@@ -213,15 +193,6 @@ class DataScheduler(IntervalScheduler):
                 succeeded,
                 total,
                 unavailable,
-                elapsed,
-            )
-        elif skipped:
-            logger.warning(
-                "ingest: finished with skipped stale runs — %d of %d connection(s) "
-                "ingested, %d skipped in %.1fs",
-                succeeded,
-                total,
-                skipped,
                 elapsed,
             )
         else:
