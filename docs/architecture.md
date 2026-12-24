@@ -170,7 +170,7 @@ when that is set lower.
 | Step | Kind | Default | Code |
 | --- | --- | --- | --- |
 | Group tables that are copies of one schema told apart by a name prefix (`OLD_ROOMS`, `NEW_ROOMS`) into term families, so later stages can tell the copies apart | Rules (+ `EMBED` to re-index changed attributes) | On | `semantic/term_families.py` (`resolve_term_families`) |
-| Link each foreign key column to the term attribute it references: declared key first; otherwise embedding search and an LLM pick, confirmed by comparing the two columns' stored lowest values and, when needed, a whole-column containment count (`IN (SELECT key FROM target)` over both full columns, retried once over at most 1,000 distinct FK values on timeout for the LLM's pick) plus a shortlist of keys whose values hold the column's. An inferred link is stored only if joining the two columns (`JOIN ... LIMIT 1`) returns a row (retried with both sides cast to text), passes the coincidence guard (which checks integer `MIN`/`MAX` range and target key count when column/table names share no word), and never points into another family's copy of a table | `EMBED` + LLM + SQL | On; the value, containment, range, and join checks run only when the `semantic_fk_validation_enabled` flag is on (on by default; env `SEMANTIC_FK_VALIDATION_ENABLED`) | `semantic/semantic_fk.py` (`resolve_semantic_fks`) |
+| Link each foreign key column to the term attribute it references: declared key first; otherwise embedding search and an LLM pick, confirmed by comparing the two columns' stored lowest values and, when needed, a whole-column containment count (`IN (SELECT key FROM target)` over both full columns, retried once over at most 1,000 distinct FK values on timeout for the LLM's pick, plus uncapped chance comparisons when the pick's full match rate is low) and a shortlist of keys whose values hold the column's. An inferred link is stored only if joining the two columns (`JOIN ... LIMIT 1`) returns a row (retried with both sides cast to text on non-timeout errors), passes the coincidence guard (for every non-PII candidate whose name shares no word with the target key or table, scans `MIN`/`MAX` over the FK column first and, when both bounds are integers, counts distinct in-range target keys), and never points into another family's copy of a table | `EMBED` + LLM + SQL | On; the value, containment, chance, coincidence-guard, and join checks run only when the `semantic_fk_validation_enabled` flag is on (on by default; env `SEMANTIC_FK_VALIDATION_ENABLED`) | `semantic/semantic_fk.py` (`resolve_semantic_fks`) |
 | Choose one default join per group of alternative links | LLM, deterministic fallback | On | `select_semantic_fk_join_defaults` |
 | Attach foreign key columns no link was found for to their table's term, or to a new term for a junction table | LLM + `EMBED` | On | `semantic/unmatched_fks.py` (`attach_unmatched_fk_columns`) |
 | Suggest SQL attributes from up to 10 expressions per term in query history. Usage ranking isn't active yet, so these are the first 10 found, not the most used | Parse (rules) + LLM | On | `sql_attributes_from_history_enabled` flag; `semantic/sql_attribute_suggester.py` |
@@ -183,7 +183,7 @@ when that is set lower.
 ### Compilation query limits and large source databases
 
 A `LIMIT` clause bounds the rows a query returns, not the rows the warehouse
-reads. Six compilation query paths can scan a whole column or table when
+reads. Eight compilation query paths can scan a whole column or table when
 candidate columns are unindexed:
 
 - **Random row sample** (`_random_sample`, per-table pass): when
@@ -211,24 +211,58 @@ candidate columns are unindexed:
   `SELECT COUNT(<col>), COUNT(DISTINCT <col>), ...` statement over the whole
   table for distinct-countable columns that looked unique (≥ 95% distinct) in
   the sample.
-- **Suspected key probe** (`probe_ascending_distinct_values`, per-table pass):
-  runs `SELECT DISTINCT <col> ... ORDER BY <col> LIMIT 20`, which sorts the
-  whole column when no index covers it.
+- **Suspected key probe** (`probe_ascending_distinct_values`, per-table pass;
+  also called on demand in the cross-table pass via `_KeyIndex.values` for
+  candidate keys without stored values unless `description_sample_values_enabled`
+  is on): runs `SELECT DISTINCT <col> ... ORDER BY <col> LIMIT 20`, which sorts
+  the whole column when no index covers it.
 - **Semantic FK containment count and coincidence guard** (`_containment_sql`,
   `_range_sql`, `_keys_in_range_sql`, cross-table pass): `_containment_sql`
   reads the whole FK column and the whole target key column with
   `IN (SELECT key FROM target)`. On timeout or connection failure for the LLM's
   pick, it retries once over at most 1,000 distinct FK values
-  (`_CAPPED_FK_VALUES`). The coincidence guard can also scan integer `MIN`/`MAX`
-  bounds and `COUNT(DISTINCT ...)` in-range target key counts when names share
-  no word.
+  (`_CAPPED_FK_VALUES`, never cast to text). For every non-PII inferred
+  candidate whose column name shares no word with the target key or table, the
+  coincidence guard (`_passes_coincidence_guard` / `_dense_key_share`) first
+  runs `MIN`/`MAX` (`_range_sql`) over the whole FK column *before* checking
+  whether its values are integers; only when both returned bounds are integers
+  does it also run `COUNT(DISTINCT ...)` (`_keys_in_range_sql`) over the target
+  key's in-range values. (PII-tagged FKs skip these queries and go straight to
+  meaning-only judgement.)
+- **Semantic FK chance comparison** (`_beats_chance`, cross-table pass): when
+  the LLM's pick completes a full containment count below `MIN_CONTAINMENT` with
+  at least 3 matched values (`_MIN_MATCHED_VALUES`) and a shared name word,
+  `_beats_chance` runs additional uncapped (`capped=False`, no 1,000-value
+  timeout fallback) whole-column `_containment_sql` scans to confirm the match
+  rate is at least 3× (`_CHANCE_FACTOR`) chance: up to 10 shifted-value scans
+  (`_VALUE_SHIFTS = (1, -1, 2, -2, 3, -3, 4, -4, 5, -5)`) against the same
+  target key for untrimmed integer FKs, or up to 3 unrelated decoy key column
+  scans (`_DECOY_COLUMNS = 3`, on other tables sharing no name word and within
+  `_DECOY_LENGTH_SLACK = 2` characters of the FK's median length) for text or
+  trimmed FKs, stopping early once any comparison rules out clearing 3×.
+- **Semantic FK join probe** (`_join_returns_rows`, `_join_probe_sql`,
+  cross-table pass): before storing any inferred FK, runs
+  `SELECT 1 AS hit FROM <source> s JOIN <target> t ON ...` with a 1-row limit
+  (`LIMIT 1` or dialect equivalent), retried once with both sides cast to text
+  on non-timeout errors (not retried after a timeout or connection failure;
+  compares trimmed text only when either column has surrounding whitespace).
+  Even with a 1-row limit, a non-matching join, a hash-join build over an
+  unindexed column, or a text cast that prevents index use can scan both full
+  columns.
 
 These queries are bounded by hard-coded limits in `auto_ontology/semantic/`:
 
 - **Per-query timeout (120 s):** each profiling and semantic-FK query is
   cancelled after `_PROFILING_QUERY_TIMEOUT_SECONDS = 120` on connectors that
-  support a statement timeout (`supports_statement_timeout = True`). The
-  **Settings → Management** "SQL query timeout" (30 s default,
+  support a statement timeout (`supports_statement_timeout = True`). Two
+  connectors can fall back to **uncapped** execution at runtime despite
+  advertising timeout support: on **Trino**, if access control denies the
+  `query_max_run_time` session property (`PERMISSION_DENIED`), the connector
+  logs one warning per instance and runs that and all subsequent statements
+  uncapped; on **MySQL-protocol servers** that accept neither
+  `max_execution_time` nor `max_statement_time` (`ER_UNKNOWN_SYSTEM_VARIABLE`),
+  the connector likewise logs one warning per instance and runs statements
+  uncapped. The **Settings → Management** "SQL query timeout" (30 s default,
   `sql_query_timeout_seconds`) applies only to text-to-SQL answering queries,
   not compilation.
 - **Per-database sampling circuit breaker (3 consecutive failures per streak):**
@@ -248,10 +282,14 @@ These queries are bounded by hard-coded limits in `auto_ontology/semantic/`:
     sampling, sample top-5 values, leaving columns unmarked, or keeping the
     sample's uniqueness verdict, respectively) without disabling row sampling
     for later tables.
-  - **Cross-table semantic-FK queries** (containment counts, range checks, and
-    join probes) do **not** feed the sampling breaker, so each query can cost up
-    to the 120 s timeout — and a containment count eligible for the 1,000-value
-    capped retry (the LLM's pick) can cost it twice.
+  - **Cross-table semantic-FK queries** (containment counts, chance comparisons,
+    coincidence-guard range/key-count checks, and join probes) do **not** feed
+    the sampling breaker, so each query can cost up to the 120 s timeout (or run
+    uncapped under the Trino/MySQL fallbacks above) — a containment count
+    eligible for the 1,000-value capped retry (the LLM's pick) can cost it
+    twice, and `_beats_chance` can issue up to 10 (integer) or 3 (text)
+    additional uncapped comparisons. (On-demand ascending key probes from
+    `_KeyIndex.values` still share the main sampling breaker.)
 
 Before compiling a large or unindexed warehouse, operators can narrow or turn
 off these scans with:
@@ -262,12 +300,13 @@ off these scans with:
   (leaving only the bounded first-rows `LIMIT 1000` sample).
 - `semantic_fk_validation_enabled` (**Settings → Management** or
   `SEMANTIC_FK_VALIDATION_ENABLED=false`): disables ascending key probes,
-  containment counts, range checks, and join probes (inferred FKs are accepted
-  on name and description alone).
+  containment counts, chance comparisons, coincidence-guard scans, and join
+  probes (inferred FKs are accepted on name and description alone).
 - `description_sample_values_enabled` (**Settings → Management** or
   `DESCRIPTION_SAMPLE_VALUES_ENABLED=true`): extracts sample values from column
   descriptions instead, overriding `columns_sample_values_enabled`,
-  `distinct_value_probing_enabled`, and per-table ascending key probes.
+  `distinct_value_probing_enabled`, and ascending key probes (both per-table and
+  on-demand cross-table).
 - `table_allow_regex` and `table_deny_regex` on the connection
   (**Settings → Connections**): restrict which tables enter the catalog before
   compilation runs.
@@ -448,7 +487,7 @@ client reaches the ReAct agent through `ask_question`, which calls
 | Where | Setting | Affects |
 | --- | --- | --- |
 | **Settings → Connections** or `CONNECTION_STRINGS` | Source databases and connection tests | Ingest, answering |
-| **Settings → Management** | Every feature flag (catalog ingest, PII detection, semantic layer stages, Semantic Compilation, agent features), Reset Semantic Layer, SQL query timeout (30 s default, text-to-SQL answering only; compilation queries use a hard-coded 120 s cap) | Ingest, generate, answering |
+| **Settings → Management** | Every feature flag (catalog ingest, PII detection, semantic layer stages, Semantic Compilation, agent features), Reset Semantic Layer, SQL query timeout (30 s default, text-to-SQL answering only; compilation queries use a hard-coded 120 s cap unless Trino or MySQL falls back to uncapped execution) | Ingest, generate, answering |
 | **Settings → Tags**, **Rules** | Tagging rules replayed after each pass | Catalog and ontology labels |
 | **Settings → Semantic Input** | Glossary definitions and custom prompts | Answering |
 | **Settings → Import / Export** | Ossie YAML import and export, Regenerate Embeddings | Ontology |
