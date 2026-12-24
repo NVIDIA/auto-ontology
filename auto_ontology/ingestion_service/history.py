@@ -12,9 +12,9 @@ exists, and degrade to no-ops if it somehow doesn't.
 
 The scheduler records a start/end row for every pass (see
 ``semantic_scheduler.py``); the ingestion service's status endpoint reads the
-last successful — and, if more recent, the last failed — one back so the
-settings page can show either without a second, frontend-owned source of
-truth.
+last successful — and, if more recent, the last failed — one back through
+the shared DAL pool so the settings page can show either without a second,
+frontend-owned source of truth.
 
 ``status`` is a nullable string outcome — ``RUN_SUCCEEDED``, ``RUN_FAILED``,
 or ``NULL``. A row is only ever written to when the pass reaches one of those
@@ -33,8 +33,10 @@ from __future__ import annotations
 import logging
 
 import psycopg
+from sqlalchemy import text
 
 from auto_ontology.dal.schema import RUN_FAILED, RUN_SUCCEEDED
+from auto_ontology.dal.session import get_engine
 from auto_ontology.infra.postgres import get_postgres_connection_string
 
 logger = logging.getLogger(__name__)
@@ -134,24 +136,21 @@ def get_last_successful_run() -> str | None:
     never breaks the status endpoint.
     """
     try:
-        with psycopg.connect(
-            get_postgres_connection_string(), connect_timeout=3
-        ) as conn:
-            with conn.cursor() as cur:
-                cur.execute(
-                    f"""
+        with get_engine().connect() as conn:
+            finished_at = conn.scalar(
+                text("""
                     SELECT finished_at FROM semantic_compilation_history
-                    WHERE status = '{RUN_SUCCEEDED}'
+                    WHERE status = :succeeded
                     ORDER BY finished_at DESC
                     LIMIT 1
-                    """
-                )
-                row = cur.fetchone()
+                """),
+                {"succeeded": RUN_SUCCEEDED},
+            )
     except Exception:
         logger.exception("Failed to read last successful semantic compilation run")
         return None
 
-    return row[0].isoformat() if row and row[0] is not None else None
+    return finished_at.isoformat() if finished_at is not None else None
 
 
 def get_last_failure_if_most_recent() -> str | None:
@@ -173,28 +172,25 @@ def get_last_failure_if_most_recent() -> str | None:
     failure to report" rather than raised.
     """
     try:
-        with psycopg.connect(
-            get_postgres_connection_string(), connect_timeout=3
-        ) as conn:
-            with conn.cursor() as cur:
-                cur.execute(
-                    f"""
+        with get_engine().connect() as conn:
+            finished_at = conn.scalar(
+                text("""
                     SELECT finished_at FROM semantic_compilation_history
-                    WHERE status = '{RUN_FAILED}'
+                    WHERE status = :failed
                     AND finished_at > COALESCE(
                         (
                             SELECT MAX(finished_at) FROM semantic_compilation_history
-                            WHERE status = '{RUN_SUCCEEDED}'
+                            WHERE status = :succeeded
                         ),
                         '-infinity'
                     )
                     ORDER BY finished_at DESC
                     LIMIT 1
-                    """
-                )
-                row = cur.fetchone()
+                """),
+                {"failed": RUN_FAILED, "succeeded": RUN_SUCCEEDED},
+            )
     except Exception:
         logger.exception("Failed to read last failed semantic compilation run")
         return None
 
-    return row[0].isoformat() if row and row[0] is not None else None
+    return finished_at.isoformat() if finished_at is not None else None
