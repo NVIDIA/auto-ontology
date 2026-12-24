@@ -60,6 +60,7 @@ from auto_ontology.catalog.constants import Labels
 from auto_ontology.dal.attributes import (
     fetch_attr_column_contexts,
     find_join_path,
+    find_join_paths,
     semantic_fk_is_data_backed,
 )
 from auto_ontology.dal.candidates import expand_info
@@ -1029,7 +1030,30 @@ def _tables_in_view(sql: str | None) -> set[tuple[str | None, str | None]]:
 class _JoinRoute(NamedTuple):
     pair: frozenset[str]
     line: str
+    first_line: str
+    #: The first route, the one recorded for ``predict``.
     hops: list[dict]
+    #: The hops of every route the line shows, so each table on them is in view.
+    shown: list[dict]
+
+
+#: Starts each equally short route listed under a pair's first one.
+_OTHER_ROUTE = "  or, as short but through other tables (it can mean something else): "
+
+
+def _join_routes(anchor: str | None, dest: str | None) -> list[list[dict]]:
+    """The routes ``retrieve`` shows for one pair, best supported first.
+
+    One route unless ``TEXT_TO_SQL_REACT_JOIN_ROUTES`` asks for more
+    (:func:`config.join_routes`).
+    """
+    if not anchor or not dest:
+        return []
+    limit = config.join_routes()
+    if limit > 1:
+        return find_join_paths(anchor, dest, limit)
+    hops = find_join_path(anchor, dest)
+    return [hops] if hops else []
 
 
 def _join_lines(
@@ -1053,16 +1077,26 @@ def _join_lines(
         table, other = candidates[pair]
         anchor = _anchor_column_id(table)
         dest = _anchor_column_id(other)
-        hops = find_join_path(anchor, dest) if anchor and dest else []
-        if not hops:
+        routes = _join_routes(anchor, dest)
+        if not routes:
             ctx.joined_pairs.add(pair)
             ctx.deferred_join_pairs.pop(pair, None)
             continue
+        hops = routes[0]
         dialect = _dialect(ctx, table.get("database_name") or ctx.database_name)
-        line = f"JOIN {_qualified(table)} ↔ {_qualified(other)}: " + " → ".join(
+        first_line = f"JOIN {_qualified(table)} ↔ {_qualified(other)}: " + " → ".join(
             _hop_text(h, dialect) for h in hops
         )
-        lines.append(_JoinRoute(pair, line, hops))
+        line = first_line
+        for alternative in routes[1:]:
+            line += f"\n{_OTHER_ROUTE}" + " → ".join(
+                _hop_text(h, dialect) for h in alternative
+            )
+        lines.append(
+            _JoinRoute(
+                pair, line, first_line, hops, [hop for route in routes for hop in route]
+            )
+        )
     return lines
 
 
@@ -1230,7 +1264,7 @@ def retrieve(ctx: ToolContext, query: str, kinds: list[str] | None = None) -> st
     named: list[tuple[str, set[tuple[str | None, str | None]]]] = list(certified)
     named += [(new_blocks[str(t["id"])], own(t)) for t in new_tables]
     join_routes = _join_lines(ctx, new_tables, table_ids)
-    named += [(route.line, _hop_tables(route.hops)) for route in join_routes]
+    named += [(route.line, _hop_tables(route.shown)) for route in join_routes]
     sibling_warnings = (
         sibling_lines(
             ctx,
@@ -1273,6 +1307,13 @@ def retrieve(ctx: ToolContext, query: str, kinds: list[str] | None = None) -> st
         )
         for t in new_tables
     }
+    short_blocks.update(
+        {
+            route.line: route.first_line
+            for route in join_routes
+            if route.line != route.first_line
+        }
+    )
     result, kept = _cap(
         [block for block, _ in named],
         short_blocks,
@@ -1308,8 +1349,13 @@ def retrieve(ctx: ToolContext, query: str, kinds: list[str] | None = None) -> st
                 "name": hit.get("name") or hit.get("text") or "",
                 "sql": hit.get("sql") or "",
             }
+    first_route_tables = {
+        route.line: _hop_tables(route.hops)
+        for route in join_routes
+        if kept.get(route.line) == route.first_line
+    }
     for block, tables in named:
         if block in kept:
-            for schema, name in tables:
+            for schema, name in first_route_tables.get(block, tables):
                 ctx.show_table(schema, name)
     return result

@@ -1435,13 +1435,29 @@ def _find_table_join_hops(
     every edge ranks alike, the first route found in id order wins, as before
     edges carried evidence.
     """
+    return _shortest_route(
+        _semantic_table_adjacency(database_id), anchor_table_id, dest_table_id
+    )
+
+
+#: A table edge: ``(next_table_id, source_column_id, target_column_id, rank, method)``.
+_TableEdge = tuple[str, str, str, SemanticFkRank, str | None]
+#: A hop of a route: ``(source_column_id, target_column_id, method)``.
+_Hop = tuple[str, str, str | None]
+
+
+def _semantic_table_adjacency(database_id: str) -> dict[str, list[_TableEdge]]:
+    """Every table's outgoing join edges in *database_id*, in one query.
+
+    See :func:`_find_table_join_hops` for which directions are added. Each
+    table's edges are sorted by target table id, columns and rank, which is
+    the order the searches below rely on for their tie-breaks.
+    """
     rows = store().query_read(
         _SEMANTIC_TABLE_EDGES,
         {"database_id": database_id},
     )
-    adjacency: dict[str, list[tuple[str, str, str, SemanticFkRank, str | None]]] = (
-        defaultdict(list)
-    )
+    adjacency: dict[str, list[_TableEdge]] = defaultdict(list)
     for row in rows:
         fk_table_id = row["fk_table_id"]
         owner_table_id = row["owner_table_id"]
@@ -1464,17 +1480,24 @@ def _find_table_join_hops(
     for edges in adjacency.values():
         # The method can be None beside a str, which don't compare.
         edges.sort(key=lambda edge: edge[:4])
+    return adjacency
 
+
+def _shortest_route(
+    adjacency: dict[str, list[_TableEdge]],
+    anchor_table_id: str,
+    dest_table_id: str,
+) -> list[_Hop]:
+    """The route :func:`_find_table_join_hops` describes, over *adjacency*."""
     # Layer by layer, so every shortest route to a table is weighed before the
     # next layer starts from it. A table's entry is its route's weakest edge
     # rank and its hops; ``()`` sorts before every rank.
-    Hop = tuple[str, str, str | None]
-    best: dict[str, tuple[SemanticFkRank | tuple[()], list[Hop]]] = {
+    best: dict[str, tuple[SemanticFkRank | tuple[()], list[_Hop]]] = {
         anchor_table_id: ((), [])
     }
     layer = [anchor_table_id]
     for _ in range((MAX_PATH_DEPTH + 2) // 4):
-        reached: dict[str, tuple[SemanticFkRank, list[Hop]]] = {}
+        reached: dict[str, tuple[SemanticFkRank, list[_Hop]]] = {}
         for table_id in layer:
             weakest, hops = best[table_id]
             for (
@@ -1503,6 +1526,108 @@ def _find_table_join_hops(
         # Insertion order is discovery order, which the tie-break relies on.
         layer = list(reached)
     return []
+
+
+#: Most equally short routes :func:`_find_table_join_routes` lists before it
+#: ranks them. Every route it walks reaches the destination, so this also
+#: bounds its work on a schema where routes multiply through shared hubs.
+_MAX_ROUTES_LISTED = 200
+
+
+def _find_table_join_routes(
+    anchor_table_id: str,
+    dest_table_id: str,
+    database_id: str,
+    limit: int,
+) -> list[list[_Hop]]:
+    """Up to *limit* shortest routes from anchor table to destination.
+
+    The first is the route :func:`_find_table_join_hops` returns. The others
+    have the same number of hops and cross a different table on the way, so
+    they can mean something else: an order's region through its store or
+    through its warehouse. They are ordered as that search weighs routes: the
+    best supported weakest edge (:func:`semantic_fk_rank`) first, then in the
+    order found. A longer route is never listed, so the length of a join is the
+    same whichever route is taken.
+
+    Two columns joining the same two tables are not alternatives: compilation
+    enables one of them per table pair, and the columns of a composite key are
+    one join. Each table pair is crossed by its best supported edge.
+
+    ``[]`` when no route exists. One query, as for the single route.
+    """
+    adjacency = _semantic_table_adjacency(database_id)
+    best = _shortest_route(adjacency, anchor_table_id, dest_table_id)
+    if not best or limit <= 1:
+        return [best] if best else []
+    length = len(best)
+
+    best_tables: list[str] = []
+    table_id = anchor_table_id
+    for source_col_id, target_col_id, _ in best:
+        table_id = next(
+            edge[0]
+            for edge in adjacency[table_id]
+            if edge[1:3] == (source_col_id, target_col_id)
+        )
+        best_tables.append(table_id)
+
+    supported: dict[str, list[_TableEdge]] = {}
+    for table_id, edges in adjacency.items():
+        best_to_table: dict[str, _TableEdge] = {}
+        for edge in edges:
+            kept = best_to_table.get(edge[0])
+            if kept is None or edge[3] < kept[3]:
+                best_to_table[edge[0]] = edge
+        supported[table_id] = list(best_to_table.values())
+    adjacency = supported
+
+    # Steps from the destination, over edges reversed, so the walk below only
+    # takes edges that stay on some shortest route and never reaches a dead end.
+    incoming: dict[str, list[str]] = defaultdict(list)
+    for table_id, edges in adjacency.items():
+        for edge in edges:
+            incoming[edge[0]].append(table_id)
+    to_dest = {dest_table_id: 0}
+    layer = [dest_table_id]
+    for steps in range(1, length + 1):
+        next_layer = []
+        for table_id in layer:
+            for previous in incoming.get(table_id, []):
+                if previous not in to_dest:
+                    to_dest[previous] = steps
+                    next_layer.append(previous)
+        layer = next_layer
+
+    found: list[tuple[SemanticFkRank | tuple[()], list[_Hop]]] = []
+    listed = {tuple(best_tables)}
+    tables: list[str] = []
+    hops: list[_Hop] = []
+
+    def walk(table_id: str, weakest: SemanticFkRank | tuple[()]) -> None:
+        if len(listed) > _MAX_ROUTES_LISTED:
+            return
+        if table_id == dest_table_id:
+            if tuple(tables) not in listed:
+                listed.add(tuple(tables))
+                found.append((weakest, list(hops)))
+            return
+        left = length - len(hops) - 1
+        for next_table_id, source_col_id, target_col_id, rank, method in adjacency.get(
+            table_id, []
+        ):
+            if to_dest.get(next_table_id) != left:
+                continue
+            tables.append(next_table_id)
+            hops.append((source_col_id, target_col_id, method))
+            walk(next_table_id, max(weakest, rank))
+            hops.pop()
+            tables.pop()
+
+    if to_dest.get(anchor_table_id) == length:
+        walk(anchor_table_id, ())
+    found.sort(key=lambda route: route[0])  # stable: equal ranks keep the order found
+    return [best, *(route for _, route in found[: limit - 1])]
 
 
 def _table_database_id(table_id: str) -> str | None:
@@ -1725,6 +1850,26 @@ def find_join_path(anchor_col_id: str, dest_col_id: str) -> list[dict]:
     ``[]`` when both columns belong to the same table, no semantic route exists,
     either endpoint is missing, or the endpoints belong to different databases.
     """
+    routes = _join_routes(anchor_col_id, dest_col_id, 1, "find_join_path")
+    return routes[0] if routes else []
+
+
+def find_join_paths(
+    anchor_col_id: str, dest_col_id: str, limit: int
+) -> list[list[dict]]:
+    """Up to *limit* equally short semantic join routes between the columns' tables.
+
+    The first is :func:`find_join_path`'s route. The others have as many hops
+    and cross a different table on the way, best supported first
+    (:func:`_find_table_join_routes`). Each route's hops have the same keys as
+    :func:`find_join_path`'s. ``[]`` in the same cases.
+    """
+    return _join_routes(anchor_col_id, dest_col_id, limit, "find_join_paths")
+
+
+def _join_routes(
+    anchor_col_id: str, dest_col_id: str, limit: int, caller: str
+) -> list[list[dict]]:
     if anchor_col_id == dest_col_id:
         return []
 
@@ -1737,39 +1882,53 @@ def find_join_path(anchor_col_id: str, dest_col_id: str) -> list[dict]:
         return []
     if anchor_context["database_id"] != dest_context["database_id"]:
         logger.warning(
-            "find_join_path: rejected cross-database path %s -> %s",
+            "%s: rejected cross-database path %s -> %s",
+            caller,
             anchor_col_id,
             dest_col_id,
         )
         return []
 
     try:
-        hop_pairs = _find_table_join_hops(
-            anchor_context["table_id"],
-            dest_context["table_id"],
-            anchor_context["database_id"],
-        )
+        if limit <= 1:
+            hops = _find_table_join_hops(
+                anchor_context["table_id"],
+                dest_context["table_id"],
+                anchor_context["database_id"],
+            )
+            hop_routes = [hops] if hops else []
+        else:
+            hop_routes = _find_table_join_routes(
+                anchor_context["table_id"],
+                dest_context["table_id"],
+                anchor_context["database_id"],
+                limit,
+            )
     except Exception:
         logger.warning(
-            "find_join_path: query failed for %s -> %s",
+            "%s: query failed for %s -> %s",
+            caller,
             anchor_col_id,
             dest_col_id,
             exc_info=True,
         )
         return []
 
-    if not hop_pairs:
+    if not hop_routes:
         return []
 
-    col_ids = list(dict.fromkeys(col_id for hop in hop_pairs for col_id in hop[:2]))
+    col_ids = list(
+        dict.fromkeys(
+            col_id for route in hop_routes for hop in route for col_id in hop[:2]
+        )
+    )
     names, types, padded = _join_columns(col_ids)
     contexts = fetch_col_table_contexts(col_ids)
     composite = _composite_key_pairs(
         {contexts.get(col_id, {}).get("table_id") for col_id in col_ids} - {None}
     )
 
-    hops: list[dict] = []
-    for source_id, target_id, method in hop_pairs:
+    def hop_dict(source_id: str, target_id: str, method: str | None) -> dict:
         source_context = contexts.get(source_id, {})
         target_context = contexts.get(target_id, {})
         hop = {
@@ -1788,8 +1947,9 @@ def find_join_path(anchor_col_id: str, dest_col_id: str) -> list[dict]:
         }
         if also := composite.get((source_id, target_id)):
             hop["also"] = also
-        hops.append(hop)
-    return hops
+        return hop
+
+    return [[hop_dict(*hop) for hop in route] for route in hop_routes]
 
 
 def _composite_key_pairs(

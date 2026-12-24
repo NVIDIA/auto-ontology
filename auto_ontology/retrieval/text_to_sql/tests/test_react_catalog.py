@@ -277,6 +277,114 @@ def test_second_search_joins_new_tables_to_ones_already_shown(calls: dict) -> No
     assert calls["join"] == [("c-customer-id", "c-order-id")]
 
 
+_ORDER_TO_CUSTOMER = {
+    "source_schema": "sales",
+    "source_table": "orders",
+    "source_column": "cust_ref",
+    "target_schema": "crm",
+    "target_table": "customers",
+    "target_column": "customer_id",
+}
+_ORDER_TO_CONTACT = {**_ORDER_TO_CUSTOMER, "source_column": "contact_ref"}
+
+
+def test_one_join_route_is_shown_unless_more_are_asked_for(
+    calls: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def no_alternatives(*_args: Any) -> list[list[dict]]:
+        raise AssertionError("the default looks for one route only")
+
+    monkeypatch.setattr(tool, "find_join_paths", no_alternatives)
+    ctx = _ctx()
+    tool.retrieve(ctx, "how is revenue calculated")
+    text = tool.retrieve(ctx, "customer status")
+
+    assert "JOIN crm.customers ↔ sales.orders: " in text
+    assert tool._OTHER_ROUTE not in text
+
+
+def test_equally_short_join_routes_are_listed_under_the_first(
+    calls: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asked: list[tuple[str, str, int]] = []
+
+    def two_routes(anchor: str, dest: str, limit: int) -> list[list[dict]]:
+        asked.append((anchor, dest, limit))
+        return [[_ORDER_TO_CUSTOMER], [{**_ORDER_TO_CONTACT, "method": "llm_pick"}]]
+
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_JOIN_ROUTES", "3")
+    monkeypatch.setattr(tool, "find_join_paths", two_routes)
+    ctx = _ctx()
+    tool.retrieve(ctx, "how is revenue calculated")
+    text = tool.retrieve(ctx, "customer status")
+
+    assert asked == [("c-customer-id", "c-order-id", 3)]
+    assert calls["join"] == []
+    assert (
+        "JOIN crm.customers ↔ sales.orders: "
+        "sales.orders.cust_ref = crm.customers.customer_id\n"
+        f"{tool._OTHER_ROUTE}"
+        "sales.orders.contact_ref = crm.customers.customer_id /* unverified */"
+    ) in text
+    # Only the first route is recorded for predict.
+    assert ctx.join_paths == [{"path": [_ORDER_TO_CUSTOMER]}]
+
+
+def test_a_table_only_an_alternative_route_crosses_is_in_view(
+    calls: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    through_contacts = [
+        {**_ORDER_TO_CUSTOMER, "target_schema": "crm", "target_table": "contacts"},
+        {**_ORDER_TO_CUSTOMER, "source_schema": "crm", "source_table": "contacts"},
+    ]
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_JOIN_ROUTES", "2")
+    monkeypatch.setattr(
+        tool,
+        "find_join_paths",
+        lambda *_args: [[_ORDER_TO_CUSTOMER], through_contacts],
+    )
+    ctx = _ctx()
+    tool.retrieve(ctx, "how is revenue calculated")
+    tool.retrieve(ctx, "customer status")
+
+    assert ctx.was_shown("crm", "contacts")
+    assert ctx.join_paths == [{"path": [_ORDER_TO_CUSTOMER]}]
+
+
+def test_the_first_route_is_kept_when_the_alternatives_do_not_fit(
+    calls: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    far = "far_" * 2000
+    through_far = [{**_ORDER_TO_CUSTOMER, "target_table": far}]
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_JOIN_ROUTES", "2")
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_MAX_OBSERVATION_CHARS", "6000")
+    monkeypatch.setattr(
+        tool, "find_join_paths", lambda *_args: [[_ORDER_TO_CUSTOMER], through_far]
+    )
+    ctx = _ctx()
+    tool.retrieve(ctx, "how is revenue calculated")
+    text = tool.retrieve(ctx, "customer status")
+
+    assert (
+        "JOIN crm.customers ↔ sales.orders: "
+        "sales.orders.cust_ref = crm.customers.customer_id"
+    ) in text
+    assert tool._OTHER_ROUTE not in text
+    assert ctx.join_paths == [{"path": [_ORDER_TO_CUSTOMER]}]
+    assert not ctx.deferred_join_pairs
+    assert not ctx.was_shown("crm", far)
+
+
+@pytest.mark.parametrize(
+    ("value", "routes"), [("", 1), ("0", 1), ("2", 2), ("9", 5), ("many", 1)]
+)
+def test_join_routes_are_between_one_and_five(
+    monkeypatch: pytest.MonkeyPatch, value: str, routes: int
+) -> None:
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_JOIN_ROUTES", value)
+    assert config.join_routes() == routes
+
+
 def test_a_join_on_padded_values_is_shown_trimmed() -> None:
     hop = {
         "source_schema": "main",
