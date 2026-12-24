@@ -351,6 +351,30 @@ def test_a_table_only_an_alternative_route_crosses_is_in_view(
     assert ctx.join_paths == [{"path": [_ORDER_TO_CUSTOMER]}]
 
 
+def test_the_first_route_is_kept_when_the_alternatives_do_not_fit(
+    calls: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    far = "far_" * 2000
+    through_far = [{**_ORDER_TO_CUSTOMER, "target_table": far}]
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_JOIN_ROUTES", "2")
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_MAX_OBSERVATION_CHARS", "6000")
+    monkeypatch.setattr(
+        tool, "find_join_paths", lambda *_args: [[_ORDER_TO_CUSTOMER], through_far]
+    )
+    ctx = _ctx()
+    tool.retrieve(ctx, "how is revenue calculated")
+    text = tool.retrieve(ctx, "customer status")
+
+    assert (
+        "JOIN crm.customers ↔ sales.orders: "
+        "sales.orders.cust_ref = crm.customers.customer_id"
+    ) in text
+    assert tool._OTHER_ROUTE not in text
+    assert ctx.join_paths == [{"path": [_ORDER_TO_CUSTOMER]}]
+    assert not ctx.deferred_join_pairs
+    assert not ctx.was_shown("crm", far)
+
+
 @pytest.mark.parametrize(
     ("value", "routes"), [("", 1), ("0", 1), ("2", 2), ("9", 5), ("many", 1)]
 )

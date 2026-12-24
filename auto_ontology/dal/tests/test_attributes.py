@@ -31,6 +31,7 @@ from auto_ontology.dal.session import store  # noqa: E402
 from auto_ontology.dal.tags import PII_TAG_NAME, get_or_create_tag  # noqa: E402
 from auto_ontology.retrieval.text_to_sql.react import catalog as react_catalog  # noqa: E402
 from auto_ontology.retrieval.text_to_sql.react.context import ToolContext  # noqa: E402
+from auto_ontology.semantic import semantic_fk  # noqa: E402
 from auto_ontology.semantic.constants import SEMANTIC_SOURCE  # noqa: E402
 
 
@@ -1138,25 +1139,55 @@ def test_one_route_is_find_join_paths_at_a_limit_of_one(world: World) -> None:
     assert a.find_join_paths(anchor, dest, 1) == [a.find_join_path(anchor, dest)]
 
 
-def test_parallel_edges_are_alternatives_too(world: World) -> None:
-    """An order's billing and shipping customer: one table pair, two meanings."""
+def test_parallel_edges_between_two_tables_are_not_alternatives(world: World) -> None:
     world.table("customers", pk=["id"])
     world.column("customers", "id")
     world.attribute("customer-id", owner="customers.id")
     world.table("orders")
     world.column("orders", "billing_id", 1)
     world.column("orders", "shipping_id", 2)
-    world.references("orders.billing_id", "customer-id", method="declared")
-    world.references("orders.shipping_id", "customer-id", method="value_match")
+    world.references("orders.billing_id", "customer-id", method="value_match")
+    world.references("orders.shipping_id", "customer-id", method="declared")
+    anchor, dest = world.columns["orders.billing_id"], world.columns["customers.id"]
 
-    routes = a.find_join_paths(
-        world.columns["orders.billing_id"], world.columns["customers.id"], 5
-    )
+    routes = a.find_join_paths(anchor, dest, 5)
 
     assert [[hop["source_column"] for hop in route] for route in routes] == [
-        ["billing_id"],
-        ["shipping_id"],
+        ["shipping_id"]
     ]
+    assert routes == [a.find_join_path(anchor, dest)]
+
+
+def test_alternatives_survive_the_join_default_selection(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def no_llm() -> None:
+        raise EnvironmentError("no LLM configured")
+
+    monkeypatch.setattr(semantic_fk, "get_llm_client", no_llm)
+    _orders_reach_regions_two_ways(world)
+    world.column("orders", "backup_left_id")
+    world.references("orders.backup_left_id", "left-id", method="value_match")
+
+    semantic_fk.select_semantic_fk_join_defaults(f"{world.prefix}-shopdb")
+    routes = a.find_join_paths(
+        world.columns["orders.left_id"], world.columns["regions.id"], 5
+    )
+
+    assert sorted(route[0]["target_table"] for route in routes) == ["left", "right"]
+
+
+def test_the_columns_of_a_composite_key_are_one_route(world: World) -> None:
+    _superstore_keys(world)
+    world.attribute("product-region", owner="product.region")
+    world.references("orders.region", "product-region")
+
+    routes = a.find_join_paths(
+        world.columns["orders.product_id"], world.columns["product.product_id"], 5
+    )
+
+    assert len(routes) == 1
+    assert len(routes[0][0]["also"]) == 1
 
 
 def test_a_longer_route_is_never_an_alternative(world: World) -> None:
@@ -1196,20 +1227,25 @@ def test_a_longer_route_is_never_an_alternative(world: World) -> None:
 
 
 def test_alternatives_stop_at_the_limit(world: World) -> None:
-    world.table("hub", pk=["id"])
-    world.column("hub", "id")
-    world.attribute("hub-id", owner="hub.id")
+    world.table("regions", pk=["id"])
+    world.column("regions", "id")
+    world.attribute("region-id", owner="regions.id")
     world.table("orders")
     for i in range(6):
-        world.column("orders", f"hub{i}_id", i + 1)
-        world.references(f"orders.hub{i}_id", "hub-id", method="value_match")
+        world.table(f"mid{i}", pk=["id"])
+        world.column(f"mid{i}", "id", 1)
+        world.column(f"mid{i}", "region_id", 2)
+        world.attribute(f"mid{i}-id", owner=f"mid{i}.id")
+        world.column("orders", f"mid{i}_id", i + 1)
+        world.references(f"orders.mid{i}_id", f"mid{i}-id", method="value_match")
+        world.references(f"mid{i}.region_id", "region-id", method="value_match")
 
     routes = a.find_join_paths(
-        world.columns["orders.hub0_id"], world.columns["hub.id"], 3
+        world.columns["orders.mid0_id"], world.columns["regions.id"], 3
     )
 
     assert len(routes) == 3
-    assert len({route[0]["source_column"] for route in routes}) == 3
+    assert len({route[0]["target_table"] for route in routes}) == 3
 
 
 def test_find_join_paths_queries_the_edges_once(world: World) -> None:

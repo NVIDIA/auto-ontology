@@ -1030,6 +1030,7 @@ def _tables_in_view(sql: str | None) -> set[tuple[str | None, str | None]]:
 class _JoinRoute(NamedTuple):
     pair: frozenset[str]
     line: str
+    first_line: str
     #: The first route, the one recorded for ``predict``.
     hops: list[dict]
     #: The hops of every route the line shows, so each table on them is in view.
@@ -1037,7 +1038,7 @@ class _JoinRoute(NamedTuple):
 
 
 #: Starts each equally short route listed under a pair's first one.
-_OTHER_ROUTE = "  or, as short but through other columns (it can mean something else): "
+_OTHER_ROUTE = "  or, as short but through other tables (it can mean something else): "
 
 
 def _join_routes(anchor: str | None, dest: str | None) -> list[list[dict]]:
@@ -1083,15 +1084,18 @@ def _join_lines(
             continue
         hops = routes[0]
         dialect = _dialect(ctx, table.get("database_name") or ctx.database_name)
-        line = f"JOIN {_qualified(table)} ↔ {_qualified(other)}: " + " → ".join(
+        first_line = f"JOIN {_qualified(table)} ↔ {_qualified(other)}: " + " → ".join(
             _hop_text(h, dialect) for h in hops
         )
+        line = first_line
         for alternative in routes[1:]:
             line += f"\n{_OTHER_ROUTE}" + " → ".join(
                 _hop_text(h, dialect) for h in alternative
             )
         lines.append(
-            _JoinRoute(pair, line, hops, [hop for route in routes for hop in route])
+            _JoinRoute(
+                pair, line, first_line, hops, [hop for route in routes for hop in route]
+            )
         )
     return lines
 
@@ -1303,6 +1307,13 @@ def retrieve(ctx: ToolContext, query: str, kinds: list[str] | None = None) -> st
         )
         for t in new_tables
     }
+    short_blocks.update(
+        {
+            route.line: route.first_line
+            for route in join_routes
+            if route.line != route.first_line
+        }
+    )
     result, kept = _cap(
         [block for block, _ in named],
         short_blocks,
@@ -1338,8 +1349,13 @@ def retrieve(ctx: ToolContext, query: str, kinds: list[str] | None = None) -> st
                 "name": hit.get("name") or hit.get("text") or "",
                 "sql": hit.get("sql") or "",
             }
+    first_route_tables = {
+        route.line: _hop_tables(route.hops)
+        for route in join_routes
+        if kept.get(route.line) == route.first_line
+    }
     for block, tables in named:
         if block in kept:
-            for schema, name in tables:
+            for schema, name in first_route_tables.get(block, tables):
                 ctx.show_table(schema, name)
     return result

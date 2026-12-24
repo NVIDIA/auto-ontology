@@ -1543,12 +1543,16 @@ def _find_table_join_routes(
     """Up to *limit* shortest routes from anchor table to destination.
 
     The first is the route :func:`_find_table_join_hops` returns. The others
-    have the same number of hops and differ in a table or a column on the way,
-    so they can mean something else: an order's customer through the
-    salesperson or through the contact person. They are ordered as that search
-    weighs routes: the best supported weakest edge (:func:`semantic_fk_rank`)
-    first, then in the order found. A longer route is never listed, so the
-    length of a join is the same whichever route is taken.
+    have the same number of hops and cross a different table on the way, so
+    they can mean something else: an order's region through its store or
+    through its warehouse. They are ordered as that search weighs routes: the
+    best supported weakest edge (:func:`semantic_fk_rank`) first, then in the
+    order found. A longer route is never listed, so the length of a join is the
+    same whichever route is taken.
+
+    Two columns joining the same two tables are not alternatives: compilation
+    enables one of them per table pair, and the columns of a composite key are
+    one join. Each table pair is crossed by its best supported edge.
 
     ``[]`` when no route exists. One query, as for the single route.
     """
@@ -1558,18 +1562,25 @@ def _find_table_join_routes(
         return [best] if best else []
     length = len(best)
 
-    # A column can reach the same owner column through several attributes, one
-    # row each. Those are one hop: keep its best supported row, so the walk
-    # below takes each hop once and every walk that reaches the destination
-    # lists a new route. Edges are sorted with the rank after the columns, so
-    # the first of each hop is its best.
-    distinct: dict[str, list[_TableEdge]] = {}
+    best_tables: list[str] = []
+    table_id = anchor_table_id
+    for source_col_id, target_col_id, _ in best:
+        table_id = next(
+            edge[0]
+            for edge in adjacency[table_id]
+            if edge[1:3] == (source_col_id, target_col_id)
+        )
+        best_tables.append(table_id)
+
+    supported: dict[str, list[_TableEdge]] = {}
     for table_id, edges in adjacency.items():
-        best_of_hop: dict[tuple[str, str, str], _TableEdge] = {}
+        best_to_table: dict[str, _TableEdge] = {}
         for edge in edges:
-            best_of_hop.setdefault(edge[:3], edge)
-        distinct[table_id] = list(best_of_hop.values())
-    adjacency = distinct
+            kept = best_to_table.get(edge[0])
+            if kept is None or edge[3] < kept[3]:
+                best_to_table[edge[0]] = edge
+        supported[table_id] = list(best_to_table.values())
+    adjacency = supported
 
     # Steps from the destination, over edges reversed, so the walk below only
     # takes edges that stay on some shortest route and never reaches a dead end.
@@ -1589,15 +1600,16 @@ def _find_table_join_routes(
         layer = next_layer
 
     found: list[tuple[SemanticFkRank | tuple[()], list[_Hop]]] = []
-    listed = {tuple(best)}
+    listed = {tuple(best_tables)}
+    tables: list[str] = []
     hops: list[_Hop] = []
 
     def walk(table_id: str, weakest: SemanticFkRank | tuple[()]) -> None:
         if len(listed) > _MAX_ROUTES_LISTED:
             return
         if table_id == dest_table_id:
-            if tuple(hops) not in listed:
-                listed.add(tuple(hops))
+            if tuple(tables) not in listed:
+                listed.add(tuple(tables))
                 found.append((weakest, list(hops)))
             return
         left = length - len(hops) - 1
@@ -1606,9 +1618,11 @@ def _find_table_join_routes(
         ):
             if to_dest.get(next_table_id) != left:
                 continue
+            tables.append(next_table_id)
             hops.append((source_col_id, target_col_id, method))
             walk(next_table_id, max(weakest, rank))
             hops.pop()
+            tables.pop()
 
     if to_dest.get(anchor_table_id) == length:
         walk(anchor_table_id, ())
@@ -1846,7 +1860,7 @@ def find_join_paths(
     """Up to *limit* equally short semantic join routes between the columns' tables.
 
     The first is :func:`find_join_path`'s route. The others have as many hops
-    and cross a different table or column, best supported first
+    and cross a different table on the way, best supported first
     (:func:`_find_table_join_routes`). Each route's hops have the same keys as
     :func:`find_join_path`'s. ``[]`` in the same cases.
     """

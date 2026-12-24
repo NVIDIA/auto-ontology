@@ -108,9 +108,9 @@ def join_routes() -> int:
 
     At 1, the default, it shows the best supported route only. Above 1 it lists
     the other routes of the same length under it, best supported first: they
-    cross other columns and can mean something else, such as an order's
-    salesperson or its contact person, so the model picks the one the question
-    means. Only the first route is recorded for ``predict``.
+    cross other tables and can mean something else, such as an order's region
+    through its store or through its warehouse, so the model picks the one the
+    question means. Only the first route is recorded for ``predict``.
     """
     return min(max(_int_env("TEXT_TO_SQL_REACT_JOIN_ROUTES", 1), 1), 5)
 
