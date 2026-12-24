@@ -187,12 +187,16 @@ def trigger_ingest(connection: dict[str, Any]) -> None:
     ).start()
 
 
-def trigger_delete_ingest(database_name: str | None = None) -> None:
+def trigger_delete_ingest(
+    database_name: str | None = None,
+    *,
+    only_if_disconnected: bool = False,
+) -> None:
     """Delete a database's ingested graph and embeddings without blocking."""
 
     def _run() -> None:
         try:
-            delete_all_data(database_name)
+            delete_all_data(database_name, only_if_disconnected=only_if_disconnected)
         except Exception:
             logger.exception(
                 "Background delete-ingest failed for database %s",

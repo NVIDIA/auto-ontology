@@ -225,7 +225,7 @@
   },
   "reset": {
     "ResetResult": "class(object)",
-    "delete_all_data": "(database_name: 'str | None' = None) -> 'ResetResult'",
+    "delete_all_data": "(database_name: 'str | None' = None, *, only_if_disconnected: 'bool' = False) -> 'ResetResult'",
     "delete_data_layer": "(database_name: 'str | None' = None) -> 'int'",
     "delete_semantic_layer": "(database_name: 'str | None' = None) -> 'int'"
   },

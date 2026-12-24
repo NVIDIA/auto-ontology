@@ -119,9 +119,17 @@ update, omitting `schemas` preserves the saved selection. Send `"schemas": []`
 to clear it.
 
 The allowlist applies to tables, views, columns, primary keys and foreign keys.
-When no tables match, ingestion leaves the existing catalog and embeddings
-in place. Check the selection and the login's metadata visibility before
-relying on a refresh to remove previously visible tables.
+A refresh that returns at least one table reconciles the catalog with the
+selection. If no tables match, ingestion skips the catalog write and syncs
+embeddings from the last stored catalog. Previously indexed tables can still
+appear in search. Check the selection and the login's metadata visibility
+before relying on a refresh to remove previously visible tables.
+
+If you delete and recreate a saved connection under the same name, the
+background cleanup skips a database that has already been reconnected.
+Deploy the updated ingestion service before the API so it accepts the
+guarded `POST /ingest/delete-disconnected` request. The administrative
+`POST /ingest/delete` reset remains unconditional.
 
 #### Rolling back to a release without SQL Server
 
