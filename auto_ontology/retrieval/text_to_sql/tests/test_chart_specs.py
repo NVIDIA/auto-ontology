@@ -285,6 +285,17 @@ def test_kpi_tiles_text_when_the_result_has_no_measure() -> None:
     }
 
 
+def test_kpi_shows_every_value_or_falls_back_to_the_table() -> None:
+    row = {"revenue": 146810, "energy": 52197, "repairs": 10427, "staff": 46720}
+    plot = _plot(plot_type="kpi", title="November 2026")
+
+    spec = build_chart_spec(_parsed([row]), plot)
+    assert spec is not None
+    assert [kpi["label"] for kpi in spec["kpis"]] == list(row)
+
+    assert build_chart_spec(_parsed([{**row, "net_profit": 37465}]), plot) is None
+
+
 def test_kpi_is_refused_for_a_multi_row_directory() -> None:
     """Row zero is not the answer to "the phone number of each customer"."""
     df = pd.DataFrame(
