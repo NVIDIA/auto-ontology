@@ -14,6 +14,7 @@ import base64
 import binascii
 import json
 import logging
+import uuid
 from collections.abc import Mapping
 from typing import Any
 from urllib.parse import urlsplit
@@ -112,6 +113,11 @@ SECRET_FIELDS = frozenset(
     }
 )
 
+# Server-managed metadata persisted alongside a connection (for example the
+# monotonic-unique scope revision used to fence stale empty-scope cleanups).
+# Stripped from public API responses and never trusted from caller input.
+INTERNAL_FIELDS = frozenset({"scope_version"})
+
 
 def _database_already_connected(database_name: str) -> bool:
     """True if a UI-managed connection already exists for this database."""
@@ -148,6 +154,7 @@ _NOT_DESTINATION = frozenset(
         "type",
         "schema",
         "schemas",
+        "scope_version",
         "sso_federation",
         "datasets",
         "project",
@@ -414,6 +421,15 @@ def _ingest_scope(connection: dict[str, Any]) -> list[str]:
     return scope
 
 
+def _ingest_trigger_payload(connection: Mapping[str, Any]) -> dict[str, str]:
+    """Non-secret handoff payload for the ingestion service."""
+    payload = {"database": str(connection.get("database") or "")}
+    scope_version = str(connection.get("scope_version") or "").strip()
+    if scope_version:
+        payload["scope_version"] = scope_version
+    return payload
+
+
 def _refresh_connection_caches() -> None:
     """Rebuild everything holding a connector or a cached connection flag.
 
@@ -544,8 +560,12 @@ def create_connection(
 
     # ``schema`` is the form's shorthand for a single-schema allowlist; the caller
     # turns it into ``schemas``. Storing the raw field too would leave two sources of
-    # truth for what gets ingested, so drop it.
-    connection = {key: value for key, value in connection.items() if key != "schema"}
+    # truth for what gets ingested, so drop it. Internal fields are server-owned.
+    connection = {
+        key: value
+        for key, value in connection.items()
+        if key != "schema" and key not in INTERNAL_FIELDS
+    }
 
     database_name = str(connection.get("database") or "").strip()
     if not database_name:
@@ -565,6 +585,7 @@ def create_connection(
             raise ValueError(
                 f"A connection for database {database_name!r} already exists"
             )
+        connection["scope_version"] = uuid.uuid4().hex
 
         # With Vault configured, store credentials in Vault and keep them off the
         # catalog row; otherwise fall back to persisting the JSON on the row.
@@ -578,7 +599,7 @@ def create_connection(
 
     _refresh_connection_caches()
 
-    trigger_ingest({"database": database_name})
+    trigger_ingest(_ingest_trigger_payload(connection))
 
     return connection
 
@@ -595,7 +616,11 @@ def update_connection(
     """
     # Same shorthand the create path drops: `schema` is the single-schema form
     # of `schemas`, and storing both leaves two sources of truth.
-    connection = {key: value for key, value in connection.items() if key != "schema"}
+    connection = {
+        key: value
+        for key, value in connection.items()
+        if key != "schema" and key not in INTERNAL_FIELDS
+    }
 
     stored = _stored_connection(database_name)
     if stored is None:
@@ -633,6 +658,15 @@ def update_connection(
         if _stored_connection(database_name) != stored:
             raise ValueError("Connection changed during validation. Reload and retry.")
         scope_changed = _ingest_scope(updated) != _ingest_scope(stored)
+        principal_or_target_changed = bool(_changed_destination(updated, stored))
+        if (
+            scope_changed
+            or principal_or_target_changed
+            or not stored.get("scope_version")
+        ):
+            updated["scope_version"] = uuid.uuid4().hex
+        else:
+            updated["scope_version"] = stored["scope_version"]
 
         if is_vault_configured():
             write_secret(database_name, updated)
@@ -648,7 +682,7 @@ def update_connection(
     _refresh_connection_caches()
 
     if scope_changed:
-        trigger_ingest({"database": database_name})
+        trigger_ingest(_ingest_trigger_payload(updated))
 
     return updated
 

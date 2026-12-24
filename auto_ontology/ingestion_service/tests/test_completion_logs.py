@@ -388,6 +388,29 @@ def test_data_scheduler_partial_failure_is_reported_as_such(
     assert "1 of 2 connection(s) succeeded, 1 failed" in text
 
 
+def test_data_scheduler_distinguishes_skipped_stale_runs_from_success(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    from auto_ontology.connectors.registry import StaleScopeError
+
+    def _stale(connector: Any) -> None:
+        if connector.database_name == "b":
+            raise StaleScopeError("superseded")
+
+    _patch_data_scheduler(monkeypatch, [_Connector("a"), _Connector("b")], _stale)
+
+    with caplog.at_level(logging.INFO):
+        asyncio.run(DataScheduler()._run_once())
+
+    text = _messages(caplog)
+    assert "finished successfully" not in text
+    assert "skipped stale run for connection b" in text
+    assert (
+        "finished with skipped stale runs — 1 of 2 connection(s) ingested, 1 skipped"
+        in text
+    )
+
+
 def test_data_scheduler_reports_all_unavailable_separately_from_unconfigured(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -450,6 +473,35 @@ def test_data_scheduler_reports_failures_alongside_unavailable_sources(
         "finished with errors — 0 of 2 connection(s) succeeded, 1 failed, 1 unavailable"
         in text
     )
+
+
+def test_trigger_ingest_skips_rule_replay_when_superseded(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    import auto_ontology.ingestion_service.ingest as mod
+    from auto_ontology.connectors.registry import StaleScopeError
+
+    monkeypatch.setattr(mod, "invalidate_connectors_cache", lambda: None)
+    monkeypatch.setattr(
+        mod,
+        "get_connector_snapshot",
+        lambda: ConnectorSnapshot((_Connector("pagila"),)),
+    )
+
+    def _stale(_connector: Any) -> None:
+        raise StaleScopeError("superseded")
+
+    monkeypatch.setattr(mod, "run_ingest", _stale)
+    ran = _stub_rules(monkeypatch)
+
+    with caplog.at_level(logging.WARNING):
+        mod.trigger_ingest({"database": "pagila"})
+        for thread in threading.enumerate():
+            if thread.name == "ingest-pagila":
+                thread.join(timeout=10)
+
+    assert ran == []
+    assert "Background ingest skipped (superseded) for database pagila" in caplog.text
 
 
 def test_every_ingest_pass_calls_back_when_it_ends(

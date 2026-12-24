@@ -116,9 +116,10 @@ update, omitting `schemas` preserves the saved selection. Send `"schemas": []`
 to clear it.
 
 The allowlist applies to tables, views, columns, primary keys and foreign keys.
-When no tables match, ingestion leaves the existing catalog and embeddings
-in place. Check the selection and the login's metadata visibility before
-relying on a refresh to remove previously visible tables.
+If the selected schemas or table filters match no tables, a successful refresh
+removes the previous catalog schemas and their table and column embeddings.
+The connection and conversation uploads remain. Check the selected names and
+the login's metadata visibility before narrowing the scope.
 
 #### Rolling back to a release without SQL Server
 

@@ -357,6 +357,13 @@ class MSSQLDatabase(SQLDatabase):
         """List visible schemas for the picker before applying an allowlist."""
         return self._list_user_schemas()
 
+    @property
+    def authoritative_empty_scope(self) -> bool:
+        """A successful filtered extraction can intentionally select no tables."""
+        return bool(
+            self._schema_allowlist or (self.table_filter and self.table_filter.active)
+        )
+
     def _allowed_schemas(self) -> list[str] | None:
         """Resolved allowlist schema names, or ``None`` when unrestricted."""
         if not self._schema_allowlist:

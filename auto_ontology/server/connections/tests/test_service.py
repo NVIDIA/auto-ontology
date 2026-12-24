@@ -80,7 +80,9 @@ def test_create_connection_persists_connection_without_vault() -> None:
     stored = json.loads(insert_connection.call_args.kwargs["connection"])
     assert stored["password"] == "secret"
     assert stored["schemas"] == ["GPU_FLEET"]
-    trigger_ingest.assert_called_once_with({"database": "database"})
+    trigger_ingest.assert_called_once_with(
+        {"database": "database", "scope_version": stored["scope_version"]}
+    )
 
 
 def test_public_connection_payload_redacts_credentials() -> None:
@@ -1542,6 +1544,7 @@ def test_create_connection_trims_database_and_type_consistently(vault: bool) -> 
     ingested = trigger_ingest.call_args.args[0]
     assert ingested == {
         "database": "Shop",
+        "scope_version": created["scope_version"],
     }
     assert "password" not in ingested
     assert "user" not in ingested
@@ -1728,6 +1731,79 @@ def test_credential_error_names_the_missing_secret(
         service._with_stored_secrets({**stored, **changes}, stored)
 
 
+def test_scope_version_is_server_managed_and_stripped_from_public_payload() -> None:
+    from auto_ontology.server.connections.router import _serialize_connection
+
+    stored_payloads: list[dict[str, object]] = []
+
+    def fake_insert(*, connection: str, database_name: str) -> dict[str, object]:
+        stored_payloads.append(json.loads(connection))
+        return {"name": database_name}
+
+    with (
+        patch.object(service, "_database_already_connected", return_value=False),
+        patch.object(service, "is_vault_configured", return_value=False),
+        patch.object(service, "insert_connection", side_effect=fake_insert),
+        patch.object(service, "_refresh_connection_caches"),
+        patch.object(service, "trigger_ingest"),
+    ):
+        created = service.create_connection(
+            connection=_mssql_connection(schemas=["hidden"], scope_version="forged")
+        )
+
+    assert created["scope_version"] != "forged"
+    assert isinstance(created["scope_version"], str) and created["scope_version"]
+    assert "scope_version" not in _serialize_connection(created)["connection"]
+
+    # Credential-only edit keeps the saved scope_version and allows blank password reuse.
+    with (
+        patch.object(service, "_stored_connection", return_value=dict(created)),
+        patch.object(service, "is_vault_configured", return_value=False),
+        patch.object(service, "insert_connection", side_effect=fake_insert),
+        patch.object(service, "_refresh_connection_caches"),
+        patch.object(service, "trigger_ingest") as trigger_ingest,
+    ):
+        rotated = service.update_connection(
+            database_name="main",
+            connection=_mssql_connection(password="new-secret", schemas=["hidden"]),
+        )
+    assert rotated["scope_version"] == created["scope_version"]
+    trigger_ingest.assert_not_called()
+
+    # Widening the schema allowlist stamps a new scope_version and triggers re-ingest.
+    with (
+        patch.object(service, "_stored_connection", return_value=dict(rotated)),
+        patch.object(service, "is_vault_configured", return_value=False),
+        patch.object(service, "insert_connection", side_effect=fake_insert),
+        patch.object(service, "_refresh_connection_caches"),
+        patch.object(service, "trigger_ingest") as trigger_ingest,
+    ):
+        widened = service.update_connection(
+            database_name="main",
+            connection=_mssql_connection(password="", schemas=[]),
+        )
+    assert widened["scope_version"] != rotated["scope_version"]
+    trigger_ingest.assert_called_once()
+
+    # Changing the SQL Server login (without changing filters) also stamps a
+    # new scope_version so the old login cannot erase the new login's catalog.
+    with (
+        patch.object(service, "_stored_connection", return_value=dict(widened)),
+        patch.object(service, "is_vault_configured", return_value=False),
+        patch.object(service, "insert_connection", side_effect=fake_insert),
+        patch.object(service, "_refresh_connection_caches"),
+        patch.object(service, "trigger_ingest") as trigger_ingest,
+    ):
+        reassigned = service.update_connection(
+            database_name="main",
+            connection=_mssql_connection(
+                user="other-reader", password="other-password", schemas=[]
+            ),
+        )
+    assert reassigned["scope_version"] != widened["scope_version"]
+    trigger_ingest.assert_not_called()
+
+
 def test_ingestion_proxy_trigger_ingest_never_sends_credentials() -> None:
     from unittest.mock import MagicMock
 
@@ -1740,12 +1816,13 @@ def test_ingestion_proxy_trigger_ingest_never_sends_credentials() -> None:
                 database="Shop",
                 user="sa_reader",
                 password="top-secret-password",
+                scope_version="rev-42",
             )
         )
 
     post.assert_called_once()
     sent = post.call_args.kwargs["json"]
-    assert sent == {"database": "Shop"}
+    assert sent == {"database": "Shop", "scope_version": "rev-42"}
     assert "password" not in sent
     assert "user" not in sent
 
