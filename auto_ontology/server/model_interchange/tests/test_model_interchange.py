@@ -1192,7 +1192,106 @@ def test_a_failed_backfill_does_not_cost_the_import_its_own_rows(
 
     result = embed.flush_import_embeddings(buffer)
 
-    assert written == [[{"metadata": {"id": "new"}}]]
+    assert written == [[{"metadata": {"id": "new", "embed_model": "m"}}]]
     assert result["semantic_rows"] == 1
     assert result["backfilled"] == 0
     assert result["backfill_failed"] is True
+
+
+def test_flush_stamps_semantic_rows_with_embed_model(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from auto_ontology.server.model_interchange import embed
+
+    written: list[list[dict]] = []
+
+    class FakeVDB:
+        def delete_by_id(self, node_id: str) -> int:
+            return 1
+
+    monkeypatch.setattr(embed, "resolve", lambda *_: "key")
+    monkeypatch.setattr(
+        embed, "get_embed_params", lambda: SimpleNamespace(model_name="embed-v2")
+    )
+    monkeypatch.setattr(embed, "get_semantic_vdb", FakeVDB)
+    monkeypatch.setattr(embed, "embed_rows", lambda rows, params, what: rows)
+    monkeypatch.setattr(
+        embed, "write_embedded_rows", lambda vdb, rows: written.append(rows)
+    )
+    buffer = embed.ImportEmbedBuffer(semantic_rows=[{"metadata": {"id": "new"}}])
+
+    embed.flush_import_embeddings(buffer)
+
+    assert written[0][0]["metadata"].get("embed_model") == "embed-v2"
+
+
+def test_committed_semantic_rows_match_build_rows_parity(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from auto_ontology.dal import model_interchange as mi
+    from auto_ontology.semantic.embed import _build_rows
+
+    term_rows = [{"id": "t1", "name": "Order", "description": "An order"}]
+    term_places = [{"term_id": "t1", "database_name": "shop", "schema_name": "public"}]
+    attr_contexts = [
+        {
+            "id": "a1",
+            "name": "Payload",
+            "description": "Attr desc",
+            "term_name": "Order",
+            "source_column": "payload",
+            "own_table_id": "tbl-1",
+            "datatype": None,
+            "family_prefix": "ORD_",
+            "term_synonyms": ["Purchase"],
+            "column_id": "c1",
+            "column_name": "payload",
+            "column_description": "Raw payload",
+            "column_data_type": "jsonb",
+            "sample_values": ["short", "x" * 100],
+            "is_unique": False,
+            "table_id": "tbl-1",
+            "table_name": "orders",
+            "schema_name": "public",
+            "database_name": "shop",
+        }
+    ]
+    responses = iter([term_rows, term_places, attr_contexts, []])
+
+    class FakeStore:
+        def query_read(self, statement: object) -> list[dict]:
+            return next(responses)
+
+    monkeypatch.setattr(mi, "store", lambda: FakeStore())
+
+    rows, built = mi._committed_semantic_rows(["t1", "a1"])
+
+    assert built == {"t1", "a1"}
+    expected = _build_rows(
+        "shop",
+        {
+            "id": "t1",
+            "name": "Order",
+            "description": "An order",
+            "synonyms": ["Purchase"],
+            "schema_names": ["public"],
+        },
+        [
+            {
+                "id": "a1",
+                "name": "Payload",
+                "description": "Attr desc",
+                "column_description": "Raw payload",
+                "term_name": "Order",
+                "source_column": "payload",
+                "table_id": "tbl-1",
+                "table_name": "orders",
+                "is_unique": False,
+                "sample_values": ["short", "x" * 100],
+                "schema_name": "public",
+                "family_prefix": "ORD_",
+                "datatype": "jsonb",
+            }
+        ],
+    )
+    assert rows == expected

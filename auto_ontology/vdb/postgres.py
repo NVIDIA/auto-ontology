@@ -1081,6 +1081,66 @@ class PostgresVDB:
                         )
                 return rows
 
+    def fetch_placement_rows_for_diff(
+        self,
+        labels: list[str],
+        *,
+        database_name: str | None = None,
+    ) -> dict[tuple[str, str], list[tuple[str, str | None, str]]]:
+        """``{(metadata id, database_name): [(content, embed_model, row id), ...]}``.
+
+        Placement-keyed twin of :meth:`fetch_rows_for_diff`: a ``NULL`` database
+        reads as ``""``, matching :meth:`stored_placements` and
+        :func:`placement_row_id`. When *database_name* is given, returns only
+        rows placed in that database; otherwise returns every placement of
+        *labels*.
+        """
+        if not labels or not self._table_exists():
+            return {}
+
+        db_filter = (
+            sql.SQL("AND COALESCE({database}, '') = %s").format(
+                database=sql.Identifier(_DATABASE_METADATA_COLUMN)
+            )
+            if database_name is not None
+            else sql.SQL("")
+        )
+        params: tuple[Any, ...] = (
+            (list(labels), database_name)
+            if database_name is not None
+            else (list(labels),)
+        )
+        with psycopg.connect(self.connection_string) as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    sql.SQL(
+                        """
+                        SELECT langchain_metadata ->> 'id',
+                               COALESCE({database}, ''),
+                               {content},
+                               langchain_metadata ->> 'embed_model',
+                               langchain_id::text
+                        FROM {table}
+                        WHERE {label} = ANY(%s)
+                          {db_filter}
+                        """
+                    ).format(
+                        table=sql.Identifier(self.schema_name, self.collection_name),
+                        content=sql.Identifier(_CONTENT_COLUMN),
+                        database=sql.Identifier(_DATABASE_METADATA_COLUMN),
+                        label=sql.Identifier(_LABEL_METADATA_COLUMN),
+                        db_filter=db_filter,
+                    ),
+                    params,
+                )
+                rows: dict[tuple[str, str], list[tuple[str, str | None, str]]] = {}
+                for node_id, db_name, content, embed_model, row_id in cur.fetchall():
+                    if node_id is not None:
+                        rows.setdefault((node_id, db_name), []).append(
+                            (content, embed_model, row_id)
+                        )
+                return rows
+
     def delete_by_ids(self, node_ids: list[str], batch_size: int = 1000) -> int:
         """Delete every row whose metadata ``id`` is among *node_ids*.
 
@@ -1114,6 +1174,35 @@ class PostgresVDB:
         )
         return deleted
 
+    def _delete_superseded_pairs(
+        self, pairs: list[tuple[str, str]], batch_size: int
+    ) -> int:
+        """Delete exact ``old_row_id`` values while sparing each paired ``keep_id``."""
+        if not pairs or not self._table_exists():
+            return 0
+
+        deleted = 0
+        with psycopg.connect(self.connection_string) as conn:
+            with conn.cursor() as cur:
+                for start in range(0, len(pairs), batch_size):
+                    batch = pairs[start : start + batch_size]
+                    old = [row_id for row_id, _ in batch]
+                    keep = [keep_id for _, keep_id in batch]
+                    cur.execute(
+                        sql.SQL(
+                            """
+                            DELETE FROM {table}
+                            WHERE langchain_id::text = ANY(%s)
+                              AND langchain_id::text <> ALL(%s)
+                            """
+                        ).format(
+                            table=sql.Identifier(self.schema_name, self.collection_name)
+                        ),
+                        (old, keep),
+                    )
+                    deleted += cur.rowcount
+        return deleted
+
     def delete_superseded(
         self, old_rows: dict[str, list[str]], batch_size: int = 1000
     ) -> int:
@@ -1130,37 +1219,42 @@ class PostgresVDB:
         it is among the rows read.
         """
         pairs = [
-            (node_id, row_id) for node_id, rows in old_rows.items() for row_id in rows
+            (row_id, str(_row_id({"id": node_id})))
+            for node_id, rows in old_rows.items()
+            for row_id in rows
         ]
-        if not pairs or not self._table_exists():
-            return 0
+        deleted = self._delete_superseded_pairs(pairs, batch_size)
+        if pairs:
+            logger.info(
+                "PostgresVDB.delete_superseded: deleted %d old rows from %s for %d node(s)",
+                deleted,
+                self.collection_name,
+                len(old_rows),
+            )
+        return deleted
 
-        deleted = 0
-        with psycopg.connect(self.connection_string) as conn:
-            with conn.cursor() as cur:
-                for start in range(0, len(pairs), batch_size):
-                    batch = pairs[start : start + batch_size]
-                    old = [row_id for _, row_id in batch]
-                    keep = [str(_row_id({"id": node_id})) for node_id, _ in batch]
-                    cur.execute(
-                        sql.SQL(
-                            """
-                            DELETE FROM {table}
-                            WHERE langchain_id::text = ANY(%s)
-                              AND langchain_id::text <> ALL(%s)
-                            """
-                        ).format(
-                            table=sql.Identifier(self.schema_name, self.collection_name)
-                        ),
-                        (old, keep),
-                    )
-                    deleted += cur.rowcount
-        logger.info(
-            "PostgresVDB.delete_superseded: deleted %d old rows from %s for %d node(s)",
-            deleted,
-            self.collection_name,
-            len(old_rows),
-        )
+    def delete_superseded_placements(
+        self, old_rows: dict[tuple[str, str], list[str]], batch_size: int = 1000
+    ) -> int:
+        """Placement-keyed twin of :meth:`delete_superseded`.
+
+        *old_rows* maps ``(metadata id, database_name)`` to the row ids read
+        before the placement replacement was written. Spares each placement's
+        own deterministic :func:`placement_row_id` rather than :func:`_row_id`.
+        """
+        pairs = [
+            (row_id, placement_row_id(node_id, database_name))
+            for (node_id, database_name), rows in old_rows.items()
+            for row_id in rows
+        ]
+        deleted = self._delete_superseded_pairs(pairs, batch_size)
+        if pairs:
+            logger.info(
+                "PostgresVDB.delete_superseded_placements: deleted %d old rows from %s for %d placement(s)",
+                deleted,
+                self.collection_name,
+                len(old_rows),
+            )
         return deleted
 
     def delete_by_conversation(

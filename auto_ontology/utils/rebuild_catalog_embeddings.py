@@ -36,6 +36,7 @@ def main() -> None:
     from auto_ontology.utils import get_embed_params
     from auto_ontology.utils.catalog_embed_sync import (
         IncompleteSyncError,
+        exit_incomplete_sync,
         sync_catalog_embeddings,
     )
 
@@ -44,12 +45,7 @@ def main() -> None:
             args.database_name, get_embed_params(), force=args.force, strict=True
         )
     except IncompleteSyncError as exc:
-        # Not a success: the skipped rows still carry their old vectors, and
-        # without --force they would look current, so the retry needs it too.
-        again = ""
-        if exc.retryable:
-            again = " Run it again with --force." if args.force else " Run it again."
-        raise SystemExit(f"Incomplete: {exc}.{again}") from exc
+        exit_incomplete_sync(exc, force=args.force)
     print(f"{written} row(s) written for {args.database_name}")
 
 

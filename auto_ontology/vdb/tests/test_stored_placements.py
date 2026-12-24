@@ -160,3 +160,111 @@ def test_writing_a_placement_twice_keeps_one_row() -> None:
         with psycopg.connect(get_postgres_connection_string()) as conn:
             conn.execute(f"DROP TABLE IF EXISTS vdb.{name}")
             conn.commit()
+
+
+def test_fetch_placement_rows_for_diff_scopes_by_placement_and_database(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import auto_ontology.vdb.postgres as pg_mod
+
+    executed: list[tuple[str, tuple]] = []
+
+    class FakeCursor:
+        def execute(self, query: object, params: tuple = ()) -> None:
+            executed.append((str(query), params))
+
+        def fetchall(self) -> list[tuple]:
+            return [
+                ("t1", "db_a", "Term: Order.", "m1", "row-a"),
+                ("t1", "db_b", "Term: Order.", None, "row-b"),
+                ("pql1", "", "PQL text", "m1", "row-pql"),
+            ]
+
+        def __enter__(self) -> FakeCursor:
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            pass
+
+    class FakeConn:
+        def cursor(self) -> FakeCursor:
+            return FakeCursor()
+
+        def __enter__(self) -> FakeConn:
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            pass
+
+    vdb = PostgresVDB(
+        connection_string="postgresql://unused",
+        collection_name="col",
+        schema_name="vdb",
+    )
+    monkeypatch.setattr(vdb, "_table_exists", lambda: True)
+    monkeypatch.setattr(pg_mod.psycopg, "connect", lambda *a, **kw: FakeConn())
+
+    rows = vdb.fetch_placement_rows_for_diff(["Term", "PqlAnalysis"])
+
+    assert rows == {
+        ("t1", "db_a"): [("Term: Order.", "m1", "row-a")],
+        ("t1", "db_b"): [("Term: Order.", None, "row-b")],
+        ("pql1", ""): [("PQL text", "m1", "row-pql")],
+    }
+    assert executed[0][1] == (["Term", "PqlAnalysis"],)
+
+    vdb.fetch_placement_rows_for_diff(["Term"], database_name="db_a")
+    assert executed[1][1] == (["Term"], "db_a")
+
+
+def test_delete_superseded_placements_keeps_placement_row_id(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import auto_ontology.vdb.postgres as pg_mod
+
+    executed: list[tuple] = []
+
+    class FakeCursor:
+        rowcount = 2
+
+        def execute(self, query: object, params: tuple = ()) -> None:
+            executed.append(params)
+
+        def __enter__(self) -> FakeCursor:
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            pass
+
+    class FakeConn:
+        def cursor(self) -> FakeCursor:
+            return FakeCursor()
+
+        def __enter__(self) -> FakeConn:
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            pass
+
+    vdb = PostgresVDB(
+        connection_string="postgresql://unused",
+        collection_name="col",
+        schema_name="vdb",
+    )
+    monkeypatch.setattr(vdb, "_table_exists", lambda: True)
+    monkeypatch.setattr(pg_mod.psycopg, "connect", lambda *a, **kw: FakeConn())
+
+    deleted = vdb.delete_superseded_placements(
+        {
+            ("t1", "db_a"): ["old-a1"],
+            ("pql1", ""): ["old-pql"],
+        }
+    )
+
+    assert deleted == 2
+    assert executed == [
+        (
+            ["old-a1", "old-pql"],
+            [placement_row_id("t1", "db_a"), placement_row_id("pql1", "")],
+        )
+    ]

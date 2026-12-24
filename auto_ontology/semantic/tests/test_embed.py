@@ -6,7 +6,19 @@
 
 from __future__ import annotations
 
-from auto_ontology.semantic.embed import _build_rows, _format_sample_values
+from types import SimpleNamespace
+from typing import Any
+from unittest.mock import MagicMock
+
+import pandas as pd
+import pytest
+
+from auto_ontology.semantic import embed as sem_embed
+from auto_ontology.semantic.embed import (
+    SemanticEmbedder,
+    _build_rows,
+    _format_sample_values,
+)
 
 
 def test_format_sample_values_handles_legacy_json_string_and_native_list() -> None:
@@ -70,3 +82,146 @@ def test_an_undocumented_column_embeds_its_name_and_samples() -> None:
     assert _attr_text(sample_values='["a"]') == (
         "ColumnAttribute: Total of Term Order.  Sample values: a."
     )
+
+
+def test_embed_term_rows_stamps_embed_model(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen_models: list[str | None] = []
+
+    def fake_batch_embed(rows: list[dict[str, Any]], params: Any) -> pd.DataFrame:
+        seen_models.extend(r["metadata"].get("embed_model") for r in rows)
+        return pd.DataFrame(
+            [
+                {**r, "metadata": {**r["metadata"], "embedding": [0.1, 0.2]}}
+                for r in rows
+            ]
+        )
+
+    monkeypatch.setattr(sem_embed, "batch_embed", fake_batch_embed)
+    embedder = SemanticEmbedder(
+        database_name="shop",
+        embed_params=SimpleNamespace(model_name="embed-v2"),
+        vdb=MagicMock(),
+    )
+
+    out = embedder.embed_term_rows(
+        {"id": "t1", "name": "Order", "description": "An order"},
+        [
+            {
+                "id": "a1",
+                "name": "Total",
+                "term_name": "Order",
+                "source_column": "total",
+            }
+        ],
+    )
+
+    assert seen_models == ["embed-v2", "embed-v2"]
+    assert [r["metadata"].get("embed_model") for r in out] == ["embed-v2", "embed-v2"]
+
+
+def test_embed_all_semantic_nodes_stamps_embed_model(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import auto_ontology.dal.terms as terms_dal
+
+    seen_models: list[str | None] = []
+    written_rows: list[dict[str, Any]] = []
+
+    monkeypatch.setattr(
+        terms_dal,
+        "fetch_all_terms_and_attributes",
+        lambda: (
+            [{"id": "t1", "name": "Order", "description": "An order", "synonyms": []}],
+            [
+                {
+                    "id": "a1",
+                    "name": "Total",
+                    "term_name": "Order",
+                    "source_column": "total",
+                }
+            ],
+        ),
+    )
+
+    def fake_batch_embed(rows: list[dict[str, Any]], params: Any) -> pd.DataFrame:
+        seen_models.extend(r["metadata"].get("embed_model") for r in rows)
+        return pd.DataFrame(
+            [
+                {**r, "metadata": {**r["metadata"], "embedding": [0.1, 0.2]}}
+                for r in rows
+            ]
+        )
+
+    monkeypatch.setattr(sem_embed, "batch_embed", fake_batch_embed)
+    monkeypatch.setattr(
+        sem_embed,
+        "write_embedded_rows",
+        lambda vdb, rows: written_rows.extend(rows) or len(rows),
+    )
+    embedder = SemanticEmbedder(
+        database_name="shop",
+        embed_params=SimpleNamespace(model_name="embed-v2"),
+        vdb=MagicMock(),
+    )
+
+    count = sem_embed.embed_all_semantic_nodes(embedder)
+
+    assert count == 2
+    assert seen_models == ["embed-v2", "embed-v2"]
+    assert [r["metadata"].get("embed_model") for r in written_rows] == [
+        "embed-v2",
+        "embed-v2",
+    ]
+
+
+def test_build_column_attribute_semantic_rows_matches_build_rows() -> None:
+    from auto_ontology.server.model_interchange.embed import (
+        build_column_attribute_semantic_rows,
+    )
+
+    sample = ["x" * 100]
+    expected = _build_rows(
+        "shop",
+        {"synonyms": ["Purchase", "Buy"]},
+        [
+            {
+                "id": "a1",
+                "name": "Payload",
+                "description": "Attr desc",
+                "column_description": "Raw JSON payload",
+                "term_name": "Order",
+                "source_column": "payload",
+                "table_id": "tbl-1",
+                "table_name": "orders",
+                "is_unique": False,
+                "sample_values": sample,
+                "schema_name": "public",
+                "family_prefix": "ORD_",
+                "datatype": "jsonb",
+            }
+        ],
+    )
+    actual = build_column_attribute_semantic_rows(
+        database_name="shop",
+        live_id="a1",
+        name="Payload",
+        description="Attr desc",
+        column_description="Raw JSON payload",
+        term_name="Order",
+        term_synonyms=["Purchase", "Buy"],
+        family_prefix="ORD_",
+        datatype="jsonb",
+        source_column="payload",
+        table_id="tbl-1",
+        table_name="orders",
+        is_unique=False,
+        sample_values=sample,
+        schema_name="public",
+    )
+
+    assert actual == expected
+    assert actual[0]["metadata"]["data_type"] == "jsonb"
+    assert "(Purchase, Buy), family ORD_" in actual[0]["text"]
+    assert "Sample values:" not in actual[0]["text"]

@@ -10,7 +10,7 @@ import logging
 from dataclasses import dataclass
 from typing import Any
 
-from auto_ontology.utils.embedding import EmbedParams, batch_embed
+from auto_ontology.utils.embedding import EmbedParams, batch_embed, stamp_embed_model
 from auto_ontology.utils.model_config import resolve
 from auto_ontology.utils.sample_values import stringify_sample_values
 from auto_ontology.vdb import get_semantic_vdb
@@ -77,6 +77,7 @@ class SemanticEmbedder:
         if not rows:
             return []
 
+        stamp_embed_model(rows, self.embed_params)
         embedded_df = batch_embed(rows, self.embed_params)
         if embedded_df is None or embedded_df.empty:
             logger.warning(
@@ -174,6 +175,7 @@ def embed_all_semantic_nodes(
         logger.info("embed_all_semantic_nodes: no rows to embed")
         return 0
 
+    stamp_embed_model(all_rows, embedder.embed_params)
     embedded_df = batch_embed(all_rows, embedder.embed_params)
     if embedded_df is None or embedded_df.empty:
         logger.warning("embed_all_semantic_nodes: embed produced no rows")

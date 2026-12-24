@@ -58,8 +58,9 @@ node.
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, NoReturn
 
 from auto_ontology.catalog.constants import Labels
 from auto_ontology.dal.datasources import fetch_tables_and_columns_by_database
@@ -84,11 +85,11 @@ _warned_unstamped: set[str] = set()
 @dataclass(frozen=True)
 class EmbedDiff:
     to_embed: list[dict[str, Any]]
-    #: Changed nodes, mapped to the ids of the stored rows that were read for
-    #: them: exactly the rows to delete once the replacement is written.
-    replaced: dict[str, list[str]]
-    #: Ids of rows whose node is no longer in the catalog.
-    removed: set[str]
+    #: Changed nodes (or placements), mapped to the ids of the stored rows that
+    #: were read for them: exactly the rows to delete once written.
+    replaced: dict[Any, list[str]]
+    #: Keys of rows whose entity is no longer in the catalog/semantic store.
+    removed: set[Any]
     unchanged: int
 
 
@@ -99,26 +100,29 @@ def _row_id(row: dict[str, Any]) -> str | None:
 
 def diff_rows(
     wanted: list[dict[str, Any]],
-    stored: dict[str, list[tuple[str, str | None, str]]],
+    stored: dict[Any, list[tuple[str, str | None, str]]],
     embed_model: str,
     *,
     force: bool = False,
+    key: Callable[[dict[str, Any]], Any] = _row_id,
 ) -> EmbedDiff:
     """Split *wanted* rows against *stored* ones into embed / replace / remove.
 
     With *force* every wanted row is embedded, and replaces its stored one.
+    *key* defaults to node ``id`` for data-tier sync and may be a tuple key
+    (e.g. ``(id, database_name)``) for multi-database placement sync.
     """
     to_embed: list[dict[str, Any]] = []
-    replaced: dict[str, list[str]] = {}
+    replaced: dict[Any, list[str]] = {}
     unchanged = 0
-    seen: set[str] = set()
+    seen: set[Any] = set()
 
     for row in wanted:
-        node_id = _row_id(row)
-        if node_id is None:
+        entry_key = key(row)
+        if entry_key is None:
             continue
-        seen.add(node_id)
-        existing = stored.get(node_id)
+        seen.add(entry_key)
+        existing = stored.get(entry_key)
         if not existing:
             to_embed.append(row)
             continue
@@ -130,7 +134,7 @@ def diff_rows(
         if clean and current and not force:
             unchanged += 1
             continue
-        replaced[node_id] = [row_id for _, _, row_id in existing]
+        replaced[entry_key] = [row_id for _, _, row_id in existing]
         to_embed.append(row)
 
     return EmbedDiff(
@@ -153,6 +157,23 @@ class IncompleteSyncError(RuntimeError):
         self.retryable = retryable
 
 
+def exit_incomplete_sync(exc: IncompleteSyncError, *, force: bool) -> NoReturn:
+    """Abort a rebuild CLI cleanly with retry guidance matching *exc*."""
+    # Not a success: skipped rows still carry old vectors, and without --force
+    # they would look current on the next run.
+    again = ""
+    if exc.retryable:
+        again = " Run it again with --force." if force else " Run it again."
+    raise SystemExit(f"Incomplete: {exc}.{again}") from exc
+
+
+def count_unstamped_rows(
+    stored: dict[Any, list[tuple[str, str | None, str]]],
+) -> int:
+    """Count stored rows lacking an ``embed_model`` stamp."""
+    return sum(1 for rows in stored.values() for _, model, _ in rows if model is None)
+
+
 def _warn_unstamped(
     database_name: str, stored: dict[str, list[tuple[str, str | None, str]]]
 ) -> None:
@@ -161,9 +182,7 @@ def _warn_unstamped(
     Rows written before the stamp existed count as current, so after the
     embedding model changes they are not detected as stale.
     """
-    unstamped = sum(
-        1 for rows in stored.values() for _, model, _ in rows if model is None
-    )
+    unstamped = count_unstamped_rows(stored)
     if not unstamped or database_name in _warned_unstamped:
         return
     _warned_unstamped.add(database_name)

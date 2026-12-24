@@ -631,7 +631,14 @@ def embed_rows(
         ) from exc
 
     embedded = [
-        {**row, "metadata": {**(row.get("metadata") or {}), "embedding": vector}}
+        {
+            **row,
+            "metadata": {
+                **(row.get("metadata") or {}),
+                EMBED_MODEL_KEY: params.model_name,
+                "embedding": vector,
+            },
+        }
         for row, vector in zip(rows, vectors)
         if vector
     ]
@@ -656,6 +663,7 @@ def embed_rows_into_vdb(
     if not rows:
         return 0
     before = time.time()
+    stamp_embed_model(rows, params)
     embedded = embed_rows(rows, params, what=what)
     written = write_embedded_rows(vdb, embedded)
     logger.info(
@@ -667,6 +675,44 @@ def embed_rows_into_vdb(
         time.time() - before,
     )
     return written
+
+
+def docs_to_embed_rows(
+    docs: list[dict[str, Any]],
+    database_name: str | None = None,
+    *,
+    default_label: str = "",
+) -> list[dict[str, Any]]:
+    """Build embed-ready VDB rows from document dicts (``id``, ``name``, ``label``, ``text``)."""
+    rows: list[dict[str, Any]] = []
+    for item in docs:
+        node_id = item.get("id")
+        path = (
+            f"auto_ontology:{node_id}"
+            if node_id is not None
+            else "auto_ontology:unknown"
+        )
+        tabular_fields: dict[str, Any] = {
+            "id": node_id,
+            "label": item.get("label") or default_label,
+            "name": item.get("name", ""),
+            "source_path": path,
+            "database_name": database_name,
+        }
+        if "source" in item:
+            tabular_fields["source"] = item.get("source") or ""
+        rows.append(
+            {
+                "text": (item.get("text") or "").strip(),
+                "path": path,
+                "page_number": -1,
+                "metadata": {
+                    **tabular_fields,
+                    "content_metadata": dict(tabular_fields),
+                },
+            }
+        )
+    return rows
 
 
 def embed_docs_into_vdb(
@@ -691,32 +737,6 @@ def embed_docs_into_vdb(
     if not docs:
         return 0
 
-    rows = []
-    for item in docs:
-        node_id = item.get("id")
-        path = (
-            f"auto_ontology:{node_id}"
-            if node_id is not None
-            else "auto_ontology:unknown"
-        )
-        tabular_fields = {
-            "id": node_id,
-            "label": item.get("label", ""),
-            "name": item.get("name", ""),
-            "source_path": path,
-            "database_name": database_name,
-            "source": item.get("source", ""),
-        }
-        rows.append(
-            {
-                "text": (item.get("text") or "").strip(),
-                "path": path,
-                "page_number": -1,
-                "metadata": {
-                    **tabular_fields,
-                    "content_metadata": dict(tabular_fields),
-                },
-            }
-        )
+    rows = docs_to_embed_rows(docs, database_name)
     label = str(docs[0].get("label") or "document")
     return embed_rows_into_vdb(rows, embed_params, vdb, what=label)
