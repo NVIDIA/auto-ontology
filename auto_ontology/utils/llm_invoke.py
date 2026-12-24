@@ -168,6 +168,11 @@ _RETRYABLE_TOKENS = (
     # so "[502]" does not match a 502 that is only part of the message text.
     "[502]",
     "Bad Gateway",
+    # The same proxy answers 504 when the model is too slow to reply. A proxy's
+    # own HTML page may carry only the phrase, and nginx hyphenates it.
+    "[504]",
+    "Gateway Timeout",
+    "Gateway Time-out",
     "ResourceExhausted",
     "Service Unavailable",
     "timed out",
@@ -767,7 +772,7 @@ def invoke_with_structured_output(
                 )
                 return None
         logger.error(
-            f"invoke_with_structured_output failed for {schema_name} after {RETRY_MAX_ATTEMPTS} attempts: "
+            f"invoke_with_structured_output failed for {schema_name}: "
             f"{type(e).__name__}: {e}",
             exc_info=True,
         )
