@@ -48,6 +48,7 @@ _FK_COLUMNS = [
     "referenced_schema",
     "referenced_table",
     "referenced_column",
+    "constraint_name",
 ]
 
 
@@ -196,6 +197,7 @@ class MSSQLDatabase(SQLDatabase):
     supports_statement_timeout = True
     requires_bound_catalog = True
     catalog_case_sensitive = True
+    identifier_case_sensitive = True
 
     def __init__(
         self,
@@ -549,7 +551,8 @@ class MSSQLDatabase(SQLDatabase):
                 source_column.name AS column_name,
                 target_schema.name AS referenced_schema,
                 target_table.name AS referenced_table,
-                target_column.name AS referenced_column
+                target_column.name AS referenced_column,
+                OBJECT_NAME(fk.constraint_object_id) AS constraint_name
             FROM sys.foreign_key_columns AS fk
             JOIN sys.tables AS source_table
               ON fk.parent_object_id = source_table.object_id
@@ -586,7 +589,8 @@ class MSSQLDatabase(SQLDatabase):
         # Database identifiers follow the server collation. ComparisonStyle bit
         # 0 indicates case-insensitive comparison. Keep exact matching if unknown.
         result = self.execute(
-            "SELECT DB_NAME(), CONVERT(int, SERVERPROPERTY('ComparisonStyle')) & 1",
+            "SELECT DB_NAME(), CONVERT(int, SERVERPROPERTY('ComparisonStyle')) & 1, "
+            "CASE WHEN N'a' = N'A' THEN 1 ELSE 0 END",
             timeout_s=_PING_TIMEOUT_S,
         )
         if (
@@ -595,7 +599,10 @@ class MSSQLDatabase(SQLDatabase):
         ):
             raise RuntimeError("SQL Server did not select the requested database")
         self._bound_catalog = str(result.iloc[0, 0])
-        self.catalog_case_sensitive = not bool(result.iloc[0, 1] == 1)
+        self.catalog_case_sensitive = result.iloc[0, 1] != 1
+        # Table and schema identifiers use the database collation, which can
+        # differ from the server collation used for database names.
+        self.identifier_case_sensitive = result.iloc[0, 2] != 1
 
     def close(self) -> None:
         """Sessions are closed by the owning operation or extraction context."""

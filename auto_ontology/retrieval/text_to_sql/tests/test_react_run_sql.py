@@ -935,3 +935,78 @@ def test_sql_server_catalog_binding_respects_server_collation(sql: str) -> None:
     assert not tool.sql_server_catalog_scope_problems(statement, connector)
     connector.catalog_case_sensitive = True
     assert tool.sql_server_catalog_scope_problems(statement, connector)
+
+
+def _receiver_catalog(*, case_sensitive: bool) -> tool.SchemaCatalog:
+    from auto_ontology.catalog.model.schema import Schema
+
+    def owner(schema: str, pairs: list[tuple[str, str]]) -> Schema:
+        columns = pd.DataFrame(
+            [
+                {
+                    "table_schema": schema,
+                    "table_name": table,
+                    "column_name": column,
+                    "data_type": "geometry",
+                }
+                for table, column in pairs
+            ]
+        )
+        return Schema(
+            schema_tables_df=columns[["table_schema", "table_name"]]
+            .drop_duplicates()
+            .copy(),
+            schema_columns_df=columns,
+            is_creation_mode=False,
+        )
+
+    return tool.SchemaCatalog(
+        {
+            "sales": owner("sales", [("Orders", "id"), ("orders", "shape")]),
+            "archive": owner("archive", [("Orders", "shape")]),
+            "Sales": owner("Sales", [("Orders", "shape")]),
+        },
+        identifier_case_sensitive=case_sensitive,
+    )
+
+
+@pytest.mark.parametrize(
+    "table,case_sensitive,allowed",
+    [
+        ("sales.Orders", True, False),
+        ("sales.orders", True, True),
+        ("Sales.Orders", True, True),
+        ("SALES.Orders", True, False),
+        ("Orders", True, False),
+        ("sales.Orders", False, False),
+        ("ARCHIVE.orders", False, True),
+        ("ARCHIVE.orders", True, False),
+    ],
+)
+def test_column_method_requires_one_matching_table(
+    table: str,
+    case_sensitive: bool,
+    allowed: bool,
+) -> None:
+    catalog = _receiver_catalog(case_sensitive=case_sensitive)
+    for source in [table, f"(SELECT * FROM {table})"]:
+        statement = parse_one(
+            f"SELECT r.shape.STArea() FROM {source} AS r", read="tsql"
+        )
+        problems = tool.catalog_scope_problems(
+            statement, "Shop", "tsql", schema_catalog=catalog
+        )
+        assert (not problems) == allowed
+
+
+def test_column_method_cannot_borrow_another_tables_column(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    connector = _SQLServerConnector(SHOP_SCRIPT)
+    catalog = _receiver_catalog(case_sensitive=True)
+    monkeypatch.setattr(tool, "catalog_for", lambda *_: catalog)
+    ctx = ToolContext(connectors=[connector])
+    ctx.show_table("sales", "Orders")
+    result = tool.run_sql(ctx, "SELECT r.shape.STArea() FROM sales.Orders AS r")
+    assert "Not allowed: catalog" in result
+    assert connector.executed == []

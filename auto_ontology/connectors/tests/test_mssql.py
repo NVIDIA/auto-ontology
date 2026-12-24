@@ -19,6 +19,11 @@ from auto_ontology.connectors.base import StatementTimeout
 from auto_ontology.connectors.connection_string_factory import build_connection_string
 from auto_ontology.connectors.mssql import (
     MSSQLDatabase,
+    _TABLE_COLUMNS,
+    _COLUMN_COLUMNS,
+    _VIEW_COLUMNS,
+    _PK_COLUMNS,
+    _FK_COLUMNS,
     _SQL_SS_TIMESTAMPOFFSET,
     _SQL_SS_UDT,
     _odbc_connection_string,
@@ -27,7 +32,10 @@ from auto_ontology.connectors.mssql import (
 from auto_ontology.connectors.registry import CONNECTOR_REGISTRY, create_connector
 
 
-_PING_SQL = "SELECT DB_NAME(), CONVERT(int, SERVERPROPERTY('ComparisonStyle')) & 1"
+_PING_SQL = (
+    "SELECT DB_NAME(), CONVERT(int, SERVERPROPERTY('ComparisonStyle')) & 1, "
+    "CASE WHEN N'a' = N'A' THEN 1 ELSE 0 END"
+)
 
 
 def test_mssql_connector_is_registered() -> None:
@@ -145,6 +153,7 @@ def test_registry_creates_read_only_mssql_connector(
     assert "Server={tcp:db.example.com,1433}" in connects[0][0]
     assert connects[0][1] == {"autocommit": True, "timeout": 15}
     assert database.catalog_case_sensitive is False
+    assert database.identifier_case_sensitive is True
     assert connections[0].cursor_instance.executed == (_PING_SQL, None)
     assert connections[0].cursor_instance.timeout == 30
     assert connections[0].cursor_instance.closed
@@ -238,27 +247,39 @@ def test_schema_picker_lists_visible_schemas_without_saved_filter(
     assert db.get_schemas() == ["Sales", "ops"]
 
 
+_METADATA_COLUMNS = {
+    "get_tables": _TABLE_COLUMNS,
+    "get_columns": _COLUMN_COLUMNS,
+    "get_views": _VIEW_COLUMNS,
+    "get_pks": _PK_COLUMNS,
+    "get_fks": _FK_COLUMNS,
+}
+
+
+def _assert_empty_metadata(database: MSSQLDatabase) -> None:
+    for method, columns in _METADATA_COLUMNS.items():
+        frame = getattr(database, method)()
+        assert frame.empty, method
+        assert frame.columns.tolist() == columns, method
+
+
 def test_metadata_methods_return_expected_empty_shapes(
     monkeypatch: MonkeyPatch,
 ) -> None:
     statements: list[str] = []
+    descriptions = iter([[], *_METADATA_COLUMNS.values()])  # ping, then metadata
 
     def connect(_connection_string: str, **_kwargs: Any) -> FakeConnection:
-        return FakeConnection(statements)
+        cursor = FakeCursor(
+            statements, description=[(name,) for name in next(descriptions)], rows=[]
+        )
+        return FakeConnection(cursor=cursor)
 
     _mock_pyodbc(monkeypatch, connect)
     database = MSSQLDatabase("mssql://analyst:secret@db.example.com/sales")
     statements.clear()
-
     assert list(database.get_queries().columns) == ["end_time", "query_text"]
-    for method in (
-        database.get_tables,
-        database.get_columns,
-        database.get_views,
-        database.get_pks,
-        database.get_fks,
-    ):
-        assert isinstance(method(), pd.DataFrame)
+    _assert_empty_metadata(database)
 
     assert "INFORMATION_SCHEMA.TABLES" in statements[0]
     assert "'view'" in statements[0]
@@ -274,6 +295,7 @@ def test_metadata_methods_return_expected_empty_shapes(
     assert "v.is_ms_shipped = 0" in views_sql
     assert "PRIMARY KEY" in statements[3]
     assert "sys.foreign_key_columns" in statements[4]
+    assert "OBJECT_NAME(fk.constraint_object_id) AS constraint_name" in statements[4]
     assert "parent_column_id" in statements[4]
     assert "referenced_column_id" in statements[4]
     assert "INFORMATION_SCHEMA.KEY_COLUMN_USAGE" not in statements[4]
@@ -311,6 +333,7 @@ def test_get_fks_discovers_reference_to_standalone_unique_index(
         "dbo",
         "customers",
         "external_code",
+        "fk_external_code",
     )
 
     def connect(_connection_string: str, **_kwargs: Any) -> FakeConnection:
@@ -323,6 +346,7 @@ def test_get_fks_discovers_reference_to_standalone_unique_index(
                 ("referenced_schema",),
                 ("referenced_table",),
                 ("referenced_column",),
+                ("constraint_name",),
             ],
             rows=[fk_row],
         )
@@ -342,6 +366,7 @@ def test_get_fks_discovers_reference_to_standalone_unique_index(
             "referenced_schema": "dbo",
             "referenced_table": "customers",
             "referenced_column": "external_code",
+            "constraint_name": "fk_external_code",
         }
     ]
     sql = statements[0]
@@ -455,8 +480,8 @@ class FakeCursor:
     ) -> None:
         self.executed = (statement, parameters)
         if statement == _PING_SQL:
-            self.description = [("name",), ("ignore_case",)]
-            self.rows = [("sales", 1)]
+            self.description = [("name",), ("ignore_case",), ("db_ignore_case",)]
+            self.rows = [("sales", 1, 0)]
         if self.statements is not None:
             self.statements.append(statement)
 
@@ -535,8 +560,8 @@ def test_schema_allowlist_restricts_all_catalog_reads(monkeypatch: MonkeyPatch) 
             self.executed = (statement, parameters)
             executed.append((statement, parameters))
             if statement == _PING_SQL:
-                self.description = [("name",), ("ignore_case",)]
-                self.rows = [("sales", 1)]
+                self.description = [("name",), ("ignore_case",), ("db_ignore_case",)]
+                self.rows = [("sales", 1, 0)]
             elif "FROM sys.schemas" in statement:
                 self.description = [("name",)]
                 self.rows = [("Sales",), ("sales",), ("finance",), ("hr",)]
@@ -595,11 +620,36 @@ def test_schema_allowlist_restricts_all_catalog_reads(monkeypatch: MonkeyPatch) 
                     ("referenced_schema",),
                     ("referenced_table",),
                     ("referenced_column",),
+                    ("constraint_name",),
                 ]
                 self.rows = [
-                    ("finance", "invoices", "order_id", "Sales", "orders", "id"),
-                    ("finance", "invoices", "emp_id", "hr", "employees", "id"),
-                    ("hr", "employees", "mgr_id", "hr", "employees", "id"),
+                    (
+                        "finance",
+                        "invoices",
+                        "order_id",
+                        "Sales",
+                        "orders",
+                        "id",
+                        "fk_order",
+                    ),
+                    (
+                        "finance",
+                        "invoices",
+                        "emp_id",
+                        "hr",
+                        "employees",
+                        "id",
+                        "fk_employee",
+                    ),
+                    (
+                        "hr",
+                        "employees",
+                        "mgr_id",
+                        "hr",
+                        "employees",
+                        "id",
+                        "fk_manager",
+                    ),
                 ]
 
     _mock_pyodbc(
@@ -632,6 +682,7 @@ def test_schema_allowlist_restricts_all_catalog_reads(monkeypatch: MonkeyPatch) 
             "referenced_schema": "Sales",
             "referenced_table": "orders",
             "referenced_column": "id",
+            "constraint_name": "fk_order",
         }
     ]
     # sys.schemas was queried once; every metadata query pushed parameterized IN (?, ?).
@@ -657,8 +708,8 @@ def test_unmatched_schema_allowlist_returns_empty_frames(
         ) -> None:
             executed.append(statement)
             if statement == _PING_SQL:
-                self.description = [("name",), ("ignore_case",)]
-                self.rows = [("sales", 1)]
+                self.description = [("name",), ("ignore_case",), ("db_ignore_case",)]
+                self.rows = [("sales", 1, 0)]
             elif "FROM sys.schemas" in statement:
                 self.description = [("name",)]
                 self.rows = [("dbo",)]
@@ -672,16 +723,7 @@ def test_unmatched_schema_allowlist_returns_empty_frames(
     )
     executed.clear()
 
-    assert database.get_tables().empty
-    assert list(database.get_tables().columns) == [
-        "table_schema",
-        "table_name",
-        "table_type",
-    ]
-    assert database.get_columns().empty
-    assert database.get_views().empty
-    assert database.get_pks().empty
-    assert database.get_fks().empty
+    _assert_empty_metadata(database)
     # Only the single sys.schemas lookup ran; no metadata queries were needed.
     assert len(executed) == 1
     assert "FROM sys.schemas" in executed[0]

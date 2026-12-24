@@ -390,8 +390,12 @@ def test_retry_connectors_warns_when_recovered_name_duplicates_cached(
     monkeypatch.setattr(
         "auto_ontology.dal.connections.list_connections",
         lambda: [
-            {"connection_string": "sqlite:///ok", "type": "sqlite"},
-            {"connection_string": "sqlite:///flaky", "type": "sqlite"},
+            {"database": "ok", "connection_string": "sqlite:///ok", "type": "sqlite"},
+            {
+                "database": "flaky",
+                "connection_string": "sqlite:///flaky",
+                "type": "sqlite",
+            },
         ],
     )
     monkeypatch.setattr(registry, "_connectors", None)
@@ -421,16 +425,12 @@ def test_retry_thread_start_failure_preserves_cached_connectors_and_clears_marke
     from auto_ontology.connectors import registry
 
     healthy = SimpleNamespace(database_name="ok", close=lambda: None)
-    pending_calls: list[str] = []
-
-    def pending_source() -> tuple[str, None, object]:
-        pending_calls.append("called")
-        return ("sqlite:///flaky", None, registry.TableFilter())
+    monkeypatch.setattr(
+        registry, "create_connector", lambda *_a, **_kw: pytest.fail("retry ran inline")
+    )
 
     monkeypatch.setattr(registry, "_connectors", [healthy])
-    monkeypatch.setattr(
-        registry, "_pending", [registry._Source("flaky", pending_source)]
-    )
+    monkeypatch.setattr(registry, "_pending", [registry._Source("flaky")])
     monkeypatch.setattr(registry, "_retry_after", 0.0)
     monkeypatch.setattr(registry, "_retrying_generation", None)
     monkeypatch.setattr(registry, "_loading_token", None)
@@ -450,7 +450,6 @@ def test_retry_thread_start_failure_preserves_cached_connectors_and_clears_marke
     assert result == [healthy]
     assert registry._retrying_generation is None
     assert registry._retry_after > time.monotonic() - 1.0
-    assert pending_calls == []
 
 
 def test_malformed_connection_string_does_not_stop_healthy_sources(
@@ -584,3 +583,74 @@ def test_failed_snapshot_keeps_published_connectors_open(
     assert registry.get_connectors() == [connector]
     assert registry.get_connectors() == [connector]
     connector.close.assert_not_called()
+
+
+def test_retry_rereads_saved_credentials_and_filters(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from auto_ontology.connectors import registry
+
+    records = [{"database": "shop", "password": "old", "schemas": ["legacy"]}]
+    attempts = []
+
+    def create(
+        cs: str, schemas: list[str], table_filter: TableFilter
+    ) -> SimpleNamespace:
+        attempts.append((cs, schemas, table_filter.keep("tmp")))
+        if cs == "old":
+            raise RuntimeError("login rejected")
+        return SimpleNamespace(database_name="shop", close=lambda: None)
+
+    monkeypatch.setattr(registry, "_connectors", None)
+    monkeypatch.setattr(registry, "_pending", [])
+    monkeypatch.setattr(registry, "_retry_after", 0.0)
+    monkeypatch.setattr(
+        registry, "build_connection_string", lambda conn: conn["password"]
+    )
+    monkeypatch.setattr(registry, "create_connector", create)
+    monkeypatch.setattr(
+        "auto_ontology.dal.connections.list_connections", lambda: records
+    )
+    assert registry.get_connector_snapshot().unavailable("shop")
+
+    def unavailable() -> None:
+        raise RuntimeError("store unavailable")
+
+    with monkeypatch.context() as outage:
+        outage.setattr("auto_ontology.dal.connections.list_connections", unavailable)
+        registry._retry_connectors(registry._pending, registry._cache_generation, set())
+        assert registry.get_connector_snapshot().unavailable("shop")
+    records[:] = [
+        {
+            "database": "shop",
+            "password": "new",
+            "schemas": ["sales"],
+            "table_deny_regex": "^tmp$",
+        }
+    ]
+    registry._retry_connectors(registry._pending, registry._cache_generation, set())
+    assert attempts == [("old", ["legacy"], True), ("new", ["sales"], False)]
+    assert registry.get_connector_snapshot().resolve("shop") is not None
+    assert not registry.get_connector_snapshot().pending
+
+
+def test_retry_drops_deleted_source_only_after_confirmed_removal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from auto_ontology.connectors import registry
+
+    healthy = SimpleNamespace(database_name="live")
+    monkeypatch.setattr(registry, "_connectors", [healthy])
+    monkeypatch.setattr(registry, "_pending", [registry._Source("gone")])
+    monkeypatch.setattr(registry, "_retry_after", 0.0)
+    monkeypatch.setattr("auto_ontology.dal.connections.list_connections", lambda: [])
+    for present in (True, False):
+        monkeypatch.setattr(
+            "auto_ontology.connectors.vault.has_secret", lambda _: present
+        )
+        registry._retry_connectors(
+            registry._pending, registry._cache_generation, {"live"}
+        )
+        snapshot = registry.get_connector_snapshot()
+        assert snapshot.loaded == (healthy,)
+        assert snapshot.unavailable("gone") is present

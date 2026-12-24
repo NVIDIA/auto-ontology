@@ -206,14 +206,54 @@ def test_resolve_indices_runs_entity_sql_read_only_and_capped() -> None:
 
 
 @pytest.mark.parametrize(
+    "sql,table,column",
+    [
+        (
+            "SELECT o.shape.STBuffer(1).ToString() FROM dbo.regions AS o",
+            "regions",
+            "shape",
+        ),
+        (
+            "SELECT o.payload.value('(/r/@id)[1]', 'int') FROM dbo.orders AS o",
+            "orders",
+            "payload",
+        ),
+    ],
+)
+def test_sql_server_entity_methods_require_verified_base_columns(
+    monkeypatch: pytest.MonkeyPatch,
+    sql: str,
+    table: str,
+    column: str,
+) -> None:
+    from auto_ontology.retrieval.text_to_sql.react import run_sql
+    from auto_ontology.retrieval.text_to_sql.tests.react_fakes import FakeCatalog
+
+    connector = _SqlServerReadOnlyConnector()
+    with pytest.raises(ValueError, match="Entity-selection SQL was not run"):
+        pql_gen._run_entity_sql(connector, sql)
+    assert connector.calls == []
+
+    connector.database_name = "Shop"
+    monkeypatch.setattr(run_sql, "catalog_for", lambda *_: FakeCatalog({table: ["id"]}))
+    with pytest.raises(ValueError, match="Entity-selection SQL was not run"):
+        pql_gen._run_entity_sql(connector, sql)
+    assert connector.calls == []
+
+    monkeypatch.setattr(
+        run_sql, "catalog_for", lambda *_: FakeCatalog({table: [column]})
+    )
+    pql_gen._run_entity_sql(connector, sql)
+    assert len(connector.calls) == 1
+
+
+@pytest.mark.parametrize(
     ("entity_sql", "table_names"),
     [
         ("SELECT order_id FROM orders", None),
         ("SELECT order_id FROM Shop.dbo.orders", None),
         ("SELECT order_id FROM shop.dbo.orders", None),
-        ("SELECT o.shape.STBuffer(1).ToString() FROM dbo.regions AS o", None),
         ("SELECT order_id FROM orders", {"orders": "[dbo].[orders]"}),
-        ("SELECT o.payload.value('(/r/@id)[1]', 'int') FROM dbo.orders AS o", None),
         (
             "WITH c(payload) AS (SELECT 1) "
             "SELECT c.payload.value('(/r/@id)[1]', 'int') FROM c",

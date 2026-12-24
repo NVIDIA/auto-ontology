@@ -83,7 +83,10 @@ when extraction ends. A failed statement discards the session. The next call
 opens a new one without automatically replaying the failed SQL. Agent queries
 use separate sessions. For three-part references, case may differ from `DB_NAME()`
 when the server collation ignores case. Otherwise match the database name
-exactly or use `schema.table`.
+exactly or use `schema.table`. For SQL Server column methods such as
+`r.shape.STArea()`, qualify the base table (for example, `FROM dbo.regions AS r`)
+and use the column spelling in the catalog. The agent needs an unambiguous
+table and column to distinguish a method call from a cross-database function.
 
 #### Driver prerequisite
 

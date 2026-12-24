@@ -11,7 +11,7 @@ import os
 import re
 import threading
 import time
-from typing import Any, Callable, Mapping, NamedTuple
+from typing import Any, Mapping, NamedTuple
 from urllib.parse import unquote_plus, urlparse
 
 from auto_ontology.catalog.table_filter import TableFilter, from_connection
@@ -69,7 +69,6 @@ CONNECTOR_REGISTRY: dict[str, type[SQLDatabase]] = {
     "odbc": ODBCDatabase,
 }
 
-_Spec = tuple[str, "list[str] | None", TableFilter]
 ScopeToken = tuple[str | None, tuple[str, ...], str, str, str]
 
 
@@ -78,17 +77,15 @@ class StaleScopeError(RuntimeError):
 
 
 class _Source(NamedTuple):
+    """Retry by saved name, or by URL for environment-only sources."""
+
     database: str
-    build: Callable[[], _Spec]
-    scope_token: ScopeToken | None = None
+    env_url: str | None = None
 
 
 _connectors: list[SQLDatabase] | None = None
 
-#: Connections that could not be loaded, each with a name and a builder for its
-#: ``(connection_string, schemas, table_filter)`` spec. They are retried, and the
-#: ones that load join ``_connectors``, so the healthy connectors are cached
-#: (and closed on invalidation) like any other.
+# Never cache a failed source's resolved Vault credentials or filter settings.
 _pending: list[_Source] = []
 _retry_after: float = 0.0
 _RETRY_INTERVAL_S = 30.0
@@ -420,6 +417,7 @@ def _load_connector(
     source: _Source,
     loaded: list[SQLDatabase],
     *,
+    connection: dict[str, Any] | None = None,
     existing_names: set[str] | None = None,
 ) -> bool:
     """Build one connector from *source* and append it to *loaded*.
@@ -428,7 +426,14 @@ def _load_connector(
     the remaining connections still load.
     """
     try:
-        cs, schemas, table_filter = source.build()
+        if connection is not None:
+            cs = build_connection_string(connection)
+            schemas = schema_filter(connection)
+            table_filter = _table_filter(connection)
+        elif source.env_url is not None:
+            cs, schemas, table_filter = source.env_url, None, TableFilter()
+        else:
+            return False
     except Exception:
         logger.exception("Skipping a connection: cannot build its connection string")
         return False
@@ -442,8 +447,8 @@ def _load_connector(
             redact_connection_string(cs),
         )
         return False
-    if source.scope_token is not None:
-        connector.authorized_scope_token = source.scope_token
+    if connection is not None:
+        connector.authorized_scope_token = connection_scope_token(connection)
     database_name = connector.database_name
     if (existing_names and database_name in existing_names) or any(
         other.database_name == database_name for other in loaded
@@ -466,17 +471,52 @@ def _retry_connectors(
     """Retry unavailable sources off the request path and publish the results."""
     global _connectors, _pending, _retry_after, _retrying_generation
     loaded: list[SQLDatabase] = []
-    pending = [
-        source
-        for source in sources
-        if not _load_connector(source, loaded, existing_names=existing_names)
-    ]
+    pending: list[_Source] = []
+    # Resolve the current catalog once per batch, outside the cache lock.
+    # A failed read must not replay old credentials or trigger env fallback.
+    current: dict[str, dict[str, Any]] | None = None
+    if any(source.env_url is None for source in sources):
+        from auto_ontology.dal.connections import list_connections
+
+        try:
+            current = {
+                str(c.get("database") or "").strip(): c for c in list_connections()
+            }
+        except Exception:
+            logger.exception("Failed to refresh unavailable connections")
+
+    for source in sources:
+        connection = None
+        if source.env_url is None:
+            if current is None:
+                pending.append(source)
+                continue
+            connection = current.get(source.database)
+            if connection is None:
+                # list_connections also omits unresolved Vault-only records.
+                # Drop a deleted source only when the secret is gone too.
+                from auto_ontology.connectors.vault import has_secret
+
+                try:
+                    if has_secret(source.database):
+                        pending.append(source)
+                except Exception:
+                    logger.exception("Could not verify removal of %r", source.database)
+                    pending.append(source)
+                continue
+        if not _load_connector(
+            source, loaded, connection=connection, existing_names=existing_names
+        ):
+            pending.append(source)
 
     with _connectors_condition:
         if generation != _cache_generation or _connectors is None:
             stale_connectors = loaded
         else:
             _connectors.extend(loaded)
+            if not _connectors and not pending:
+                # The last failed record was deleted. Allow a fresh cold load.
+                _connectors = None
             _pending = pending
             _retry_after = time.monotonic() + _RETRY_INTERVAL_S
             stale_connectors = []
@@ -585,18 +625,10 @@ def get_connector_snapshot() -> ConnectorSnapshot:
         stale_load = False
         published = False
         try:
-            sources: list[_Source] = []
+            sources: list[tuple[_Source, dict[str, Any] | None]] = []
             try:
                 sources = [
-                    _Source(
-                        str(conn.get("database") or "").strip(),
-                        lambda conn=conn: (
-                            build_connection_string(conn),
-                            schema_filter(conn),
-                            _table_filter(conn),
-                        ),
-                        connection_scope_token(conn),
-                    )
+                    (_Source(str(conn.get("database") or "").strip()), conn)
                     for conn in list_connections()
                 ]
             except Exception:
@@ -608,12 +640,13 @@ def get_connector_snapshot() -> ConnectorSnapshot:
                 # CONNECTION_STRINGS carries no connection dict, so an env-configured
                 # connection cannot express a table filter.
                 sources = [
-                    _Source("", lambda cs=cs: (cs, None, TableFilter()))
-                    for cs in configured_connection_strings()
+                    (_Source("", cs), None) for cs in configured_connection_strings()
                 ]
 
             pending = [
-                source for source in sources if not _load_connector(source, loaded)
+                source
+                for source, conn in sources
+                if not _load_connector(source, loaded, connection=conn)
             ]
             if not sources:
                 logger.warning(

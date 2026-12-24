@@ -92,9 +92,8 @@ _ALLOWED_PG_FUNCTIONS = frozenset({"pg_typeof", "pg_column_size", "pg_size_prett
 _SQL_SERVER_PASS_THROUGH_FUNCTIONS = frozenset(
     {"openquery", "openrowset", "opendatasource"}
 )
-# Read-only SQL Server column methods (XML / spatial / hierarchyid) used to
-# distinguish ``alias.col.method(...)`` from ``otherdb.schema.fn(...)`` when
-# catalog metadata is not available to check whether ``col`` is a real column.
+# A SQL Server base-table method needs both a known method name and a
+# verified receiver. A name alone cannot distinguish it from a catalog call.
 _SQL_SERVER_COLUMN_METHODS = frozenset(
     {
         "exist",
@@ -190,8 +189,11 @@ class CatalogNames(Protocol):
 class SchemaCatalog:
     """:class:`CatalogNames` over the catalog's in-memory :class:`Schema` objects."""
 
-    def __init__(self, schemas: dict[str, Any]):
+    def __init__(
+        self, schemas: dict[str, Any], *, identifier_case_sensitive: bool = True
+    ) -> None:
         self._schemas = schemas
+        self._identifier_key = str if identifier_case_sensitive else str.lower
 
     def _owners(self, table: str, schema: str | None) -> list[Any]:
         return [
@@ -214,13 +216,28 @@ class SchemaCatalog:
         return list(dict.fromkeys(c for o in owners for c in _table_columns(o, table)))
 
     def original_columns(self, table: str, schema: str | None) -> set[str]:
-        """Keep case for T-SQL receivers. The ordinary columns_map folds names."""
-        return {
-            name
-            for owner in self._owners(table, schema)
-            if getattr(owner, "columns_df", None) is not None
-            for name in owner.get_table_columns_by_table_name(table)
-        }
+        """Use a single physical table for T-SQL receivers, never the folded union."""
+        # An unqualified name can bind to the login's default schema, including
+        # one omitted from the ingested allowlist. Do not guess the search path.
+        if not schema:
+            return set()
+        key = self._identifier_key
+        matches = [
+            (owner, name)
+            for schema_name, owner in self._schemas.items()
+            if schema_name
+            and key(schema_name) == key(schema)
+            and getattr(owner, "tables_df", None) is not None
+            for name in owner.tables_df["table_name"].unique()
+            if key(name) == key(table)
+        ]
+        if len(matches) != 1:
+            return set()
+        owner, name = matches[0]
+        columns = getattr(owner, "columns_df", None)
+        if columns is None:
+            return set()
+        return set(columns.loc[columns["table_name"] == name, "column_name"])
 
     def schemas_with(self, table: str) -> list[str]:
         return [
@@ -408,7 +425,11 @@ def catalog_for(ctx: ToolContext, connector: SQLDatabase) -> CatalogNames:
             # every other database's: the loader reads an empty id list as "all".
             schemas = {}
         ctx.schemas[database_name] = schemas
-    return SchemaCatalog(ctx.schemas[database_name])
+    return SchemaCatalog(
+        ctx.schemas[database_name],
+        identifier_case_sensitive=getattr(connector, "identifier_case_sensitive", True)
+        is not False,
+    )
 
 
 def tables_not_shown(
@@ -559,9 +580,9 @@ def _source_columns(
             node, src, scopes_by_expr, schema_catalog, seen, key
         )
     if isinstance(src, exp.Table) and schema_catalog is not None:
-        resolved = catalog_table(src.name, src.db or None, schema_catalog)
         if key is str and isinstance(schema_catalog, SchemaCatalog):
-            return schema_catalog.original_columns(resolved, src.db or None)
+            return schema_catalog.original_columns(src.name, src.db or None)
+        resolved = catalog_table(src.name, src.db or None, schema_catalog)
         columns = schema_catalog.columns(resolved, src.db or None)
         if columns is not None:
             return {key(c) for c in columns}
@@ -653,8 +674,12 @@ def _is_scoped_column_method(
     if entry is None:
         return False
     node, src = entry
-    if isinstance(src, exp.Table) and schema_catalog is None:
-        return _is_sql_server_column_method(func_name)
+    if (
+        isinstance(src, exp.Table)
+        and key is str
+        and not _is_sql_server_column_method(func_name)
+    ):
+        return False
     return key(column_name) in _source_columns(
         node, src, scopes_by_expr, schema_catalog, frozenset(), key
     )
@@ -770,6 +795,19 @@ def sql_server_catalog_scope_problems(
         if getattr(connector, "requires_bound_catalog", False):
             return ["Could not verify the SQL Server database binding."]
         return []
+    # Kumo has no episode catalog. Load only the bound database and only
+    # when a multipart function could be a column method. With no metadata
+    # a base table cannot establish the receiver, even for a familiar method.
+    if (
+        schema_catalog is None
+        and getattr(connector, "database_name", None)
+        and any(
+            isinstance(dot.expression, exp.Func)
+            and _is_sql_server_column_method(_function_name(dot.expression))
+            for dot in statement.find_all(exp.Dot)
+        )
+    ):
+        schema_catalog = catalog_for(ToolContext(connectors=[connector]), connector)
     return catalog_scope_problems(
         statement,
         catalog,
