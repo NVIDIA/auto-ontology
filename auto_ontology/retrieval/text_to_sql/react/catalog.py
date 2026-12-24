@@ -596,7 +596,21 @@ _CERTIFIED_MARK = "[certified]"
 
 def _described(text: Any, certified: Any) -> str:
     """*text* clipped for display, marked when it is certified."""
-    clipped = _clip(text, config.max_description_chars())
+    limit = config.max_description_chars()
+    clipped = _clip(text, limit)
+    if clipped.endswith("…"):
+        # Keep the direction after the bands if dropping introductory
+        # sentences fits both in the same budget without losing any numbers.
+        whole = " ".join(str(text).split())
+        direction = re.search(r"\b(?:same|opposite) directions?\b", whole, re.I)
+        if (
+            direction
+            and direction.end() >= limit
+            and (number := re.search(r"\d", whole))
+        ):
+            start = whole.rfind(". ", 0, number.start())
+            if start >= 0 and len(whole) - start <= limit:
+                clipped = "… " + whole[start + 2 :]
     return f"{_CERTIFIED_MARK} {clipped}" if certified else clipped
 
 

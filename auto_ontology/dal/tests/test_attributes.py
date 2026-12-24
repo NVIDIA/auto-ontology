@@ -1886,6 +1886,69 @@ def test_attributes_to_describe_skip_described_ones(describable) -> None:
     assert row["family_prefix"] == "NEW_"
 
 
+@pytest.mark.parametrize("reverse", [False, True])
+def test_documented_scales_survive_attribute_generation_and_scoped_retrieval(
+    world: World, monkeypatch: pytest.MonkeyPatch, reverse: bool
+) -> None:
+    from auto_ontology.retrieval.text_to_sql.react import information
+    from auto_ontology.semantic import attribute_descriptions
+
+    score = (
+        "Higher scores mean earlier delivery. Delay risk is High below 30, "
+        "Medium from 30 through 69, and Low at 70 or above. Timeliness and "
+        "delay risk use the same cutoffs in opposite directions."
+    )
+    vendor = "Vendor risk is low below 5 points and high at 5 points or above."
+    columns = [("score", score), ("vendor_risk", vendor)]
+    if reverse:
+        columns.reverse()
+    world.table("deliveries")
+    term = world.term("Delivery")
+    for position, (name, description) in enumerate(columns, 1):
+        world.column(
+            "deliveries", name, position, data_type="INT", description=description
+        )
+        attribute = world.attribute(name, owner=f"deliveries.{name}")
+        _link(s.column_attribute__term, attribute_id=attribute, term_id=term)
+
+    monkeypatch.setattr(
+        attribute_descriptions,
+        "describe_columns",
+        lambda *_args, **_kwargs: {
+            "score": "Delay risk is high below 30 and low at 70 or above.",
+            "vendor_risk": "Uses the same cutoffs as timeliness.",
+        },
+    )
+    database = f"{world.prefix}-shopdb"
+    assert attribute_descriptions.describe_column_attributes(database) == 2
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_MAX_INFORMATION_DESCRIPTION_CHARS", "200")
+    reader = ToolContext(connectors=[], database_name=database)
+    other = ToolContext(connectors=[], database_name="other")
+    for name, description in columns:
+        hits = [
+            {
+                "label": react_catalog.LABEL_COLUMN_ATTRIBUTE,
+                "id": world.attributes[name],
+            }
+        ]
+        assert description in information.render_hits(reader, name, hits)
+        assert description not in information.render_hits(other, name, hits)
+
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_ATTRIBUTE_DESCRIPTIONS", "true")
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_CLIP_CATALOG", "true")
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_MAX_DESCRIPTION_CHARS", "160")
+    (table,) = d.fetch_tables_by_ids([world.tables["deliveries"]])
+    text = react_catalog._table_block(table, set(), seen_before=False)
+    assert (
+        "Delay risk is High below 30, Medium from 30 through 69, and Low at 70 or above."
+        in text
+    )
+    assert (
+        "Timeliness and delay risk use the same cutoffs in opposite directions." in text
+    )
+    assert vendor in text
+
+
 def test_semantic_fk_ends_name_the_owning_column(describable) -> None:
     (end,) = a.fetch_semantic_fk_ends(f"{describable.prefix}-shopdb")
 

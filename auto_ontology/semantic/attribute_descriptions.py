@@ -9,6 +9,7 @@ means depends on what it is linked to, and the links — semantic FKs, term
 families — are only known after every table was visited. This last stage
 writes one sentence per undescribed attribute from its Term, table and column,
 its type, samples and format, the FKs at either end of it, and its family.
+An explicit scale is kept in the owning column's words.
 
 The Column keeps its own short description, and the attribute's embedding is
 built from that, so nothing is re-embedded here.
@@ -17,6 +18,7 @@ built from that, so nothing is re-embedded here.
 from __future__ import annotations
 
 import logging
+import re
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
@@ -44,6 +46,15 @@ _MAX_FINITE_VALUES = 25
 _MAX_SAMPLE_CHARS = _MAX_SAMPLES * _MAX_SAMPLE_LEN
 _MAX_REFERRERS = 5
 
+# A summary can keep every number and still reverse the meaning of a band.
+_SCALE_RULE = re.compile(
+    r"(?:[<>]=?|[≤≥]|\b(?:above|below|at least|at most|less than|greater than|"
+    r"starts? at|between)\b)\s*[-+]?\d"
+    r"|\b(?:higher|lower) (?:scores?|values?) (?:means?|indicates?|represents?)\b"
+    r"|\b(?:same|opposite|inverse) (?:directions?|scales?|cutoffs?|thresholds?)\b",
+    re.IGNORECASE,
+)
+
 _SYSTEM = """\
 You are writing the business glossary of a semantic layer. For every column \
 you are given, write ONE sentence of at most 30 words saying what the \
@@ -58,6 +69,8 @@ Rules:
 - State a reference as a business relationship ("identifies the customer who \
 placed the order"), not as a table and column name.
 - When a value format is given, state it.
+- Keep units, thresholds and direction with the measure they describe. Leave \
+relationships between scales open when the evidence is missing or conflicting.
 - Only what the evidence supports — no speculation.
 - Return exactly one entry per column, using the physical column name."""
 
@@ -173,13 +186,17 @@ def _describe_round(
         },
         reask_prompt=prompt_for,
     )
-    return store_attribute_descriptions(
-        {
-            row["attribute_id"]: text
-            for name, text in generated.items()
-            for row in by_column[name]
-        }
-    )
+    descriptions: dict[str, str] = {}
+    for name, text in generated.items():
+        for row in by_column[name]:
+            source = _distinct(_text(row.get("column_description")), name)
+            # Keep the rule in its own column's words. A generated cutoff with
+            # no source can belong to a neighbouring column in the same batch.
+            scale = _SCALE_RULE.search(source) or _SCALE_RULE.search(text)
+            description = source if scale else text
+            if description:
+                descriptions[row["attribute_id"]] = description
+    return store_attribute_descriptions(descriptions)
 
 
 def _prompt(

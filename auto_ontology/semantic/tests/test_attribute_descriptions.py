@@ -112,6 +112,44 @@ def test_every_fact_reaches_the_prompt(dal) -> None:
     )
 
 
+@pytest.mark.parametrize(
+    ("source", "summary", "expected"),
+    [
+        (
+            "Yield and efficiency rise together. High yield starts at 80 kg per hectare.",
+            "Efficiency falls as yield increases.",
+            "Yield and efficiency rise together. High yield starts at 80 kg per hectare.",
+        ),
+        (
+            "Pressure below 12 kPa is low. The safe limit is disputed.",
+            "Pressure below 12 kPa is safe.",
+            "Pressure below 12 kPa is low. The safe limit is disputed.",
+        ),
+        (None, "High risk above 90 points.", None),
+        ("value", "Higher scores mean greater risk.", None),
+        ("Yield in kg.", "Yield and cost move in opposite directions.", "Yield in kg."),
+        ("Heat output in kW.", "High risk above 90 points.", "Heat output in kW."),
+        (
+            "Elapsed time in seconds.",
+            "Time to finish in seconds.",
+            "Time to finish in seconds.",
+        ),
+    ],
+)
+def test_a_scale_must_come_from_its_own_column(
+    dal: dict[str, MagicMock], source: str | None, summary: str, expected: str | None
+) -> None:
+    dal["rows"].return_value = [
+        _row("measurements", "value", column_description=source)
+    ]
+    dal["describe"].return_value = {"value": summary}
+
+    stage.describe_column_attributes("plant")
+
+    stored = dal["store"].call_args.args[0]
+    assert stored == ({"attr:measurements.value": expected} if expected else {})
+
+
 def test_a_reference_out_of_the_column_is_named(dal) -> None:
     dal["rows"].return_value = [_row("employees", "manager_id")]
     dal["ends"].return_value = [
