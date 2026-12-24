@@ -937,9 +937,14 @@ sql_query = Table(
     METADATA,
     _id(),
     Column("sql_full_query", Text, nullable=False),
+    # Shared statements use the empty scope. A separate history row uses
+    # the source name when the shared statement cannot safely own its usage.
+    Column("history_scope", Text, nullable=False, server_default=text("''")),
     # Survives a source reset, which removes the catalog IDs and their links.
     # NULL when the query has no single known source.
     Column("source_database_name", Text, nullable=True),
+    # Retain uncertainty even if a reset later removes some of the evidence.
+    Column("source_ambiguous", Boolean, nullable=False, server_default=text("false")),
     Column("query_count", Integer, nullable=False, server_default=text("0")),
     Column("created", DateTime(timezone=True), server_default=func.now()),
     Column("last_seen", DateTime(timezone=True), nullable=True),
@@ -955,12 +960,11 @@ sql_query = Table(
     Column("nodes_count", Integer, nullable=True),
     Column("join_count", Integer, nullable=False, server_default=text("0")),
     Column("union_count", Integer, nullable=False, server_default=text("0")),
-    # model_interchange matches a Sql node by its *text*
-    # (match_props={"sql_full_query": sql}). Statement text can exceed the btree
-    # row limit, so the uniqueness is enforced on a hash rather than the column.
+    # Long SQL can exceed the btree row limit. Index the hash and scope.
     Index(
-        "uq_sql_query_text_md5",
+        "uq_sql_query_text_scope",
         func.md5(text("sql_full_query")),
+        "history_scope",
         unique=True,
     ),
 )

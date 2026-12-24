@@ -145,11 +145,14 @@ yet, so terms you've edited are kept.
 
 #### Query history with uncertain sources
 
-A statement can outlive a source reset or belong to saved definitions in
-several databases. If its catalog links and matching SQL Attribute reviews
-cannot identify one source, ingestion keeps the count and latest timestamp
-for each database separately. To inspect these sightings without exposing
-the SQL text, run this query against the catalog.
+Saving a definition does not record an execution. If definitions in several
+databases share SQL text, ingestion records each database's history in a
+separate `sql_query` row. It also keeps new sightings separate from legacy
+counts whose original source can no longer be verified after a reset.
+
+When the catalog resolves only some tables, ingestion keeps existing links
+intact and defers the count and latest timestamp. To inspect these sightings
+without exposing the SQL text, run this query against the catalog.
 
 ```sql
 SELECT sql_query_id, database_name, total_counter, last_query_timestamp
@@ -157,9 +160,9 @@ FROM sql_query__deferred_usage
 ORDER BY last_query_timestamp DESC;
 ```
 
-Check the original definition and its source before restoring missing
-bindings. Once a single source is verified, the next matching history
-write folds in that database's deferred count in the same transaction.
+Check the source connection and catalog filters for missing tables.
+The next fully resolved sighting of the same SQL in that database
+incorporates its deferred count in the same transaction.
 Other databases' counts stay separate. Resetting a database clears its
 deferred counts.
 

@@ -125,6 +125,7 @@ def run_migrations_offline() -> None:
         dialect_opts={"paramstyle": "named"},
     )
     with context.begin_transaction():
+        config.attributes["starting_heads"] = context.get_context().get_current_heads()
         context.run_migrations()
 
 
@@ -177,6 +178,11 @@ def run_migrations_online() -> None:
 
         _configure(connection=connection)
         with context.begin_transaction():
+            # Data repairs may depend on which writer populated the catalog
+            # before this command, even when it applies multiple revisions.
+            config.attributes["starting_heads"] = (
+                context.get_context().get_current_heads()
+            )
             context.run_migrations()
 
 

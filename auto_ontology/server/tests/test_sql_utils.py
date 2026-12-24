@@ -317,6 +317,37 @@ def test_postgres_sort_expressions_use_the_exposed_input_name() -> None:
         sql_utils.validate_sql(sql.format("id"), ["postgres"], schemas)
 
 
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT 1 FROM sales.orders o(k) ORDER BY o.*",
+        "SELECT COUNT(o.*) FROM sales.orders o(k)",
+        "SELECT O.ctid, o.xmin FROM sales.orders O(k)",
+        'SELECT o.ctid, CTID, o."ctid", o.xmin, o.xmax, o.cmin, o.cmax, o.tableoid '
+        "FROM sales.orders o(k)",
+    ],
+)
+def test_postgres_whole_rows_and_system_columns_keep_only_the_table(sql: str) -> None:
+    query = sql_utils.validate_sql(sql, ["postgres"], _sales_snapshot("east"))
+    assert query.get_tables_ids() == ["east-orders"]
+    assert not query.get_column_ids()
+
+
+def test_explicit_alias_takes_precedence_over_postgres_system_column() -> None:
+    sql = "SELECT o.ctid FROM sales.orders o(ctid)"
+    query = sql_utils.validate_sql(sql, ["postgres"], _sales_snapshot("east"))
+    assert query.get_column_ids() == ["east-orders-id"]
+
+
+@pytest.mark.parametrize("name", ['"*"', '"CTID"', "cttid", "id"])
+def test_postgres_whole_rows_and_system_columns_still_reject_unknown_names(
+    name: str,
+) -> None:
+    sql = f"SELECT o.{name} FROM sales.orders o(k)"
+    with pytest.raises(sql_utils.SqlParseError, match="Cannot verify column"):
+        sql_utils.validate_sql(sql, ["postgres"], _sales_snapshot("east"))
+
+
 def test_two_alias_lists_hide_both_original_columns() -> None:
     sql = "SELECT id FROM sales.orders o(k) JOIN sales.items i(v) ON o.k = i.v"
     with pytest.raises(sql_utils.SqlParseError, match="id"):

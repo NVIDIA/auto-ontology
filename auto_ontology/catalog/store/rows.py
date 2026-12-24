@@ -53,7 +53,7 @@ def _natural_key_predicate(
             continue
 
         column = spec.table.c[part]
-        value = values.get(part)
+        value = values.get(part, spec.key_defaults.get(part))
         transform = spec.key_expressions.get(part)
         if transform is not None and value is not None:
             # Both sides through the same function, so the expression index is
@@ -130,6 +130,13 @@ def upsert_row(
     """
     spec = registry.entity_spec(label)
     values = registry.projected(label, properties)
+
+    if label == registry.Labels.SQL:
+        # An edge may match only on text while its SQL node already carries
+        # a scoped row's id. Resolve that id before falling back to the key.
+        match_props = {**values, **match_props}
+        if "history_scope" in match_props:
+            values["history_scope"] = match_props["history_scope"]
 
     if spec.parent_column and parent_id is not None:
         values[spec.parent_column] = parent_id
@@ -213,18 +220,12 @@ def upsert_row(
 
 
 def _conflict_target(spec: registry.EntitySpec) -> list:
-    """What ``ON CONFLICT`` should name for this label.
-
-    Usually the natural key's columns, but ``sql_query`` is unique on
-    ``md5(sql_full_query)`` rather than the column itself — naming the column
-    there raises "no unique or exclusion constraint matching the ON CONFLICT
-    specification", because Postgres matches the target against an index.
-    """
-    if spec.conflict_expression is not None:
-        return [spec.conflict_expression]
-    if not spec.natural_key:
-        return []
+    """Use the same natural-key expressions as the lookup predicate."""
     columns = [
         spec.parent_column if part == "parent" else part for part in spec.natural_key
     ]
-    return [c for c in columns if c]
+    return [
+        spec.key_expressions[c](spec.table.c[c]) if c in spec.key_expressions else c
+        for c in columns
+        if c
+    ]

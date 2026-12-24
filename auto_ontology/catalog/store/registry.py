@@ -70,18 +70,11 @@ class EntitySpec:
     #: "unique by name within its parent", which is how ``Schema``, ``Table``
     #: and ``Column`` are actually unique.
     natural_key: tuple[str, ...] = field(default_factory=tuple)
-    #: ``ON CONFLICT`` target, when the unique index is on an *expression*
-    #: rather than the columns themselves. ``sql_query`` is unique on
-    #: ``md5(sql_full_query)``, because statement text can exceed the btree row
-    #: limit — so the conflict target has to name the same expression or
-    #: Postgres cannot match it to an index.
-    conflict_expression: object | None = None
-    #: Natural-key parts compared through a function instead of directly, for
-    #: the same reason as ``conflict_expression`` and it must agree with it: an
-    #: index on ``md5(sql_full_query)`` cannot serve ``sql_full_query = $1``.
-    #: Postgres falls back to a sequential scan, which turns statement ingest
-    #: quadratic -- every upsert reads the whole table, and query ingestion
-    #: fans that out across a thread pool.
+    #: Missing natural-key fields must use the same defaults as INSERT.
+    key_defaults: Mapping[str, Any] = field(default_factory=dict)
+    #: Apply the same index expressions to lookups and ON CONFLICT targets.
+    #: Long SQL text exceeds PostgreSQL's btree key size, so its natural key
+    #: uses md5(sql_full_query) alongside the history scope.
     key_expressions: Mapping[str, Callable[[Any], Any]] = field(default_factory=dict)
 
 
@@ -124,8 +117,8 @@ ENTITIES: dict[str, EntitySpec] = {
         label=Labels.SQL,
         table=s.sql_query,
         columns=_cols(s.sql_query),
-        natural_key=("sql_full_query",),
-        conflict_expression=func.md5(s.sql_query.c.sql_full_query),
+        natural_key=("sql_full_query", "history_scope"),
+        key_defaults={"history_scope": ""},
         key_expressions={"sql_full_query": func.md5},
     ),
     Labels.CUSTOM_ANALYSIS: EntitySpec(

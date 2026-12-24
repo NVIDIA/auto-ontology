@@ -74,6 +74,30 @@ def test_a_conflicting_upsert_does_not_rewrite_the_primary_key(db_name) -> None:
     assert resolve_id("Database", {"name": db_name}) == first
 
 
+def test_sql_identity_uses_scope_and_prefers_an_existing_row_id(db_name) -> None:
+    statement = f"SELECT 1 -- {db_name}"
+    key = {"sql_full_query": statement}
+    east_key = {**key, "history_scope": "east"}
+    west_key = {**key, "history_scope": "west"}
+    try:
+        east = upsert_row("Sql", east_key, key)
+        assert resolve_id("Sql", key) is None
+        shared = upsert_row("Sql", key, key)
+        west = upsert_row("Sql", key, west_key)
+        assert len({east, shared, west}) == 3
+        assert resolve_id("Sql", key) == shared
+        assert resolve_id("Sql", {**key, "history_scope": ""}) == shared
+        assert resolve_id("Sql", east_key) == east
+        assert resolve_id("Sql", west_key) == west
+        assert resolve_id("Sql", {**key, "id": east}) == east
+        assert upsert_row("Sql", key, {**key, "id": west}) == west
+        assert upsert_row("Sql", key, key) == shared
+    finally:
+        store().query_write(
+            s.sql_query.delete().where(s.sql_query.c.sql_full_query == statement)
+        )
+
+
 def test_upsert_row_never_offers_id_for_update() -> None:
     """Guards the rule itself, not just one entity's behaviour."""
     for label in ("Database", "Schema", "Table", "Column", "Sql"):

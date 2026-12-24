@@ -7,29 +7,30 @@ SPDX-License-Identifier: Apache-2.0
 # Recovering a Helm release after a catalog migration
 
 **Helm rollback alone cannot undo a committed migration.** The Job runs
-`alembic upgrade head`. Backend and ingestion Pods wait for their exact
-revision. Downgrading can discard SQL provenance and usage that surviving
-catalog links cannot reconstruct. Prefer fixing the new release in place,
-especially if it has accepted writes.
+`alembic upgrade head` and the Pods wait for their exact revision. A downgrade
+can discard SQL provenance and usage. If writes have resumed, fix the new
+release in place.
 
-## Before upgrading
+Upgrade older catalogs in one `alembic upgrade head` invocation, as the
+chart does. Stopping at `ef62363e9111` or `6b9a8703f6bd` makes old
+definition counts indistinguishable from later real executions. Upgrades
+starting from those revisions preserve the counts.
 
-These steps cover `d81f3c6a2b47` → `6b9a8703f6bd` on bundled PostgreSQL.
-Allow room for two databases on the PVC. Reserve the unused names
-`ao_before` and `ao_upgraded`. In one Bash session set `NS`, `RELEASE` and
-a secure off-cluster `BACKUP_DIR`. Record the working Helm revision as
-`OLD_RELEASE` and note the replica counts.
-Pause reconciliation, incoming traffic, scheduled ingestion and external
-writers. Confirm both migration Jobs have finished before each backup.
+## Prepare a maintenance window
+
+Use this procedure for the bundled PostgreSQL instance with an unchanged
+database name, role and PVC. Allow space for two databases. Pause GitOps,
+traffic and scheduling. Block other clients, including pgAdmin, until grants
+are verified. In Bash with `jq`, set `NS`, `RELEASE`, a private off-cluster
+`BACKUP_DIR` and the saved working chart and overrides (`OLD_CHART`,
+`OLD_VALUES`). Wait for both migration Jobs to finish before each backup.
+Stop on any error.
 
 ```bash
-set -euC
+set -euCo pipefail
 umask 077
 backup=$(mktemp -d "$BACKUP_DIR/ao.XXXXXXXX")
 selector="app.kubernetes.io/instance=$RELEASE"
-helm history -n "$NS" "$RELEASE"
-kubectl -n "$NS" get deployments,jobs -l "$selector"
-
 stop_writers() {
   kubectl -n "$NS" scale deployment -l "$selector" --replicas=0
   kubectl -n "$NS" wait --for=delete pod --timeout=180s \
@@ -37,60 +38,64 @@ stop_writers() {
 }
 db() {
   kubectl -n "$NS" exec -i postgres-0 -- sh -ec '
-    export PGUSER="$POSTGRES_USER" PGDATABASE="$POSTGRES_DB"
+    export PGUSER="$POSTGRES_USER" PGDATABASE="$POSTGRES_DB" PGPASSWORD="$POSTGRES_PASSWORD"
     exec "$@"
   ' sh "$@"
 }
-revision() {
-  db psql -XAt -v ON_ERROR_STOP=1 "$@" -c 'SELECT version_num FROM public.alembic_version' </dev/null
+check_revision() {
+  pin=$(helm get values -n "$NS" "$RELEASE" -a -o json | jq -er '.backend.alembicRevision')
+  test "$(db psql -XAtc 'SELECT version_num FROM public.alembic_version' </dev/null)" = "$pin"
 }
-
-stop_writers
-test "$(revision)" = d81f3c6a2b47
-db pg_dump -Fc </dev/null > "$backup/before.dump"
-db createdb -T template0 ao_before </dev/null
-db pg_restore -1 -d ao_before < "$backup/before.dump"
-test "$(revision -d ao_before)" = d81f3c6a2b47
-```
-
-Keep the dump and restored copy. In another terminal run the upgrade with
-`--wait --wait-for-jobs` and automatic rollback disabled. Keep traffic and
-external writers paused until the expected revision and replicas are ready.
-
-## If the migration succeeds but the workloads fail
-
-Close external database sessions. The swap keeps the migrated database
-as `ao_upgraded` and gives the tested copy the name used by the chart.
-
-```bash
-swap_database() {
-  db psql -X -1 -v ON_ERROR_STOP=1 -d postgres -v keep="$1" -v next="$2" -f - <<'SQL'
-\getenv live POSTGRES_DB
-ALTER DATABASE :"live" RENAME TO :"keep";
-ALTER DATABASE :"next" RENAME TO :"live";
+identity() {
+  db psql -XAt -v ON_ERROR_STOP=1 -f - <<'SQL'
+SELECT json_build_array(datname, datdba, datconnlimit,
+  ARRAY(SELECT a::text FROM unnest(coalesce(datacl, acldefault('d',datdba))) a ORDER BY 1),
+  ARRAY(SELECT (setrole, setting)::text FROM pg_db_role_setting, unnest(setconfig) setting
+        WHERE setdatabase = d.oid ORDER BY 1))
+FROM pg_database d WHERE datname = current_database();
 SQL
 }
 
 stop_writers
-test "$(revision)" = 6b9a8703f6bd
-test "$(revision -d ao_before)" = d81f3c6a2b47
-db pg_dump -Fc </dev/null > "$backup/after.dump"
-swap_database ao_upgraded ao_before
-test "$(revision)" = d81f3c6a2b47
-helm rollback -n "$NS" "$RELEASE" "$OLD_RELEASE" --wait --wait-for-jobs
+check_revision
+old=$pin
+identity > "$backup/identity"
+db pg_dump -Fc --create </dev/null > "$backup/before.dump"
+db pg_restore --create -f /dev/null < "$backup/before.dump"
 ```
 
-The old release sees only pre-upgrade data. Keep writes paused for a
-temporary fallback. To retry with a fixed build, restore the migrated
-database first. Stop if either copy has writes to reconcile.
+Keep this shell open. In another terminal run the planned `helm upgrade`
+with `--set ingestion.replicas=0 --wait --wait-for-jobs` and automatic
+rollback disabled. Ingestion writes at startup even without traffic.
+On success, verify readiness before re-enabling ingestion and writes.
+
+## If the migration commits but the workloads fail
+
+Keep clients disconnected. Retire the migrated database and recreate the
+original from the archive. `--create` restores its owner, grants and settings.
+Use a separate maintenance database even when the application uses `postgres`.
 
 ```bash
 stop_writers
-test "$(revision)" = d81f3c6a2b47
-test "$(revision -d ao_upgraded)" = 6b9a8703f6bd
-swap_database ao_before ao_upgraded
-test "$(revision)" = 6b9a8703f6bd
+check_revision
+test "$pin" != "$old"
+identity | cmp - "$backup/identity"
+db pg_dump -Fc --create </dev/null > "$backup/after.dump"
+maint=postgres
+if [[ $(db printenv POSTGRES_DB </dev/null) == postgres ]]; then maint=template1; fi
+db psql -X -1 -v ON_ERROR_STOP=1 -d "$maint" -v saved="ao_failed_$(date +%s)" -f - <<'SQL'
+\getenv live POSTGRES_DB
+ALTER DATABASE :"live" RENAME TO :"saved";
+ALTER DATABASE :"saved" ALLOW_CONNECTIONS false;
+SQL
+db pg_restore --create --exit-on-error -d "$maint" < "$backup/before.dump"
+identity | cmp - "$backup/identity"
+test "$(db psql -XAtc 'SELECT version_num FROM public.alembic_version' </dev/null)" = "$old"
+helm upgrade -n "$NS" "$RELEASE" "$OLD_CHART" --reset-values -f "$OLD_VALUES" \
+  --set ingestion.replicas=0 --wait --wait-for-jobs
+check_revision
 ```
 
-Deploy the fixed build. Verify readiness, SQL provenance and usage before
-resuming writes. Retain both dumps until recovery is confirmed.
+Verify service readiness and SQL history before restoring the desired
+ingestion replicas and reopening traffic. Keep both archives. Future upgrades
+must start from the restored database. Leave the failed copy offline.

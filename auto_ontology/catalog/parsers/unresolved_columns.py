@@ -33,9 +33,13 @@ _LATERAL_COLUMN_ALIAS_DIALECTS = {
     "snowflake",
 }
 
+POSTGRES_SYSTEM_COLUMNS = frozenset(
+    {"cmax", "cmin", "ctid", "tableoid", "xmax", "xmin"}
+)
+
 _PSEUDO_COLUMNS_BY_DIALECT = {
     "oracle": {"rowid"},
-    "postgres": {"cmax", "cmin", "ctid", "tableoid", "xmax", "xmin"},
+    "postgres": POSTGRES_SYSTEM_COLUMNS,
     "sqlite": {"_rowid_", "oid", "rowid"},
 }
 
@@ -189,9 +193,18 @@ def _is_pseudo_column(column: exp.Column, dialect: str | None, scope: Scope) -> 
     while current is not None:
         sources = current.selected_sources
         if qualifier:
-            selected = sources.get(qualifier)
-            if selected is not None and isinstance(selected[1], exp.Table):
-                return True
+            selected = sources.get(column.table) or sources.get(qualifier)
+            if selected is None:
+                selected = next(
+                    (
+                        pair
+                        for name, pair in sources.items()
+                        if name.lower() == qualifier
+                    ),
+                    None,
+                )
+            if selected is not None:
+                return isinstance(selected[1], exp.Table)
         elif any(isinstance(source, exp.Table) for _node, source in sources.values()):
             return True
         if not current.can_be_correlated:

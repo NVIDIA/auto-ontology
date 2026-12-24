@@ -21,6 +21,8 @@ from __future__ import annotations
 
 import os
 import uuid
+from collections.abc import Iterator
+from typing import Any
 from unittest.mock import patch
 
 import pandas as pd
@@ -32,6 +34,7 @@ from sqlalchemy import select  # noqa: E402
 
 from auto_ontology.catalog import sql_parse  # noqa: E402
 from auto_ontology.catalog.constants import Edges, Labels, Props  # noqa: E402
+from auto_ontology.catalog.model import Query  # noqa: E402
 from auto_ontology.catalog.model.node import CatalogNode  # noqa: E402
 from auto_ontology.catalog.store import queries as pg_queries  # noqa: E402
 from auto_ontology.catalog.store import registry  # noqa: E402
@@ -385,7 +388,7 @@ def test_history_does_not_merge_identical_text_across_databases(
 
 
 @pytest.fixture
-def usage_sources():
+def usage_sources() -> Iterator[tuple[str, str, str]]:
     east, west = _db_name(), _db_name()
     sql = f"SELECT id FROM shop.orders -- {east}"
     for db in (east, west):
@@ -396,7 +399,7 @@ def usage_sources():
     store().query_write(s.sql_query.delete().where(s.sql_query.c.sql_full_query == sql))
 
 
-def _usage_query(sql: str, db: str, *, count: int = 1, month: int = 1):
+def _usage_query(sql: str, db: str, *, count: int = 1, month: int = 1) -> Query:
     from auto_ontology.server.sql_utils import get_schemas
 
     query = sql_parse.parse_query_single(sql, get_schemas(db), ["postgres"])
@@ -417,7 +420,9 @@ def _deferred_usage(sql_id: str) -> dict[str, tuple[int, int]]:
     }
 
 
-def _stored_usage(sql_id: str):
+def _stored_usage(
+    sql_id: str,
+) -> tuple[dict[str, Any], dict[str, list[dict[str, Any]]]]:
     row = store().query_read(select(s.sql_query).where(s.sql_query.c.id == sql_id))[0]
     links = {
         link.name: store().query_read(
@@ -435,7 +440,32 @@ def _stored_usage(sql_id: str):
     return row, links
 
 
-def test_shared_artifacts_keep_history_separate_by_source(usage_sources) -> None:
+def _scoped_history(sql: str) -> dict[str, tuple[int, int]]:
+    statements = s.sql_query
+    rows = store().query_read(
+        select(statements).where(
+            statements.c.sql_full_query == sql, statements.c.history_scope != ""
+        )
+    )
+    result = {}
+    for row in rows:
+        name = row["history_scope"]
+        assert name == row["source_database_name"]
+        _, links = _stored_usage(row["id"])
+        parsed = _usage_query(sql, name)
+        assert {r["table_id"] for r in links["sql_query__table"]} == set(
+            parsed.get_tables_ids()
+        )
+        assert {r["column_id"] for r in links["sql_query__column"]} == set(
+            parsed.get_column_ids()
+        )
+        result[name] = (row["total_counter"], row["last_query_timestamp"].month)
+    return result
+
+
+def test_shared_artifacts_keep_history_separate_by_source(
+    usage_sources: tuple[str, str, str],
+) -> None:
     from auto_ontology.dal import reset
     from auto_ontology.dal.custom_analyses import delete_custom_analysis_node
     from auto_ontology.dal.session import write_transaction
@@ -453,19 +483,105 @@ def test_shared_artifacts_keep_history_separate_by_source(usage_sources) -> None
     assert len(links["sql_query__table"]) == len(links["custom_analysis__sql"]) == 2
     for db, n, month in ((east, 2, 4), (west, 5, 3), (east, 3, 2), (west, 1, 6)):
         pg_queries.add_history_query(_usage_query(sql, db, count=n, month=month))
-    assert _deferred_usage(sql_id) == {east: (5, 4), west: (6, 6)}
+    assert not _deferred_usage(sql_id)
+    assert _scoped_history(sql) == {east: (5, 4), west: (6, 6)}
     assert _stored_usage(sql_id) == (row, links)
 
     with write_transaction():
         reset._delete_data_rows(east)
-    assert _deferred_usage(sql_id) == {west: (6, 6)}
+    assert _scoped_history(sql) == {west: (6, 6)}
     for link in links["custom_analysis__sql"]:
         delete_custom_analysis_node(link["analysis_id"])
-    assert not _stored_usage(sql_id)[1]["custom_analysis__sql"]
-    assert _deferred_usage(sql_id) == {west: (6, 6)}
+    assert not store().query_read(select(s.sql_query).where(s.sql_query.c.id == sql_id))
+    pg_queries.add_history_query(_usage_query(sql, west))
+    assert _scoped_history(sql) == {west: (7, 6)}
 
 
-def test_reset_legacy_analysis_defers_until_source_is_confirmed(usage_sources) -> None:
+def test_new_history_scope_is_visible_to_later_literal_variants(
+    usage_sources: tuple[str, str, str],
+) -> None:
+    from auto_ontology.server.sql_utils import get_schemas
+
+    _, east, west = usage_sources
+    sql = f"SELECT id FROM shop.orders WHERE id > 1 -- {east}"
+    variant = sql.replace("> 1", "> 2")
+    try:
+        for db in (east, west):
+            query = _usage_query(sql, db)
+            attr = _node(
+                registry.LABEL_SQL_ATTRIBUTE,
+                {"name": db, "expression": sql},
+                {"name": db},
+            )
+            query.edges.append((attr, query.sql_node, {Props.ANALYSIS_ID: attr.id}))
+            pg_queries.add_artifact_query(query)
+        rows = pd.DataFrame(
+            [
+                {"query_text": text, "end_time": pd.Timestamp("2026-02-01")}
+                for text in (sql, variant)
+            ]
+        )
+        assert not sql_parse.populate_queries(get_schemas(east), rows, 1, ["postgres"])
+        assert _scoped_history(sql) == {east: (2, 2)}
+        assert not pg_queries.get_sql_by_full_query(variant)
+    finally:
+        store().query_write(
+            s.sql_query.delete().where(s.sql_query.c.sql_full_query.in_([sql, variant]))
+        )
+
+
+def test_existing_attribute_approval_preserves_unattributed_history(
+    usage_sources: tuple[str, str, str],
+) -> None:
+    from auto_ontology.dal import reset
+    from auto_ontology.dal.session import write_transaction
+    from auto_ontology.dal.sql_attribute_reviews import record_review
+    from auto_ontology.dal.sql_attributes import detach_existing_sql_edges
+    from auto_ontology.server.sql_attributes.service import _relink_reviewed_sql
+
+    sql, east, west = usage_sources
+    old = _usage_query(sql, east)
+    attr = _node(
+        registry.LABEL_SQL_ATTRIBUTE, {"name": east, "expression": sql}, {"name": east}
+    )
+    old.edges.append((attr, old.sql_node, {Props.ANALYSIS_ID: attr.id}))
+    pg_queries.add_query(old.get_edges())
+    record_review(attr.id, sql, old.get_tables_ids(), old.get_column_ids())
+    store().query_write(
+        s.sql_query.update()
+        .where(s.sql_query.c.id == old.id)
+        .values(source_ambiguous=True)
+    )
+    before = _stored_usage(old.id)
+    same = _usage_query(sql, east)
+    _relink_reviewed_sql(attr.id, east, sql, same)
+    assert same.sql_node.get_id() == old.id
+    foreign = _usage_query(sql, west)
+    foreign.edges.append((attr, foreign.sql_node, {Props.ANALYSIS_ID: attr.id}))
+    with pytest.raises(pg_queries.SqlBindingConflict):
+        pg_queries.add_artifact_query(foreign)
+    assert _stored_usage(old.id) == before
+    with write_transaction():
+        detach_existing_sql_edges(attr.id)
+        _relink_reviewed_sql(attr.id, east, sql, _usage_query(sql, east))
+    assert _stored_usage(old.id) == before
+
+    with write_transaction():
+        reset._delete_data_rows(east)
+    _column(east, "orders", "id")
+    with pytest.raises(pg_queries.SqlBindingConflict):
+        pg_queries.add_artifact_query(foreign)
+    restored = _usage_query(sql, east)
+    _relink_reviewed_sql(attr.id, east, sql, restored)
+    assert restored.sql_node.get_id() == old.id
+    current, links = _stored_usage(old.id)
+    assert current == before[0]
+    assert links["sql_query__table"][0]["table_id"] == restored.get_tables_ids()[0]
+
+
+def test_reset_legacy_analysis_keeps_unverified_counts_separate(
+    usage_sources: tuple[str, str, str],
+) -> None:
     from auto_ontology.dal import reset
     from auto_ontology.dal.session import write_transaction
 
@@ -476,29 +592,134 @@ def test_reset_legacy_analysis_defers_until_source_is_confirmed(usage_sources) -
     pg_queries.add_query(old.get_edges())  # Legacy writer had no source marker.
     with write_transaction():
         reset._delete_data_rows(east)
-    table, column = _column(east, "orders", "id")
+    _column(east, "orders", "id")
     row, links = _stored_usage(old.id)
     assert row["source_database_name"] is None and links["custom_analysis__sql"]
     assert not links["sql_query__table"] and not links["sql_query__column"]
     pg_queries.add_history_query(_usage_query(sql, east, count=4, month=5))
     pg_queries.add_history_query(_usage_query(sql, west, count=7, month=9))
-    assert _deferred_usage(old.id) == {east: (4, 5), west: (7, 9)}
+    assert _scoped_history(sql) == {east: (4, 5), west: (7, 9)}
     assert _stored_usage(old.id) == (row, links)
-
-    store().query_write(
-        s.sql_query.update()
-        .where(s.sql_query.c.id == old.id)
-        .values(source_database_name=east)
-    )
     pg_queries.add_history_query(_usage_query(sql, east, count=2, month=2))
-    _check_history(sql, table, column, count=7)
-    pg_queries.add_history_query(_usage_query(sql, east, month=3))
-    _check_history(sql, table, column, count=8)
-    assert _stored_usage(old.id)[0]["last_query_timestamp"].month == 5
-    assert _deferred_usage(old.id) == {west: (7, 9)}
+    assert _scoped_history(sql) == {east: (6, 5), west: (7, 9)}
 
 
-def test_rolling_upgrade_recovers_unambiguous_legacy_source(usage_sources) -> None:
+def test_reset_does_not_give_surviving_links_the_legacy_count(
+    usage_sources: tuple[str, str, str],
+) -> None:
+    from auto_ontology.dal import reset
+    from auto_ontology.dal.session import write_transaction
+
+    sql, east, west = usage_sources
+    old = _usage_query(sql, east, count=12)
+    pg_queries.add_query(old.get_edges())
+    other = _usage_query(sql, west)
+    analysis = _node(Labels.CUSTOM_ANALYSIS, {"name": west}, {"name": west})
+    other.edges.append((analysis, other.sql_node, {Props.ANALYSIS_ID: analysis.id}))
+    pg_queries.add_query(other.get_edges())
+    with write_transaction():
+        reset._delete_data_rows(east)
+    _column(east, "orders", "id")
+    pg_queries.add_history_query(_usage_query(sql, west, count=2))
+    pg_queries.add_history_query(_usage_query(sql, east, count=3))
+    row, _ = _stored_usage(old.id)
+    assert row["source_ambiguous"] and row["source_database_name"] is None
+    assert row["total_counter"] == 12
+    assert _scoped_history(sql) == {east: (3, 1), west: (2, 1)}
+
+
+def test_partial_refresh_preserves_then_reconciles_counts(
+    usage_sources: tuple[str, str, str],
+) -> None:
+    from auto_ontology.server.sql_utils import get_schemas
+
+    _, east, west = usage_sources
+    _column(east, "items", "id")
+    sql = f"SELECT o.id FROM shop.orders o JOIN shop.items i ON o.id = i.id -- {east}"
+    original = _usage_query(sql, east, count=7)
+    try:
+        pg_queries.add_history_query(original)
+        row, links = _stored_usage(original.id)
+        with pytest.raises(pg_queries.SqlBindingConflict):
+            pg_queries.add_history_query(_usage_query(sql, west))
+        assert not _deferred_usage(original.id)
+        schemas = get_schemas(east)
+        for frame in (schemas["shop"].columns_df, schemas["shop"].tables_df):
+            frame.drop(frame.index[frame.table_name == "items"], inplace=True)
+        partial = sql_parse.parse_query_single(sql, schemas, ["postgres"])
+        assert partial and partial.unresolved_tables
+        partial.sql_node.add_property("total_counter", 3)
+        partial.sql_node.add_property("last_query_timestamp", pd.Timestamp(2026, 4, 1))
+        pg_queries.add_history_query(partial)
+        assert _stored_usage(original.id) == (row, links)
+        assert _deferred_usage(original.id) == {east: (3, 4)}
+        for count in (11, 12):
+            pg_queries.add_history_query(_usage_query(sql, east))
+            assert not _deferred_usage(original.id)
+            current, _ = _stored_usage(original.id)
+            assert current["total_counter"] == count
+            assert current["last_query_timestamp"].month == 4
+    finally:
+        store().query_write(
+            s.sql_query.delete().where(s.sql_query.c.sql_full_query == sql)
+        )
+
+
+def test_partial_refresh_waiting_for_a_new_scope_is_consumed_once(
+    usage_sources: tuple[str, str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    from auto_ontology.dal.session import write_transaction
+    from auto_ontology.server.sql_utils import get_schemas
+
+    _, east, west = usage_sources
+    sql = f"SELECT o.id FROM shop.orders o JOIN shop.items i ON o.id = i.id -- {east}"
+    partial = sql_parse.parse_query_single(sql, get_schemas(east), ["postgres"])
+    assert partial and partial.unresolved_tables
+    partial.sql_node.add_property("total_counter", 3)
+    partial.sql_node.add_property("last_query_timestamp", pd.Timestamp(2026, 6, 1))
+    try:
+        for db in (east, west):
+            _column(db, "items", "id")
+            pg_queries.add_artifact_query(_usage_query(sql, db))
+        shared_id = pg_queries.get_sql_by_full_query(sql)
+        assert shared_id
+        waiting = Event()
+        claim = pg_queries._claim_statement
+
+        def claim_after_lookup(
+            values: dict, owner: str | None, scope: str
+        ) -> tuple[dict, bool]:
+            waiting.set()
+            return claim(values, owner, scope)
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            with write_transaction():
+                complete = _usage_query(sql, east)
+                pg_queries.add_history_query(complete)
+                scoped_id = complete.sql_node.get_id()
+                assert scoped_id != shared_id
+                # The concurrent reader cannot see the uncommitted scope yet.
+                monkeypatch.setattr(pg_queries, "_claim_statement", claim_after_lookup)
+                pending = pool.submit(pg_queries.add_history_query, partial)
+                assert waiting.wait(timeout=5)
+            pending.result(timeout=5)
+        assert not _deferred_usage(shared_id)
+        assert _deferred_usage(scoped_id) == {east: (3, 6)}
+        pg_queries.add_history_query(_usage_query(sql, east))
+        assert not _deferred_usage(scoped_id)
+        assert _scoped_history(sql) == {east: (5, 6)}
+    finally:
+        store().query_write(
+            s.sql_query.delete().where(s.sql_query.c.sql_full_query == sql)
+        )
+
+
+def test_rolling_upgrade_recovers_unambiguous_legacy_source(
+    usage_sources: tuple[str, str, str],
+) -> None:
     sql, east, _ = usage_sources
     old = _usage_query(sql, east)
     pg_queries.add_query(old.get_edges())
@@ -509,7 +730,9 @@ def test_rolling_upgrade_recovers_unambiguous_legacy_source(usage_sources) -> No
     assert not _deferred_usage(old.id)
 
 
-def test_matching_ids_cannot_override_a_conflicting_review(usage_sources) -> None:
+def test_matching_ids_cannot_override_a_conflicting_review(
+    usage_sources: tuple[str, str, str],
+) -> None:
     from auto_ontology.dal import reset
     from auto_ontology.dal.session import write_transaction
     from auto_ontology.dal.sql_attribute_reviews import record_review
@@ -533,10 +756,67 @@ def test_matching_ids_cannot_override_a_conflicting_review(usage_sources) -> Non
     assert row["source_database_name"] is None and links["sql_attribute__sql"]
     _check_history(sql, other.get_tables_ids()[0], other.get_column_ids()[0], count=1)
     pg_queries.add_history_query(_usage_query(sql, west, count=3, month=2))
-    assert _deferred_usage(old.id) == {west: (3, 2)}
+    assert _scoped_history(sql) == {west: (3, 2)}
     with pytest.raises(pg_queries.SqlBindingConflict):
         pg_queries.add_artifact_query(other)
     assert _stored_usage(old.id) == (row, links)
+
+
+def test_reset_waits_for_the_first_deferred_sighting(
+    usage_sources: tuple[str, str, str], request: pytest.FixtureRequest
+) -> None:
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+    from queue import Queue
+
+    from auto_ontology.dal import reset
+    from auto_ontology.dal.session import write_transaction
+
+    _, east, west = usage_sources
+    sql = f"SELECT o.id FROM shop.orders o JOIN shop.missing m ON o.id = m.id -- {east}"
+    old = _usage_query(sql, west, count=3)
+    sighting = _usage_query(sql, east)
+    assert old.unresolved_tables and sighting.unresolved_tables
+    # A legacy analysis survived a reset with no links to either catalog.
+    analysis = _node(Labels.CUSTOM_ANALYSIS, {"name": west}, {"name": west})
+    pg_queries.add_query([(analysis, old.sql_node, {Props.ANALYSIS_ID: analysis.id})])
+    request.addfinalizer(
+        lambda: store().query_write(
+            s.sql_query.delete().where(s.sql_query.c.id == old.id)
+        )
+    )
+    pg_queries.add_history_query(old)
+    reset_pid: Queue[int] = Queue()
+
+    def reset_east() -> int:
+        with write_transaction():
+            store().query_write("SET LOCAL statement_timeout = '10s'")
+            reset_pid.put(
+                store().query_read("SELECT pg_backend_pid() AS pid")[0]["pid"]
+            )
+            return reset._delete_data_rows(east)
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with write_transaction():
+            pg_queries.add_history_query(sighting)
+            assert _deferred_usage(old.id) == {east: (1, 1), west: (3, 1)}
+            # The reset cannot see east in its candidate query until we commit.
+            pending = pool.submit(reset_east)
+            pid = reset_pid.get(timeout=5)
+            deadline = time.monotonic() + 5
+            while not pending.done() and time.monotonic() < deadline:
+                if store().query_read(
+                    "SELECT pg_backend_pid() = ANY(pg_blocking_pids(:pid)) AS blocked",
+                    {"pid": pid},
+                )[0]["blocked"]:
+                    break
+                time.sleep(0.02)
+            else:
+                pytest.fail("reset did not wait for the history writer")
+        assert pending.result(timeout=5) == 1
+    assert _deferred_usage(old.id) == {west: (3, 1)}
+    with pytest.raises(pg_queries.SqlBindingConflict):
+        pg_queries.add_history_query(sighting)
 
 
 def test_artifact_can_restore_empty_history_but_cannot_expand_live_bindings() -> None:

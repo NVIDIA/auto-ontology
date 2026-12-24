@@ -29,6 +29,7 @@ from __future__ import annotations
 from collections import defaultdict
 from collections.abc import Iterable
 import logging
+import uuid
 
 import pandas as pd
 from sqlalchemy import (
@@ -43,7 +44,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.dialects.postgresql import ARRAY, insert
 
-from auto_ontology.catalog.constants import Edges, Props
+from auto_ontology.catalog.constants import Edges, Labels, Props
 from auto_ontology.catalog.model import CatalogNode, Query
 
 # Pure, so it lives outside this module rather than being reimplemented.
@@ -133,10 +134,12 @@ class SqlBindingConflict(ValueError):
     """A shared SQL row cannot safely represent these catalog bindings."""
 
 
-def _database_name(table_ids: set[str], column_ids: set[str]) -> str | None:
+def _database_name(
+    table_ids: set[str], column_ids: set[str], *, lock_source: bool = False
+) -> str | None:
     """Resolve physical IDs, including the parents of any remaining column links."""
     table, column = s.catalog_table, s.catalog_column
-    rows = store().query_read(
+    statement = (
         select(table.c.id, column.c.id.label("column_id"), s.catalog_database.c.name)
         .select_from(
             table.join(s.catalog_schema)
@@ -147,6 +150,13 @@ def _database_name(table_ids: set[str], column_ids: set[str]) -> str | None:
         )
         .where(table.c.id.in_(table_ids))
     )
+    if lock_source:
+        # Hold the source through commit, including sightings that only write
+        # deferred usage. A reset locks it before taking its candidate snapshot.
+        statement = statement.order_by(s.catalog_database.c.id).with_for_update(
+            of=s.catalog_database, read=True, key_share=True
+        )
+    rows = store().query_read(statement)
     if {r["id"] for r in rows} != table_ids or {
         r["column_id"] for r in rows if r["column_id"] is not None
     } != column_ids:
@@ -155,30 +165,74 @@ def _database_name(table_ids: set[str], column_ids: set[str]) -> str | None:
     return names.pop() if len(names) == 1 else None
 
 
-def _recover_source(
-    sql_id: str, sql: str, tables: set[str], columns: set[str]
-) -> str | None:
-    """An old writer can commit after the migration's one-time backfill."""
-    names = set()
-    if tables or columns:
-        # A partial set of links alone cannot prove the owner of a shared row.
-        name = _database_name(tables, columns)
-        if name is None:
-            return None
-        names.add(name)
-
+def _recover_source(sql_id: str, sql: str) -> str | None:
+    """Recover an unshared legacy writer's source or a reviewed definition."""
     review, link = s.sql_attribute_review, s.sql_attribute__sql
-    names.update(
-        r["database_name"]
-        for r in store().query_read(
-            select(review.c.database_name)
-            .select_from(
-                review.join(link, link.c.attribute_id == review.c.attribute_id)
+    table = s.sql_query__table
+    names = store().query_read(
+        select(s.catalog_database.c.name)
+        .select_from(
+            table.join(s.catalog_table).join(s.catalog_schema).join(s.catalog_database)
+        )
+        .where(table.c.sql_query_id == sql_id)
+        .distinct()
+    )
+    physical = {r["name"] for r in names}
+    if len(physical) > 1:
+        return None
+    # A surviving artifact may have supplied all the remaining links itself.
+    # Only an exact saved review can corroborate its historical source.
+    if store().query_read(
+        select(s.custom_analysis__sql.c.analysis_id)
+        .where(s.custom_analysis__sql.c.sql_query_id == sql_id)
+        .limit(1)
+    ):
+        return None
+    reviews = store().query_read(
+        select(review.c.database_name)
+        .select_from(
+            link.outerjoin(
+                review,
+                (link.c.attribute_id == review.c.attribute_id)
+                & (review.c.expression == sql),
             )
-            .where(link.c.sql_query_id == sql_id, review.c.expression == sql)
+        )
+        .where(link.c.sql_query_id == sql_id)
+    )
+    physical.update(r["database_name"] for r in reviews)
+    return physical.pop() if len(physical) == 1 else None
+
+
+def _can_relink_definition(query: Query, database: str, *, restoring: bool) -> bool:
+    """Check the owner itself because an edit detaches its SQL link first."""
+    owners = [
+        source for source, target, _ in query.get_edges() if target is query.sql_node
+    ]
+    if len(owners) != 1 or query.unresolved_tables:
+        return False
+    owner = owners[0]
+    if owner.get_label() == Labels.CUSTOM_ANALYSIS:
+        # An analysis has no review to prove its source after a reset.
+        analysis = s.custom_analysis
+        return not restoring and bool(
+            store().query_read(
+                select(analysis.c.id).where(analysis.c.id == owner.get_id())
+            )
+        )
+    if owner.get_label() != registry.LABEL_SQL_ATTRIBUTE:
+        return False
+    attr, review = s.sql_attribute, s.sql_attribute_review
+    sql = query.sql_node.get_properties()["sql_full_query"]
+    verified = (review.c.database_name == database) & (review.c.expression == sql)
+    if not restoring:
+        verified = verified | review.c.attribute_id.is_(None)
+    return bool(
+        store().query_read(
+            select(attr.c.id)
+            .select_from(attr.outerjoin(review, attr.c.id == review.c.attribute_id))
+            .where(attr.c.id == owner.get_id(), attr.c.expression == sql, verified)
         )
     )
-    return names.pop() if len(names) == 1 else None
 
 
 def _defer_usage(sql_id: str, database: str, values: dict) -> None:
@@ -285,42 +339,119 @@ def add_history_query(query: Query, *, equivalent_id: str | None = None) -> bool
     return _store_query(query, history=True, equivalent_id=equivalent_id)
 
 
+def _claim_statement(values: dict, owner: str | None, scope: str) -> tuple[dict, bool]:
+    """Lock or create the text in one scope. The index arbitrates first writers."""
+    statement = s.sql_query
+    inserted = store().query_write(
+        insert(statement)
+        .values(**values, source_database_name=owner, history_scope=scope)
+        .on_conflict_do_nothing()
+        .returning(statement)
+    )
+    if inserted:
+        return inserted[0], True
+
+    rows = store().query_read(
+        select(statement)
+        .where(_same_text(values["sql_full_query"]), statement.c.history_scope == scope)
+        .with_for_update()
+    )
+    if not rows:
+        raise SqlBindingConflict("Could not resolve the conflicting SQL statement")
+    return rows[0], False
+
+
+def _scoped_history(sql: str, database: str) -> dict | None:
+    rows = store().query_read(
+        select(s.sql_query)
+        .where(_same_text(sql), s.sql_query.c.history_scope == database)
+        .with_for_update()
+    )
+    return rows[0] if rows else None
+
+
 def _store_query(
     query: Query, *, history: bool, equivalent_id: str | None = None
 ) -> bool:
-    """Serialize all writers on the unique statement before inspecting its links."""
+    """Lock the statement before inspecting or changing its physical bindings."""
     node = query.sql_node
     values = registry.projected(node.get_label(), node.get_properties())
     tables, columns = set(query.get_tables_ids()), set(query.get_column_ids())
+    statement = s.sql_query
     with write_transaction():
-        owner = _database_name(tables, columns)
-        if history and owner is None:
+        owner = _database_name(tables, columns, lock_source=history)
+        if history and not owner:
             raise SqlBindingConflict("History requires a single source database")
-        if equivalent_id is None:
-            if not history:
-                values.update(total_counter=0, last_query_timestamp=None)
-            inserted = store().query_write(
-                insert(s.sql_query)
-                .values(**values, source_database_name=owner)
-                .on_conflict_do_nothing()
-                .returning(s.sql_query.c.id)
+        if not history:
+            values.update(total_counter=0, last_query_timestamp=None)
+        if equivalent_id is not None:
+            rows = store().query_read(
+                select(statement)
+                .where(statement.c.id == equivalent_id)
+                .with_for_update()
             )
-            if inserted:
-                add_query(edge for edge in query.get_edges() if "refs" not in edge[2])
-                _write_pairs(query)
-                return True
-
-        # Read the links in a separate statement after any concurrent writer commits.
-        lookup = (
-            s.sql_query.c.id == equivalent_id
-            if equivalent_id is not None
-            else _same_text(values["sql_full_query"])
-        )
-        rows = store().query_read(select(s.sql_query).where(lookup).with_for_update())
-        if not rows:
-            raise SqlBindingConflict("Could not resolve the conflicting SQL statement")
-        row = rows[0]
+            if not rows:
+                raise SqlBindingConflict("The structural match has disappeared")
+            row, fresh = rows[0], False
+        else:
+            # A statement shared by definitions can outlive its original owner.
+            # Prefer an existing isolated history even if the definitions are gone.
+            sql = values["sql_full_query"]
+            scoped = _scoped_history(sql, owner) if history else None
+            row, fresh = (
+                (scoped, False) if scoped else _claim_statement(values, owner, "")
+            )
+            if history and not fresh and not scoped and query.unresolved_tables:
+                # A complete writer could have published the scope while we
+                # waited for the shared row. Defer where it will read next.
+                row = _scoped_history(sql, owner) or row
         sql_id = row["id"]
+        pending_id = sql_id
+        if history and query.unresolved_tables:
+            if equivalent_id is not None:
+                raise SqlBindingConflict("Partial SQL cannot match another statement")
+            if row["source_database_name"] not in (None, owner):
+                raise SqlBindingConflict("Partial SQL belongs to a different source")
+            if fresh:
+                store().query_write(
+                    statement.update()
+                    .where(statement.c.id == sql_id)
+                    .values(total_counter=0, last_query_timestamp=None)
+                )
+            _defer_usage(sql_id, owner, values)
+            return False
+        if fresh:
+            node.match_props = {"id": sql_id}
+            add_query(edge for edge in query.get_edges() if "refs" not in edge[2])
+            _write_pairs(query)
+            return True
+
+        # Old writers could attach several sources to one statement. Never
+        # transfer its counters to the source whose links survived a reset.
+        if history and row["source_database_name"] is None:
+            previous = (
+                None
+                if row["source_ambiguous"]
+                else _recover_source(sql_id, row["sql_full_query"])
+            )
+            if previous is None:
+                if equivalent_id is not None:
+                    raise SqlBindingConflict("Unverified structural match")
+                row, fresh = _claim_statement(
+                    {
+                        **values,
+                        "id": str(uuid.uuid4()),
+                        "total_counter": 0,
+                        "last_query_timestamp": None,
+                    },
+                    owner,
+                    owner,
+                )
+                sql_id = row["id"]
+                previous = row["source_database_name"]
+        else:
+            previous = row["source_database_name"]
+
         prior_tables, prior_columns = (
             {
                 r[key]
@@ -335,15 +466,17 @@ def _store_query(
         )
         changed = prior_tables != tables or prior_columns != columns
         observed = row["total_counter"] > 0 or row["last_query_timestamp"] is not None
-        previous = row["source_database_name"]
-        if previous is None and (history or observed):
-            previous = _recover_source(
-                sql_id, row["sql_full_query"], prior_tables, prior_columns
-            )
-            if history and previous is None and equivalent_id is None:
-                _defer_usage(sql_id, owner, values)
-                return False
-        if history or observed:
+        if not history and observed and previous is None:
+            # Re-saving a definition can restore reviewed links, but it
+            # cannot establish the origin of an older history count.
+            if (
+                not owner
+                or (changed and (prior_tables or prior_columns))
+                or not _can_relink_definition(query, owner, restoring=changed)
+            ):
+                raise SqlBindingConflict("SQL has unverified historical bindings")
+            owner = None
+        elif history or observed:
             if not owner or previous != owner:
                 raise SqlBindingConflict(
                     "SQL is already bound to a different or unknown source"
@@ -370,19 +503,24 @@ def _store_query(
             owner = None
 
         node.replace_id(sql_id)
+        node.match_props = {"id": sql_id}
         if not history or changed:
             add_query(edge for edge in query.get_edges() if "refs" not in edge[2])
         if equivalent_id is None:
             pairs_changed = _write_pairs(query, prior_tables if history else None)
             changed = changed or pairs_changed
         updates = {"source_database_name": owner}
+        if owner is None:
+            updates["source_ambiguous"] = True
         if history:
             # Claim only the confirmed source's counts. A failed write rolls
             # the claim back along with the new links and the current sighting.
             usage = s.sql_query__deferred_usage
             pending = store().query_write(
                 usage.delete()
-                .where(usage.c.sql_query_id == sql_id, usage.c.database_name == owner)
+                .where(
+                    usage.c.sql_query_id == pending_id, usage.c.database_name == owner
+                )
                 .returning(usage.c.total_counter, usage.c.last_query_timestamp)
             )
             count = values["total_counter"]
@@ -521,7 +659,10 @@ def _same_text(sql: str) -> ColumnElement[bool]:
 def get_sql_by_full_query(sql_full_query: str) -> str | None:
     """Find a possible match. The writer checks bindings after locking it."""
     rows = store().query_read(
-        select(s.sql_query.c.id).where(_same_text(sql_full_query))
+        select(s.sql_query.c.id)
+        .where(_same_text(sql_full_query))
+        .order_by(s.sql_query.c.history_scope)
+        .limit(1)
     )
     return rows[0]["id"] if rows else None
 

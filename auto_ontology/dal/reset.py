@@ -331,11 +331,19 @@ def _delete_data_rows(database_name: str | None = None) -> int:
     Statements are the exception and need the second delete below: ``sql_query``
     has no foreign key into the catalog, so the cascade takes its *links* and
     leaves the rows. Left behind they are invisible but not harmless — dedup
-    matches on ``md5(sql_full_query)``, so the next ingest merges into the old
-    row and ``total_counter`` accumulates across resets.
+    matches on SQL text and history scope, so the next ingest merges into
+    the old row and ``total_counter`` accumulates across resets.
 
     Returns the number of pgvector rows deleted.
     """
+    # A statement's first deferred sighting has no visible link to lock.
+    # Wait for history writers' FOR KEY SHARE locks before the separate
+    # candidate query so it sees their newly committed usage.
+    sources = select(s.catalog_database.c.id)
+    if database_name is not None:
+        sources = sources.where(s.catalog_database.c.name == database_name)
+    store().query_read(sources.order_by(s.catalog_database.c.id).with_for_update())
+
     flag_untracked_of_sources(database_name)
     # Use the same lock order as ingestion. After waiting for an in-flight
     # writer, the orphan check must see any other source's committed usage.
@@ -362,6 +370,12 @@ def _delete_data_rows(database_name: str | None = None) -> int:
         clear = clear.where(
             usage.c.database_name == database_name, usage.c.sql_query_id.in_(candidates)
         )
+    # Once a reset discards evidence, surviving links alone cannot prove
+    # which source supplied the old statement's counts.
+    unknown = s.sql_query.update().where(s.sql_query.c.source_database_name.is_(None))
+    if candidates is not None:
+        unknown = unknown.where(s.sql_query.c.id.in_(candidates))
+    store().query_write(unknown.values(source_ambiguous=True))
     store().query_write(clear)
 
     statement = delete(s.catalog_database)

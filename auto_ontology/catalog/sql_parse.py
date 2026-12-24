@@ -347,11 +347,13 @@ def _try_merge_with_graph(
     Returns ``True`` if a match was found and counters were updated.
     """
     if get_sql_by_full_query(sql_text):
-        if add_history_query(query_obj) and not sqls_tbls_df.empty:
+        if add_history_query(query_obj) and "sql_id" in sqls_tbls_df:
             # Later literal variants in this batch must see the repaired bindings.
             sql_id = query_obj.sql_node.get_id()
             matches = sqls_tbls_df.index[sqls_tbls_df["sql_id"] == sql_id]
-            for index in matches:
+            # A shared definition can create a new per-source row. Append it
+            # without replacing the definition in this batch's snapshot.
+            for index in matches.tolist() or [len(sqls_tbls_df)]:
                 sqls_tbls_df.loc[index] = {
                     "sql_id": sql_id,
                     "tbls": query_obj.get_tables_ids(),

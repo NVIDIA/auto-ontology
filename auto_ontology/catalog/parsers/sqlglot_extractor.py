@@ -37,6 +37,8 @@ from sqlglot.optimizer.normalize_identifiers import normalize_identifiers
 from sqlglot.optimizer.qualify import qualify
 from sqlglot.optimizer.scope import traverse_scope, walk_in_scope
 
+from auto_ontology.catalog.parsers.unresolved_columns import POSTGRES_SYSTEM_COLUMNS
+
 logger = logging.getLogger(__name__)
 
 
@@ -1073,9 +1075,20 @@ def extract_tables_and_columns(
         column_tables, select_sources, outer_select = {}, {}, {}
 
     def record_column(key: str, column: exp.Column) -> None:
+        # SQLGlot leaves whole-row expressions such as ORDER BY o.* intact.
+        if isinstance(column.this, exp.Star):
+            return
         original = column.meta.get("input_name")
         if visible := column.meta.get("visible_columns"):
             name, quoted = original or (column.name, True)
+            # An explicit alias such as o(ctid) shadows the system column.
+            spelling = name if quoted else name.lower()
+            if (
+                source_dialects.get(key, dialect) == "postgres"
+                and spelling in POSTGRES_SYSTEM_COLUMNS
+                and spelling not in visible
+            ):
+                return
             physical = physical_column(key, name, quoted, visible)
             # Join and union extraction below also need the physical name.
             column.set("this", exp.to_identifier(physical, quoted=True))
