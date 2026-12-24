@@ -578,3 +578,57 @@ def test_interrupted_empty_sql_server_cleanup_is_reconciled_by_unfiltered_succes
     ingest.run_ingest(rev2_connector)
     vdb.fetch_rows_for_diff.assert_not_called()
     vdb.delete_by_ids.assert_not_called()
+
+
+def test_older_nonempty_extraction_cannot_overwrite_newer_nonempty_scope(
+    source_db: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Pause the first refresh after extraction and complete a narrower one."""
+    import json
+
+    from auto_ontology.catalog import ingest_catalog
+    from auto_ontology.catalog.extract import data_for_populate_tabular
+    from auto_ontology.catalog.write import populate_tabular_data
+    from auto_ontology.connectors import registry
+    from auto_ontology.dal.connections import insert_connection
+
+    saved = {
+        "database": source_db,
+        "type": "postgresql",
+        "user": os.environ["POSTGRES_USER"],
+        "password": os.environ["POSTGRES_PASSWORD"],
+        "host": os.environ["POSTGRES_HOST"],
+        "port": os.environ["POSTGRES_PORT"],
+        "scope_version": "rev-1",
+    }
+    insert_connection(connection=json.dumps(saved), database_name=source_db)
+    loaded = []
+    source = registry._Source(source_db)
+    assert registry._load_connector(source, loaded, connection=saved)
+    [older] = loaded
+    try:
+        stale = data_for_populate_tabular(older)
+        assert set(stale["tables"]["table_name"]) == {"customer", "orders"}
+        current = {**saved, "scope_version": "rev-2", "table_deny_regex": "^orders$"}
+        insert_connection(connection=json.dumps(current), database_name=source_db)
+
+        # A retry must use the filter and revision from the same current record.
+        monkeypatch.setattr(registry, "_connectors", [])
+        monkeypatch.setattr(registry, "_pending", [source])
+        monkeypatch.setattr(registry, "_retry_after", 0.0)
+        registry._retry_connectors([source], registry._cache_generation, set())
+        [newer] = registry.get_connectors()
+        try:
+            assert newer.authorized_scope_token == registry.connection_scope_token(
+                current
+            )
+            ingest_catalog(newer)
+        finally:
+            newer.close()
+        assert catalog.tables(source_db) == {"customer"}
+        with pytest.raises(registry.StaleScopeError, match="stale catalog write"):
+            populate_tabular_data(stale, num_workers=1, dialect=older.dialect)
+        assert catalog.tables(source_db) == {"customer"}
+    finally:
+        older.close()
