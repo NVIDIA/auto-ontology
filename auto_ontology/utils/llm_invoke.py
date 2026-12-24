@@ -528,6 +528,29 @@ def _is_hosted_chat_nvidia(llm: object) -> bool:
     return False
 
 
+def _structured_thinking_kwargs(llm: BaseChatModel, *, hosted: bool) -> dict:
+    """Pass the thinking switch only to structured calls that opt into it."""
+    setting = os.getenv("STRUCTURED_ENABLE_THINKING", "auto").strip().lower()
+    if setting not in {"auto", "on", "off"}:
+        raise ValueError("STRUCTURED_ENABLE_THINKING must be auto, on or off")
+    if _is_claude(llm) or (setting == "auto" and not hosted):
+        return {}
+
+    options = {"enable_thinking": setting == "on"}
+    if not hosted:
+        from langchain_openai import ChatOpenAI
+
+        client = getattr(llm, "bound", llm)
+        if isinstance(client, ChatOpenAI):
+            body = dict(client.extra_body or {})
+            body["chat_template_kwargs"] = {
+                **(body.get("chat_template_kwargs") or {}),
+                **options,
+            }
+            return {"extra_body": body}
+    return {"chat_template_kwargs": options}
+
+
 def _response_text(response: object) -> str:
     content = getattr(response, "content", response)
     if isinstance(content, list):
@@ -540,7 +563,7 @@ def _response_text(response: object) -> str:
 
 
 def _invoke_guided_json(
-    llm: BaseChatModel, messages: list[BaseMessage], schema: Type[T]
+    llm: BaseChatModel, messages: list[BaseMessage], schema: Type[T], **kwargs: object
 ) -> T | None:
     """Structured call for ``ChatNVIDIA`` with ``guided_json`` at the payload top level.
 
@@ -557,14 +580,13 @@ def _invoke_guided_json(
     answer raises ``ValidationError`` and reaches the self-correcting retry,
     rather than turning into ``None``. Empty content returns ``None``.
 
-    Thinking is turned off: a hybrid-reasoning model otherwise spends its token
+    Thinking defaults to off: a hybrid-reasoning model otherwise spends its token
     budget and the request timeout reasoning before it writes any JSON, which
     comes back as empty content or a timeout.
     """
-    response = llm.bind(
-        guided_json=schema.model_json_schema(),
-        chat_template_kwargs={"enable_thinking": False},
-    ).invoke(messages)
+    response = llm.bind(guided_json=schema.model_json_schema(), **kwargs).invoke(
+        messages
+    )
     text = _response_text(response).strip()
     if text.startswith("```"):
         text = text.split("\n", 1)[1] if "\n" in text else ""
@@ -647,17 +669,18 @@ def safe_invoke_with_structured_output(
     schema_name = getattr(schema, "__name__", str(schema))
     structured_kwargs = _structured_output_kwargs(llm)
     guided_json = _is_hosted_chat_nvidia(llm)
+    thinking = _structured_thinking_kwargs(llm, hosted=guided_json)
 
     for attempt in range(RETRY_MAX_ATTEMPTS):
         try:
             ordered = _system_messages_first(llm, current_messages)
             if guided_json:
                 with _inflight_guard():
-                    result = _invoke_guided_json(llm, ordered, schema)
+                    result = _invoke_guided_json(llm, ordered, schema, **thinking)
             else:
                 model_llm = llm.with_structured_output(schema, **structured_kwargs)
                 with _inflight_guard():
-                    result = model_llm.invoke(ordered)
+                    result = model_llm.invoke(ordered, **thinking)
         except _requests.exceptions.ReadTimeout:
             logger.error(
                 "LLM invoke timed out after %ds on attempt %d/%d for %s",
