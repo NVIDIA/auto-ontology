@@ -29,11 +29,14 @@ DEFAULT_FABRIC_PORT = "1433"
 DEFAULT_HEAVYDB_PROTOCOL = "binary"
 
 
-def _require(connection: Mapping[str, Any], key: str) -> str:
-    value = str(connection.get(key) or "").strip()
+def _require(
+    connection: Mapping[str, Any], key: str, *, preserve_whitespace: bool = False
+) -> str:
+    raw = str(connection.get(key) or "")
+    value = raw.strip()
     if not value:
         raise ValueError(f"Connection is missing required field: {key!r}")
-    return value
+    return raw if preserve_whitespace else value
 
 
 def _enc(value: str) -> str:
@@ -119,7 +122,7 @@ def build_connection_string(connection: Mapping[str, Any]) -> str:
     if conn_type == "starrocks":
         host = _require(connection, "host").rstrip("/")
         user = _require(connection, "user")
-        password = _require(connection, "password")
+        password = _require(connection, "password", preserve_whitespace=True)
         database = _require(connection, "database")
         raw_port = connection.get("port")
         port = (

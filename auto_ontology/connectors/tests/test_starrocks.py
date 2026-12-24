@@ -5,7 +5,6 @@
 
 from __future__ import annotations
 
-import os
 from unittest.mock import MagicMock, call
 
 import duckdb
@@ -17,6 +16,7 @@ from auto_ontology.catalog.extract import data_for_populate_tabular
 from auto_ontology.connectors.base import StatementTimeout
 from auto_ontology.connectors.registry import create_connector
 from auto_ontology.connectors.starrocks import StarRocksDatabase
+from auto_ontology.connectors.tests.settings import LiveConnectorSettings
 
 _URI = "starrocks://user%40team:p%40ss%2Fword@fe/sales"
 
@@ -169,7 +169,7 @@ def test_extract_starrocks_catalog(
 
 def test_live_starrocks_connector() -> None:
     """Opt in with the URI of a non-empty database on a StarRocks cluster."""
-    uri = os.environ.get("AUTO_ONTOLOGY_LIVE_STARROCKS_URI")
+    uri = LiveConnectorSettings().starrocks_uri
     if not uri:
         pytest.skip(
             "Set AUTO_ONTOLOGY_LIVE_STARROCKS_URI to run the live StarRocks test"
