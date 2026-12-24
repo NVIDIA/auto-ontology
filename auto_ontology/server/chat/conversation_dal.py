@@ -43,6 +43,7 @@ class PreparedConversation:
 
     history: list[ConversationTurn]
     analytics_id: str
+    generation: uuid.UUID
 
 
 def _is_context_assistant(row: dict) -> bool:
@@ -97,7 +98,13 @@ def prepare_conversation(
     question: str,
     source: str,
 ) -> PreparedConversation:
-    """Verify/create a conversation, load prior turns, then persist the user turn."""
+    """Verify/create a conversation, load prior turns, then persist the user turn.
+
+    Returns the conversation's generation UUID, which changes when the
+    conversation is deleted and recreated. Callers should store this in
+    the chat slot and validate it during persistence to reject stale
+    assistant answers from a previous generation.
+    """
 
     conversation_str = str(conversation_id)
     analytics_id = str(uuid.uuid4())
@@ -105,22 +112,24 @@ def prepare_conversation(
         with conn.cursor(row_factory=dict_row) as cur:
             cur.execute(
                 f"""
-                INSERT INTO {FRONTEND_SCHEMA}.conversations (id, user_id, title, created_at, updated_at)
-                VALUES (%s, %s, %s, NOW(), NOW())
+                INSERT INTO {FRONTEND_SCHEMA}.conversations (id, user_id, title, created_at, updated_at, generation)
+                VALUES (%s, %s, %s, NOW(), NOW(), gen_random_uuid())
                 ON CONFLICT (id) DO NOTHING
-                RETURNING user_id
+                RETURNING user_id, generation
                 """,
                 (conversation_str, user_id, question[:50] or "New conversation"),
             )
-            owner = cur.fetchone()
-            if owner is None:
+            row = cur.fetchone()
+            if row is None:
                 cur.execute(
-                    f"SELECT user_id FROM {FRONTEND_SCHEMA}.conversations WHERE id = %s FOR UPDATE",
+                    f"SELECT user_id, generation FROM {FRONTEND_SCHEMA}.conversations WHERE id = %s FOR UPDATE",
                     (conversation_str,),
                 )
-                owner = cur.fetchone()
-            if owner is None or owner["user_id"] != user_id:
+                row = cur.fetchone()
+            if row is None or row["user_id"] != user_id:
                 raise ConversationAccessError(conversation_str)
+
+            generation = row["generation"]
 
             cur.execute(
                 f"""
@@ -154,7 +163,7 @@ def prepare_conversation(
                 (conversation_str,),
             )
 
-    return PreparedConversation(history=history, analytics_id=analytics_id)
+    return PreparedConversation(history=history, analytics_id=analytics_id, generation=generation)
 
 
 def persist_assistant_result(
@@ -165,21 +174,41 @@ def persist_assistant_result(
     response: str,
     sql_code: str | None,
     target_db: str | None = None,
+    generation: uuid.UUID | None = None,
 ) -> None:
     """Persist one final assistant turn and complete its analytics row.
 
     *target_db* is the catalog database the answer was produced against. It is
     left ``None`` for a run that failed, so a stored database means the turn
     holds an answer rather than an error message.
+
+    *generation* is the conversation's generation UUID. If provided, the
+    persistence will fail with ``ConversationAccessError`` if the conversation's
+    current generation does not match, rejecting stale assistant answers from
+    a deleted/recreated chat generation.
     """
 
     conversation_str = str(conversation_id)
     with psycopg.connect(get_postgres_connection_string(), connect_timeout=3) as conn:
         with conn.cursor() as cur:
-            cur.execute(
-                f"SELECT 1 FROM {FRONTEND_SCHEMA}.conversations WHERE id = %s AND user_id = %s",
-                (conversation_str, user_id),
-            )
+            if generation is not None:
+                # Use FOR UPDATE to acquire a row-level lock that blocks
+                # concurrent deletion/recreation of the conversation.
+                # This prevents the race where another transaction deletes
+                # and recreates the conversation between our SELECT and INSERT.
+                cur.execute(
+                    f"SELECT 1 FROM {FRONTEND_SCHEMA}.conversations "
+                    "WHERE id = %s AND user_id = %s AND generation = %s FOR UPDATE",
+                    (conversation_str, user_id, generation),
+                )
+            else:
+                # No generation check — lock by user_id + conversation_id
+                # to prevent concurrent modifications under READ COMMITTED.
+                cur.execute(
+                    f"SELECT 1 FROM {FRONTEND_SCHEMA}.conversations "
+                    "WHERE id = %s AND user_id = %s FOR UPDATE",
+                    (conversation_str, user_id),
+                )
             if cur.fetchone() is None:
                 raise ConversationAccessError(conversation_str)
             cur.execute(
@@ -210,6 +239,7 @@ def persist_result_message(
     user_id: str,
     content: str,
     sql_response: str | None,
+    generation: uuid.UUID | None = None,
 ) -> None:
     """Persist the chart/table bubble ("Message 2") for a completed turn.
 
@@ -217,16 +247,32 @@ def persist_result_message(
     exist — same guarantee ``persist_assistant_result`` already gives the
     SQL answer — instead of depending on a browser tab staying around to
     ask for it.
+
+    *generation* is the conversation's generation UUID. If provided, the
+    persistence will fail with ``ConversationAccessError`` if the conversation's
+    current generation does not match, rejecting stale assistant answers from
+    a deleted/recreated chat generation.
     """
 
     conversation_str = str(conversation_id)
     with psycopg.connect(get_postgres_connection_string(), connect_timeout=3) as conn:
         with conn.cursor() as cur:
-            cur.execute(
-                f"SELECT 1 FROM {FRONTEND_SCHEMA}.conversations "
-                "WHERE id = %s AND user_id = %s",
-                (conversation_str, user_id),
-            )
+            if generation is not None:
+                # Use FOR UPDATE to acquire a row-level lock that blocks
+                # concurrent deletion/recreation of the conversation.
+                cur.execute(
+                    f"SELECT 1 FROM {FRONTEND_SCHEMA}.conversations "
+                    "WHERE id = %s AND user_id = %s AND generation = %s FOR UPDATE",
+                    (conversation_str, user_id, generation),
+                )
+            else:
+                # No generation check — lock by user_id + conversation_id
+                # to prevent concurrent modifications under READ COMMITTED.
+                cur.execute(
+                    f"SELECT 1 FROM {FRONTEND_SCHEMA}.conversations "
+                    "WHERE id = %s AND user_id = %s FOR UPDATE",
+                    (conversation_str, user_id),
+                )
             if cur.fetchone() is None:
                 raise ConversationAccessError(conversation_str)
             cur.execute(
