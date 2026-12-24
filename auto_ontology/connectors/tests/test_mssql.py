@@ -27,6 +27,9 @@ from auto_ontology.connectors.mssql import (
 from auto_ontology.connectors.registry import CONNECTOR_REGISTRY, create_connector
 
 
+_PING_SQL = "SELECT DB_NAME(), CONVERT(int, SERVERPROPERTY('ComparisonStyle')) & 1"
+
+
 def test_mssql_connector_is_registered() -> None:
     assert "mssql" in CONNECTOR_REGISTRY
     assert CONNECTOR_REGISTRY["mssql"].__name__ == "MSSQLDatabase"
@@ -141,7 +144,8 @@ def test_registry_creates_read_only_mssql_connector(
     assert database.dialect == "tsql"
     assert "Server={tcp:db.example.com,1433}" in connects[0][0]
     assert connects[0][1] == {"autocommit": True, "timeout": 15}
-    assert connections[0].cursor_instance.executed == ("SELECT DB_NAME()", None)
+    assert database.catalog_case_sensitive is False
+    assert connections[0].cursor_instance.executed == (_PING_SQL, None)
     assert connections[0].cursor_instance.timeout == 30
     assert connections[0].cursor_instance.closed
     assert connections[0].closed
@@ -450,9 +454,9 @@ class FakeCursor:
         self, statement: str, parameters: tuple[Any, ...] | None = None
     ) -> None:
         self.executed = (statement, parameters)
-        if statement == "SELECT DB_NAME()":
-            self.description = [("",)]
-            self.rows = [("sales",)]
+        if statement == _PING_SQL:
+            self.description = [("name",), ("ignore_case",)]
+            self.rows = [("sales", 1)]
         if self.statements is not None:
             self.statements.append(statement)
 
@@ -530,9 +534,9 @@ def test_schema_allowlist_restricts_all_catalog_reads(monkeypatch: MonkeyPatch) 
         ) -> None:
             self.executed = (statement, parameters)
             executed.append((statement, parameters))
-            if statement == "SELECT DB_NAME()":
-                self.description = [("",)]
-                self.rows = [("sales",)]
+            if statement == _PING_SQL:
+                self.description = [("name",), ("ignore_case",)]
+                self.rows = [("sales", 1)]
             elif "FROM sys.schemas" in statement:
                 self.description = [("name",)]
                 self.rows = [("Sales",), ("sales",), ("finance",), ("hr",)]
@@ -652,9 +656,9 @@ def test_unmatched_schema_allowlist_returns_empty_frames(
             self, statement: str, parameters: tuple[Any, ...] | None = None
         ) -> None:
             executed.append(statement)
-            if statement == "SELECT DB_NAME()":
-                self.description = [("",)]
-                self.rows = [("sales",)]
+            if statement == _PING_SQL:
+                self.description = [("name",), ("ignore_case",)]
+                self.rows = [("sales", 1)]
             elif "FROM sys.schemas" in statement:
                 self.description = [("name",)]
                 self.rows = [("dbo",)]

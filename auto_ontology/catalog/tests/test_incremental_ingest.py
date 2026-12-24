@@ -336,7 +336,7 @@ def test_filtered_sql_server_empty_refresh_removes_stale_catalog(
     from auto_ontology.connectors.mssql import MSSQLDatabase
     from auto_ontology.ingestion_service import ingest
     from auto_ontology.utils import catalog_embed_sync
-    from auto_ontology.dal.connections import find_catalog_name_for_connection
+    from auto_ontology.dal.session import store
 
     _ingest(source_db)
     assert catalog.tables(source_db) == {"customer", "orders"}
@@ -369,7 +369,9 @@ def test_filtered_sql_server_empty_refresh_removes_stale_catalog(
     ingest.run_ingest(db)
     assert catalog.tables(source_db) == set()
     assert catalog.entity_counts(source_db) == {"Schema": 0, "Table": 0, "Column": 0}
-    assert find_catalog_name_for_connection(source_db) == source_db
+    assert store().query_read(
+        "SELECT 1 FROM catalog_database WHERE name = :name", {"name": source_db}
+    )
     vdb.fetch_rows_for_diff.assert_called_once_with(
         source_db, catalog_embed_sync._LABELS
     )

@@ -53,7 +53,6 @@
   },
   "connections": {
     "clear_connection": "(*, database_name: 'str') -> 'None'",
-    "find_catalog_name_for_connection": "(name: 'str') -> 'str | None'",
     "insert_connection": "(*, connection: 'str', database_name: 'str') -> 'dict[str, Any]'",
     "list_connections": "() -> 'list[dict[str, Any]]'",
     "verify_connectivity": "() -> 'None'"

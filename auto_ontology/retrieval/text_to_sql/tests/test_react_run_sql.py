@@ -4,7 +4,7 @@
 
 import pandas as pd
 import pytest
-from sqlglot import exp
+from sqlglot import exp, parse_one
 
 from auto_ontology.retrieval.text_to_sql.react import run_sql as tool
 from auto_ontology.retrieval.text_to_sql.react.context import ToolContext
@@ -248,7 +248,9 @@ class _FabricTsqlFallbackConnector(SQLiteConnector):
     dialect = "tsql"
 
 
-@pytest.mark.parametrize("table", ["[sales].[orders]", "[Shop].[sales].[orders]"])
+@pytest.mark.parametrize(
+    "table", ["[sales].[orders]", "[Shop].[sales].[orders]", "[shop].[sales].[orders]"]
+)
 def test_check_query_uses_the_sql_server_database_binding(
     monkeypatch: pytest.MonkeyPatch, table: str
 ) -> None:
@@ -502,7 +504,12 @@ def test_sql_server_catalog_scope_checks_the_exact_bound_name(catalog: str) -> N
     )
     statement = exp.select("*").from_(reference)
 
-    assert tool.catalog_scope_problems(statement, "CatalogA", "tsql")
+    assert tool.catalog_scope_problems(
+        statement, "CatalogA", "tsql", case_sensitive=True
+    )
+    assert bool(tool.catalog_scope_problems(statement, "CatalogA", "tsql")) == (
+        catalog == "CatalogB"
+    )
 
 
 def test_sql_server_catalog_scope_requires_local_relation_metadata() -> None:
@@ -903,3 +910,28 @@ def test_connector_for_does_not_default_to_sole_survivor_when_another_is_unavail
         unavailable_connectors=["hr"],
     )
     assert tool.connector_for(explicit_ctx) is healthy
+
+
+def test_explicit_database_routing_requires_an_unambiguous_available_match() -> None:
+    sales = SQLiteConnector(SHOP_SCRIPT)
+    sales.database_name = "Sales"
+    ctx = ToolContext(connectors=[sales], database_name="sales", database_chosen=True)
+    assert tool.connector_for(ctx) is sales
+    ctx.unavailable_connectors = ["sales"]
+    assert tool.connector_for(ctx) is None
+    ctx.unavailable_connectors = []
+    other = SQLiteConnector(SHOP_SCRIPT)
+    other.database_name = "SALES"
+    ctx.connectors.append(other)
+    assert tool.connector_for(ctx) is None
+    ctx.database_name = "Sales"
+    assert tool.connector_for(ctx) is sales
+
+
+@pytest.mark.parametrize("sql", ["SELECT * FROM shop.dbo.t", "SELECT shop.dbo.fn(1)"])
+def test_sql_server_catalog_binding_respects_server_collation(sql: str) -> None:
+    connector = _SQLServerConnector(SHOP_SCRIPT)
+    statement = parse_one(sql, read="tsql")
+    assert not tool.sql_server_catalog_scope_problems(statement, connector)
+    connector.catalog_case_sensitive = True
+    assert tool.sql_server_catalog_scope_problems(statement, connector)

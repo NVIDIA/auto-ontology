@@ -91,11 +91,9 @@ def test_connection(body: ConnectionTestBody, request: Request) -> dict:
     """Validate a connection and return its schemas (for the schema picker).
 
     Set ``replacing`` to the ``database_name`` of the connection an edit is
-    about to overwrite. SQL Server edits must keep the saved host and port.
-    Blank credentials reuse stored values only while the server settings
-    and user stay unchanged. Without ``replacing``, the test
-    rejects an existing database name, and for SQL Server also rejects an
-    existing catalog database row (ignoring case) even without a connection.
+    about to overwrite. Blank credentials reuse stored values only while
+    the server settings and user stay unchanged. Without ``replacing``, the
+    test rejects an existing connection name.
     """
     require_admin(request)
     try:
@@ -117,10 +115,9 @@ def create_connection(body: ConnectionBody, request: Request) -> dict:
     """Register a database connection and return it credential-free.
 
     The connection is validated on the way in; anything the driver rejects comes
-    back as 422 with the failure message rather than a 500. For SQL Server,
-    returns 422 if a catalog database row with the same name (ignoring case)
-    already exists. Call ``POST /connections/test`` first to check credentials
-    and list the schemas available for the picker.
+    back as 422 with the failure message rather than a 500. Call
+    ``POST /connections/test`` first to check credentials and list the schemas
+    available for the picker.
     """
     require_admin(request)
     try:
@@ -149,8 +146,7 @@ def update_connection(
     """Rewrite a connection's settings and return it credential-free.
 
     ``database`` and ``type`` are the connection's identity and cannot change —
-    sending different ones is a 422. Changing the host or port of a SQL Server
-    connection also returns 422. Re-enter credentials when changing the user
+    sending different ones is a 422. Re-enter credentials when changing the user
     or server settings. Otherwise blank fields keep the stored credentials.
     For SQL Server, omitting ``schemas`` preserves the saved list and sending
     ``[]`` clears it. Changes to the ingestion scope trigger re-ingestion.

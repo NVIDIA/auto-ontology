@@ -57,8 +57,7 @@ _held: ContextVar[frozenset[str | None]] = ContextVar(
 
 
 def _scope_key(database_name: str) -> str:
-    # Serialize every spelling treated as one identity by connection creation.
-    return f"auto_ontology.scope:{database_name.strip().casefold()}"
+    return f"auto_ontology.scope:{database_name.lower()}"
 
 
 @contextmanager

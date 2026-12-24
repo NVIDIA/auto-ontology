@@ -50,7 +50,6 @@ from auto_ontology.server.ingestion.proxy import trigger_ingest, trigger_reset
 from auto_ontology.server.chat.worker import refresh_chat_workers
 from auto_ontology.dal.connections import (
     clear_connection,
-    find_catalog_name_for_connection,
     insert_connection,
     list_connections,
 )
@@ -228,11 +227,6 @@ def _setting(source: Mapping[str, Any], key: str) -> str:
         if key == "protocol" and conn_type == "heavydb":
             return DEFAULT_HEAVYDB_PROTOCOL
         return _SETTING_DEFAULTS.get(key, "")
-    if conn_type in _SQL_SERVER_TYPES:
-        if key == "host":
-            return text.rstrip("/").lower()
-        if key == "port" and text.isdecimal():
-            return str(int(text))
     if key in _BOOLEAN_SETTINGS:
         return _BOOLEAN_WORDS.get(text.lower(), text)
     if key == "host":
@@ -283,53 +277,8 @@ def _changed_destination(
     return _changed_settings(connection, stored)
 
 
-def _sql_server_endpoint(connection: dict[str, Any]) -> tuple[str, int, str, str, str]:
-    """Validate the endpoint using the same URL and defaults as the driver."""
-    url = build_connection_string(
-        {**connection, "user": "user", "password": "password"}
-    )
-    parsed = urlsplit(url)
-    if not parsed.hostname or not parsed.port:
-        raise ValueError("Invalid SQL Server host or port")
-    return parsed.hostname, parsed.port, parsed.path, parsed.query, parsed.fragment
-
-
 def _is_sql_server(connection: dict[str, Any]) -> bool:
     return str(connection.get("type") or "").strip().lower() in _SQL_SERVER_TYPES
-
-
-def _ensure_sql_server_catalog_absent(
-    connection: dict[str, Any], database_name: str
-) -> None:
-    """Refuse creating a SQL Server connection over an existing catalog row."""
-    if not _is_sql_server(connection):
-        return
-    existing = find_catalog_name_for_connection(database_name)
-    if existing is not None:
-        raise ValueError(
-            f"A catalog database named {existing!r} already exists; "
-            "remove or reset it before creating a SQL Server connection."
-        )
-
-
-def _validate_sql_server_endpoint(
-    connection: dict[str, Any], stored: dict[str, Any]
-) -> None:
-    if not (_is_sql_server(connection) or _is_sql_server(stored)):
-        return
-    # Let missing or malformed destination fields surface their own ValueError
-    # rather than masking them behind the endpoint-change message.
-    incoming_destination = _sql_server_endpoint(connection)
-    try:
-        stored_destination = _sql_server_endpoint(stored)
-    except ValueError as exc:
-        raise ValueError(
-            "The saved SQL Server endpoint is invalid. Recreate the connection."
-        ) from exc
-    if incoming_destination != stored_destination:
-        # The catalog is keyed by database name. A different SQL Server
-        # endpoint may have an unrelated database with that same name.
-        raise ValueError("A SQL Server connection's host or port cannot be changed.")
 
 
 def _with_stored_secrets(
@@ -540,7 +489,6 @@ def test_connection(
             raise ValueError(
                 f"A connection for database {database_name!r} already exists"
             )
-        _ensure_sql_server_catalog_absent(connection, database_name)
     else:
         stored = _stored_connection(replacing)
         if stored is None:
@@ -552,7 +500,6 @@ def test_connection(
         if incoming_type and stored_type and incoming_type != stored_type:
             raise ValueError("A connection's type cannot be changed")
         connection = {**connection, "type": stored_type or incoming_type}
-        _validate_sql_server_endpoint(connection, stored)
         connection = _with_stored_secrets(
             connection,
             stored,
@@ -592,7 +539,7 @@ def test_connection(
 def _validate_required_fields(connection: dict[str, Any]) -> None:
     """Reject invalid connection settings before testing or persisting."""
     conn_type = str(connection.get("type") or "").strip().lower()
-    if conn_type == "fabric":
+    if conn_type == "fabric" or conn_type in _SQL_SERVER_TYPES:
         build_connection_string(connection)
     elif conn_type == "oracle":
         validate_oracle_schemas(schema_filter(connection))
@@ -632,13 +579,12 @@ def create_connection(
     from_connection(connection)
     _validate_required_fields(connection)
 
+    _check_odbc_connects(connection)
     with hold_scope(database_name):
         if _database_already_connected(database_name):
             raise ValueError(
                 f"A connection for database {database_name!r} already exists"
             )
-        _ensure_sql_server_catalog_absent(connection, database_name)
-        _check_odbc_connects(connection)
         connection["scope_version"] = uuid.uuid4().hex
 
         # With Vault configured, store credentials in Vault and keep them off the
@@ -665,11 +611,8 @@ def update_connection(
 ) -> dict[str, Any]:
     """Rewrite an existing connection's settings, keeping its identity.
 
-    The catalog row is keyed by database name, and its graph was built by the
-    saved connector. SQL Server connections are also bound to the saved
-    endpoint, since another instance can have a database with the same name.
-    Credentials can be rotated in place. Changes to the ingestion scope, such
-    as a schema allowlist edit, trigger re-ingestion.
+    Changing server settings or user requires a fresh credential. Changes to
+    the ingestion scope, such as a schema allowlist edit, trigger re-ingestion.
     """
     # Same shorthand the create path drops: `schema` is the single-schema form
     # of `schemas`, and storing both leaves two sources of truth.
@@ -679,38 +622,41 @@ def update_connection(
         if key != "schema" and key not in INTERNAL_FIELDS
     }
 
+    stored = _stored_connection(database_name)
+    if stored is None:
+        raise LookupError(f"No connection found for database {database_name!r}")
+
+    incoming_database = str(connection.get("database") or "").strip()
+    if incoming_database and incoming_database != database_name:
+        raise ValueError("A connection's database name cannot be changed")
+
+    stored_type = str(stored.get("type") or "").strip()
+    incoming_type = str(connection.get("type") or "").strip()
+    if incoming_type and stored_type and incoming_type != stored_type:
+        raise ValueError("A connection's type cannot be changed")
+
+    connection_type = stored_type or incoming_type
+    connection = {**connection, "type": connection_type, "database": database_name}
+    updated = _with_stored_secrets(
+        connection,
+        stored,
+    )
+    if (
+        _is_sql_server(connection)
+        and "schemas" not in connection
+        and "schemas" in stored
+    ):
+        # Preserve the allowlist for partial API edits. The schema picker
+        # sends an explicit empty list when the last selection is cleared.
+        updated["schemas"] = stored["schemas"]
+    _validate_required_fields(updated)
+    _check_odbc_connects(updated)
+
+    # Driver login can block. Only persist the validated settings if the
+    # complete record (including any reused credentials) is still current.
     with hold_scope(database_name):
-        stored = _stored_connection(database_name)
-        if stored is None:
-            raise LookupError(f"No connection found for database {database_name!r}")
-
-        incoming_database = str(connection.get("database") or "").strip()
-        if incoming_database and incoming_database != database_name:
-            raise ValueError("A connection's database name cannot be changed")
-
-        stored_type = str(stored.get("type") or "").strip()
-        incoming_type = str(connection.get("type") or "").strip()
-        if incoming_type and stored_type and incoming_type != stored_type:
-            raise ValueError("A connection's type cannot be changed")
-
-        connection_type = stored_type or incoming_type
-        connection = {**connection, "type": connection_type, "database": database_name}
-        _validate_sql_server_endpoint(connection, stored)
-        updated = _with_stored_secrets(
-            connection,
-            stored,
-        )
-        if (
-            _is_sql_server(connection)
-            and "schemas" not in connection
-            and "schemas" in stored
-        ):
-            # Preserve the allowlist for partial API edits. The schema picker
-            # sends an explicit empty list when the last selection is cleared.
-            updated["schemas"] = stored["schemas"]
-        _validate_required_fields(updated)
-        _check_odbc_connects(updated)
-
+        if _stored_connection(database_name) != stored:
+            raise ValueError("Connection changed during validation. Reload and retry.")
         scope_changed = _ingest_scope(updated) != _ingest_scope(stored)
         principal_or_target_changed = bool(_changed_destination(updated, stored))
         if (

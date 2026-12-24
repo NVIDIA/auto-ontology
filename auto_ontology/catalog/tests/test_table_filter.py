@@ -555,3 +555,32 @@ def test_sql_attribute_scope_is_stable_during_outages(
         lambda ids: pytest.fail("would load all schemas"),
     )
     assert sql_utils.get_schemas("sales") == {}
+
+
+def test_failed_snapshot_keeps_published_connectors_open(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from unittest.mock import Mock
+    from auto_ontology.connectors import registry
+
+    connector = SimpleNamespace(database_name="shop", close=Mock())
+    monkeypatch.setattr(registry, "_connectors", None)
+    monkeypatch.setattr(registry, "_pending", [])
+    monkeypatch.setattr(registry, "_retry_after", 0.0)
+    monkeypatch.setattr("auto_ontology.dal.connections.list_connections", lambda: [])
+    monkeypatch.setenv("CONNECTION_STRINGS", "sqlite:///shop")
+    monkeypatch.setattr(registry, "create_connector", lambda *a, **kw: connector)
+    snapshot = registry._snapshot_locked
+    calls = 0
+
+    def fail_once() -> registry.ConnectorSnapshot:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise RuntimeError("snapshot failed after publication")
+        return snapshot()
+
+    monkeypatch.setattr(registry, "_snapshot_locked", fail_once)
+    assert registry.get_connectors() == [connector]
+    assert registry.get_connectors() == [connector]
+    connector.close.assert_not_called()

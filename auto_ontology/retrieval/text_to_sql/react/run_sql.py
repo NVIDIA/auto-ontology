@@ -29,6 +29,7 @@ from sqlglot import exp
 from sqlglot.optimizer.scope import Scope, build_scope
 
 from auto_ontology.connectors.base import SQLDatabase
+from auto_ontology.connectors.registry import ConnectorSnapshot
 from auto_ontology.dal.datasources import (
     fetch_all_schema_ids,
     fetch_schema_ids_for_database,
@@ -665,11 +666,13 @@ def catalog_scope_problems(
     dialect: str | None,
     *,
     schema_catalog: CatalogNames | None = None,
+    case_sensitive: bool = False,
 ) -> list[str]:
     """Check multipart table and function names against the connector's catalog binding."""
     is_sql_server = dialect == "tsql"
     # SQL Server can use a case-sensitive server collation for database names.
-    bound_name = catalog if is_sql_server else catalog.lower()
+    normalize = str if case_sensitive else str.lower
+    bound_name = normalize(catalog)
     problems = []
     for table in statement.find_all(exp.Table):
         # sqlglot stores the extra component of a server-qualified reference in
@@ -679,7 +682,7 @@ def catalog_scope_problems(
                 "Not allowed: SQL Server table references must omit the server name."
             )
             continue
-        name = table.catalog if is_sql_server else table.catalog.lower()
+        name = normalize(table.catalog)
         if name and name != bound_name:
             problems.append(
                 f"Not allowed: catalog {table.catalog!r} in {table.catalog}.{table.db}."
@@ -731,7 +734,7 @@ def catalog_scope_problems(
                 # Column method call on a column visible in this lexical scope
                 # (e.g. o.payload.value(...)), not a catalog.schema.function().
                 continue
-            cat_name = cat_raw if is_sql_server else cat_raw.lower()
+            cat_name = normalize(cat_raw)
             if cat_name and cat_name != bound_name:
                 problems.append(
                     f"Not allowed: catalog {cat_raw!r} in "
@@ -768,7 +771,11 @@ def sql_server_catalog_scope_problems(
             return ["Could not verify the SQL Server database binding."]
         return []
     return catalog_scope_problems(
-        statement, catalog, "tsql", schema_catalog=schema_catalog
+        statement,
+        catalog,
+        "tsql",
+        schema_catalog=schema_catalog,
+        case_sensitive=getattr(connector, "catalog_case_sensitive", False) is True,
     )
 
 
@@ -836,10 +843,9 @@ def connector_for(ctx: ToolContext, sql: str | None = None) -> SQLDatabase | Non
     reads.
     """
     if ctx.database_name:
-        for connector in ctx.connectors:
-            if getattr(connector, "database_name", None) == ctx.database_name:
-                return connector
-        return None
+        return ConnectorSnapshot(
+            tuple(ctx.connectors), tuple(ctx.unavailable_connectors)
+        ).resolve(ctx.database_name)
     if len(ctx.connectors) == 1 and not ctx.unavailable_connectors:
         return ctx.connectors[0]
     return resolve_connector_for_sql(

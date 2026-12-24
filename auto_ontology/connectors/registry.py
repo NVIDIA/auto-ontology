@@ -512,9 +512,8 @@ class ConnectorSnapshot(NamedTuple):
         if self.unavailable(exact):
             return None
         key = exact.casefold()
-        return next(
-            (c for c in self.loaded if c.database_name.strip().casefold() == key), None
-        )
+        matches = [c for c in self.loaded if c.database_name.strip().casefold() == key]
+        return matches[0] if len(matches) == 1 else None
 
 
 def _snapshot_locked() -> ConnectorSnapshot:
@@ -584,6 +583,7 @@ def get_connector_snapshot() -> ConnectorSnapshot:
         loaded: list[SQLDatabase] = []
         stale_connectors: list[SQLDatabase] = []
         stale_load = False
+        published = False
         try:
             sources: list[_Source] = []
             try:
@@ -626,15 +626,17 @@ def get_connector_snapshot() -> ConnectorSnapshot:
                     stale_connectors = loaded
                     stale_load = True
                 elif sources:
-                    _connectors = loaded
-                    _pending = pending
                     _retry_after = time.monotonic() + _RETRY_INTERVAL_S
+                    _pending = pending
+                    _connectors = loaded
+                    published = True
                 snapshot = _snapshot_locked()
         except Exception:
             logger.exception("Failed to load configured connectors")
             with _connectors_condition:
+                if not published:
+                    stale_connectors = loaded
                 snapshot = _snapshot_locked()
-                stale_connectors = loaded
         finally:
             with _connectors_condition:
                 if _loading_token is token:

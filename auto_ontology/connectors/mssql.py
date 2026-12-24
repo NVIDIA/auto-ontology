@@ -195,6 +195,7 @@ class MSSQLDatabase(SQLDatabase):
 
     supports_statement_timeout = True
     requires_bound_catalog = True
+    catalog_case_sensitive = True
 
     def __init__(
         self,
@@ -582,13 +583,19 @@ class MSSQLDatabase(SQLDatabase):
 
     def ping(self) -> None:
         """Verify the connection and selected database."""
-        result = self.execute("SELECT DB_NAME()", timeout_s=_PING_TIMEOUT_S)
+        # Database identifiers follow the server collation. ComparisonStyle bit
+        # 0 indicates case-insensitive comparison. Keep exact matching if unknown.
+        result = self.execute(
+            "SELECT DB_NAME(), CONVERT(int, SERVERPROPERTY('ComparisonStyle')) & 1",
+            timeout_s=_PING_TIMEOUT_S,
+        )
         if (
             result.empty
             or str(result.iloc[0, 0]).casefold() != self._database_name.casefold()
         ):
             raise RuntimeError("SQL Server did not select the requested database")
         self._bound_catalog = str(result.iloc[0, 0])
+        self.catalog_case_sensitive = not bool(result.iloc[0, 1] == 1)
 
     def close(self) -> None:
         """Sessions are closed by the owning operation or extraction context."""
