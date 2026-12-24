@@ -1435,8 +1435,9 @@ def fetch_composite_foreign_keys(table_ids: list[str]) -> list[dict[str, Any]]:
     order. A key is included when either end is in *table_ids*. Its pairs are
     stored as separate rows; the shared constraint name is what groups them,
     so a key whose connector reports no name is never composite here. A pair
-    two keys share appears in both, and every pair carries ``shared``: whether
-    it belongs to more than one declared key, one-column keys included.
+    two keys share appears in both. Each pair carries ``shared`` when multiple
+    keys use it and ``reciprocal`` when a key uses the same pair in the opposite
+    direction. Both flags account for one-column keys.
 
     Returns ``[]`` rather than raising if the query fails, like
     :func:`fetch_tables_by_ids`, whose output it decorates.
@@ -1516,6 +1517,7 @@ def fetch_composite_foreign_keys(table_ids: list[str]) -> list[dict[str, Any]]:
         for pair in key["pairs"]:
             ids = (pair["source_column_id"], pair["target_column_id"])
             pair["shared"] = memberships[ids] > 1
+            pair["reciprocal"] = ids[::-1] in memberships
     return composite
 
 

@@ -1799,9 +1799,9 @@ def _composite_key_pairs(
     key's other pairs, oriented the same way.
 
     Keyed both ways round, since a route may cross the key from either end.
-    ``source_is_child`` identifies the referencing side and ``also`` carries
-    the rest of the column pairs. ``trim`` is the pair's own, as padding in
-    one key column says nothing about another.
+    ``source_is_child`` identifies the referencing side when the pair is not
+    reciprocal. ``also`` carries the rest of the column pairs. ``trim`` is the
+    pair's own, as padding in one key column says nothing about another.
     """
     keys = fetch_composite_foreign_keys(sorted(table_ids))
     _, _, padded = _join_columns(
@@ -1835,7 +1835,7 @@ def _composite_key_pairs(
                 if other is not pair
             ]
             found[forward] = {
-                "source_is_child": True,
+                "source_is_child": None if pair["reciprocal"] else True,
                 "also": [
                     {
                         "source_column": other["source_column"] or "",
@@ -1848,7 +1848,7 @@ def _composite_key_pairs(
                 ],
             }
             found[forward[::-1]] = {
-                "source_is_child": False,
+                "source_is_child": None if pair["reciprocal"] else False,
                 "also": [
                     {
                         "source_column": other["target_column"] or "",

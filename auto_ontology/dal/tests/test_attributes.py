@@ -349,6 +349,24 @@ def test_a_route_crossing_a_composite_key_backwards_is_oriented_too(
     ]
 
 
+@pytest.mark.parametrize("reciprocal_composite", [False, True])
+def test_a_reciprocal_foreign_key_makes_composite_parent_direction_ambiguous(
+    world: World, reciprocal_composite: bool
+) -> None:
+    _superstore_keys(world)
+    _declare_fk(world, "product.product_id", "orders.product_id", "fk_reverse")
+    if reciprocal_composite:
+        _declare_fk(world, "product.region", "orders.region", "fk_reverse")
+
+    forward = (world.columns["orders.product_id"], world.columns["product.product_id"])
+    for source, target in (forward, forward[::-1]):
+        hops = a.find_join_path(source, target)
+        assert [hop.get("source_is_child") for hop in hops] == [None]
+        assert [[pair["source_column"] for pair in hop["also"]] for hop in hops] == [
+            ["region"]
+        ]
+
+
 def test_unnamed_foreign_key_pairs_are_not_taken_for_one_key(world: World) -> None:
     """Two keys to one table (``from_airport``, ``to_airport``) look the same
     as one composite key unless the source names the constraint."""
