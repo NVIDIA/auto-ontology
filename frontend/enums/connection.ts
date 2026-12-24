@@ -16,6 +16,7 @@ export enum ConnectionType {
 	BIGQUERY = 'bigquery',
 	PINOT = 'pinot',
 	FABRIC = 'fabric',
+	ODBC = 'odbc',
 }
 
 export const connectionDisplayName: Record<ConnectionType, string> = {
@@ -31,6 +32,7 @@ export const connectionDisplayName: Record<ConnectionType, string> = {
 	[ConnectionType.BIGQUERY]: 'BigQuery',
 	[ConnectionType.PINOT]: 'Apache Pinot',
 	[ConnectionType.FABRIC]: 'Microsoft Fabric',
+	[ConnectionType.ODBC]: 'ODBC',
 };
 
 export const isConnectionType = (value: string | null | undefined): value is ConnectionType =>
@@ -64,6 +66,12 @@ export type ConnectionFieldKey =
 	| 'datasets'
 	| 'location'
 	| 'tenant_id'
+	| 'dsn'
+	| 'filedsn'
+	| 'catalog'
+	| 'driver'
+	| 'attributes'
+	| 'dialect'
 	| 'token_auth'
 	| 'include_query_history'
 	| 'multistage'
@@ -114,6 +122,8 @@ export type ConnectionField = {
  */
 export const CONNECTION_EITHER_FIELDS: Partial<Record<ConnectionType, ConnectionFieldKey[]>> = {
 	[ConnectionType.SNOWFLAKE]: ['password', 'private_key'],
+	// A connection names an ODBC data source, a file DSN or a driver; the backend rejects more than one.
+	[ConnectionType.ODBC]: ['dsn', 'filedsn', 'driver'],
 };
 
 /** Form fields rendered per connector type. `database` is the connection identity. */
@@ -492,6 +502,66 @@ export const CONNECTION_FIELDS: Record<ConnectionType, ConnectionField[]> = {
 			placeholder: 'Leave Empty to Choose from a List',
 			hint: 'Ingest only this schema. Leave empty to pick schemas from a list instead.',
 			optional: true,
+		},
+	],
+	[ConnectionType.ODBC]: [
+		{
+			key: 'database',
+			label: 'Connection Name',
+			placeholder: 'local_virtuoso',
+			hint: 'Unique name used to identify and route this connection. Any ODBC driver works: tables, columns, keys and the SQL dialect are read from the driver itself.',
+		},
+		{
+			key: 'dsn',
+			label: 'Data Source Name (DSN)',
+			placeholder: 'LocalVirtuoso',
+			hint: 'A User or System DSN configured in the ODBC manager (odbc.ini) on the machine running the backend. Give one of DSN, File DSN or driver.',
+			optional: true,
+		},
+		{
+			key: 'filedsn',
+			label: 'File DSN',
+			placeholder: '/path/to/source.dsn',
+			hint: 'The path of a .dsn file on the machine running the backend. Not every driver manager reads File DSNs.',
+			optional: true,
+		},
+		{
+			key: 'driver',
+			label: 'Driver',
+			placeholder: 'OpenLink Virtuoso ODBC Driver (Unicode)',
+			hint: 'The installed ODBC driver name, for a DSN-less connection. Pair it with the attributes below.',
+			optional: true,
+		},
+		{
+			key: 'attributes',
+			label: 'Driver Attributes',
+			placeholder: 'Server=db.example.com\nPort=1111\nDatabase=Demo',
+			multiline: true,
+			optional: true,
+			hint: 'One KEY=VALUE per line, passed to the driver as written; the keywords differ per driver. Put the password in the field below, not here.',
+		},
+		{
+			key: 'catalog',
+			label: 'Catalog (Qualifier)',
+			placeholder: 'Leave Empty to Use the Driver’s Default',
+			optional: true,
+			hint: 'A connection covers one catalog, addressed as catalog.schema.table. Engines with several catalogs, such as Virtuoso qualifiers, need one connection each. Schema names repeat across catalogs, so this is what tells them apart.',
+		},
+		{
+			key: 'schema',
+			label: 'Schema',
+			placeholder: 'Leave Empty to Choose from a List',
+			optional: true,
+			hint: 'Ingest only this schema. Leave empty to pick schemas from a list instead.',
+		},
+		{ key: 'user', label: 'User', optional: true },
+		{ key: 'password', label: 'Password', secret: true, optional: true },
+		{
+			key: 'dialect',
+			label: 'SQL Dialect',
+			placeholder: 'Leave Empty to Detect from the Driver',
+			optional: true,
+			hint: 'A sqlglot dialect name such as postgres, mysql, tsql or oracle. Override only when the engine reported by the driver is not recognized.',
 		},
 	],
 };

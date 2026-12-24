@@ -25,8 +25,9 @@ from auto_ontology.server.conversation_uploads import service
 from auto_ontology.server.identity import resolve_internal_user
 from auto_ontology.server.models import ConversationUploadConflict
 from auto_ontology.server.owners import enforce_edit
+from auto_ontology.server.pagination import LIMIT_QUERY, SKIP_QUERY
 from auto_ontology.server.responses import (
-    ConversationUploadListResponse,
+    ConversationUploadPageResponse,
     ConversationUploadResponse,
     DeletedConversationUploadResponse,
 )
@@ -181,15 +182,86 @@ def upload_conversation(
     return {"data": _public(upload)}
 
 
-@router.get("/conversation-uploads", response_model=ConversationUploadListResponse)
-def list_conversation_uploads(request: Request) -> dict[str, Any]:
-    """List uploaded conversations, newest first, with their status.
+def _csv(value: str | None) -> list[str]:
+    """Split a comma-separated query value, dropping blanks."""
+    return [item.strip() for item in (value or "").split(",") if item.strip()]
 
-    App chats' memory is listed only to the user who had each chat.
+
+@router.get("/conversation-uploads", response_model=ConversationUploadPageResponse)
+def list_conversation_uploads(
+    request: Request,
+    query: str | None = Query(
+        default=None,
+        description="Case-insensitive substring filter on the file name.",
+    ),
+    file_types: str | None = Query(
+        default=None,
+        description=(
+            "Comma-separated file types, as the extension in upper case (``CSV``), "
+            f"or ``{uploads_dal.NO_FILE_TYPE}`` for a name without one: only "
+            "files of any of them."
+        ),
+    ),
+    states: str | None = Query(
+        default=None,
+        description=(
+            "Comma-separated states, of "
+            f"{', '.join(f'``{state}``' for state in uploads_dal.UPLOAD_STATES)}: "
+            "only files in any of them."
+        ),
+    ),
+    sort_by: uploads_dal.UploadSort = Query(
+        default="uploaded_at",
+        description=(
+            "What to order the files by. ``name`` leaves the extension out, "
+            "``status`` follows the order a file moves through its states, and "
+            "``uploaded_by`` orders by the uploader's account name. Ties fall "
+            "back to the newest upload."
+        ),
+    ),
+    descending: bool = Query(default=True, description="Reverse the order."),
+    skip: int = SKIP_QUERY,
+    limit: int | None = LIMIT_QUERY,
+) -> dict[str, Any]:
+    """List uploaded files, newest first by default, with their status.
+
+    *query*, *file_types* and *states* filter the files, *sort_by* orders them,
+    and *skip*/*limit* select one page of that order; ``total`` counts every
+    match. Omitting *limit* returns every matching file.
+
+    ``file_types`` and ``states`` in the response are the values present among
+    every uploaded file, whatever the filters, and ``processing`` counts the
+    files still ingesting, building or deleting. App chats' memory is not
+    listed: it is kept in step with the chats, not uploaded.
     """
     enforce_edit(request, _READ)
-    uploads = [u for u in uploads_dal.list_uploads() if _visible(u, request)]
-    return {"data": [_public(upload) for upload in uploads], "count": len(uploads)}
+    wanted_states = _csv(states)
+    unknown = sorted(set(wanted_states) - set(uploads_dal.UPLOAD_STATES))
+    if unknown:
+        raise HTTPException(
+            status_code=422, detail=f"Unknown states: {', '.join(unknown)}"
+        )
+    filters = {
+        "search": query,
+        "file_types": [
+            t if t == uploads_dal.NO_FILE_TYPE else t.upper() for t in _csv(file_types)
+        ],
+        "states": wanted_states,
+    }
+    rows = uploads_dal.page_uploads(
+        **filters, sort_by=sort_by, descending=descending, skip=skip, limit=limit
+    )
+    # The count is a second read, so it is worth skipping for the request that
+    # asked for everything: a whole unpaged list already is its own total.
+    total = (
+        uploads_dal.count_uploads(**filters) if skip or limit is not None else len(rows)
+    )
+    return {
+        "data": [_public(upload) for upload in rows],
+        "count": len(rows),
+        "total": total,
+        **uploads_dal.upload_summary(),
+    }
 
 
 @router.get(

@@ -33,7 +33,6 @@ from auto_ontology.server.models import (
     DatabaseSummary,
     DeletedConversationUpload,
     GlobalSearchItem,
-    EntityCoverageResult,
     ExplorationEdge,
     ExplorationLinkPath,
     ExplorationRelatedNodes,
@@ -80,7 +79,7 @@ __all__ = [
     "ConnectionListResponse",
     "ConnectionResponse",
     "ConnectionTestResponse",
-    "ConversationUploadListResponse",
+    "ConversationUploadPageResponse",
     "ConversationUploadResponse",
     "CustomAnalysisPageResponse",
     "CustomAnalysisResponse",
@@ -89,7 +88,6 @@ __all__ = [
     "DatabaseListResponse",
     "DeletedConversationUploadResponse",
     "DescriptionSuggestionResponse",
-    "EntityCoverageResponse",
     "EnvConnectionListResponse",
     "ExplorationEdgeListResponse",
     "ExplorationRelatedNodesResponse",
@@ -324,8 +322,22 @@ RulePageResponse = PagedListResponse[Rule]
 
 # Conversation uploads
 ConversationUploadResponse = DataResponse[ConversationUpload]
-ConversationUploadListResponse = ListResponse[ConversationUpload]
 DeletedConversationUploadResponse = DataResponse[DeletedConversationUpload]
+
+
+class ConversationUploadPageResponse(PagedListResponse[ConversationUpload]):
+    """A page of uploaded files, and what the page needs about all of them.
+
+    ``file_types`` and ``states`` are the values present among every uploaded
+    file whatever the filters, for the filters to offer; ``processing`` counts
+    the files still on their way somewhere, for the page to know whether to
+    look again.
+    """
+
+    file_types: list[str]
+    states: list[str]
+    processing: int
+
 
 # Catalog
 DatabaseListResponse = ListResponse[DatabaseSummary]
@@ -372,6 +384,3 @@ ConnectionResponse = DataResponse[PublicConnection]
 ConnectionListResponse = ListResponse[PublicConnection]
 EnvConnectionListResponse = ListResponse[str]
 SsoFederationResponse = DataResponse[SsoFederationState]
-
-# Metadata
-EntityCoverageResponse = DataResponse[EntityCoverageResult]

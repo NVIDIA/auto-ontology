@@ -100,6 +100,7 @@ def _table_payloads(table_ids: list[str]) -> dict[str, dict[str, Any]]:
             s.catalog_column.c.name,
             s.catalog_column.c.data_type,
             s.catalog_column.c.sample_values,
+            s.catalog_column.c.sample_values_complete,
             s.catalog_column.c.format,
             column_description_expr().label("description"),
         )
@@ -119,6 +120,11 @@ def _table_payloads(table_ids: list[str]) -> dict[str, dict[str, Any]]:
                 "description": row["description"],
                 "format": row["format"],
                 "sample_values": sample_values if sample_values else None,
+                # Whether those are all the column's values; readers label the
+                # list with it, and None (not known) leaves it unlabelled.
+                "sample_values_complete": (
+                    row["sample_values_complete"] if sample_values else None
+                ),
             }
         )
     return tables

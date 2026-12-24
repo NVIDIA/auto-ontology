@@ -42,8 +42,6 @@ __all__ = [
     "DataGraphNode",
     "DatabaseSummary",
     "DeletedConversationUpload",
-    "EntityCoverageCandidate",
-    "EntityCoverageResult",
     "ExplorationEdge",
     "ExplorationRelatedNode",
     "ExplorationRelatedNodes",
@@ -1315,28 +1313,3 @@ class SsoFederationState(ApiModel):
 
     database_name: str
     sso_federation: bool
-
-
-# ---------------------------------------------------------------------------
-# Entity coverage
-# ---------------------------------------------------------------------------
-
-
-class EntityCoverageCandidate(ApiModel):
-    """One retrieved semantic candidate, ranked by vector distance."""
-
-    label: str | None = None
-    attribute: str | None = None
-    term: str | None = None
-    id: str | None = None
-
-
-class EntityCoverageResult(ApiModel):
-    """A 0–1 coverage grade with the candidates it was graded from.
-
-    ``uncovered_entities`` is only present when the flow was asked for it.
-    """
-
-    coverage: float
-    candidates: list[EntityCoverageCandidate] = Field(default_factory=list)
-    uncovered_entities: list[str] | None = None

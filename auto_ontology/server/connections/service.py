@@ -8,10 +8,22 @@ from __future__ import annotations
 
 import json
 import logging
+from collections.abc import Mapping
 from typing import Any
 from urllib.parse import urlsplit
 
-from auto_ontology.connectors.connection_string_factory import build_connection_string
+from auto_ontology.connectors.connection_string_factory import (
+    DEFAULT_CLICKHOUSE_PORT,
+    DEFAULT_FABRIC_PORT,
+    DEFAULT_HEAVYDB_PORT,
+    DEFAULT_HEAVYDB_PROTOCOL,
+    DEFAULT_KYUUBI_PORT,
+    DEFAULT_MYSQL_PORT,
+    DEFAULT_ORACLE_PORT,
+    DEFAULT_POSTGRES_PORT,
+    DEFAULT_TRINO_PORT,
+    build_connection_string,
+)
 from auto_ontology.connectors.oracle import validate_oracle_schemas
 from auto_ontology.catalog.table_filter import FILTER_KEYS, from_connection
 from auto_ontology.connectors.registry import (
@@ -97,20 +109,223 @@ def _stored_connection(database_name: str) -> dict[str, Any] | None:
     )
 
 
+# Settings an edit can change without the stored credential going anywhere new:
+# the connection's identity and what it ingests (BigQuery's datasets, project and
+# location choose what is read, not who receives the credential). Every other
+# setting (host, port, account, TLS, truststore, and the user the credential
+# belongs to) may change who or what receives it, so a stored credential is only
+# reused while all of them are unchanged. Listing what is safe rather than what
+# is dangerous means a connector added later fails closed instead of leaking the
+# stored secret.
+_NOT_DESTINATION = frozenset(
+    {
+        "database",
+        "type",
+        "schema",
+        "schemas",
+        "sso_federation",
+        "datasets",
+        "project",
+        "location",
+        *FILTER_KEYS,
+    }
+)
+
+# What a connector does with a port (or HeavyDB's protocol) the connection leaves
+# out, so a stored connection with none and a form that sends the default are the
+# same.
+_DEFAULT_PORTS = {
+    "postgres": DEFAULT_POSTGRES_PORT,
+    "postgresql": DEFAULT_POSTGRES_PORT,
+    "mysql": DEFAULT_MYSQL_PORT,
+    "oracle": DEFAULT_ORACLE_PORT,
+    "heavydb": DEFAULT_HEAVYDB_PORT,
+    "kyuubi": DEFAULT_KYUUBI_PORT,
+    "trino": DEFAULT_TRINO_PORT,
+    "clickhouse": DEFAULT_CLICKHOUSE_PORT,
+    "fabric": DEFAULT_FABRIC_PORT,
+}
+# Likewise for settings the form always sends but an older stored row may lack.
+_SETTING_DEFAULTS = {
+    "token_auth": "true",
+    "include_query_history": "false",
+    "auth_mode": "service_account",
+}
+# The spellings the connectors read as a flag, for the settings that are one.
+_BOOLEAN_SETTINGS = frozenset({"token_auth", "include_query_history"})
+_BOOLEAN_WORDS = {
+    "true": "true",
+    "yes": "true",
+    "1": "true",
+    "false": "false",
+    "no": "false",
+    "0": "false",
+}
+# Connectors that read a pasted URL as a host: they drop the scheme, and every
+# connector drops a trailing slash. ClickHouse keeps the scheme as its transport.
+_SCHEME_STRIPPING_TYPES = frozenset({"databricks", "kyuubi", "trino", "fabric"})
+
+
+# Connectors whose host can be a pasted endpoint (``host:port``, a URL) that the
+# builder reads the port and scheme from.
+_ENDPOINT_IN_HOST_TYPES = frozenset({"clickhouse", "fabric"})
+
+
+def _host_has_endpoint(source: Mapping[str, Any]) -> bool:
+    host = str(source.get("host") or "").strip().rstrip("/")
+    return any(mark in host for mark in (":", ",", "/"))
+
+
+def _setting(source: Mapping[str, Any], key: str) -> str:
+    """A setting as the connector reads it: trimmed, a flag spelled one way, a
+    pasted host reduced to the host, and a missing value replaced by the
+    connector's default."""
+    value = source.get(key)
+    text = "" if value is None else str(value).strip()
+    conn_type = str(source.get("type") or "").strip().lower()
+    if not text:
+        if key == "port":
+            # A pasted endpoint carries its own port (and, for ClickHouse, its
+            # scheme), so a blank port is not the connector's default there.
+            if conn_type in _ENDPOINT_IN_HOST_TYPES and _host_has_endpoint(source):
+                return ""
+            return _DEFAULT_PORTS.get(conn_type, "")
+        if key == "protocol" and conn_type == "heavydb":
+            return DEFAULT_HEAVYDB_PROTOCOL
+        return _SETTING_DEFAULTS.get(key, "")
+    if key in _BOOLEAN_SETTINGS:
+        return _BOOLEAN_WORDS.get(text.lower(), text)
+    if key == "host":
+        text = text.rstrip("/")
+        if conn_type in _SCHEME_STRIPPING_TYPES and text.startswith(
+            ("https://", "http://")
+        ):
+            text = text.split("://", 1)[1]
+    return text
+
+
+def _changed_settings(
+    connection: Mapping[str, Any], stored: Mapping[str, Any]
+) -> list[str]:
+    """Names of the settings, other than credentials and scope, that differ.
+
+    The union of both sides is compared, so a stored setting the request clears or
+    omits is a change: the connector fills in a default for it, which can be a
+    different account (a cleared ClickHouse user) or a weaker transport (a cleared
+    protocol). A missing setting equals its default, surrounding whitespace is
+    ignored, booleans compare by meaning and a host compares as the connector
+    reads it; anything else, case included, must match exactly.
+    """
+    keys = {str(key) for key in (*connection, *stored)}
+    keys |= {"port", "protocol", *_SETTING_DEFAULTS}
+    keys -= SECRET_FIELDS | _NOT_DESTINATION
+    return sorted(
+        key for key in keys if _setting(connection, key) != _setting(stored, key)
+    )
+
+
+def _changed_destination(
+    connection: Mapping[str, Any], stored: Mapping[str, Any]
+) -> list[str]:
+    """What differs from the stored connection that could change where a
+    credential goes, by name.
+
+    An ODBC connection names its server in free-form attributes, given as text
+    or as a mapping, so its DSN, driver and attributes are compared as a whole.
+    """
+    if _is_odbc(connection):
+        changed = []
+        if _odbc_target(connection) != _odbc_target(stored):
+            changed.append("DSN, driver or attributes")
+        if _setting(connection, "user") != _setting(stored, "user"):
+            changed.append("user")
+        return changed
+    return _changed_settings(connection, stored)
+
+
 def _with_stored_secrets(
     connection: dict[str, Any], stored: dict[str, Any]
 ) -> dict[str, Any]:
-    """Fill blank credentials from the stored connection.
+    """Fill blank credentials from the stored connection, while it still points
+    at the same server.
 
-    The UI never gets credentials back, so it cannot send them back either.
-    Taking blank literally would mean re-typing an access token just to correct
-    a hostname, and would silently wipe the credential of anyone who didn't.
+    The UI never gets credentials back, so it cannot send them back either, and
+    taking blank literally would silently wipe the credential of anyone who
+    saved the form without retyping it. So blank means "unchanged" for edits
+    that leave the connection's server settings and user alone (what it
+    ingests, such as the schema allowlist and the table filters, is not one).
+
+    Changing a server setting or the user (host, port, account, TLS, truststore,
+    user, ...) is the deliberate exception: the credential has to be typed
+    again. This is intended, even for fixing a typo in a hostname. Reusing a
+    stored credential for a changed server would let a caller name a host it
+    controls, leave the secret blank, and read it off the connection attempt,
+    which the test route makes without saving anything. A request that would
+    need a stored credential it did not retype is refused, naming the settings
+    that changed.
+
+    Which settings count is decided by ``_NOT_DESTINATION``: everything not on
+    that list does, so a connector added later fails closed. A setting the
+    request clears or leaves out is a change, unless the connector's default is
+    what it was stored as (see ``_changed_settings``).
     """
     merged = dict(connection)
+    changed = _changed_destination(merged, stored)
+    if changed:
+        blank = sorted(
+            field
+            for field in SECRET_FIELDS
+            if stored.get(field) and not str(merged.get(field) or "").strip()
+        )
+        if blank:
+            raise ValueError(
+                f"The connection's {', '.join(changed)} changed, so the stored "
+                f"{', '.join(blank)} is not reused: enter it again"
+            )
+        return merged
     for field in SECRET_FIELDS:
         if not str(merged.get(field) or "").strip() and stored.get(field):
             merged[field] = stored[field]
     return merged
+
+
+def _is_odbc(connection: Mapping[str, Any]) -> bool:
+    return str(connection.get("type") or "").strip().lower() == "odbc"
+
+
+def _odbc_target(connection: Mapping[str, Any]) -> tuple[Any, ...]:
+    """What an ODBC connection connects to: its DSN, File DSN or driver, and
+    the driver attributes, compared without regard to order or name case."""
+    attributes = connection.get("attributes") or {}
+    if isinstance(attributes, str):
+        pairs = [
+            line.partition("=")[::2] for line in attributes.splitlines() if line.strip()
+        ]
+    elif isinstance(attributes, Mapping):
+        pairs = list(attributes.items())
+    else:
+        pairs = [("", repr(attributes))]
+    return (
+        *(
+            str(connection.get(key) or "").strip()
+            for key in ("dsn", "filedsn", "driver")
+        ),
+        sorted(
+            (str(name).strip().casefold(), str(value).strip()) for name, value in pairs
+        ),
+    )
+
+
+def _check_odbc_connects(connection: dict[str, Any]) -> None:
+    """Connect once before an ODBC connection is saved.
+
+    The connector settles the catalog when it connects, from what the driver
+    reports, and refuses one it cannot use (several listed and none named, or
+    one the driver will not switch to). Found here, that shows in the form;
+    found at load time, the saved connection would fail on every use.
+    """
+    if _is_odbc(connection):
+        create_connector(build_connection_string(connection)).close()
 
 
 def _ingest_scope(connection: dict[str, Any]) -> list[str]:
@@ -186,7 +401,10 @@ def test_connection(
     ``replacing`` names the connection an edit is about to overwrite: the
     "already connected" guard would otherwise reject a connection for being
     itself, and blank credentials are filled from the stored ones so the test
-    exercises exactly what the update would save.
+    exercises exactly what the update would save. As in the update, that holds
+    only while the server settings are unchanged (see ``_with_stored_secrets``):
+    testing a different host needs the credential typed again, so a test cannot
+    be used to send a stored credential to a server of the caller's choosing.
     """
     database_name = _connection_name(connection)
     if not database_name:
@@ -261,6 +479,13 @@ def _validate_required_fields(connection: dict[str, Any]) -> None:
         build_connection_string(connection)
     elif connection_type == "oracle":
         validate_oracle_schemas(schema_filter(connection))
+    elif connection_type == "odbc":
+        # The connector checks this again at connect time; checking at save
+        # keeps an unapproved driver, File DSN or DSN override out of the
+        # catalog altogether.
+        from auto_ontology.connectors.odbc import validate_connection_string
+
+        validate_connection_string(build_connection_string(connection))
     elif connection_type == "pinot":
         # The factory accepts some settings the connector refuses, such as a
         # token with an http:// controller, so parse them the way a load
@@ -295,6 +520,7 @@ def create_connection(
 
     if _database_already_connected(database_name):
         raise ValueError(f"A connection for database {database_name!r} already exists")
+    _check_odbc_connects(connection)
 
     # With Vault configured, store credentials in Vault and keep them off the
     # catalog row; otherwise fall back to persisting the JSON on the row.
@@ -323,7 +549,9 @@ def update_connection(
     ``database`` and ``type`` are the connection's identity — the catalog row is
     keyed by the name, and its ingested graph was built by that connector — so
     pointing the record at a different database or driver is a new connection,
-    not an edit. Everything else, credentials included, can change.
+    not an edit. Everything else, credentials included, can change; a blank
+    credential keeps the stored one only while the server settings are unchanged
+    (see ``_with_stored_secrets``).
 
     Re-ingest only when the schema allowlist moved. Rotating a token or fixing a
     hostname leaves the ingested graph correct, and re-ingesting it would be a
@@ -355,6 +583,7 @@ def update_connection(
         stored,
     )
     _validate_required_fields(updated)
+    _check_odbc_connects(updated)
 
     if is_vault_configured():
         write_secret(database_name, updated)

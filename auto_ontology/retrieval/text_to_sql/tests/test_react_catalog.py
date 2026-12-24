@@ -561,9 +561,162 @@ def test_the_columns_of_a_composite_key_are_not_marked() -> None:
 
     text = tool._table_block(table, set(), seen_before=False)
 
-    assert "PRIMARY KEY" not in text
+    assert "INT PRIMARY KEY" not in text
     assert "  order_id INT\n" in text
     assert "cust_ref INT — Who placed" in text
+    # The key is named once, as a whole, so neither column passes for it alone.
+    assert "\n  PRIMARY KEY (order_id, cust_ref)" in text
+
+
+_COMPOSITE_FK = {
+    "table_id": "t1",
+    "referenced_table_id": "t9",
+    "referenced_schema": "public",
+    "referenced_table": "product",
+    "pairs": [
+        {
+            "source_column": "product_id",
+            "source_type": "TEXT",
+            "target_column": "product_id",
+            "target_type": "TEXT",
+        },
+        {
+            "source_column": "region",
+            "source_type": "TEXT",
+            "target_column": "region",
+            "target_type": "TEXT",
+        },
+    ],
+}
+
+
+def test_a_composite_foreign_key_is_named_as_a_whole() -> None:
+    table = {**ORDERS, "composite_fks": [_COMPOSITE_FK]}
+
+    full = tool._table_block(table, set(), seen_before=False)
+    short = tool._short_table_block(table, set())
+
+    line = (
+        "  FOREIGN KEY (product_id, region) "
+        "REFERENCES public.product (product_id, region)"
+    )
+    assert line in full
+    assert line in short
+
+
+def test_a_hop_over_a_composite_key_joins_on_every_column() -> None:
+    hop = {
+        "source_schema": "public",
+        "source_table": "orders",
+        "source_column": "product_id",
+        "source_type": "TEXT",
+        "target_schema": "public",
+        "target_table": "product",
+        "target_column": "product_id",
+        "target_type": "TEXT",
+        "method": "declared",
+        "also": [
+            {
+                "source_column": "region",
+                "source_type": "TEXT",
+                "target_column": "region",
+                "target_type": "TEXT",
+            }
+        ],
+    }
+
+    assert tool._hop_text(hop) == (
+        "public.orders.product_id = public.product.product_id "
+        "AND public.orders.region = public.product.region"
+    )
+
+
+def test_names_that_need_quoting_are_quoted_in_join_text() -> None:
+    hop = {
+        "source_table": "Orders",
+        "source_column": "Customer ID",
+        "source_type": "TEXT",
+        "target_table": "Customers",
+        "target_column": "Customer ID",
+        "target_type": "TEXT",
+        "also": [
+            {
+                "source_column": "Region",
+                "source_type": "TEXT",
+                "target_column": "Region",
+                "target_type": "TEXT",
+            }
+        ],
+    }
+
+    assert tool._hop_text(hop, dialect="mysql") == (
+        "Orders.`Customer ID` = Customers.`Customer ID` "
+        "AND Orders.Region = Customers.Region"
+    )
+
+
+def test_composite_key_lines_quote_names_that_need_it() -> None:
+    table = {
+        "pk": ["Order ID", "Line"],
+        "composite_fks": [
+            {
+                "referenced_table": "Customers",
+                "pairs": [
+                    {"source_column": "Customer ID", "target_column": "Customer ID"},
+                    {"source_column": "Region", "target_column": "Region"},
+                ],
+            }
+        ],
+    }
+
+    assert tool._composite_key_lines(table) == [
+        '  PRIMARY KEY ("Order ID", Line)',
+        '  FOREIGN KEY ("Customer ID", Region) REFERENCES Customers '
+        '("Customer ID", Region)',
+    ]
+    # On MySQL double quotes make a string, so the connector's quote is used.
+    table.update(name="Orders", columns=[])
+    for block in (
+        tool._table_block(table, set(), False, dialect="mysql"),
+        tool._short_table_block(table, set(), dialect="mysql"),
+    ):
+        assert "  PRIMARY KEY (`Order ID`, Line)" in block
+
+
+def test_each_composite_key_pair_is_trimmed_by_its_own_padding() -> None:
+    hop = {
+        "source_schema": "public",
+        "source_table": "orders",
+        "source_column": "product_id",
+        "source_type": "TEXT",
+        "target_schema": "public",
+        "target_table": "product",
+        "target_column": "product_id",
+        "target_type": "TEXT",
+        "trim": True,
+        "also": [
+            {
+                "source_column": "region",
+                "source_type": "TEXT",
+                "target_column": "region",
+                "target_type": "TEXT",
+                "trim": False,
+            },
+            {
+                "source_column": "site",
+                "source_type": "TEXT",
+                "target_column": "site",
+                "target_type": "TEXT",
+                "trim": True,
+            },
+        ],
+    }
+
+    assert tool._hop_text(hop) == (
+        "TRIM(public.orders.product_id) = TRIM(public.product.product_id) "
+        "AND public.orders.region = public.product.region "
+        "AND TRIM(public.orders.site) = TRIM(public.product.site)"
+    )
 
 
 def test_a_column_that_holds_no_value_says_so_first_on_its_line() -> None:
@@ -615,6 +768,36 @@ def test_a_column_that_holds_no_value_says_so_first_on_its_line() -> None:
 )
 def test_only_the_record_marks_a_column_as_empty(column: dict, line: str) -> None:
     assert tool._column_line(column, {}) == line
+
+
+_TIERS = ["Low", "Medium", "Medium2", "High", "Highest", "Highest2", "Highest3"]
+
+
+def test_a_complete_list_is_shown_whole_and_says_so() -> None:
+    # Past the 5-value clip: a full list cut to 5 would hide 'Highest2' and
+    # 'Highest3' and still read as the column's values.
+    column = {
+        "name": "tier",
+        "data_type": "TEXT",
+        "sample_values": _TIERS,
+        "sample_values_complete": True,
+    }
+    assert tool._column_line(column, {}) == (
+        "  tier TEXT — values (all when profiled): "
+        + ", ".join(repr(t) for t in _TIERS)
+    )
+
+
+def test_a_partial_list_says_it_holds_examples() -> None:
+    column = {
+        "name": "zone",
+        "data_type": "TEXT",
+        "sample_values": ["GS-1", "GS-2"],
+        "sample_values_complete": False,
+    }
+    assert tool._column_line(column, {}) == (
+        "  zone TEXT — values (examples, not all): 'GS-1', 'GS-2'"
+    )
 
 
 def test_a_shortened_table_marks_its_empty_columns() -> None:

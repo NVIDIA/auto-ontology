@@ -7,7 +7,9 @@ SPDX-License-Identifier: Apache-2.0
 # Auto Ontology
 
 [![#1 on the BEAVER leaderboard](https://img.shields.io/badge/BEAVER_leaderboard-%231-76b900)](https://beaverbench.github.io/#leaderboard)
-[![#1 on the BIRD-Interact leaderboard](https://img.shields.io/badge/BIRD--Interact_leaderboard-%231-76b900)](https://bird-interact.github.io/)
+[![#2 on the BIRD-Interact leaderboard](https://img.shields.io/badge/BIRD--Interact_leaderboard-%232-76b900)](https://bird-interact.github.io/)
+
+## Introduction
 
 Agents can retrieve documents and query databases, but reliability gates agentic analytics: a revenue metric answered faster is worth nothing if the number is wrong. Agents need context to answer accurately: what each business concept means, where it lives, how it connects, how to calculate it, where it comes from, and whether to trust it. An ontology holds that context: a shared, governed map from the concepts people ask about to the data behind them.
 
@@ -15,15 +17,21 @@ NVIDIA Auto Ontology is an open library that drafts an ontology from existing co
 
 The *Auto* in the name covers the first draft. Expert edits and certification remain essential, especially for business logic that schemas and metadata don't capture, such as how finance recognizes revenue or which customers count as active. Auto Ontology reduces the effort so experts spend their time on the judgment calls.
 
-Judge an ontology by the lift it gives agent answers over the same agent without it: higher accuracy, with fewer tool calls and tokens. Measuring that lift takes evals, and good evals take domain expertise: the questions your users actually ask, with answers someone who knows the business has verified. On public benchmarks, Auto Ontology leads [BIRD-Interact](https://bird-interact.github.io/) and [BEAVER](https://beaverbench.github.io/#leaderboard), which test text-to-SQL accuracy in interactive flows with ambiguous user inputs and on large, messy databases.
+Judge an ontology by the lift it gives agent answers over the same agent without it: higher accuracy, with fewer tool calls and tokens. Measuring that lift takes evals, and good evals take domain expertise: the questions your users actually ask, with answers someone who knows the business has verified. On public benchmarks, Auto Ontology ranks #2 on [BIRD-Interact](https://bird-interact.github.io/) and #1 on [BEAVER](https://beaverbench.github.io/#leaderboard), which test text-to-SQL accuracy in interactive flows with ambiguous user inputs and on large, messy databases.
 
-It enables developers to:
+Auto Ontology has four toolkits:
 
-- **Discover:** generate enterprise ontologies from metadata; connect existing ontologies and semantic models; build AI-ready knowledge graphs.
-- **Ground:** give agents trusted business meaning for metrics, entities, and relationships; reconcile inconsistent definitions across systems.
-- **Validate:** test a draft with real questions before experts certify it; check generated queries against the catalog and the definitions retrieval surfaced; return the SQL and steps with every answer.
-- **Expose:** serve context to any agent harness through MCP, CLI, and API.
-- **Learn:** fold certified corrections and usage back into the ontology, so shared context improves with use.
+- **Build:** draft an ontology from schemas, keys, query history, and sampled
+  values; experts test, refine, and certify it. See [How it works](#how-it-works).
+- **Answer:** serve that context to any agent through MCP, the REST API, or
+  agent skills; each answer returns its SQL and steps. See
+  [Use it from your agent](#use-it-from-your-agent).
+- **Evaluate:** measure accuracy lift over the same model without the ontology,
+  on public benchmarks or your own questions. See [Evaluate](#evaluate) and the
+  [auto-ontology-eval repository](https://github.com/NVIDIA/auto-ontology-eval).
+- **Exchange:** import and export definitions as Apache Ossie YAML with the
+  [Auto Ontology converter](https://github.com/apache/ossie-converters/tree/main/nvidia).
+  See [Interoperability](#interoperability).
 
 An ontology matters most when:
 
@@ -34,112 +42,8 @@ An ontology matters most when:
 - the model or its context budget can't hold the full documentation
 - users ask in business terms and need routing to the right source and grain
 
-With one well-modeled source and a fixed set of questions, direct SQL may be
+For a single well-modeled source and a fixed set of questions, direct SQL may be
 enough.
-
-## Quickstart
-
-This runs Auto Ontology with Docker Compose against Wide World Importers,
-Microsoft's sample sales database. You need Docker with Compose v2,
-[uv](https://docs.astral.sh/uv/), and an NVIDIA API key (`nvapi-...`) from
-[build.nvidia.com](https://build.nvidia.com).
-
-1. Clone the repository and create `.env`:
-
-   ```bash
-   git clone https://github.com/NVIDIA/auto-ontology.git && cd auto-ontology
-   cp .env.example .env
-   ```
-
-   Then set these values in `.env`:
-
-   ```dotenv
-   DEFAULT_MODELS_API_KEY=nvapi-...
-   AUTH_SECRET=<a long random string, e.g. from openssl rand -base64 32>
-   APP_URL=http://localhost:3000
-   POSTGRES_PASSWORD=<a new password>
-   CONNECTION_STRINGS=postgresql://postgres:<the same password>@postgres:5432/wideworldimporters
-   AUTO_ONTOLOGY_ADMIN_PASSWORD=<a new password>
-   PGADMIN_PASSWORD=<a new password>
-   ```
-
-   Compose publishes every service on the host: the web app (3000), backend
-   (3001), ingestion service (3002), pgAdmin (5050), and Postgres. Run it on a
-   trusted machine, and replace each default password before you start it.
-   `.env.example` also sets an API key per model role: replace each
-   `nvapi-your-api-key-here` with your key, or delete those lines so they fall
-   back to `DEFAULT_MODELS_API_KEY`.
-
-2. Start Postgres and load the sample database. The seed script lives in
-   auto-ontology-eval; pass it the Postgres password you set:
-
-   ```bash
-   docker compose up -d --wait postgres
-   git clone https://github.com/NVIDIA/auto-ontology-eval.git ../auto-ontology-eval
-   (cd ../auto-ontology-eval && uv sync && cp .env.example .env && \
-     POSTGRES_PASSWORD='<the same password>' \
-     uv run python scripts/seed/seed_wwi.py --database-name wideworldimporters --drop)
-   ```
-
-3. Build and start the rest of the stack:
-
-   ```bash
-   docker compose up -d --build
-   ```
-
-4. Open <http://localhost:3000> and sign in with `AUTO_ONTOLOGY_ADMIN_EMAIL` and
-   `AUTO_ONTOLOGY_ADMIN_PASSWORD` from `.env`. Go to **Settings → Semantic
-   Compilation** and turn it on. Ingestion runs at startup; compilation starts
-   immediately and reports **Semantic compilation is ready** when it finishes.
-
-5. Ask a question in **Chat**:
-
-   > What was revenue for the USB food flash drive - sushi roll in Pennsylvania
-   > in June 2015?
-
-   The agent resolves *revenue*, *product*, and *state* to terms in the
-   ontology, follows their relationships to the joins it needs, and runs the
-   query. The answer comes back with its SQL and the steps that produced it,
-   so you can check the result against the source:
-
-   ```text
-   Answer:  Revenue for USB food flash drive - sushi roll in Pennsylvania in
-            June 2015 was $588.80, from 3 invoice lines.
-
-   SQL:     SELECT SUM(il.extendedprice) AS revenue, COUNT(*) AS invoice_lines
-            FROM sales.invoicelines il
-            JOIN sales.invoices i             ON il.invoiceid = i.invoiceid
-            JOIN warehouse.stockitems si      ON il.stockitemid = si.stockitemid
-            JOIN sales.customers c            ON i.customerid = c.customerid
-            JOIN application.cities ct        ON c.deliverycityid = ct.cityid
-            JOIN application.stateprovinces sp ON ct.stateprovinceid = sp.stateprovinceid
-            WHERE si.stockitemname = 'USB food flash drive - sushi roll'
-              AND sp.stateprovincename = 'Pennsylvania'
-              AND i.invoicedate >= '2015-06-01' AND i.invoicedate < '2015-07-01'
-
-   Steps:   Resolved terms: Invoice Line (revenue), Stock Item, State Province, Invoice
-            Joined: invoice line -> invoice -> customer -> city -> state province
-            Validated the filter values against the data, then executed
-   ```
-
-6. Ask something the data can't answer. Wide World Importers has no
-   advertising data, so a question about ad spend has nothing to resolve
-   against. An agent connected through [MCP](#mcp-server) checks answerability
-   first and asks you to clarify:
-
-   ```text
-   You:    What was return on ad spend for the sushi roll flash drive in June 2015?
-   Agent:  check_answerable -> coverage 0.5; no term covers "ad spend"
-   Agent:  I can find revenue for that product, but this data has no
-           advertising spend, so I can't compute return on ad spend. Do you
-           want June 2015 revenue instead, or is ad spend tracked in another
-           source I should connect?
-   ```
-
-If the UI loads without its left navigation after a restart, the browser is
-holding a stale session cookie. Clear site data for `localhost:3000` and sign in
-again. For other setup failures, see the
-[setup skill's troubleshooting guide](./skills/nvidia-ontology-setup/references/troubleshooting.md).
 
 ## How it works
 
@@ -157,9 +61,9 @@ The ontology answers six questions, each with its own element:
 | Where does it come from? | Lineage       | Each term and attribute links to its source tables and columns, and each answer returns its SQL                  |
 | Should I use it?         | Certification | Experts certify names, descriptions, and attributes, and certified elements are marked as reviewed               |
 
-**Generate:** the ingestion service builds a first draft from the source
+**Build:** the ingestion service builds a first draft from the source
 databases, and people refine it. Semantic compilation starts once you turn it
-on in **Settings → Management**.
+on in **Settings → Configurations**.
 
 - **Catalog ingest:** read tables, columns, keys, views, and query history; tag
   PII if you turn on PII detection; embed tables and columns in pgvector.
@@ -173,25 +77,29 @@ on in **Settings → Management**.
 - **Output:** the ontology in Postgres with embeddings in pgvector, which you
   can import or export as Ossie YAML.
 - **Certify:** test the draft with real questions in Chat, or with
-  `check_answerable` and `ask_question` over MCP. Refine terms, descriptions,
-  and SQL attributes in the UI or through the API, and certify them once
-  they're correct. Edits are re-embedded and persisted.
+  `ask_question` over MCP. Refine terms, descriptions, and SQL attributes in
+  the UI or through the API, and certify them once they're correct. Edits are
+  re-embedded and persisted.
+
+<p align="center">
+<img src="./docs/assets/build-lifecycle.png" alt="Build lifecycle: inputs feed generation tools, then experts test and edit in a certify loop with feedback" width="800">
+</p>
 
 The [Generate tool flow](./docs/architecture.md#generate-an-ontology) shows
 which steps call a model and which are SQL or rules.
 
-The result is a semantic graph you can explore in the UI. In this example, one
-compilation of Wide World Importers produced 31 terms; selecting **Order** shows
-its description, related terms, mapped columns, and SQL attributes:
+The results are graphs you can explore in the UI. In this example, the people
+table and its joins are on the left, and its semantic object with relationships
+is on the right:
 
-<p>
-<img src="./docs/assets/ontology-graph.png" alt="Semantic graph of the Wide World Importers ontology, with the Order term selected" width="800">
+<p align="center">
+<img src="./docs/assets/ontology-graph.jpg" alt="Graph of Wide World Importers tables and joins on the left, and the matching ontology terms and relationships on the right" width="800">
 </p>
 
 **Answer:** the reasoning model answers each question in a loop, choosing one
 tool at a time:
 
-- **`retrieve`:** search the semantic layer by meaning and by name for business
+- **`retrieve`:** search the ontology by meaning and by name for business
   concepts, column meanings, and named calculations. Results come back as
   tables and columns with their descriptions and stored values, definitions
   with their SQL, and join paths. The model searches again whenever something
@@ -207,42 +115,23 @@ tool at a time:
 - **Result:** the answer comes back with its SQL and the steps it took, and a
   chart in Chat.
 
-No tool calls a language model except `predict`, which answers predictive
-questions when predictions are enabled; see [Predictions](#predictions). If
-the model reaches its tool-call limit without an accepted query, the agent
+<p align="center">
+<img src="./docs/assets/answer-evaluation-loop.png" alt="Answer flow: the Q&A agent uses retrieve, run SQL, predict, and submit tools against the ontology, database, and Kumo, with certify and feedback loops" width="800">
+</p>
+
+If the model reaches its tool-call limit without an accepted query, the agent
 reports that the question can't be answered from this data. The
 [Answer tool flow](./docs/architecture.md#answer-a-question) shows the loop,
 its tools, and its limits.
 
-In Chat, each answer shows its SQL, and you can view the rows, download them as
+In Chat, check the ontology against your data: each answer shows its SQL, and you can view the rows, download them as
 CSV, or read them as a chart:
 
-<p>
+<p align="center">
 <img src="./docs/assets/qa-example.png" alt="Chat answering which products drive the most revenue and highest customer count, with the generated SQL and a revenue chart" width="550">
 </p>
 
-Auto Ontology is compatible with [Apache Ossie](https://ossie.apache.org/), the
-open standard for exchanging semantic models. Ossie includes a
-[converter for Auto Ontology](https://github.com/apache/ossie-converters/tree/main/nvidia),
-which Auto Ontology uses to import and export model definitions as Ossie YAML.
-Use **Settings → Import / Export**, or `POST /api/model/import` and
-`POST /api/model/export`.
-
-If an import returns HTTP 409 with `detail.code: model_import_conflict`, inspect
-`detail.conflicts` for the proposed IDs, existing IDs, and object paths. Export
-the target catalog and use its IDs for the matching objects, updating all
-references in the incoming document as well. Same-name catalog objects are never
-implicitly merged. Catalog and semantic identity conflicts are checked before
-writes; integrity conflicts encountered during the import roll back the entire
-transaction. If export omits an object, confirm that the reported path is the
-intended match before binding the document to its single `existing_ids` value.
-Do not apply that shortcut to `identity_path_mismatch`: inspect the existing
-object's exported path first, then either correct the incoming object's parent
-path and references or give a genuinely new object a distinct ID and path. When
-the conflict is ambiguous or requires catalog repair, follow
-`detail.resolution` instead.
-
-The services behind both stages, and how clients reach them:
+Architecture:
 
 ```mermaid
 flowchart LR
@@ -293,13 +182,21 @@ flowchart LR
 
 Browser and API clients go through the web app on port 3000, and MCP clients
 through the MCP server on port 3003, which calls the same public API. Keep
-ports 3001 and 3002 on a private network: FastAPI trusts the user identity the
-frontend forwards in the `x-auto-ontology-user-id` header, and the ingestion
-service's endpoints (ingest, delete, reset, compile) have no authentication of
-their own.
+ports 3001 and 3002 on a private network anyway: both services answer 401 to
+anything that does not come from the web app, apart from the health probes.
+Start every service with the same `AUTH_SECRET`; the backend and ingestion
+service refuse to boot without one.
 
 Full pipeline detail, with tool-flow diagrams for generating an ontology and
 answering a question: [docs/architecture.md](./docs/architecture.md).
+
+## Evaluate
+
+[auto-ontology-eval](https://github.com/NVIDIA/auto-ontology-eval)
+measures the accuracy lift: it asks one model a fixed question set with and
+without the ontology on [NeMo Gym](https://github.com/NVIDIA-NeMo/Gym) and
+scores both, as the Answer diagram above shows. Run it on a public benchmark such as BIRD, or on
+[your own questions and gold SQL](https://github.com/NVIDIA/auto-ontology-eval#evaluate-your-own-data).
 
 ## Use it from your agent
 
@@ -313,7 +210,6 @@ call runs with that user's permissions.
 | ------------- | ------------------------------------------------------------- |
 | Readiness     | `check_readiness`: can this deployment answer anything at all |
 | Terms         | `search_terms`, `get_term`, `get_term_columns`, `get_term_sql_attributes`, `get_sql_attribute`, `describe_table` |
-| Answerability | `check_answerable`: does the ontology cover this question     |
 | Questions     | `ask_question`: the answer, the SQL, and the rows             |
 
 Run the server against your deployment:
@@ -408,11 +304,24 @@ Event types, multi-turn conversations, and the gateway trust boundary are in
 [docs/conversation-api.md](./docs/conversation-api.md). Every other operation is
 in the [OpenAPI spec](./docs/openapi/auto-ontology-api.json).
 
-## Connectors, models, and predictions
+## Interoperability
+
+Auto Ontology is compatible with [Apache Ossie](https://ossie.apache.org/), the
+open standard for exchanging semantic models. Ossie includes a
+[converter for Auto Ontology](https://github.com/apache/ossie-converters/tree/main/nvidia),
+which Auto Ontology uses to import and export model definitions as Ossie YAML.
+Use **Settings → Import / Export**, or `POST /api/model/import` and
+`POST /api/model/export`.
+
+If an import reports conflicts (HTTP 409), the response lists each one and how
+to resolve it. See the [`nvidia-ontology-management`](./skills/nvidia-ontology-management/)
+skill for the full workflow.
+
+## Connectors and models
 
 ### Sources
 
-Auto Ontology connects to 14 engines:
+Auto Ontology supports these data sources:
 
 - PostgreSQL
 - MySQL
@@ -440,7 +349,7 @@ NVIDIA NIM on [build.nvidia.com](https://build.nvidia.com):
 
 | Role            | Default model                           | What it does                                                                                                             |
 | --------------- | --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
-| `REASONING`     | `nvidia/nemotron-3.5-lightning-30b-a3b` | Runs the answering agent and `check_answerable`, builds the ontology, and detects PII                                    |
+| `REASONING`     | `nvidia/nemotron-3.5-lightning-30b-a3b` | Runs the answering agent, builds the ontology, and detects PII                                                           |
 | `NON_REASONING` | `nvidia/nemotron-3.5-lightning-30b-a3b` | Rewrites follow-up questions, plans charts, writes PQL for predictions, and runs the quick steps of interactive analysis |
 | `EMBED`         | `nvidia/nemotron-3.5-embed-1b`          | Indexes tables, columns, terms, and SQL attributes in pgvector, and matches each question to them                        |
 | `RERANK`        | `nvidia/nemotron-3.5-rerank-8b`         | Picks the term that owns each bridge-table SQL attribute during compilation; not used to answer questions                |
@@ -467,13 +376,113 @@ agent sends it the rows of the tables its search turned up, up to
 memory, or time budget is refused rather than truncated. Review what that
 sends, and complete your organization's data review, before you enable it.
 
-## Evaluate
+## Quickstart
 
-[auto-ontology-eval](https://github.com/NVIDIA/auto-ontology-eval)
-measures the accuracy lift: it asks one model a fixed question set with and
-without the ontology on [NeMo Gym](https://github.com/NVIDIA-NeMo/Gym) and
-scores both. Run it on a public benchmark such as BIRD, or on
-[your own questions and gold SQL](https://github.com/NVIDIA/auto-ontology-eval#evaluate-your-own-data).
+This runs Auto Ontology with Docker Compose against Wide World Importers,
+Microsoft's sample sales database. You need Docker with Compose v2,
+[uv](https://docs.astral.sh/uv/), and an NVIDIA API key (`nvapi-...`) from
+[build.nvidia.com](https://build.nvidia.com).
+
+1. Clone the repository and create `.env`:
+
+   ```bash
+   git clone https://github.com/NVIDIA/auto-ontology.git && cd auto-ontology
+   cp .env.example .env
+   ```
+
+   Then set these values in `.env`:
+
+   ```dotenv
+   DEFAULT_MODELS_API_KEY=nvapi-...
+   AUTH_SECRET=<a long random string, e.g. from openssl rand -base64 32>
+   APP_URL=http://localhost:3000
+   POSTGRES_PASSWORD=<a new password>
+   CONNECTION_STRINGS=postgresql://postgres:<the same password>@postgres:5432/wideworldimporters
+   AUTO_ONTOLOGY_ADMIN_PASSWORD=<a new password>
+   PGADMIN_PASSWORD=<a new password>
+   ```
+
+   Compose publishes every service on the host: the web app (3000), backend
+   (3001), ingestion service (3002), pgAdmin (5050), and Postgres. Run it on a
+   trusted machine, and replace each default password before you start it.
+   `.env.example` also sets an API key per model role: replace each
+   `nvapi-your-api-key-here` with your key, or delete those lines so they fall
+   back to `DEFAULT_MODELS_API_KEY`.
+
+2. Start Postgres and load the sample database. The seed script lives in
+   auto-ontology-eval; pass it the Postgres password you set:
+
+   ```bash
+   docker compose up -d --wait postgres
+   git clone https://github.com/NVIDIA/auto-ontology-eval.git ../auto-ontology-eval
+   (cd ../auto-ontology-eval && uv sync && cp .env.example .env && \
+     POSTGRES_PASSWORD='<the same password>' \
+     uv run python scripts/seed/seed_wwi.py --database-name wideworldimporters --drop)
+   ```
+
+3. Build and start the rest of the stack:
+
+   ```bash
+   docker compose up -d --build
+   ```
+
+4. Open <http://localhost:3000> and sign in with `AUTO_ONTOLOGY_ADMIN_EMAIL` and
+   `AUTO_ONTOLOGY_ADMIN_PASSWORD` from `.env`. Go to **Settings → Configurations → Semantic
+   Compilation** and turn it on. Ingestion runs at startup; compilation starts
+   immediately and reports **Semantic compilation is ready** when it finishes.
+
+5. Ask a question in **Chat**:
+
+   > What was revenue for the USB food flash drive - sushi roll in Pennsylvania
+   > in June 2015?
+
+   The agent resolves *revenue*, *product*, and *state* to terms in the
+   ontology, follows their relationships to the joins it needs, and runs the
+   query. The answer comes back with its SQL and the steps that produced it,
+   so you can check the result against the source:
+
+   ```text
+   Answer:  Revenue for USB food flash drive - sushi roll in Pennsylvania in
+            June 2015 was $588.80, from 3 invoice lines.
+
+   SQL:     SELECT SUM(il.extendedprice) AS revenue, COUNT(*) AS invoice_lines
+            FROM sales.invoicelines il
+            JOIN sales.invoices i             ON il.invoiceid = i.invoiceid
+            JOIN warehouse.stockitems si      ON il.stockitemid = si.stockitemid
+            JOIN sales.customers c            ON i.customerid = c.customerid
+            JOIN application.cities ct        ON c.deliverycityid = ct.cityid
+            JOIN application.stateprovinces sp ON ct.stateprovinceid = sp.stateprovinceid
+            WHERE si.stockitemname = 'USB food flash drive - sushi roll'
+              AND sp.stateprovincename = 'Pennsylvania'
+              AND i.invoicedate >= '2015-06-01' AND i.invoicedate < '2015-07-01'
+
+   Steps:   Resolved terms: Invoice Line (revenue), Stock Item, State Province, Invoice
+            Joined: invoice line -> invoice -> customer -> city -> state province
+            Validated the filter values against the data, then executed
+   ```
+
+6. Ask something the data can't answer. Wide World Importers has no
+   advertising data, so a question about ad spend has nothing to resolve
+   against. An agent connected through [MCP](#mcp-server) looks up the
+   question's terms first and asks you to clarify:
+
+   ```text
+   You:    What was return on ad spend for the sushi roll flash drive in June 2015?
+   Agent:  search_terms "ad spend" -> no term covers it
+   Agent:  I can find revenue for that product, but this data has no
+           advertising spend, so I can't compute return on ad spend. Do you
+           want June 2015 revenue instead, or is ad spend tracked in another
+           source I should connect?
+   ```
+
+If the UI loads without its left navigation after a restart, the browser is
+holding a stale session cookie. Clear site data for `localhost:3000` and sign in
+again. For other setup failures, see the
+[setup skill's troubleshooting guide](./skills/nvidia-ontology-setup/references/troubleshooting.md).
+
+## Examples
+
+The [Agent Knowledge Foundation examples](https://github.com/NVIDIA/agent-knowledge-foundation-examples) show Auto Ontology working with other NVIDIA tools for optimization, retrieval, and prediction.
 
 ## Contributing
 
@@ -490,7 +499,7 @@ Auto Ontology,
 
 | Topic                                   | Doc                                                  |
 | --------------------------------------- | ---------------------------------------------------- |
-| Kubernetes deployment with Helm         | [DEPLOYMENT.md](./DEPLOYMENT.md)                     |
+| Services, ports, and Kubernetes deployment with Helm       | [DEPLOYMENT.md](./DEPLOYMENT.md)                     |
 | Architecture and pipeline steps         | [docs/architecture.md](./docs/architecture.md)       |
 | Connections, scoping, and Vault         | [docs/connections.md](./docs/connections.md)         |
 | Authentication, SSO, and API tokens     | [docs/authentication.md](./docs/authentication.md)   |
