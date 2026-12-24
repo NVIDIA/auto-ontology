@@ -277,6 +277,11 @@ def build_chart_spec(
         if hue_col or len(y_cols) > MAX_SERIES:
             logger.info("build_chart_spec: too many series for %s — skip", plot.title)
             return None
+        # Rows that share an x belong to groups the chart does not show. Adding them
+        # up would hide the groups, and it would be wrong for an average.
+        if df[x_col].dropna().duplicated().any():
+            logger.info("build_chart_spec: rows share an x for %s — skip", plot.title)
+            return None
         if plot_type == "delta":
             plot_type = "grouped-bar"
 

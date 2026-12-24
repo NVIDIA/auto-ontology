@@ -527,6 +527,22 @@ def test_measures_one_chart_cannot_show_fall_back_to_the_table(
     assert build_chart_spec(df, _plot(plot_type="line", x="month", **plot)) is None
 
 
+@pytest.mark.parametrize("hue", [None, "no_such_column"])
+def test_measures_of_several_groups_are_not_added_up(hue: str | None) -> None:
+    """The averages of two regions, 70 and 60 minutes, must not become 130."""
+    df = pd.DataFrame(
+        {
+            "month": ["2026-01-01", "2026-01-01", "2026-02-01", "2026-02-01"],
+            "region": ["Coast", "North", "Coast", "North"],
+            "average": [70, 60, 71, 61],
+            "longest": [354, 363, 340, 351],
+        }
+    )
+    plot = _plot(plot_type="line", x="month", y=["average", "longest"], hue=hue)
+
+    assert build_chart_spec(df, plot) is None
+
+
 def test_measure_with_no_value_in_the_kept_rows_falls_back_to_the_table() -> None:
     """A station that closed before the last MAX_ROWS days has nothing to draw."""
 
