@@ -512,6 +512,9 @@ def delete_custom_analysis_node(analysis_id: str) -> None:
                     s.sql_query.c.total_counter == 0,
                     s.sql_query.c.last_query_timestamp.is_(None),
                     s.sql_query.c.id.not_in(
+                        select(s.sql_query__deferred_usage.c.sql_query_id)
+                    ),
+                    s.sql_query.c.id.not_in(
                         select(s.custom_analysis__sql.c.sql_query_id)
                     ),
                     s.sql_query.c.id.not_in(

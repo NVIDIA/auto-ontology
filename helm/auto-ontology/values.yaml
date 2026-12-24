@@ -141,7 +141,8 @@ backend:
   # wait-for-catalog-schema init container blocks until public.alembic_version
   # matches it, so new Pods never serve against a schema the migration Job has
   # not finished applying. Bump this with the migration, in the same commit.
-  alembicRevision: ef62363e9111
+  # See README.md for backup and recovery before upgrading across revisions.
+  alembicRevision: 6b9a8703f6bd
   # The images' published paths, not where the release pushes them. Releases
   # are staged in nvcr.io/nvstaging/gsf and NGC Catalog publishing copies this
   # chart to nvidia unmodified, so it has to name the registry customers

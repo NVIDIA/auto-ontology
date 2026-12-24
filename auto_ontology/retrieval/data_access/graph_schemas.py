@@ -48,6 +48,8 @@ def get_schemas_by_ids(relevant_schemas_ids: list | None = None) -> dict:
     data_array = fetch_schemas_by_ids(relevant_schemas_ids)
     logger.info(f"time took to get all data from graph: {time.time() - before_get_all}")
     data_df = pd.DataFrame(data_array)
+    if "ordinal_position" in data_df:
+        data_df["ordinal_position"] = pd.to_numeric(data_df["ordinal_position"])
     dbs = list(data_df["database_name"].unique())
 
     schemas = data_df[["database_name", "table_schema"]]

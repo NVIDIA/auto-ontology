@@ -26,6 +26,7 @@ permanent puzzle.
 
 from __future__ import annotations
 
+from collections import defaultdict
 from collections.abc import Iterable
 import logging
 
@@ -154,6 +155,57 @@ def _database_name(table_ids: set[str], column_ids: set[str]) -> str | None:
     return names.pop() if len(names) == 1 else None
 
 
+def _recover_source(
+    sql_id: str, sql: str, tables: set[str], columns: set[str]
+) -> str | None:
+    """An old writer can commit after the migration's one-time backfill."""
+    names = set()
+    if tables or columns:
+        # A partial set of links alone cannot prove the owner of a shared row.
+        name = _database_name(tables, columns)
+        if name is None:
+            return None
+        names.add(name)
+
+    review, link = s.sql_attribute_review, s.sql_attribute__sql
+    names.update(
+        r["database_name"]
+        for r in store().query_read(
+            select(review.c.database_name)
+            .select_from(
+                review.join(link, link.c.attribute_id == review.c.attribute_id)
+            )
+            .where(link.c.sql_query_id == sql_id, review.c.expression == sql)
+        )
+    )
+    return names.pop() if len(names) == 1 else None
+
+
+def _defer_usage(sql_id: str, database: str, values: dict) -> None:
+    """Keep the observation without crediting unrelated or missing bindings."""
+    usage = s.sql_query__deferred_usage
+    statement = insert(usage).values(
+        sql_query_id=sql_id,
+        database_name=database,
+        total_counter=values["total_counter"],
+        last_query_timestamp=values["last_query_timestamp"],
+    )
+    store().query_write(
+        statement.on_conflict_do_update(
+            index_elements=[usage.c.sql_query_id, usage.c.database_name],
+            set_={
+                "total_counter": usage.c.total_counter
+                + statement.excluded.total_counter,
+                "last_query_timestamp": func.greatest(
+                    usage.c.last_query_timestamp,
+                    statement.excluded.last_query_timestamp,
+                ),
+            },
+        )
+    )
+    logger.warning("Deferred SQL history for statement %s from %s", sql_id, database)
+
+
 def _remove_old_links(sql_id: str, tables: set[str], columns: set[str]) -> None:
     """Remove stale bindings for this statement without deleting other references."""
     for link, key, ids in (
@@ -164,26 +216,63 @@ def _remove_old_links(sql_id: str, tables: set[str], columns: set[str]) -> None:
             store().query_write(
                 link.delete().where(link.c.sql_query_id == sql_id, link.c[key].in_(ids))
             )
-    if not columns:
-        return
-    for link in (s.column__join, s.column__union):
-        left, right = link.c.source_column_id, link.c.target_column_id
-        rows = store().query_read(
-            select(link)
-            .where(left.in_(columns) | right.in_(columns))
-            .order_by(left, right)
-            .with_for_update()
-        )
-        for row in rows:
-            refs = [ref for ref in row["refs"] if not ref.startswith(f"{sql_id}|")]
-            if refs != row["refs"]:
-                statement = link.update().values(refs=refs) if refs else link.delete()
-                store().query_write(
-                    statement.where(
-                        left == row["source_column_id"],
-                        right == row["target_column_id"],
-                    )
+
+
+def _write_pairs(query: Query, prior_tables: set[str] | None = None) -> bool:
+    """Reconcile exact history references in the same lock order as fresh writes."""
+    sql_id = query.sql_node.get_id()
+    changed = False
+    for kind, link in ((Props.JOIN, s.column__join), (Props.UNION, s.column__union)):
+        wanted, previous = defaultdict(set), defaultdict(set)
+        endpoints = {}
+        for source, target, props in query.get_edges():
+            if kind in props:
+                key = source.id, target.id
+                endpoints[key] = source, target
+                wanted[key].update(
+                    f"{sql_id}|{ref.partition('|')[2]}" for ref in props["refs"]
                 )
+
+        left, right = link.c.source_column_id, link.c.target_column_id
+        if prior_tables:
+            # A pair's endpoints need not have direct SQL-to-column links.
+            sources = select(s.catalog_column.c.id).where(
+                s.catalog_column.c.table_id.in_(prior_tables)
+            )
+            ref = func.unnest(link.c.refs).column_valued("ref", joins_implicitly=True)
+            rows = store().query_read(
+                select(left, right, ref).where(
+                    left.in_(sources), func.split_part(ref, "|", 1) == sql_id
+                )
+            )
+            for row in rows:
+                previous[row["source_column_id"], row["target_column_id"]].add(
+                    row["ref"]
+                )
+
+        # The statement lock protects our references. Lock shared rows only
+        # in pair order and retain other statements' latest committed refs.
+        for key in sorted(previous.keys() | wanted.keys()):
+            if previous[key] == wanted[key]:
+                continue
+            changed = True
+            if previous[key]:
+                pair = (left == key[0]) & (right == key[1])
+                rows = store().query_read(
+                    select(link.c.refs).where(pair).with_for_update()
+                )
+                if rows:
+                    refs = (set(rows[0]["refs"]) - previous[key]) | wanted[key]
+                    statement = (
+                        link.update().values(refs=sorted(refs))
+                        if refs
+                        else link.delete()
+                    )
+                    store().query_write(statement.where(pair))
+                    continue
+            if wanted[key]:
+                _write_link(*endpoints[key], {kind: True, "refs": sorted(wanted[key])})
+    return changed
 
 
 def add_artifact_query(query: Query) -> None:
@@ -217,7 +306,8 @@ def _store_query(
                 .returning(s.sql_query.c.id)
             )
             if inserted:
-                add_query(query.get_edges())
+                add_query(edge for edge in query.get_edges() if "refs" not in edge[2])
+                _write_pairs(query)
                 return True
 
         # Read the links in a separate statement after any concurrent writer commits.
@@ -246,9 +336,14 @@ def _store_query(
         changed = prior_tables != tables or prior_columns != columns
         observed = row["total_counter"] > 0 or row["last_query_timestamp"] is not None
         previous = row["source_database_name"]
+        if previous is None and (history or observed):
+            previous = _recover_source(
+                sql_id, row["sql_full_query"], prior_tables, prior_columns
+            )
+            if history and previous is None and equivalent_id is None:
+                _defer_usage(sql_id, owner, values)
+                return False
         if history or observed:
-            # A reset can leave only one of several sources linked. A matching
-            # set of live IDs cannot override an unknown or conflicting origin.
             if not owner or previous != owner:
                 raise SqlBindingConflict(
                     "SQL is already bound to a different or unknown source"
@@ -267,19 +362,38 @@ def _store_query(
                     ):
                         raise SqlBindingConflict("SQL has different physical bindings")
                 if history:
-                    # A column still in SELECT can cease to be a JOIN key.
-                    # Replay all pairs from the current parse under the stored ID.
-                    _remove_old_links(sql_id, prior_tables, prior_columns)
+                    _remove_old_links(
+                        sql_id, prior_tables - tables, prior_columns - columns
+                    )
         elif previous != owner:
             # Definitions may share text across databases until history owns the row.
             owner = None
 
+        node.replace_id(sql_id)
+        if not history or changed:
+            add_query(edge for edge in query.get_edges() if "refs" not in edge[2])
+        if equivalent_id is None:
+            pairs_changed = _write_pairs(query, prior_tables if history else None)
+            changed = changed or pairs_changed
         updates = {"source_database_name": owner}
         if history:
+            # Claim only the confirmed source's counts. A failed write rolls
+            # the claim back along with the new links and the current sighting.
+            usage = s.sql_query__deferred_usage
+            pending = store().query_write(
+                usage.delete()
+                .where(usage.c.sql_query_id == sql_id, usage.c.database_name == owner)
+                .returning(usage.c.total_counter, usage.c.last_query_timestamp)
+            )
+            count = values["total_counter"]
+            latest = values["last_query_timestamp"]
+            if pending:
+                count += pending[0]["total_counter"]
+                latest = func.greatest(latest, pending[0]["last_query_timestamp"])
             updates.update(
-                total_counter=s.sql_query.c.total_counter + values["total_counter"],
+                total_counter=s.sql_query.c.total_counter + count,
                 last_query_timestamp=func.greatest(
-                    s.sql_query.c.last_query_timestamp, values["last_query_timestamp"]
+                    s.sql_query.c.last_query_timestamp, latest
                 ),
             )
             if changed:
@@ -292,19 +406,6 @@ def _store_query(
             update(s.sql_query).where(s.sql_query.c.id == sql_id).values(**updates)
         )
 
-        # Use the persistent ID for the owner's return value and all pair references.
-        node.replace_id(sql_id)
-        if history and not changed:
-            return False
-        for source, target, props in query.get_edges():
-            if "refs" in props:
-                props = {
-                    **props,
-                    "refs": [
-                        f"{sql_id}|{ref.partition('|')[2]}" for ref in props["refs"]
-                    ],
-                }
-            _write_link(source, target, props)
         return changed
 
 

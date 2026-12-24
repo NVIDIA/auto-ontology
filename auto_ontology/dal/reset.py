@@ -273,7 +273,7 @@ def _delete_semantic_vectors(database_name: str | None) -> int:
 def _delete_orphaned_statements(candidate_ids: list[str] | None = None) -> int:
     """Delete ``sql_query`` rows nothing references any more.
 
-    "Orphan" is defined as having no link left in *any* of the four tables that
+    "Orphan" is defined as having no link left in *any* of the tables that
     point at a statement, not just the two the catalog cascade emptied. A
     statement can also be owned by a SqlAttribute or a CustomAnalysis, and those
     survive a data-layer reset — deleting on the catalog links alone would take
@@ -293,6 +293,7 @@ def _delete_orphaned_statements(candidate_ids: list[str] | None = None) -> int:
     referenced = union(
         select(s.sql_query__table.c.sql_query_id),
         select(s.sql_query__column.c.sql_query_id),
+        select(s.sql_query__deferred_usage.c.sql_query_id),
         select(s.sql_attribute__sql.c.sql_query_id),
         select(s.custom_analysis__sql.c.sql_query_id),
     )
@@ -335,34 +336,34 @@ def _delete_data_rows(database_name: str | None = None) -> int:
 
     Returns the number of pgvector rows deleted.
     """
-    # The statements this database's tables reference, captured *before* the
-    # cascade removes those links — afterwards there is no way back to them.
+    flag_untracked_of_sources(database_name)
+    # Use the same lock order as ingestion. After waiting for an in-flight
+    # writer, the orphan check must see any other source's committed usage.
+    usage = s.sql_query__deferred_usage
     candidates: list[str] | None = None
+    clear = delete(usage)
     if database_name is not None:
+        links = s.sql_query__table
+        affected = union(
+            select(links.c.sql_query_id).where(
+                links.c.table_id.in_(_table_ids(database_name))
+            ),
+            select(usage.c.sql_query_id).where(usage.c.database_name == database_name),
+        )
         candidates = [
-            row["sql_query_id"]
+            row["id"]
             for row in store().query_read(
-                select(s.sql_query__table.c.sql_query_id)
-                .select_from(
-                    s.sql_query__table.join(
-                        s.catalog_table,
-                        s.catalog_table.c.id == s.sql_query__table.c.table_id,
-                    )
-                    .join(
-                        s.catalog_schema,
-                        s.catalog_schema.c.id == s.catalog_table.c.schema_id,
-                    )
-                    .join(
-                        s.catalog_database,
-                        s.catalog_database.c.id == s.catalog_schema.c.database_id,
-                    )
-                )
-                .where(s.catalog_database.c.name == database_name)
-                .distinct()
+                select(s.sql_query.c.id)
+                .where(s.sql_query.c.id.in_(affected))
+                .order_by(s.sql_query.c.id)
+                .with_for_update()
             )
         ]
+        clear = clear.where(
+            usage.c.database_name == database_name, usage.c.sql_query_id.in_(candidates)
+        )
+    store().query_write(clear)
 
-    flag_untracked_of_sources(database_name)
     statement = delete(s.catalog_database)
     if database_name is not None:
         statement = statement.where(s.catalog_database.c.name == database_name)

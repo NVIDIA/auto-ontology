@@ -229,7 +229,10 @@ def _alias_to_table_map(
 
 
 def _build_scoped_alias_maps(
-    expression: exp.Expression, cte_names: set[str], source_columns: _SourceColumns
+    expression: exp.Expression,
+    cte_names: set[str],
+    source_columns: _SourceColumns,
+    dialect: str | None,
 ) -> tuple[dict[int, str], dict[int, dict[str, str]], dict[int, int]]:
     """Resolve table aliases per scope instead of per statement.
 
@@ -252,6 +255,7 @@ def _build_scoped_alias_maps(
     """
     scopes = list(traverse_scope(expression))
     local_maps: dict[int, dict[str, str]] = {}
+    aliases: dict[tuple[int, str], dict[str, str]] = {}
     unknown_sources: set[int] = set()
     for scope in scopes:
         local: dict[str, str] = {}
@@ -271,6 +275,8 @@ def _build_scoped_alias_maps(
                 local[name.lower()] = _DERIVED_SHADOW
                 continue
             local[name.lower()] = _qualified_table_name(source)
+            if names := source.meta.get("visible_columns"):
+                aliases[id(scope), name.lower()] = names
             if source_columns and local[name.lower()] not in source_columns:
                 unknown_sources.add(id(scope))
         local_maps[id(scope)] = local
@@ -314,6 +320,16 @@ def _build_scoped_alias_maps(
                 if col.meta.get("was_bare") and id(current) in unknown_sources:
                     real = _DERIVED_SHADOW
                     break
+                if (
+                    not ref
+                    and len(local) == 1
+                    and aliases
+                    and not _is_output_reference(col, dialect=dialect)
+                ):
+                    # An unqualified hidden name can survive qualification.
+                    only = next(iter(local))
+                    if (id(current), only) in aliases:
+                        ref = only
                 if not ref:
                     if _DERIVED_SHADOW in local.values() and all(
                         isinstance(source, exp.Table)
@@ -328,6 +344,8 @@ def _build_scoped_alias_maps(
                     break
                 if ref in local:
                     real = local[ref]
+                    if names := aliases.get((id(current), ref)):
+                        col.meta["visible_columns"] = names
                     break
                 if not current.can_be_correlated:
                     break
@@ -879,24 +897,76 @@ def extract_tables_and_columns(
     folding_dialects = {"postgres", "snowflake", "oracle"}
     preserve_spelling = not folding_dialects.isdisjoint(source_dialects.values())
 
-    def check_spelling_for(key: str, name: str, quoted: bool) -> None:
+    def input_spelling(key: str, name: str, quoted: bool) -> str:
         source = source_dialects.get(key)
-        if source in folding_dialects:
+        if source not in folding_dialects:
+            return name.lower()
+        identifier = exp.to_identifier(name, quoted=quoted)
+        return normalize_identifiers(identifier, dialect=source).name
+
+    def physical_column(
+        key: str, name: str, quoted: bool, visible: dict[str, str] | None = None
+    ) -> str:
+        spelling = input_spelling(key, name, quoted)
+        if visible is not None:
+            if spelling not in visible:
+                raise ValueError(f"Cannot verify column {key}.{spelling}")
+            return visible[spelling]
+        if source_dialects.get(key) in folding_dialects:
             physical = source_columns.get(key, {}).get(name.lower())
-            identifier = exp.to_identifier(name, quoted=quoted)
-            spelling = normalize_identifiers(identifier, dialect=source).name
             if physical is not None and physical != spelling:
                 raise ValueError(f"Cannot verify column {key}.{spelling}")
+        return name
 
-    def direct_source(side: exp.Expression) -> str | None:
-        # A derived output or explicit column alias list can rename the key.
-        if (
-            isinstance(side, exp.Table)
-            and not side.alias_column_names
-            and not _is_cte_reference(side, cte_names)
-        ):
-            return _qualified_table_name(side)
-        return None
+    # Positional aliases need a separate ordered schema for each source.
+    # A flat entry for "orders" would also change the expansion of hr.orders.*.
+    scoped_schema: dict[str, dict[str, dict[str, str]]] = {}
+    positional = any(t.alias_column_names for t in sources)
+    for table in sources if positional else ():
+        key = _qualified_table_name(table)
+        if key not in source_columns:
+            continue
+        schema_name = table_to_schema[key]
+        if not table.db:
+            # Disambiguate for SQLGlot while preserving the original bare key.
+            table.meta["catalog_schema"] = ""
+            table.set("db", exp.to_identifier(schema_name))
+        rows = all_schemas[schema_name].columns_df
+        rows = rows.loc[rows["table_name"].str.lower() == table.name.lower()]
+        if len(rows) > 1:
+            positions = rows.get("ordinal_position")
+            if (
+                positions is not None
+                and not positions.isna().any()
+                and positions.is_unique
+            ):
+                rows = rows.sort_values("ordinal_position")
+            elif table.alias_column_names:
+                raise ValueError(f"Cannot verify column order for {key}")
+        physical = list(rows["column_name"])
+        scoped_schema.setdefault(schema_name, {})[table.name.lower()] = {
+            exp.to_identifier(name, quoted=True).sql(dialect=dialect): "TEXT"
+            for name in physical
+        }
+        if not table.alias_column_names:
+            continue
+        visible = [
+            input_spelling(key, name.name, name.quoted)
+            for name in table.args["alias"].columns
+        ]
+        if len(visible) > len(physical):
+            raise ValueError(f"Too many column aliases for {key}")
+        visible.extend(
+            input_spelling(key, name, True) for name in physical[len(visible) :]
+        )
+        if len(set(visible)) < len(visible):
+            raise ValueError(f"Ambiguous column aliases for {key}")
+        table.meta["visible_columns"] = dict(zip(visible, physical))
+
+    def direct_source(side: exp.Expression) -> tuple[str | None, dict[str, str] | None]:
+        if isinstance(side, exp.Table) and not _is_cte_reference(side, cte_names):
+            return _qualified_table_name(side), side.meta.get("visible_columns")
+        return None, None
 
     # qualify() mutates the AST in-place, rewriting USING into ON — extract
     # join keys now, before qualify destroys them.
@@ -913,7 +983,7 @@ def extract_tables_and_columns(
         # Build the ordered list of real tables for this SELECT's join chain.
         chain = [direct_source(from_clause.this)]
         for join in joins:
-            right_name = direct_source(join.this)
+            right_name, right_columns = direct_source(join.this)
 
             # Collect join-key column names from USING or equivalent ON conditions.
             # Some dialects (or sqlglot itself) convert USING to ON during parsing,
@@ -924,13 +994,20 @@ def extract_tables_and_columns(
             # inputs here, before qualify rewrites them into generated columns.
             for key in using:
                 if right_name:
-                    check_spelling_for(right_name, key.name, key.quoted)
-                if all(t in source_columns for t in chain):
-                    left = [
-                        t for t in chain if t and key.name.lower() in source_columns[t]
-                    ]
+                    physical_column(right_name, key.name, key.quoted, right_columns)
+                left = []
+                for source, names in chain:
+                    if not source or source not in source_columns:
+                        break
+                    exposed = (
+                        {n.lower() for n in names} if names else source_columns[source]
+                    )
+                    if len(chain) == 1 or key.name.lower() in exposed:
+                        left.append((source, names))
+                else:
                     if len(left) == 1:
-                        check_spelling_for(left[0], key.name, key.quoted)
+                        source, names = left[0]
+                        physical_column(source, key.name, key.quoted, names)
             key_cols = [c.name.lower() for c in using]
             if not key_cols:
                 on_expr = join.args.get("on")
@@ -945,13 +1022,13 @@ def extract_tables_and_columns(
                             key_cols.append(lc.name.lower())
 
             for col_name in key_cols:
-                participants = {t for t in chain if t and t in source_table_names}
+                participants = {t for t, _ in chain if t and t in source_table_names}
                 if right_name and right_name in source_table_names:
                     participants.add(right_name)
                 if participants:
                     join_keys.setdefault(col_name, set()).update(participants)
 
-            chain.append(right_name)
+            chain.append((right_name, right_columns))
 
     # qualify() annotates every Column node with its resolved source table.
     for column in statement.find_all(exp.Column):
@@ -965,7 +1042,7 @@ def extract_tables_and_columns(
         qualified = qualify(
             statement,
             dialect=dialect,
-            schema=schema_dict,
+            schema=scoped_schema or schema_dict,
             qualify_columns=True,
             validate_qualify_columns=False,
             expand_stars=bool(schema_dict),
@@ -984,7 +1061,7 @@ def extract_tables_and_columns(
     # to the statement-wide map for references scopes don't cover.
     try:
         column_tables, select_sources, outer_select = _build_scoped_alias_maps(
-            qualified, cte_names, source_columns
+            qualified, cte_names, source_columns, dialect
         )
     except Exception:
         # e.g. OptimizeError on a duplicate alias in one scope: keep the
@@ -996,11 +1073,15 @@ def extract_tables_and_columns(
         column_tables, select_sources, outer_select = {}, {}, {}
 
     def record_column(key: str, column: exp.Column) -> None:
-        name = column.name.lower()
         original = column.meta.get("input_name")
-        if original is not None:
-            check_spelling_for(key, *original)
-        result[key].columns.add(name)
+        if visible := column.meta.get("visible_columns"):
+            name, quoted = original or (column.name, True)
+            physical = physical_column(key, name, quoted, visible)
+            # Join and union extraction below also need the physical name.
+            column.set("this", exp.to_identifier(physical, quoted=True))
+        elif original is not None:
+            physical_column(key, *original)
+        result[key].columns.add(column.name.lower())
 
     # Walk every Column node; after qualify, col.table names the resolved table/alias.
     for col in qualified.find_all(exp.Column):

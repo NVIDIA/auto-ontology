@@ -99,7 +99,11 @@ def _sales_snapshot(*owners: str, schema: str = "sales", table: str = "orders") 
     return _snapshot(*((owner, table) for owner in owners), schema=schema)
 
 
-def _snapshot(*tables: tuple[str, str], schema: str = "sales") -> dict:
+def _snapshot(
+    *tables: tuple[str, str],
+    schema: str = "sales",
+    columns: tuple[tuple[str, str], ...] = (("id", ""),),
+) -> dict:
     from auto_ontology.retrieval.data_access import graph_schemas
 
     rows = [
@@ -108,11 +112,13 @@ def _snapshot(*tables: tuple[str, str], schema: str = "sales") -> dict:
             "table_schema": schema,
             "table_name": table,
             "table_id": f"{owner}-{table}",
-            "column_name": "id",
-            "column_id": f"{owner}-{table}-id",
+            "column_name": name,
+            "column_id": f"{owner}-{table}-{name}",
+            "ordinal_position": position,
             "data_type": "INT",
         }
         for owner, table in tables
+        for name, position in columns
     ]
     with patch.object(graph_schemas, "fetch_schemas_by_ids", return_value=rows):
         return graph_schemas.get_schemas_by_ids()
@@ -239,14 +245,93 @@ def test_using_checks_identifiers_before_join_rewriting() -> None:
     assert set(query.get_column_ids()) == {"east-ORDERS-id", "east-ITEMS-id"}
 
 
-def test_using_respects_explicit_column_aliases() -> None:
-    schemas = _snapshot(("east", "orders"), ("east", "items"))
-    query = sql_utils.validate_sql(
+@pytest.mark.parametrize(
+    "sql",
+    [
+        'SELECT o."ID" FROM sales.orders AS o("ID")',
+        'SELECT "OrderKey" FROM sales.orders AS o("OrderKey")',
+        "SELECT o.order_key FROM sales.orders AS o(order_key)",
+    ],
+)
+def test_table_column_aliases_resolve_to_the_physical_column(sql: str) -> None:
+    query = sql_utils.validate_sql(sql, ["postgres"], _sales_snapshot("east"))
+    assert query.get_column_ids() == ["east-orders-id"]
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
         'SELECT 1 FROM sales.orders AS o("ID") JOIN sales.items AS i("ID") USING ("ID")',
-        ["postgres"],
-        schemas,
-    )
+        'SELECT o."OrderKey" FROM sales.orders o("OrderKey") '
+        'JOIN sales.items i(item_key) ON o."OrderKey" = i.item_key',
+        "SELECT order_key FROM sales.orders o(order_key) "
+        "JOIN sales.items i(order_key) USING (order_key)",
+    ],
+)
+def test_joins_respect_explicit_column_aliases(sql: str) -> None:
+    schemas = _snapshot(("east", "orders"), ("east", "items"))
+    query = sql_utils.validate_sql(sql, ["postgres"], schemas)
     assert set(query.get_column_ids()) == {"east-orders-id", "east-items-id"}
+    assert query.join_count == 1
+
+
+def test_partial_column_aliases_follow_positions_and_keep_tail_spelling() -> None:
+    schemas = _snapshot(("east", "orders"), columns=(("Amount", "10"), ("id", "2")))
+
+    def resolve(projection: str) -> set[str]:
+        sql = f'SELECT {projection} FROM sales.orders o("OrderKey")'
+        return set(sql_utils.validate_sql(sql, ["postgres"], schemas).get_column_ids())
+
+    assert resolve('o."OrderKey"') == {"east-orders-id"}
+    assert resolve("o.*") == {"east-orders-id", "east-orders-Amount"}
+    for invalid in ["o.amount", "o.id", "id", "o.orderkey"]:
+        with pytest.raises(sql_utils.SqlParseError, match="Cannot verify column"):
+            resolve(invalid)
+
+
+@pytest.mark.parametrize("position", ["", "1"])
+def test_partial_column_aliases_require_unambiguous_positions(position: str) -> None:
+    schemas = _snapshot(("east", "orders"), columns=(("amount", position), ("id", "1")))
+    with pytest.raises(sql_utils.SqlParseError, match="Cannot verify column order"):
+        sql_utils.validate_sql(
+            "SELECT o.k FROM sales.orders o(k)", ["postgres"], schemas
+        )
+
+
+@pytest.mark.parametrize("alias", ["q", "q(order_num)"])
+def test_column_aliases_keep_star_expansion_local_to_each_schema(alias: str) -> None:
+    schemas = _snapshot(
+        ("east", "orders"), schema="hr", columns=(("ord_ref", "2"), ("ord_id", "1"))
+    ) | _sales_snapshot("east")
+    sql = f"SELECT q.* FROM hr.orders {alias} CROSS JOIN sales.orders o(k)"
+    query = sql_utils.validate_sql(sql, ["postgres"], schemas)
+    assert set(query.get_column_ids()) == {"east-orders-ord_id", "east-orders-ord_ref"}
+
+
+def test_postgres_sort_expressions_use_the_exposed_input_name() -> None:
+    schemas = _sales_snapshot("east")
+    sql = 'SELECT 1 AS {0} FROM sales.orders o("ID") ORDER BY ABS({0})'
+    query = sql_utils.validate_sql(sql.format('"ID"'), ["postgres"], schemas)
+    assert query.get_column_ids() == ["east-orders-id"]
+    with pytest.raises(sql_utils.SqlParseError, match="Cannot verify column"):
+        sql_utils.validate_sql(sql.format("id"), ["postgres"], schemas)
+
+
+def test_two_alias_lists_hide_both_original_columns() -> None:
+    sql = "SELECT id FROM sales.orders o(k) JOIN sales.items i(v) ON o.k = i.v"
+    with pytest.raises(sql_utils.SqlParseError, match="id"):
+        sql_utils.validate_sql(
+            sql, ["postgres"], _snapshot(("east", "orders"), ("east", "items"))
+        )
+
+
+@pytest.mark.parametrize("key", ["id", '"ORDER_KEY"'])
+def test_using_rejects_a_hidden_or_misspelled_alias(key: str) -> None:
+    sql = f"SELECT 1 FROM sales.orders o(order_key) JOIN sales.items i(order_key) USING ({key})"
+    with pytest.raises(sql_utils.SqlParseError, match="Cannot verify column"):
+        sql_utils.validate_sql(
+            sql, ["postgres"], _snapshot(("east", "orders"), ("east", "items"))
+        )
 
 
 def test_using_checks_the_only_left_input_after_another_join() -> None:

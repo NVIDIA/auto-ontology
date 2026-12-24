@@ -143,6 +143,26 @@ yet, so terms you've edited are kept.
 | Embed tables and columns into pgvector | `EMBED` | On | `EMBED_*` |
 | Replay tagging rules (only when compilation is off) | Rules | On when rules exist | **Settings → Rules** |
 
+#### Query history with uncertain sources
+
+A statement can outlive a source reset or belong to saved definitions in
+several databases. If its catalog links and matching SQL Attribute reviews
+cannot identify one source, ingestion keeps the count and latest timestamp
+for each database separately. To inspect these sightings without exposing
+the SQL text, run this query against the catalog.
+
+```sql
+SELECT sql_query_id, database_name, total_counter, last_query_timestamp
+FROM sql_query__deferred_usage
+ORDER BY last_query_timestamp DESC;
+```
+
+Check the original definition and its source before restoring missing
+bindings. Once a single source is verified, the next matching history
+write folds in that database's deferred count in the same transaction.
+Other databases' counts stay separate. Resetting a database clears its
+deferred counts.
+
 ### Per-table pass
 
 `auto_ontology/semantic/visit_enter.py` (`process_table`), three tables at a

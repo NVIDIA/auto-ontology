@@ -19,6 +19,7 @@ from auto_ontology.catalog.constants import Props
 from auto_ontology.catalog.model import Query, Schema
 from auto_ontology.catalog.normalize import chunks
 from auto_ontology.catalog.store.queries import (
+    SqlBindingConflict,
     add_history_query,
     get_candidate_sql_ids,
     get_sql_by_full_query,
@@ -376,7 +377,12 @@ def _try_merge_with_graph(
         if not cand_sql:
             continue
         if _compare_queries(sql_text, cand_sql, dialects):
-            add_history_query(query_obj, equivalent_id=cand["sql_id"])
+            try:
+                add_history_query(query_obj, equivalent_id=cand["sql_id"])
+            except SqlBindingConflict:
+                # A structural candidate can have changed since the snapshot.
+                # Keep this distinct SQL text eligible for its own insertion.
+                continue
             logger.info(
                 "Found structurally equivalent SQL %s in graph; updated counters.",
                 cand["sql_id"],

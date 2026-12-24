@@ -965,6 +965,22 @@ sql_query = Table(
     ),
 )
 
+# Keep sightings separate from a statement with shared or lost bindings.
+# Catalog IDs can be replaced by a reset, so retain the observed source name.
+sql_query__deferred_usage = Table(
+    "sql_query__deferred_usage",
+    METADATA,
+    Column(
+        "sql_query_id",
+        Text,
+        ForeignKey(sql_query.c.id, ondelete="CASCADE"),
+        primary_key=True,
+    ),
+    Column("database_name", Text, primary_key=True),
+    Column("total_counter", Integer, nullable=False),
+    Column("last_query_timestamp", DateTime(timezone=True)),
+)
+
 # SQL: Sql -> Table. An association, because one statement references many
 # tables and one table is referenced by many statements.
 sql_query__table = Table(
@@ -2177,6 +2193,7 @@ __all__ = [
     "sql_query",
     "sql_query__table",
     "sql_query__column",
+    "sql_query__deferred_usage",
     "semantic_compilation_history",
     "table__join",
     "table__term",

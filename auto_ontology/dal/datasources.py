@@ -268,6 +268,9 @@ def fetch_schemas_by_ids(
         s.catalog_database.c.name.label("database_name"),
         s.catalog_schema.c.name.label("table_schema"),
         s.catalog_column.c.data_type,
+        func.coalesce(s.catalog_column.c.ordinal_position.cast(Text), "").label(
+            "ordinal_position"
+        ),
     ).select_from(_catalog_join())
 
     if schema_ids:
