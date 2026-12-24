@@ -8,10 +8,14 @@ import contextlib
 import threading
 import time
 import warnings
+from datetime import datetime, timedelta, timezone
+from email.utils import format_datetime
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
+import requests as _requests
 from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
 from pydantic import BaseModel
 
@@ -671,3 +675,204 @@ def test_a_client_error_mentioning_502_is_not_retried(
             client, [HumanMessage(content="q")], _GuidedAnswer
         )
     assert len(payloads) == 1
+
+
+class _HttpError(Exception):
+    """An error carrying an HTTP response, as OpenAI-compatible clients raise."""
+
+    def __init__(self, message: str, headers: dict[str, str]) -> None:
+        super().__init__(message)
+        self.response = SimpleNamespace(headers=headers)
+
+
+def test_rate_limited_call_uses_the_configured_attempts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """LLM_RETRY_MAX_ATTEMPTS lets a call outlast a longer 429 spell (#1112)."""
+    client, payloads = _hosted_chat_nvidia(
+        monkeypatch,
+        [Exception("[429] Too Many Requests")] * 4 + ['{"name": "x"}'],
+    )
+    monkeypatch.setattr(llm_invoke, "RETRY_MAX_ATTEMPTS", 5)
+
+    result = llm_invoke.safe_invoke_with_structured_output(
+        client, [HumanMessage(content="q")], _GuidedAnswer
+    )
+
+    assert result == _GuidedAnswer(name="x")
+    assert len(payloads) == 5
+
+
+def test_rate_limited_call_gives_up_after_the_default_attempts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, payloads = _hosted_chat_nvidia(
+        monkeypatch,
+        [Exception("[429] Too Many Requests")] * 3 + ['{"name": "x"}'],
+    )
+    monkeypatch.setattr(llm_invoke, "RETRY_MAX_ATTEMPTS", 3)
+
+    with pytest.raises(Exception, match="429"):
+        llm_invoke.safe_invoke_with_structured_output(
+            client, [HumanMessage(content="q")], _GuidedAnswer
+        )
+    assert len(payloads) == 3
+
+
+def test_retry_waits_at_least_what_retry_after_asks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, _payloads = _hosted_chat_nvidia(
+        monkeypatch,
+        [_HttpError("Too Many Requests", {"retry-after": "30"}), '{"name": "x"}'],
+    )
+    waits: list[float] = []
+    monkeypatch.setattr(llm_invoke.time, "sleep", waits.append)
+
+    llm_invoke.safe_invoke_with_structured_output(
+        client, [HumanMessage(content="q")], _GuidedAnswer
+    )
+
+    assert len(waits) == 1
+    assert 30 <= waits[0] < 31
+
+
+def test_retry_after_is_read_as_a_date_and_through_a_chained_cause() -> None:
+    later = datetime.now(timezone.utc) + timedelta(seconds=20)
+    cause = _HttpError("429", {"retry-after": format_datetime(later, usegmt=True)})
+    try:
+        try:
+            raise cause
+        except _HttpError as inner:
+            raise RuntimeError("wrapped") from inner
+    except RuntimeError as wrapped:
+        seconds = llm_invoke._retry_after_seconds(wrapped)
+
+    assert seconds is not None and 15 <= seconds <= 20
+
+
+def test_a_retry_after_date_without_a_zone_is_read_as_utc() -> None:
+    later = datetime.now(timezone.utc) + timedelta(seconds=20)
+    asctime = later.strftime("%a %b %d %H:%M:%S %Y")
+
+    seconds = llm_invoke._retry_after_seconds(
+        _HttpError("429", {"retry-after": asctime})
+    )
+
+    assert seconds is not None and 15 <= seconds <= 20
+
+
+def test_invoke_with_retry_keeps_its_max_wait_over_retry_after(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    replies = iter([_HttpError("429", {"retry-after": "30"}), "ok"])
+
+    class _Llm:
+        def invoke(self, _messages: object) -> str:
+            reply = next(replies)
+            if isinstance(reply, Exception):
+                raise reply
+            return reply
+
+    waits: list[float] = []
+    monkeypatch.setattr(llm_invoke.time, "sleep", waits.append)
+    monkeypatch.setattr(llm_invoke, "_is_retryable", lambda _e: True)
+    monkeypatch.setattr(llm_invoke.random, "uniform", lambda _a, _b: 0.0)
+
+    assert llm_invoke.invoke_with_retry(_Llm(), [], max_wait=5.0) == "ok"
+    assert waits == [5.0]
+
+
+def test_retry_waits_are_capped(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(llm_invoke.random, "uniform", lambda _a, _b: 0.0)
+
+    assert llm_invoke._retry_wait(0) == 2.0
+    assert llm_invoke._retry_wait(1) == 4.0
+    assert llm_invoke._retry_wait(9) == llm_invoke._RETRY_MAX_WAIT_S
+    huge = _HttpError("429", {"retry-after": "3600"})
+    assert llm_invoke._retry_wait(0, huge) == llm_invoke._RETRY_MAX_WAIT_S
+    assert llm_invoke._retry_after_seconds(Exception("[429]")) is None
+    assert llm_invoke._retry_after_seconds(_HttpError("429", {})) is None
+
+
+def test_a_not_a_number_retry_after_is_ignored() -> None:
+    for value in ("nan", "inf"):
+        error = _HttpError("429", {"retry-after": value})
+        assert llm_invoke._retry_after_seconds(error) is None
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "not json",
+        _requests.exceptions.ReadTimeout("slow"),
+        Exception("litellm.Timeout: Request timed out."),
+    ],
+)
+def test_more_attempts_do_not_multiply_timeouts_or_bad_answers(
+    monkeypatch: pytest.MonkeyPatch, bad: str | Exception
+) -> None:
+    """The setting is for rate limits; each of these costs a full model call."""
+    client, payloads = _hosted_chat_nvidia(monkeypatch, [bad] * 8)
+    monkeypatch.setattr(llm_invoke, "RETRY_MAX_ATTEMPTS", 8)
+
+    with contextlib.suppress(Exception):
+        llm_invoke.safe_invoke_with_structured_output(
+            client, [HumanMessage(content="q")], _GuidedAnswer
+        )
+
+    assert len(payloads) == 3
+
+
+def test_a_bad_answer_after_rate_limits_is_still_corrected(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, payloads = _hosted_chat_nvidia(
+        monkeypatch,
+        [Exception("[429] Too Many Requests")] * 4 + ['{"wrong": 1}', '{"name": "x"}'],
+    )
+    monkeypatch.setattr(llm_invoke, "RETRY_MAX_ATTEMPTS", 8)
+
+    result = llm_invoke.safe_invoke_with_structured_output(
+        client, [HumanMessage(content="q")], _GuidedAnswer
+    )
+
+    assert result == _GuidedAnswer(name="x")
+    assert len(payloads) == 6
+    assert "did not validate" in str(payloads[-1])
+
+
+@pytest.mark.parametrize("raw", ["0", "-1", "many", ""])
+def test_an_invalid_attempt_count_names_the_setting(
+    monkeypatch: pytest.MonkeyPatch, raw: str
+) -> None:
+    monkeypatch.setenv("LLM_RETRY_MAX_ATTEMPTS", raw)
+    with pytest.raises(ValueError, match="LLM_RETRY_MAX_ATTEMPTS must be"):
+        llm_invoke._positive_int_from_env("LLM_RETRY_MAX_ATTEMPTS", "3", "whole number")
+
+
+@pytest.mark.parametrize(
+    ("error", "max_attempts", "tries"),
+    [
+        (Exception("[429] Too Many Requests"), None, 8),
+        (Exception("Request timed out."), None, 3),
+        (_requests.exceptions.ReadTimeout("Read timed out."), None, 3),
+        # A caller that sets its own number keeps it.
+        (Exception("Request timed out."), 5, 5),
+    ],
+)
+def test_invoke_with_retry_spends_extra_attempts_on_rate_limits_only(
+    monkeypatch: pytest.MonkeyPatch,
+    error: Exception,
+    max_attempts: int | None,
+    tries: int,
+) -> None:
+    llm = MagicMock()
+    llm.invoke.side_effect = error
+    monkeypatch.setattr(llm_invoke, "RETRY_MAX_ATTEMPTS", 8)
+    monkeypatch.setattr(llm_invoke.time, "sleep", lambda _s: None)
+
+    with pytest.raises(type(error)):
+        llm_invoke.invoke_with_retry(llm, [], max_attempts=max_attempts)
+
+    assert llm.invoke.call_count == tries

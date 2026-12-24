@@ -5,12 +5,15 @@
 """LLM client construction and structured-output invocation wrappers."""
 
 import contextlib
+import email.utils
 import logging
+import math
 import os
 import random
 import threading
 import time
 import weakref
+from datetime import datetime, timezone
 from typing import Iterator, Type, TypeVar
 
 import requests as _requests
@@ -44,23 +47,32 @@ class StrictLLMOutputModel(BaseModel):
         return data
 
 
-RETRY_MAX_ATTEMPTS = 3
-
-
-def _timeout_from_env() -> int:
-    raw = os.environ.get("LLM_INVOKE_TIMEOUT_S", "120")
+def _positive_int_from_env(name: str, default: str, kind: str) -> int:
+    raw = os.environ.get(name, default)
     try:
         value = int(raw)
     except ValueError:
-        raise ValueError(
-            f"LLM_INVOKE_TIMEOUT_S must be a whole number of seconds, got {raw!r}"
-        ) from None
+        raise ValueError(f"{name} must be a {kind}, got {raw!r}") from None
     if value <= 0:
-        raise ValueError(f"LLM_INVOKE_TIMEOUT_S must be positive, got {raw!r}")
+        raise ValueError(f"{name} must be positive, got {raw!r}")
     return value
 
 
-LLM_INVOKE_TIMEOUT_S = _timeout_from_env()
+# Tries per call in all. A shared or free hosted endpoint can answer HTTP 429
+# for a minute or more, which three quick tries do not outlast; raise this
+# there. Waits between tries double and stop growing at _RETRY_MAX_WAIT_S.
+RETRY_MAX_ATTEMPTS = _positive_int_from_env(
+    "LLM_RETRY_MAX_ATTEMPTS", "3", "whole number"
+)
+_RETRY_MAX_WAIT_S = 60.0
+# Of those, the tries a call may lose to timeouts and unusable answers. Waiting
+# does not cure these, and each costs a full model call, so a higher
+# RETRY_MAX_ATTEMPTS does not raise it.
+_MAX_FAILED_ANSWERS = 3
+
+LLM_INVOKE_TIMEOUT_S = _positive_int_from_env(
+    "LLM_INVOKE_TIMEOUT_S", "120", "whole number of seconds"
+)
 
 # Concurrent LLM requests are unbounded here by default. A process-wide cap used
 # to live at this call site, defaulting to 6, to stop semantic compilation's
@@ -206,6 +218,57 @@ def _is_retryable(e: Exception) -> bool:
     return any(tok in str(e) for tok in _RETRYABLE_TOKENS) or (
         type(e).__name__ in _RETRYABLE_EXCEPTION_TYPES
     )
+
+
+def _is_timeout(e: Exception) -> bool:
+    """Whether *e* says the model took too long, however the client words it."""
+    return type(e).__name__ in {"APITimeoutError", "ReadTimeout"} or any(
+        text in str(e) for text in ("timed out", "APITimeoutError", "ReadTimeout")
+    )
+
+
+def _retry_after_seconds(e: BaseException | None) -> float | None:
+    """The wait a ``Retry-After`` header on *e*'s HTTP response asks for.
+
+    OpenAI-compatible clients attach the response to their errors; ChatNVIDIA
+    raises a plain ``Exception`` with no headers, so this is None for it. Both
+    forms of the header are read (seconds, or an HTTP date), capped at
+    ``_RETRY_MAX_WAIT_S``.
+    """
+    seen: set[int] = set()
+    while e is not None and id(e) not in seen:
+        seen.add(id(e))
+        headers = getattr(getattr(e, "response", None), "headers", None)
+        value = headers.get("retry-after") if hasattr(headers, "get") else None
+        if isinstance(value, str) and value.strip():
+            try:
+                seconds = float(value)
+            except ValueError:
+                try:
+                    when = email.utils.parsedate_to_datetime(value)
+                    # An asctime date carries no zone; HTTP dates are in UTC.
+                    if when.tzinfo is None:
+                        when = when.replace(tzinfo=timezone.utc)
+                    seconds = (when - datetime.now(timezone.utc)).total_seconds()
+                except (TypeError, ValueError):
+                    seconds = None
+            if seconds is not None and math.isfinite(seconds):
+                return min(max(seconds, 0.0), _RETRY_MAX_WAIT_S)
+        e = e.__cause__ or e.__context__
+    return None
+
+
+def _retry_wait(attempt: int, e: BaseException | None = None) -> float:
+    """Seconds to wait after failed try *attempt* (0-based) of a structured call.
+
+    Doubles from 2s, capped at ``_RETRY_MAX_WAIT_S``, and never shorter than a
+    ``Retry-After`` the endpoint sent.
+    """
+    wait = min(_RETRY_MAX_WAIT_S, 2.0 ** (attempt + 1))
+    retry_after = _retry_after_seconds(e)
+    if retry_after is not None:
+        wait = max(wait, retry_after)
+    return wait + random.uniform(0, 1)
 
 
 class _TimeoutSession(_requests.Session):
@@ -413,14 +476,12 @@ def _log_non_reasoning_fallback(exc: Exception, schema_name: str | None = None) 
     detail = (type(exc).__name__, str(exc)[:120])
     if schema_name is None:
         logger.warning(
-            "Non-reasoning LLM exhausted %d retries (%s: %s) — falling back to reasoning LLM",
-            RETRY_MAX_ATTEMPTS,
+            "Non-reasoning LLM failed after its retries (%s: %s) — falling back to reasoning LLM",
             *detail,
         )
         return
     logger.warning(
-        "Non-reasoning LLM exhausted %d retries for %s (%s: %s) — falling back to reasoning LLM",
-        RETRY_MAX_ATTEMPTS,
+        "Non-reasoning LLM failed after its retries for %s (%s: %s) — falling back to reasoning LLM",
         schema_name,
         *detail,
     )
@@ -605,7 +666,7 @@ def invoke_with_retry(
     llm: BaseChatModel,
     messages: list[BaseMessage],
     *,
-    max_attempts: int = RETRY_MAX_ATTEMPTS,
+    max_attempts: int | None = None,
     base_wait: float = 2.0,
     max_wait: float = 60.0,
 ):
@@ -617,15 +678,33 @@ def invoke_with_retry(
     rate-limited endpoint needs; the shorter waits of the other helpers here
     do not outlast it. An error that is not transient is raised at once, and
     so is the last one once the attempts run out.
+
+    Without *max_attempts* the call gets ``RETRY_MAX_ATTEMPTS`` tries, of which
+    ``_MAX_FAILED_ANSWERS`` may be timeouts. A caller that passes its own number
+    gets that many, whatever the error.
     """
+    max_timeouts = _MAX_FAILED_ANSWERS if max_attempts is None else max_attempts
+    if max_attempts is None:
+        max_attempts = RETRY_MAX_ATTEMPTS
+    timeouts = 0
     for attempt in range(max(max_attempts, 1)):
         try:
             with _inflight_guard():
                 return llm.invoke(messages)
         except Exception as e:
-            if not _is_retryable(e) or attempt >= max_attempts - 1:
+            timeouts += _is_timeout(e)
+            if (
+                not _is_retryable(e)
+                or attempt >= max_attempts - 1
+                or timeouts >= max_timeouts
+            ):
                 raise
-            wait = min(max_wait, base_wait * 2**attempt) + random.uniform(0, 1)
+            wait = min(max_wait, base_wait * 2**attempt)
+            retry_after = _retry_after_seconds(e)
+            if retry_after is not None:
+                # Longer than the backoff when asked, but never past max_wait.
+                wait = min(max_wait, max(wait, retry_after))
+            wait += random.uniform(0, 1)
             logger.warning(
                 "Retryable LLM error on attempt %d/%d — retrying in %.1fs: %s",
                 attempt + 1,
@@ -642,11 +721,21 @@ def safe_invoke_with_structured_output(
     messages: list[BaseMessage],
     schema: Type[T],
 ) -> T:
-    """LLM structured call with retry."""
+    """LLM structured call with retry.
+
+    Transient errors such as HTTP 429 are retried up to ``RETRY_MAX_ATTEMPTS``
+    tries in all; timeouts and unusable answers end the call after
+    ``_MAX_FAILED_ANSWERS`` of them.
+    """
     current_messages = _ensure_non_system_message(messages.copy())
     schema_name = getattr(schema, "__name__", str(schema))
     structured_kwargs = _structured_output_kwargs(llm)
     guided_json = _is_hosted_chat_nvidia(llm)
+
+    failed_answers = 0
+
+    def _may_retry(attempt: int) -> bool:
+        return attempt < RETRY_MAX_ATTEMPTS - 1 and failed_answers < _MAX_FAILED_ANSWERS
 
     for attempt in range(RETRY_MAX_ATTEMPTS):
         try:
@@ -659,6 +748,7 @@ def safe_invoke_with_structured_output(
                 with _inflight_guard():
                     result = model_llm.invoke(ordered)
         except _requests.exceptions.ReadTimeout:
+            failed_answers += 1
             logger.error(
                 "LLM invoke timed out after %ds on attempt %d/%d for %s",
                 LLM_INVOKE_TIMEOUT_S,
@@ -666,14 +756,14 @@ def safe_invoke_with_structured_output(
                 RETRY_MAX_ATTEMPTS,
                 schema_name,
             )
-            if attempt < RETRY_MAX_ATTEMPTS - 1:
-                wait = 2 ** (attempt + 1) + random.uniform(0, 1)
-                time.sleep(wait)
+            if _may_retry(attempt):
+                time.sleep(_retry_wait(attempt))
                 continue
             raise
         except ValidationError as e:
-            if attempt < RETRY_MAX_ATTEMPTS - 1:
-                if attempt == 0:
+            failed_answers += 1
+            if _may_retry(attempt):
+                if failed_answers == 1:
                     # First retry: append the error so the model can self-correct.
                     current_messages.append(
                         SystemMessage(
@@ -699,13 +789,14 @@ def safe_invoke_with_structured_output(
                 continue
             else:
                 logger.error(
-                    f"Validation failed after {RETRY_MAX_ATTEMPTS} attempts for {schema_name}"
+                    f"Validation failed after {attempt + 1} attempts for {schema_name}"
                 )
                 raise
         except Exception as e:
-            is_retryable = _is_retryable(e)
-            if is_retryable and attempt < RETRY_MAX_ATTEMPTS - 1:
-                wait = 2 ** (attempt + 1) + random.uniform(0, 1)
+            if _is_timeout(e):
+                failed_answers += 1
+            if _is_retryable(e) and _may_retry(attempt):
+                wait = _retry_wait(attempt, e)
                 logger.warning(
                     "Retryable LLM error (endpoint saturated/rate-limited) on attempt "
                     "%d/%d for %s — retrying in %.1fs",
@@ -724,15 +815,16 @@ def safe_invoke_with_structured_output(
             raise
 
         if result is None:
+            failed_answers += 1
             logger.warning(
-                "LLM returned None for %s on attempt %d/%d — retrying.",
+                "LLM returned None for %s on attempt %d/%d",
                 schema_name,
                 attempt + 1,
                 RETRY_MAX_ATTEMPTS,
             )
-            if attempt < RETRY_MAX_ATTEMPTS - 1:
-                wait = 2 ** (attempt + 1) + random.uniform(0, 1)
-                time.sleep(wait)
+            if not _may_retry(attempt):
+                break
+            time.sleep(_retry_wait(attempt))
             continue
         if isinstance(result, schema):
             return result
@@ -767,7 +859,7 @@ def invoke_with_structured_output(
                 )
                 return None
         logger.error(
-            f"invoke_with_structured_output failed for {schema_name} after {RETRY_MAX_ATTEMPTS} attempts: "
+            f"invoke_with_structured_output failed for {schema_name}: "
             f"{type(e).__name__}: {e}",
             exc_info=True,
         )
