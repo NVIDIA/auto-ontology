@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 
 import pandas as pd
+import pytest
 
 from auto_ontology.retrieval.text_to_sql.visualization.chart_specs import (
     build_chart_spec,
@@ -436,3 +437,197 @@ def test_native_number_and_zero_padded_text_remain_distinct_categories() -> None
         {"zip_code": "2134", "orders": 8},
         {"zip_code": "02134", "orders": 5},
     ]
+
+
+def _monthly() -> pd.DataFrame:
+    return pd.DataFrame(
+        {
+            "month": ["2026-01", "2026-02", "2026-03"],
+            "revenue": [110, 101, 113],
+            "cost": [38, 34, 40],
+        }
+    )
+
+
+@pytest.mark.parametrize(
+    ("recommended", "drawn"),
+    [
+        ("line", "line"),
+        ("bar", "grouped-bar"),
+        ("grouped-bar", "grouped-bar"),
+        ("hbar", "hbar"),
+        ("delta", "grouped-bar"),
+    ],
+)
+def test_compared_measures_are_one_series_each(recommended: str, drawn: str) -> None:
+    spec = build_chart_spec(
+        _monthly(), _plot(plot_type=recommended, x="month", y=["revenue", "cost"])
+    )
+
+    assert spec is not None
+    assert spec["type"] == drawn
+    assert [(s["key"], s["label"]) for s in spec["series"]] == [
+        ("revenue", "revenue"),
+        ("cost", "cost"),
+    ]
+    assert spec["series"][0]["color"] != spec["series"][1]["color"]
+    assert spec["data"] == [
+        {"month": "2026-01", "revenue": 110, "cost": 38},
+        {"month": "2026-02", "revenue": 101, "cost": 34},
+        {"month": "2026-03", "revenue": 113, "cost": 40},
+    ]
+
+
+@pytest.mark.parametrize("columns", [["C++", "C#"], ["C#", "C++"]])
+def test_case_insensitive_matches_keep_punctuation(columns: list[str]) -> None:
+    rows = [
+        {"month": "Jan", "C++": 10, "C#": 21},
+        {"month": "Feb", "C++": 11, "C#": 25},
+    ]
+    df = pd.DataFrame(rows, columns=["month", *columns])
+
+    spec = build_chart_spec(df, _plot(x="month", y=["c++", "c#"]))
+
+    assert spec is not None
+    assert [s["key"] for s in spec["series"]] == ["C++", "C#"]
+    assert spec["data"] == rows
+
+
+@pytest.mark.parametrize(
+    "plot",
+    [
+        {"x": "month", "y": "c"},
+        {"x": "month", "y": ["cost", "Cost"]},
+        {"x": "month", "y": "cost", "hue": "c"},
+        {"x": "c", "y": "cost"},
+    ],
+    ids=["ambiguous measure", "same column", "ambiguous group", "ambiguous axis"],
+)
+def test_ambiguous_columns_fall_back_to_the_table(plot: dict[str, object]) -> None:
+    df = _monthly().rename(columns={"revenue": "C++"})
+    df["C#"] = [1, 2, 3]
+
+    assert build_chart_spec(df, _plot(**plot)) is None
+
+
+def test_repeated_measure_still_matches_a_unique_normalized_name() -> None:
+    df = _monthly().rename(columns={"revenue": "Total_Revenue"})
+    spec = build_chart_spec(df, _plot(x="month", y=["total revenue", "total revenue"]))
+
+    assert spec is not None
+    assert [s["key"] for s in spec["series"]] == ["Total_Revenue"]
+
+
+def test_missing_value_of_one_measure_is_a_gap_and_keeps_the_other() -> None:
+    df = _parsed(
+        [
+            {"day": 1, "sessions_2025": 249, "sessions_2026": 372},
+            {"day": 2, "sessions_2025": None, "sessions_2026": 355},
+        ]
+    )
+    spec = build_chart_spec(
+        df, _plot(plot_type="line", x="day", y=["sessions_2025", "sessions_2026"])
+    )
+
+    assert spec is not None
+    assert spec["data"] == [
+        {"day": 1, "sessions_2025": 249, "sessions_2026": 372},
+        {"day": 2, "sessions_2025": None, "sessions_2026": 355},
+    ]
+
+
+def test_day_without_any_measure_keeps_its_place_as_a_gap() -> None:
+    rows = [
+        {"day": 1, "average": 72, "longest": 315},
+        {"day": 2, "average": None, "longest": None},
+        {"day": 3, "average": 76, "longest": 356},
+    ]
+    spec = build_chart_spec(
+        _parsed(rows), _plot(plot_type="line", x="day", y=["average", "longest"])
+    )
+
+    assert spec is not None
+    assert spec["data"] == rows
+
+
+@pytest.mark.parametrize(
+    "plot",
+    [
+        {"y": ["revenue", "region"]},
+        {"y": ["revenue", "no_such_column"]},
+        {"y": ["revenue", "cost"], "hue": "region"},
+    ],
+    ids=["text column", "unknown column", "measures and groups"],
+)
+def test_measures_one_chart_cannot_show_fall_back_to_the_table(
+    plot: dict[str, object],
+) -> None:
+    df = _monthly().assign(region=["North", "South", "North"])
+
+    assert build_chart_spec(df, _plot(plot_type="line", x="month", **plot)) is None
+
+
+@pytest.mark.parametrize("hue", [None, "no_such_column"])
+def test_measures_of_several_groups_are_not_added_up(hue: str | None) -> None:
+    """The averages of two regions, 70 and 60 minutes, must not become 130."""
+    df = pd.DataFrame(
+        {
+            "month": ["2026-01-01", "2026-01-01", "2026-02-01", "2026-02-01"],
+            "region": ["Coast", "North", "Coast", "North"],
+            "average": [70, 60, 71, 61],
+            "longest": [354, 363, 340, 351],
+        }
+    )
+    plot = _plot(plot_type="line", x="month", y=["average", "longest"], hue=hue)
+
+    assert build_chart_spec(df, plot) is None
+
+
+def test_measure_with_no_value_in_the_kept_rows_falls_back_to_the_table() -> None:
+    """A station that closed before the last MAX_ROWS days has nothing to draw."""
+
+    def spec_when_closed_after(day: int) -> dict[str, object] | None:
+        rows = [
+            {"day": d, "open": 100 + d, "closed": 90 + d if d <= day else None}
+            for d in range(1, 101)
+        ]
+        return build_chart_spec(
+            _parsed(rows), _plot(plot_type="line", x="day", y=["open", "closed"])
+        )
+
+    assert spec_when_closed_after(41) is not None
+    assert spec_when_closed_after(40) is None
+
+
+@pytest.mark.parametrize(
+    ("row_count", "drawn"),
+    [(15, "hbar"), (16, "grouped-bar"), (60, "grouped-bar"), (61, None)],
+)
+def test_ranking_with_several_measures_never_loses_rows(
+    row_count: int, drawn: str | None
+) -> None:
+    """The station with the highest repair cost has the lowest revenue here, so
+    keeping the largest values would cut the top of the ranking."""
+    rows = [
+        {"station": f"S{i}", "repair_cost": 500 - i, "revenue": 1000 + i}
+        for i in range(row_count)
+    ]
+    spec = build_chart_spec(
+        _parsed(rows),
+        _plot(plot_type="hbar", x="station", y=["repair_cost", "revenue"]),
+    )
+
+    if drawn is None:
+        assert spec is None
+    else:
+        assert spec is not None
+        assert spec["type"] == drawn
+        assert spec["data"] == rows
+
+
+def test_more_measures_than_the_series_cap_fall_back_to_the_table() -> None:
+    names = [f"m{i}" for i in range(7)]
+    df = pd.DataFrame({"month": ["a", "b"], **{name: [1, 2] for name in names}})
+
+    assert build_chart_spec(df, _plot(x="month", y=names[:6])) is not None
+    assert build_chart_spec(df, _plot(x="month", y=names)) is None

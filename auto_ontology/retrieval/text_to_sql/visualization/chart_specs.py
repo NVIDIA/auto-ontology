@@ -23,6 +23,8 @@ CHART_COLORS = ("green", "blue", "amber", "red", "neutral")
 # Types whose x axis is a ranking, so sorting rows by magnitude and cutting the
 # tail is exactly what the chart means.
 RANKING_TYPES = frozenset({"hbar", "delta"})
+# The frontend keeps this many rows of a ranking, the ones with the largest value.
+MAX_RANKING_ROWS = 15
 # Types whose x axis is a sequence. Dropping rows out of the middle would draw a
 # line between points that are not adjacent, so these keep a contiguous window.
 ORDERED_TYPES = frozenset({"line", "area"})
@@ -148,27 +150,35 @@ def _is_constant(data: list[dict[str, Any]], key: str) -> bool:
 def _aggregate(
     df: pd.DataFrame,
     x_col: str,
-    y_col: str,
+    y_cols: list[str],
     hue_col: str | None,
     ordered: bool = False,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Aggregate the result set down to the (rows, series) a chart draws.
 
-    Returns empty lists when there is nothing to plot — including when ``y_col``
-    holds no numeric measure. Such a result is a listing, and counting its rows
-    to have something to draw would chart a question nobody asked.
+    Each of ``y_cols`` is one series, or ``hue_col`` splits the only one. With
+    several measures, a missing value leaves a gap and the row keeps its place on
+    the x axis, even when none of them has a value there.
+
+    Returns empty lists when there is nothing to plot — including when one of
+    ``y_cols`` holds no numeric measure. Such a result is a listing, and counting
+    its rows to have something to draw would chart a question nobody asked.
     """
-    work = df[[c for c in {x_col, y_col, hue_col} if c]].dropna(how="any").copy()
+    keys = [c for c in dict.fromkeys((x_col, hue_col)) if c]
+    required = keys if len(y_cols) > 1 else [*keys, *y_cols]
+    work = df[list(dict.fromkeys([*keys, *y_cols]))].dropna(subset=required).copy()
     if work.empty:
         return [], []
 
-    y_numeric = pd.to_numeric(work[y_col], errors="coerce")
-    if not bool(y_numeric.notna().all()):
-        logger.info("aggregate: %r holds no numeric measure — skip", y_col)
-        return [], []
-    work[y_col] = y_numeric
+    for col in y_cols:
+        numeric = pd.to_numeric(work[col], errors="coerce")
+        if numeric.isna().all() or bool((numeric.isna() & work[col].notna()).any()):
+            logger.info("aggregate: %r holds no numeric measure — skip", col)
+            return [], []
+        work[col] = numeric
 
     if hue_col:
+        y_col = y_cols[0]
         x_order = list(dict.fromkeys(work[x_col].tolist()))
         if ordered:
             try:
@@ -213,16 +223,14 @@ def _aggregate(
         ]
         return data, series
 
-    grouped = work.groupby(x_col, dropna=False, sort=ordered)[y_col].sum()
+    grouped = work.groupby(x_col, dropna=False, sort=ordered)[y_cols].sum(min_count=1)
     data = [
-        {x_col: _to_cell(idx), y_col: _to_cell(val)} for idx, val in grouped.items()
+        {x_col: _to_cell(idx), **dict(zip(y_cols, map(_to_cell, values)))}
+        for idx, *values in zip(grouped.index, *(grouped[col] for col in y_cols))
     ]
     series = [
-        {
-            "key": y_col,
-            "label": str(y_col),
-            "color": CHART_COLORS[0],
-        }
+        {"key": col, "label": str(col), "color": CHART_COLORS[i % len(CHART_COLORS)]}
+        for i, col in enumerate(y_cols)
     ]
     return data, series
 
@@ -251,31 +259,62 @@ def build_chart_spec(
 
     columns = list(df.columns)
     x_col = map_column(plot.x, columns)
-    y_col = map_column(plot.y, columns)
+    # Ignore repeated requests, but never merge distinct measures after lookup.
+    y_cols = [map_column(name, columns) for name in dict.fromkeys(plot.y)]
     hue_col = map_column(plot.hue, columns) if plot.hue else None
 
-    if not x_col or not y_col:
+    if not x_col or not y_cols or not all(y_cols) or (plot.hue and not hue_col):
         logger.info(
-            "build_chart_spec: missing x/y (got x=%r y=%r) for %s — skip",
+            "build_chart_spec: unresolved column (x=%r y=%r hue=%r) for %s — skip",
             plot.x,
             plot.y,
+            plot.hue,
             plot_type,
         )
         return None
 
-    # Force grouped-bar when hue is present and type is plain bar.
-    if hue_col and plot_type == "bar":
+    if len(set(y_cols)) != len(y_cols):
+        logger.info(
+            "build_chart_spec: measures share a column for %s — skip", plot.title
+        )
+        return None
+
+    if len(y_cols) > 1:
+        # One chart can split a measure into groups or compare measures, not both,
+        # and dropping either would answer only part of the question.
+        if hue_col or len(y_cols) > MAX_SERIES:
+            logger.info("build_chart_spec: too many series for %s — skip", plot.title)
+            return None
+        # Rows that share an x belong to groups the chart does not show. Adding them
+        # up would hide the groups, and it would be wrong for an average.
+        if df[x_col].dropna().duplicated().any():
+            logger.info("build_chart_spec: rows share an x for %s — skip", plot.title)
+            return None
+        if plot_type == "delta":
+            plot_type = "grouped-bar"
+
+    # Force grouped-bar when there are several series and type is plain bar.
+    if (hue_col or len(y_cols) > 1) and plot_type == "bar":
         plot_type = "grouped-bar"
     if hue_col and plot_type == "delta":
         # delta only supports one series
         hue_col = None
 
     rows, series = _aggregate(
-        df, x_col, y_col, hue_col, ordered=plot_type in ORDERED_TYPES
+        df, x_col, y_cols, hue_col, ordered=plot_type in ORDERED_TYPES
     )
     if not rows or not series:
         logger.info("build_chart_spec: empty aggregation for %s — skip", plot.title)
         return None
+
+    if len(y_cols) > 1 and plot_type not in ORDERED_TYPES:
+        # Rows are cut by their largest value, whichever measure it belongs to. A
+        # ranking by a smaller measure would lose its top rows.
+        if len(rows) > MAX_ROWS:
+            logger.info("build_chart_spec: too many rows for %s — skip", plot.title)
+            return None
+        if plot_type in RANKING_TYPES and len(rows) > MAX_RANKING_ROWS:
+            plot_type = "grouped-bar"
 
     if plot_type == "delta" and len(series) > 1:
         series = series[:1]
@@ -297,17 +336,26 @@ def build_chart_spec(
 
     notes: list[str] = []
     data = _truncate_rows(rows, [str(s["key"]) for s in series], plot_type)
+    # The frontend rejects a chart with an empty series, and a measure can lose all
+    # its values here when it only has them in rows that were cut.
+    if any(all(row[s["key"]] is None for row in data) for s in series):
+        logger.info("build_chart_spec: empty series for %s — skip", plot.title)
+        return None
     if len(data) < len(rows):
         # Say which rows were dropped, otherwise the chart reads as the whole
         # result and any caption counting its points understates the total.
         kept = "Last" if plot_type in ORDERED_TYPES else "Top"
         notes.append(f"{kept} {len(data)} of {len(rows)} rows")
 
+    # The legend names the measures when there are several.
+    y_axis = {"label": plot.y[0]} if len(y_cols) == 1 else {}
+    y_axis["format"] = plot.y_format or "compact"
+
     spec: dict[str, Any] = {
         "type": plot_type,
         "title": plot.title,
         "x": {"key": x_col, "label": x_col},
-        "y": {"label": plot.y or y_col, "format": plot.y_format or "compact"},
+        "y": y_axis,
         "series": series,
         "data": data,
     }
