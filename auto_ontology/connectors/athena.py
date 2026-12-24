@@ -528,12 +528,20 @@ def _with_database(query_text: str, database: str) -> str:
     """
     try:
         statement = sqlglot.parse_one(query_text, read="athena")
+        # Athena ignores the case of names and sqlglot does not: ``RECENT``
+        # would not be found to be the CTE ``recent``. Names are lower-cased
+        # while the scopes are worked out, then put back as typed.
+        spellings = [(name, name.this) for name in statement.find_all(exp.Identifier)]
+        for name, spelling in spellings:
+            name.set("this", spelling.lower())
         tables = {
             id(source): source
             for scope in traverse_scope(statement)
             for source in scope.sources.values()
             if isinstance(source, exp.Table) and source.name and not source.db
         }
+        for name, spelling in spellings:
+            name.set("this", spelling)
     except (sqlglot.errors.SqlglotError, ValueError):
         logger.debug("Could not parse a history statement to qualify its tables")
         return query_text

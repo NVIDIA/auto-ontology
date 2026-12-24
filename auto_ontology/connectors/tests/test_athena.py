@@ -2165,6 +2165,27 @@ def test_history_is_empty_for_a_quiet_workgroup() -> None:
             "WITH orders AS (SELECT * FROM orders) SELECT * FROM orders",
             'WITH orders AS (SELECT * FROM "sales".orders) SELECT * FROM orders',
         ),
+        # Athena ignores the case of names, quoted or not.
+        (
+            "WITH recent AS (SELECT Id FROM Orders) SELECT Id FROM RECENT",
+            'WITH recent AS (SELECT Id FROM "sales".Orders) SELECT Id FROM RECENT',
+        ),
+        (
+            'WITH "Recent" AS (SELECT 1 AS a) SELECT a FROM recent, Items',
+            'WITH "Recent" AS (SELECT 1 AS a) SELECT a FROM recent, "sales".Items',
+        ),
+        (
+            "WITH Orders AS (SELECT * FROM ORDERS) SELECT * FROM orders",
+            'WITH Orders AS (SELECT * FROM "sales".ORDERS) SELECT * FROM orders',
+        ),
+        (
+            "SELECT 1 FROM Orders JOIN finance.orders ON true",
+            'SELECT 1 FROM "sales".Orders JOIN finance.orders ON true',
+        ),
+        (
+            "SELECT 1 FROM finance.orders JOIN Orders ON true",
+            'SELECT 1 FROM finance.orders JOIN "sales".Orders ON true',
+        ),
         (
             "SELECT 1 FROM a WHERE EXISTS (SELECT 1 FROM b WHERE b.i = a.i)"
             " UNION SELECT 1 FROM c",
