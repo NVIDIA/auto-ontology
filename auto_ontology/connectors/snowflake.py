@@ -86,6 +86,10 @@ def _load_private_key(encoded: str, passphrase: str | None) -> bytes:
             pem, password=passphrase.encode() if passphrase else None
         )
     except TypeError as exc:
+        if "not encrypted" in str(exc).lower():
+            raise ValueError(
+                "Snowflake private_key is not encrypted; omit private_key_passphrase"
+            ) from exc
         raise ValueError(
             "Snowflake private_key is encrypted; supply private_key_passphrase"
         ) from exc

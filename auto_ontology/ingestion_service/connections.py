@@ -34,10 +34,25 @@ def resolve_connection_strings() -> list[str]:
         return connections
 
     try:
-        return [build_connection_string(conn) for conn in list_connections()]
+        connections = list_connections()
     except Exception:
         logger.exception("connections: failed to load from the store")
         return []
+
+    # One connection that cannot be built (a type this runtime does not serve)
+    # must not hide the others from the schedulers.
+    strings: list[str] = []
+    for conn in connections:
+        try:
+            strings.append(build_connection_string(conn))
+        except Exception:
+            logger.exception(
+                "connections: skipping %r (type %r): cannot build its "
+                "connection string",
+                conn.get("database"),
+                conn.get("type"),
+            )
+    return strings
 
 
 def resolve_database_names() -> list[str]:

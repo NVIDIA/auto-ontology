@@ -18,6 +18,7 @@ import pandas as pd
 
 from auto_ontology.catalog.extract import extract_tabular_db_data
 from auto_ontology.catalog.write import populate_tabular_data
+from auto_ontology.connectors.registry import guard_catalog_publication
 from auto_ontology.dal.column_attribute_reviews import (
     backfill_column_reviews,
     mark_incompatible_column_reviews,
@@ -52,8 +53,9 @@ def ingest_catalog(connector: "SQLDatabase") -> tuple[pd.DataFrame, pd.DataFrame
         return empty
 
     database_name = data.get("database_name")
-    deferred = _record_review_baselines(database_name)
-    schemas = populate_tabular_data(data, num_workers=4, dialect=connector.dialect)
+    with guard_catalog_publication(connector):
+        deferred = _record_review_baselines(database_name)
+        schemas = populate_tabular_data(data, num_workers=4, dialect=connector.dialect)
     if not schemas:
         return empty
 

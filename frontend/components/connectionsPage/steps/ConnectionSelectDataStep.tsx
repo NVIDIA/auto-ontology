@@ -9,19 +9,32 @@ import { Checkbox } from '@/common/Checkbox';
 import { EmptyState } from '@/common/EmptyState';
 import { IconName } from '@/common/icons';
 import { EmptyStateVariant } from '@/enums/emptyState';
+import { buildSelectableDatabaseItems } from './selectableDatabases';
 
 export type ConnectionSelectDataStepProps = {
 	availableDatabases: string[];
 	selectedDatabases: string[];
+	/**
+	 * Saved allowlist entries so unchecking an unavailable entry keeps it
+	 * visible (unchecked) until the form is saved.
+	 */
+	savedDatabases?: string[];
 	onSelectionChange: (databases: string[]) => void;
 };
 
 export const ConnectionSelectDataStep = ({
 	availableDatabases,
 	selectedDatabases,
+	savedDatabases = [],
 	onSelectionChange,
 }: ConnectionSelectDataStepProps) => {
-	if (availableDatabases.length === 0) {
+	const items = buildSelectableDatabaseItems(
+		availableDatabases,
+		selectedDatabases,
+		savedDatabases,
+	);
+
+	if (items.length === 0) {
 		return (
 			<EmptyState
 				variant={EmptyStateVariant.Borderless}
@@ -35,7 +48,9 @@ export const ConnectionSelectDataStep = ({
 
 	const toggle = (name: string, checked: boolean) => {
 		if (checked) {
-			onSelectionChange([...selectedDatabases, name]);
+			if (!selectedDatabases.includes(name)) {
+				onSelectionChange([...selectedDatabases, name]);
+			}
 		} else {
 			onSelectionChange(selectedDatabases.filter((d) => d !== name));
 		}
@@ -47,15 +62,18 @@ export const ConnectionSelectDataStep = ({
 				Select databases or schemas to include in the catalog.
 			</p>
 			<ul className="flex max-h-[360px] flex-col gap-1 overflow-y-auto rounded-lg border border-divider p-2">
-				{availableDatabases.map((name) => (
+				{items.map(({ name, available }) => (
 					<li key={name}>
 						<label className="flex cursor-pointer items-center gap-3 rounded-md px-2 py-2 hover:bg-action-light-hover">
 							<Checkbox
 								checked={selectedDatabases.includes(name)}
 								onChange={(checked) => toggle(name, checked)}
-								aria-label={name}
+								aria-label={available ? name : `${name} (unavailable)`}
 							/>
 							<span className="text-sm text-heading">{name}</span>
+							{!available && (
+								<span className="text-xs text-secondary">(unavailable)</span>
+							)}
 						</label>
 					</li>
 				))}

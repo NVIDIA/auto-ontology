@@ -21,9 +21,15 @@ Add connections under **Settings → Connections**, or through the API
 (`POST /api/connections/test`, then `POST /api/connections`; permission
 `connection:manage`).
 
-Each connection can be scoped with a schema allowlist plus
-`table_allow_regex` / `table_deny_regex`, applied at catalog extraction. Deny
-wins, and names are unqualified and case-sensitive.
+When editing a connection, leave credentials blank to keep the stored values
+while the user and server settings stay the same. Changing the user, host, port,
+account, or HTTP path requires re-entering the credentials before testing or
+saving. Changes to schema and table filters or BigQuery project, datasets, and
+location alone do not require re-entry.
+
+Connections can be scoped with a schema allowlist plus `table_allow_regex` /
+`table_deny_regex`, applied at catalog extraction where the connector supports
+those filters. Deny wins, and names are unqualified and case-sensitive.
 
 Where the credentials live depends on whether Vault is configured:
 
@@ -47,6 +53,7 @@ The URL scheme selects the connector:
 | ------------- | --------------------------- | :-----------: |
 | PostgreSQL    | `postgresql://`, `postgres://` | yes        |
 | MySQL         | `mysql://`                  | yes           |
+| Microsoft SQL Server | `mssql://`, `sqlserver://`, `mssql+pyodbc://`, `sqlserver+pyodbc://` | yes |
 | Oracle        | `oracle://`                 | yes           |
 | Databricks    | `databricks://`             | yes           |
 | Snowflake     | `snowflake://`              | yes           |
@@ -60,8 +67,132 @@ The URL scheme selects the connector:
 | ODBC (any driver) | `odbc://`               | optional      |
 | SQLite        | `sqlite://`                 | no            |
 
-The registry lives in
-[`auto_ontology/connectors/registry.py`](../auto_ontology/connectors/registry.py).
+### Microsoft SQL Server
+
+Microsoft SQL Server connections use SQL authentication through `pyodbc` and
+Microsoft ODBC Driver 18 for SQL Server. UI-managed connections use `mssql://`.
+For `CONNECTION_STRINGS`, `mssql://` and `sqlserver://` also accept the explicit
+`+pyodbc` suffix and select the same driver.
+The UI accepts the server, port (1433 by default), user, password, and database
+separately. URL-based `CONNECTION_STRINGS` should percent-encode reserved
+characters in credentials and database names. The connector uses SQL Server's
+`tsql` dialect with `?` parameter markers.
+
+Catalog extraction reuses a connection on the calling thread and closes it
+when extraction ends. A failed statement discards the session. The next call
+opens a new one without automatically replaying the failed SQL. Agent queries
+use separate sessions. For three-part references, case may differ from `DB_NAME()`
+when the server collation ignores case. Otherwise match the database name
+exactly or use `schema.table`. For SQL Server column methods such as
+`r.shape.STArea()`, qualify the base table (for example, `FROM dbo.regions AS r`)
+and use the column spelling in the catalog. The agent needs an unambiguous
+table and column to distinguish a method call from a cross-database function.
+
+#### Driver prerequisite
+
+Install the Python dependency with `uv sync --extra mssql-odbc`. For containers,
+build with `docker build --build-arg WITH_MSSQL_ODBC=true .`. For Compose, set
+`WITH_MSSQL_ODBC=true` in `.env` before running `docker compose up -d --build`.
+
+Install Microsoft ODBC Driver 18 separately in every API and ingestion runtime.
+Follow Microsoft's
+[driver installation guide](https://learn.microsoft.com/sql/connect/odbc/linux-mac/installing-the-microsoft-odbc-driver-for-the-sql-server).
+Use Connection Test to check the API runtime, then verify ingestion to check the
+driver and credentials in the ingestion runtime.
+
+#### TLS and permissions
+
+The connector requires encryption and validates the server certificate. Make
+the issuing CA trusted in both runtimes and use a hostname covered by the
+certificate. The connector requests read-only application intent. Grant the SQL
+login read access only to the allowed objects in the configured database.
+
+#### Editing a SQL Server connection
+
+To change the host, port or user, enter the password again before testing
+or saving. The database name and connector type stay fixed. Only point a
+connection at the same logical database, since the catalog and conversation
+uploads remain associated with its name. After a successful connection test,
+choose **Next → Select Schemas** to restrict extraction to specific schemas.
+Leave the selection empty to include all visible non-system schemas. On an API
+update, omitting `schemas` preserves the saved selection. Send `"schemas": []`
+to clear it.
+
+The allowlist applies to tables, views, columns, primary keys and foreign keys.
+A refresh that returns at least one table reconciles the catalog with the
+selection. If no tables match, ingestion skips the catalog write and syncs
+embeddings from the last stored catalog. Previously indexed tables can still
+appear in search. Check the selection and the login's metadata visibility
+before relying on a refresh to remove previously visible tables.
+
+If you delete and recreate a saved connection under the same name, the
+background cleanup skips a database that has already been reconnected.
+Deploy the updated ingestion service before the API so it accepts the
+guarded `POST /ingest/delete-disconnected` request. The administrative
+`POST /ingest/delete` reset remains unconditional.
+
+#### Rolling back to a release without SQL Server
+
+A release without the SQL Server connector cannot build URLs for saved `mssql`
+or `sqlserver` connections and cannot load `mssql://` or `sqlserver://` entries
+from `CONNECTION_STRINGS`. On those older releases, a single unrecognized saved
+connection causes the connector registry and semantic scheduler to discard the
+entire saved connection list, stranding unrelated healthy sources as well.
+
+Withdraw every SQL Server connection record and URL **before** older API or
+ingestion images take over. A destructive catalog reset (`POST /ingest/delete`)
+is **not** required to roll back application code.
+
+1. **Inventory SQL Server artifacts** before rolling back:
+   - List saved connections with `GET /api/connections` and note every entry
+     whose `connection.type` is `mssql` or `sqlserver` (ignoring case).
+   - Check `GET /api/connections/env` and every API and ingestion deployment
+     manifest or `.env` file for `mssql://`, `sqlserver://`,
+     `mssql+pyodbc://`, `sqlserver+pyodbc://`, `mssql+pymssql://`, or
+     `sqlserver+pymssql://` entries in `CONNECTION_STRINGS`.
+2. **Withdraw incompatible saved records without resetting the catalog**
+   (recommended when you want to preserve discovered metadata, curated semantic
+   state, and uploaded conversations):
+   - **If Vault is configured**, delete the Vault secret for each SQL Server
+     `database_name` (older releases read Vault before `catalog_database.connection`).
+   - Clear the saved connection JSON on those rows in Postgres while keeping
+     the `catalog_database` rows and their child tables intact:
+     ```sql
+     UPDATE catalog_database
+     SET connection = NULL
+     WHERE connection IS NOT NULL
+       AND lower(connection->>'type') IN ('mssql', 'sqlserver');
+     ```
+   - Alternatively, if you prefer withdrawing through the API without deleting
+     ingested data, stop every ingestion-service instance first, call
+     `DELETE /api/connections/{database_name}` (which synchronously removes the
+     Vault secret and clears `catalog_database.connection`, while the
+     best-effort reset request cannot run), and do **not** run
+     `POST /ingest/delete` afterward.
+   - Remove every SQL Server URL from `CONNECTION_STRINGS` in both the API and
+     ingestion runtime configurations.
+   - *(Only if you intentionally want to drop the SQL Server catalog, semantic
+     layer, and uploaded conversations, call `DELETE /api/connections/{database_name}`
+     while the ingestion service is running, after backing up any uploaded
+     transcripts as warned above.)*
+3. **Run the pre-downgrade verification checkpoint** before deploying older
+   images:
+   - Confirm `GET /api/connections` contains no `mssql` or `sqlserver` entries.
+   - Confirm `GET /api/connections/env` and the target API/ingestion manifests
+     contain no `mssql` or `sqlserver` URLs.
+   - Confirm Postgres returns zero rows for:
+     ```sql
+     SELECT name
+     FROM catalog_database
+     WHERE connection IS NOT NULL
+       AND lower(connection->>'type') IN ('mssql', 'sqlserver');
+     ```
+   - If Vault is configured, confirm no Vault secrets remain under the
+     withdrawn SQL Server `database_name` keys.
+4. **Roll back application images** and verify that unrelated saved sources
+   still load in `GET /api/connections`, chat, and scheduled ingestion.
+5. After upgrading, restore the connection settings for the original database
+   and verify the first refresh.
 
 ### BigQuery
 

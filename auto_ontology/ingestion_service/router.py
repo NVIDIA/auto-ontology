@@ -88,6 +88,19 @@ async def ingest_delete(database_name: str) -> dict[str, str]:
     return {"status": "accepted"}
 
 
+@router.post(
+    "/ingest/delete-disconnected", status_code=202, response_model=StatusResponse
+)
+async def ingest_delete_disconnected(database_name: str) -> dict[str, str]:
+    """Queue cleanup after a connection is removed.
+
+    Skip cleanup if the database has a saved connection again when the
+    worker acquires its scope lock. An explicit reset uses /ingest/delete.
+    """
+    trigger_delete_ingest(database_name, only_if_disconnected=True)
+    return {"status": "accepted"}
+
+
 @router.post("/semantic/reset", status_code=202, response_model=StatusResponse)
 async def semantic_reset(
     request: Request, database_name: str | None = None

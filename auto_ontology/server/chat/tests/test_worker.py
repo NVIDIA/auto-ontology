@@ -8,6 +8,7 @@ from typing import Any
 
 from pytest import MonkeyPatch, raises
 
+from auto_ontology.connectors.registry import ConnectorSnapshot
 from auto_ontology.server.chat import worker as worker_module
 
 
@@ -30,15 +31,16 @@ class _FakeQueue:
 
 def _run_loop(
     monkeypatch: MonkeyPatch,
-    connector_batches: list[list[str]],
+    connector_batches: list[list[str] | ConnectorSnapshot],
     *,
     evidence: str | None = None,
     user_id: str | None = "u1",
 ) -> dict:
     """Drive one ASK through ``_worker_loop`` and return the agent payload it built.
 
-    ``connector_batches`` is what successive ``get_connectors()`` calls return, so a
-    worker that booted before the store was reachable can be simulated with ``[[], [...]]``.
+    ``connector_batches`` is what successive ``get_connector_snapshot()`` calls
+    return, so a worker that booted before the store was reachable can be
+    simulated with ``[[], [...]]``.
     """
     # Importing the agent module builds LLM clients at import time and lets an
     # EnvironmentError escape when no key is configured. Stub the factories before that
@@ -53,10 +55,16 @@ def _run_loop(
         lambda *a, **k: None,
     )
 
-    remaining = list(connector_batches)
+    remaining = [
+        batch
+        if isinstance(batch, ConnectorSnapshot)
+        else ConnectorSnapshot(tuple(batch))
+        for batch in connector_batches
+    ]
 
-    def fake_get_connectors() -> list[str]:
-        return remaining.pop(0) if remaining else []
+    def fake_get_connector_snapshot() -> ConnectorSnapshot:
+        # The last batch repeats, as a settled registry cache would.
+        return remaining.pop(0) if len(remaining) > 1 else remaining[0]
 
     captured: dict = {}
 
@@ -64,7 +72,9 @@ def _run_loop(
         captured.update(payload)
         return iter(())
 
-    monkeypatch.setattr("auto_ontology.connectors.get_connectors", fake_get_connectors)
+    monkeypatch.setattr(
+        "auto_ontology.connectors.get_connector_snapshot", fake_get_connector_snapshot
+    )
     monkeypatch.setattr(
         "auto_ontology.utils.get_data_objects_retriever", lambda: "data"
     )
@@ -102,13 +112,20 @@ def test_worker_reresolves_connectors_before_building_the_payload(
     assert payload["connectors"] == ["healed-connector"]
 
 
-def test_worker_reuses_the_boot_connectors_when_they_are_present(
+def test_worker_adopts_a_connector_that_recovers_after_boot(
     monkeypatch: MonkeyPatch,
 ) -> None:
-    """The healthy path must not re-resolve — that would query the store per question."""
-    payload = _run_loop(monkeypatch, connector_batches=[["boot-connector"]])
+    """A connection unavailable at boot joins the registry cache once it recovers.
 
-    assert payload["connectors"] == ["boot-connector"]
+    The worker's non-empty boot snapshot must not outlive that: the registry is
+    read at each request, so the recovered connector reaches the payload.
+    """
+    payload = _run_loop(
+        monkeypatch,
+        connector_batches=[["boot-connector"], ["boot-connector", "recovered"]],
+    )
+
+    assert payload["connectors"] == ["boot-connector", "recovered"]
     assert payload["question"] == "q"
     assert payload["evidence"] == ""
 
@@ -168,6 +185,18 @@ def test_worker_forwards_evidence_without_changing_question(
     assert payload["question"] == "q"
     assert payload["processing_question"] == "q"
     assert payload["evidence"] == "status means accounts.status"
+
+
+def test_worker_forwards_unavailable_connectors_from_snapshot(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    payload = _run_loop(
+        monkeypatch,
+        connector_batches=[ConnectorSnapshot(("healthy",), ("broken_mssql",))],
+    )
+
+    assert payload["connectors"] == ["healthy"]
+    assert payload["unavailable_connectors"] == ["broken_mssql"]
 
 
 class _FakeProc:

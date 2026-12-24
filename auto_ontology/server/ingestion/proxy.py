@@ -38,7 +38,10 @@ def trigger_ingest(connection: dict[str, Any]) -> None:
     url = f"{_base_url()}/ingest"
     try:
         httpx.post(
-            url, json=connection, headers=gateway_headers(), timeout=_REQUEST_TIMEOUT
+            url,
+            json={"database": str(connection.get("database") or "")},
+            headers=gateway_headers(),
+            timeout=_REQUEST_TIMEOUT,
         ).raise_for_status()
     except Exception:
         logger.exception("Failed to trigger ingest via %s", url)
@@ -146,8 +149,10 @@ def trigger_semantic_reset(database_name: str | None = None) -> None:
 
 
 def trigger_reset(database_name: str) -> None:
-    """Ask the ingestion service to reset a database's data (best-effort)."""
-    url = f"{_base_url()}/ingest/delete"
+    """Queue cleanup after disconnect, without resetting a replacement."""
+    # An old worker must reject this request, not ignore a new query parameter
+    # and perform an unconditional reset during a rolling upgrade.
+    url = f"{_base_url()}/ingest/delete-disconnected"
     try:
         httpx.post(
             url,

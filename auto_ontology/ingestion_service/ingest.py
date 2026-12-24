@@ -17,7 +17,7 @@ from auto_ontology.connectors.base import SQLDatabase
 
 from auto_ontology.catalog import ingest_catalog
 from auto_ontology.connectors.registry import (
-    get_connectors,
+    get_connector_snapshot,
     invalidate_connectors_cache,
 )
 from auto_ontology.dal.reset import delete_all_data, delete_semantic_layer
@@ -150,15 +150,14 @@ def trigger_ingest(connection: dict[str, Any]) -> None:
             # pick it up, then ingest via the same connectors the scheduler uses
             # (schema filter included).
             invalidate_connectors_cache()
-            key = database_name.strip().casefold()
-            connector = next(
-                (
-                    c
-                    for c in get_connectors()
-                    if str(getattr(c, "database_name", "")).casefold() == key
-                ),
-                None,
-            )
+            snapshot = get_connector_snapshot()
+            connector = snapshot.resolve(database_name)
+            if connector is None and snapshot.unavailable(database_name):
+                logger.error(
+                    "Ingest skipped: connector unavailable for database %s",
+                    database_name,
+                )
+                return
             if connector is None:
                 logger.error(
                     "Ingest skipped: no loaded connector for database %s",
@@ -188,12 +187,16 @@ def trigger_ingest(connection: dict[str, Any]) -> None:
     ).start()
 
 
-def trigger_delete_ingest(database_name: str | None = None) -> None:
+def trigger_delete_ingest(
+    database_name: str | None = None,
+    *,
+    only_if_disconnected: bool = False,
+) -> None:
     """Delete a database's ingested graph and embeddings without blocking."""
 
     def _run() -> None:
         try:
-            delete_all_data(database_name)
+            delete_all_data(database_name, only_if_disconnected=only_if_disconnected)
         except Exception:
             logger.exception(
                 "Background delete-ingest failed for database %s",

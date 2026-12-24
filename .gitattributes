@@ -1,0 +1,7 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES.
+# All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+# These files run in Linux containers and require POSIX line endings.
+*.sh text eol=lf
+Dockerfile text eol=lf
