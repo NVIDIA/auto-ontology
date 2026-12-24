@@ -362,6 +362,14 @@ that support structured output, and keep the embedding model the same for
 ingestion and queries. [`.env.example`](./.env.example) documents every
 variable.
 
+For structured calls such as generating column descriptions,
+`STRUCTURED_ENABLE_THINKING=auto` (the default) disables thinking on the
+hosted NVIDIA API and leaves other endpoints to their defaults. If your
+self-hosted hybrid model spends its token budget before producing JSON, set
+`STRUCTURED_ENABLE_THINKING=off`. Use `on` to request thinking explicitly.
+Both overrides require a server that accepts `chat_template_kwargs.enable_thinking`.
+Claude models skip this switch.
+
 ### Predictions
 
 Set `KUMO_RFM_API_URL` (and `KUMO_RFM_API_KEY` if your endpoint requires

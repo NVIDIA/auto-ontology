@@ -5,6 +5,7 @@
 """Tests for LLM invocation helpers."""
 
 import contextlib
+import json
 import threading
 import time
 import warnings
@@ -28,6 +29,7 @@ def _isolate_fallback_state(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(llm_invoke, "_NON_REASONING_IDS", set())
     monkeypatch.setattr(llm_invoke, "_NON_REASONING_STRONG_REFS", {})
     monkeypatch.setattr(llm_invoke, "_REASONING_FALLBACK_CLIENT", None)
+    monkeypatch.delenv("STRUCTURED_ENABLE_THINKING", raising=False)
 
 
 @pytest.fixture(autouse=True)
@@ -584,6 +586,83 @@ def test_self_hosted_chat_nvidia_can_fall_back_to_response_format(
     assert result == _GuidedAnswer(name="x")
     assert payloads[-1]["response_format"]["type"] == "json_schema"
     assert "chat_template_kwargs" not in payloads[0]
+
+
+@pytest.mark.parametrize(("setting", "enabled"), [("on", True), ("off", False)])
+@pytest.mark.parametrize("hosted", [True, False])
+def test_structured_thinking_override_reaches_each_nvidia_format(
+    monkeypatch: pytest.MonkeyPatch, setting: str, enabled: bool, hosted: bool
+) -> None:
+    monkeypatch.setenv("STRUCTURED_ENABLE_THINKING", setting)
+    client, payloads = _hosted_chat_nvidia(
+        monkeypatch,
+        ['{"name":"x"}'] if hosted else ["", "", '{"name":"x"}'],
+        base_url="https://integrate.api.nvidia.com/v1"
+        if hosted
+        else "http://localhost:8000/v1",
+    )
+
+    result = llm_invoke.safe_invoke_with_structured_output(
+        client, [HumanMessage(content="q")], _GuidedAnswer
+    )
+
+    assert result.name == "x"
+    assert len(payloads) == (1 if hosted else 3)
+    for payload in payloads:
+        assert payload["chat_template_kwargs"] == {"enable_thinking": enabled}
+
+
+def test_structured_thinking_on_openai_compatible_gateway(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import httpx
+    from langchain_openai import ChatOpenAI
+
+    monkeypatch.setenv("STRUCTURED_ENABLE_THINKING", "off")
+    payloads = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        payloads.append(json.loads(request.content))
+        return httpx.Response(200, json=_FakeResponse('{"name":"x"}').json())
+
+    with httpx.Client(transport=httpx.MockTransport(respond)) as http:
+        client = ChatOpenAI(
+            model="openai/hybrid",
+            api_key="test",
+            base_url="http://localhost:8000/v1",
+            http_client=http,
+            extra_body={"tenant": "test"},
+        )
+        result = llm_invoke.safe_invoke_with_structured_output(
+            client, [HumanMessage(content="q")], _GuidedAnswer
+        )
+
+    assert result.name == "x"
+    assert payloads[0]["chat_template_kwargs"] == {"enable_thinking": False}
+    assert payloads[0]["tenant"] == "test"
+
+
+def test_structured_thinking_skips_claude(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("STRUCTURED_ENABLE_THINKING", "on")
+    llm = MagicMock(model_name="aws/anthropic/claude")
+    llm.with_structured_output.return_value.invoke.return_value = _GuidedAnswer(
+        name="x"
+    )
+    messages = [HumanMessage(content="q")]
+    llm_invoke.safe_invoke_with_structured_output(llm, messages, _GuidedAnswer)
+    llm.with_structured_output.return_value.invoke.assert_called_once_with(messages)
+
+
+def test_invalid_structured_thinking_fails_before_sending(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("STRUCTURED_ENABLE_THINKING", "sometimes")
+    client, payloads = _hosted_chat_nvidia(monkeypatch, ['{"name":"x"}'])
+    with pytest.raises(ValueError, match="STRUCTURED_ENABLE_THINKING"):
+        llm_invoke.safe_invoke_with_structured_output(
+            client, [HumanMessage(content="q")], _GuidedAnswer
+        )
+    assert payloads == []
 
 
 def test_bound_chat_nvidia_keeps_its_bound_arguments(
