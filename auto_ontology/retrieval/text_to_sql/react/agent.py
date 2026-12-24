@@ -116,6 +116,7 @@ class ReactSQLAgent(BaseAgent):
             database_chosen=path_state.get(
                 "target_db_chosen", bool(path_state.get("target_db"))
             ),
+            unavailable_connectors=list(state.get("unavailable_connectors") or []),
             memory_owner=state.get("memory_owner"),
             calculation_answers=sources["calculation"],
             information_answers=sources["information"],

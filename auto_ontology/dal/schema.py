@@ -8,6 +8,14 @@ Alembic autogenerates migrations by diffing against :data:`METADATA`, so this
 file is the single source of truth for the schema — never hand-edit a migration
 that has already been applied.
 
+The vector store owns its separate ``vdb`` schema. Its
+``vdb.empty_vector_cleanup_pending`` marker is created at runtime by
+``catalog/store/empty_cleanup.py``, outside Alembic, so rolling back the
+application image requires no schema downgrade. The first filtered refresh
+that clears a catalog needs permission to create the schema and table
+unless an operator provisioned them in advance. Subsequent runs need
+USAGE on the schema and SELECT, INSERT, UPDATE and DELETE on the marker.
+
 Four decisions shape everything downstream:
 
 * **Containment is a parent foreign key, not an edge table.** A database owns

@@ -17,7 +17,8 @@ from auto_ontology.connectors.base import SQLDatabase
 
 from auto_ontology.catalog import ingest_catalog
 from auto_ontology.connectors.registry import (
-    get_connectors,
+    StaleScopeError,
+    get_connector_snapshot,
     invalidate_connectors_cache,
 )
 from auto_ontology.dal.reset import delete_all_data, delete_semantic_layer
@@ -116,7 +117,25 @@ def run_ingest(connector: SQLDatabase) -> None:
 
     # Incremental: only rows whose text changed since the last run are embedded,
     # built from the stored catalog so curated descriptions are what get embedded.
-    rows_written = sync_catalog_embeddings(database_name, embed_params)
+    authorized_scope_token = getattr(connector, "authorized_scope_token", None)
+    if (
+        getattr(connector, "authoritative_empty_scope", False) is True
+        and tables_df.empty
+    ):
+        rows_written = sync_catalog_embeddings(
+            database_name,
+            embed_params,
+            confirmed_empty=True,
+            authorized_scope_token=authorized_scope_token,
+        )
+    elif authorized_scope_token is not None:
+        rows_written = sync_catalog_embeddings(
+            database_name,
+            embed_params,
+            authorized_scope_token=authorized_scope_token,
+        )
+    else:
+        rows_written = sync_catalog_embeddings(database_name, embed_params)
     if rows_written:
         logger.info("Tabular ingest result: %d rows written to pgvector", rows_written)
     else:
@@ -143,6 +162,7 @@ def run_ingest(connector: SQLDatabase) -> None:
 def trigger_ingest(connection: dict[str, Any]) -> None:
     """Run ingest for a newly created connection without blocking the caller."""
     database_name = str(connection.get("database") or "")
+    requested_scope_version = str(connection.get("scope_version") or "").strip()
 
     def _run() -> None:
         try:
@@ -150,21 +170,35 @@ def trigger_ingest(connection: dict[str, Any]) -> None:
             # pick it up, then ingest via the same connectors the scheduler uses
             # (schema filter included).
             invalidate_connectors_cache()
-            key = database_name.strip().casefold()
-            connector = next(
-                (
-                    c
-                    for c in get_connectors()
-                    if str(getattr(c, "database_name", "")).casefold() == key
-                ),
-                None,
-            )
+            snapshot = get_connector_snapshot()
+            connector = snapshot.resolve(database_name)
+            if connector is None and snapshot.unavailable(database_name):
+                logger.error(
+                    "Ingest skipped: connector unavailable for database %s",
+                    database_name,
+                )
+                return
             if connector is None:
                 logger.error(
                     "Ingest skipped: no loaded connector for database %s",
                     database_name,
                 )
                 return
+            loaded_token = getattr(connector, "authorized_scope_token", None)
+            if (
+                requested_scope_version
+                and isinstance(loaded_token, tuple)
+                and loaded_token
+                and loaded_token[0]
+                and loaded_token[0] != requested_scope_version
+            ):
+                logger.info(
+                    "Ingest for database %s requested for revision %s; "
+                    "running current revision %s",
+                    database_name,
+                    requested_scope_version,
+                    loaded_token[0],
+                )
             run_ingest(connector)
             # Unconditional, unlike the ingest pass's own replay: neither
             # scheduler covers this path. It is a bare thread, and creating a
@@ -175,6 +209,12 @@ def trigger_ingest(connection: dict[str, Any]) -> None:
             # work the next semantic pass would have done -- the replay is a
             # diff and writes nothing where the labels are already right.
             replay_rules("ingest")
+        except StaleScopeError as exc:
+            logger.warning(
+                "Background ingest skipped (superseded) for database %s: %s",
+                database_name,
+                exc,
+            )
         except Exception:
             logger.exception(
                 "Background ingest failed for database %s",
@@ -188,12 +228,16 @@ def trigger_ingest(connection: dict[str, Any]) -> None:
     ).start()
 
 
-def trigger_delete_ingest(database_name: str | None = None) -> None:
+def trigger_delete_ingest(
+    database_name: str | None = None,
+    *,
+    only_if_disconnected: bool = False,
+) -> None:
     """Delete a database's ingested graph and embeddings without blocking."""
 
     def _run() -> None:
         try:
-            delete_all_data(database_name)
+            delete_all_data(database_name, only_if_disconnected=only_if_disconnected)
         except Exception:
             logger.exception(
                 "Background delete-ingest failed for database %s",

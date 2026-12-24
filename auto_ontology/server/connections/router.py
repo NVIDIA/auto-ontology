@@ -46,7 +46,7 @@ def _serialize_connection(connection: dict[str, Any]) -> PublicConnection:
     public_connection = {
         key: value
         for key, value in connection.items()
-        if key not in service.SECRET_FIELDS
+        if key not in service.SECRET_FIELDS and key not in service.INTERNAL_FIELDS
     }
     return {
         "database_name": str(connection.get("database") or ""),
@@ -91,9 +91,9 @@ def test_connection(body: ConnectionTestBody, request: Request) -> dict:
     """Validate a connection and return its schemas (for the schema picker).
 
     Set ``replacing`` to the ``database_name`` of the connection an edit is
-    about to overwrite. Without it the test rejects the connection for already
-    existing, and blank credentials stay blank instead of being taken from the
-    stored connection the way ``PUT /connections/{database_name}`` would.
+    about to overwrite. Blank credentials reuse stored values only while
+    the server settings and user stay unchanged. Without ``replacing``, the
+    test rejects an existing connection name.
     """
     require_admin(request)
     try:
@@ -146,9 +146,10 @@ def update_connection(
     """Rewrite a connection's settings and return it credential-free.
 
     ``database`` and ``type`` are the connection's identity and cannot change —
-    sending different ones is a 422. Credentials left blank keep their stored
-    value, since the UI is never given them to send back. Re-ingest is
-    triggered only when the ``schemas`` allowlist changed.
+    sending different ones is a 422. Re-enter credentials when changing the user
+    or server settings. Otherwise blank fields keep the stored credentials.
+    For SQL Server, omitting ``schemas`` preserves the saved list and sending
+    ``[]`` clears it. Changes to the ingestion scope trigger re-ingestion.
 
     404 when no connection carries that ``database_name``.
     """

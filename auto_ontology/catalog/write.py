@@ -29,6 +29,13 @@ from auto_ontology.catalog.store.schemas import (
     reset_pks,
 )
 from auto_ontology.catalog.services.schema import add_schema
+from auto_ontology.catalog.store.empty_cleanup import (
+    clear_empty_vector_cleanup_pending,
+    ensure_empty_vector_cleanup_table,
+    mark_empty_vector_cleanup_pending,
+)
+from auto_ontology.connectors.registry import StaleScopeError, is_scope_authorized
+from auto_ontology.dal.scope_lock import hold_scope, share_scope
 from auto_ontology.dal.session import write_transaction
 
 logger = logging.getLogger(__name__)
@@ -42,6 +49,22 @@ def populate_tabular_data(data, num_workers, dialect):
     tables_df = data["tables"]
     columns_df = data["columns"]
 
+    if tables_df is not None and tables_df.empty and data.get("replace_empty"):
+        # Fence destructive empty-scope reconciliation under the exclusive scope
+        # lock so a stale refresh cannot erase a newer widened scope or race
+        # with a concurrent catalog write.
+        database = data["database_name"]
+        with hold_scope(database):
+            if not is_scope_authorized(database, data.get("authorized_scope_token")):
+                raise StaleScopeError(
+                    f"Skipped stale empty-scope catalog cleanup for {database}: "
+                    "saved connection scope or principal changed"
+                )
+            ensure_empty_vector_cleanup_table()
+            with write_transaction():
+                result = populate_db(tables_df, columns_df, database, num_workers)
+                mark_empty_vector_cleanup_pending(database)
+                return result
     if tables_df is None or tables_df.empty:
         logger.warning("No tables found in source database; skipping graph population.")
         return {}
@@ -49,19 +72,29 @@ def populate_tabular_data(data, num_workers, dialect):
     database = data["database_name"]
     logger.info(f"Started parsing db {database}.")
 
-    all_schemas = populate_db(tables_df, columns_df, database, num_workers)
+    authorized_scope_token = data.get("authorized_scope_token")
+    with share_scope(database):
+        if authorized_scope_token is not None and not is_scope_authorized(
+            database, authorized_scope_token
+        ):
+            raise StaleScopeError(
+                f"Skipped stale catalog write for {database}: "
+                "saved connection scope or principal changed"
+            )
+        all_schemas = populate_db(tables_df, columns_df, database, num_workers)
+        clear_empty_vector_cleanup_pending(database)
 
-    if "fks" in data:
-        populate_fks(fks=data["fks"], database_name=database)
+        if "fks" in data:
+            populate_fks(fks=data["fks"], database_name=database)
 
-    if "pks" in data:
-        populate_pks(pks=data["pks"], database_name=database)
+        if "pks" in data:
+            populate_pks(pks=data["pks"], database_name=database)
 
-    if "partitions" in data:
-        populate_partition_columns(data["partitions"], database_name=database)
+        if "partitions" in data:
+            populate_partition_columns(data["partitions"], database_name=database)
 
-    if "queries" in data:
-        populate_queries(all_schemas, data["queries"], num_workers, [dialect])
+        if "queries" in data:
+            populate_queries(all_schemas, data["queries"], num_workers, [dialect])
 
     return all_schemas
 
