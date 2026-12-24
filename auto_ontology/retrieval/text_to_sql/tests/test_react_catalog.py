@@ -631,6 +631,57 @@ def test_a_hop_over_a_composite_key_joins_on_every_column() -> None:
     )
 
 
+def test_the_emitted_composite_predicate_survives_crossed_values() -> None:
+    """Run the rendered predicate rather than read it, as #1114's declared-key
+    control asks. ``airports.code`` repeats once per region and ``region`` is
+    the component both keys onto ``airports`` share, so joining on the code
+    alone matches every region's row and the ``AND`` is what pins one."""
+    hop = {
+        "source_table": "flights",
+        "source_column": "origin_code",
+        "source_type": "TEXT",
+        "target_table": "airports",
+        "target_column": "code",
+        "target_type": "TEXT",
+        "method": "declared",
+        "also": [
+            {
+                "source_column": "region",
+                "source_type": "TEXT",
+                "target_column": "region",
+                "target_type": "TEXT",
+            }
+        ],
+    }
+    condition = tool._hop_text(hop)
+    # One complete role per hop: the other key's column must not leak into it.
+    assert "dest_code" not in condition
+
+    db = sqlite3.connect(":memory:")
+    db.executescript(
+        """
+        CREATE TABLE airports (code TEXT, region TEXT, name TEXT);
+        CREATE TABLE flights (
+            origin_code TEXT, dest_code TEXT, region TEXT, dep TEXT);
+        INSERT INTO airports VALUES
+            ('CDG', 'EU', 'Paris'), ('CDG', 'US', 'Cape Girardeau'),
+            ('JFK', 'US', 'New York'), ('JFK', 'EU', 'Not the real JFK');
+        INSERT INTO flights VALUES
+            ('CDG', 'JFK', 'EU', '08:00'),
+            ('JFK', 'CDG', 'US', '09:00');
+        """
+    )
+    query = (
+        "SELECT flights.dep, airports.name FROM flights "
+        "JOIN airports ON " + condition + " ORDER BY flights.dep"
+    )
+
+    assert db.execute(query).fetchall() == [("08:00", "Paris"), ("09:00", "New York")]
+    # Drop the key's other column and every flight matches both regions.
+    partial = query.replace(condition, condition.split(" AND ")[0])
+    assert len(db.execute(partial).fetchall()) == 4
+
+
 def test_names_that_need_quoting_are_quoted_in_join_text() -> None:
     hop = {
         "source_table": "Orders",
