@@ -126,6 +126,8 @@ class ToolContext:
     a ``sql`` episode.
     ``answered_questions`` holds the questions the user replied to; asking one
     again is refused, while a question whose call failed can be asked again.
+    ``asked_decisions`` records the choices a graded task has already asked
+    about since the last grade, including ones the reply left open.
     ``can_ask`` is for a caller that charges for asking: False once the next
     question could not be paid for, which takes ``ask_user`` off the tools.
 
@@ -289,6 +291,7 @@ class ToolContext:
     precision_checked: bool = False
     follow_ups: int = 0
     answered_questions: set[str] = field(default_factory=set)
+    asked_decisions: set[str] = field(default_factory=set)
     empty_result_checked: dict[str, Any] = field(default_factory=dict)
     last_answer_attempt: bool = False
     fanout_refused: set[str] = field(default_factory=set)
