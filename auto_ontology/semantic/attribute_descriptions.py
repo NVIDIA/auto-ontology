@@ -194,9 +194,12 @@ def _describe_round(
             # no source can belong to a neighbouring column in the same batch.
             scale = _SCALE_RULE.search(source) or _SCALE_RULE.search(text)
             description = source if scale else text
-            value_format = _text(row.get("format"))
-            if scale and source and value_format and value_format not in source:
-                description = f"{source} Format: {value_format}."
+            if scale and source and (value_format := _text(row.get("format"))):
+                # The information view clips the end. A substring match would
+                # also confuse YYMMDD with a mention of YYYYMMDD.
+                marker = f"Format: {value_format}."
+                if not source.startswith(marker):
+                    description = f"{marker} {source.removesuffix(' ' + marker)}"
             if description:
                 descriptions[row["attribute_id"]] = description
     return store_attribute_descriptions(descriptions)

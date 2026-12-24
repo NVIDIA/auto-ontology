@@ -170,6 +170,31 @@ def test_a_documented_cutoff_keeps_the_value_format_once(
     written = dal["store"].call_args.args[0]["attr:orders.placed"]
     assert source in written
     assert written.count("YYMMDD") == 1
+    assert written.startswith("Format: YYMMDD.")
+
+
+def test_a_long_scale_cannot_hide_the_actual_format_inside_a_different_one(
+    dal: dict[str, MagicMock],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from auto_ontology.retrieval.text_to_sql.react import information
+
+    source = "Legacy extracts use YYYYMMDD. Values below 240101 are archived. " * 4
+    dal["rows"].return_value = [
+        _row("orders", "placed", column_description=source, format="YYMMDD")
+    ]
+    dal["describe"].return_value = {"placed": "Order date as YYMMDD."}
+
+    stage.describe_column_attributes("shop")
+
+    written = dal["store"].call_args.args[0]["attr:orders.placed"]
+    assert written.startswith("Format: YYMMDD. Legacy extracts use YYYYMMDD.")
+    assert source.strip() in written
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_MAX_INFORMATION_DESCRIPTION_CHARS", "200")
+    shown = information._attribute_line(
+        {"attr_name": "Placed", "attr_description": written}
+    )
+    assert "Format: YYMMDD. Legacy extracts use YYYYMMDD." in shown
 
 
 def test_a_reference_out_of_the_column_is_named(dal) -> None:
