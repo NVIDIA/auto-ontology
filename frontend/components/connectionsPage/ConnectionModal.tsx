@@ -36,6 +36,7 @@ const SCHEMA_SELECTION_TYPES: ReadonlySet<ConnectionType> = new Set([
 	ConnectionType.TRINO,
 	ConnectionType.FABRIC,
 	ConnectionType.ORACLE,
+	ConnectionType.ATHENA,
 	ConnectionType.ODBC,
 ]);
 

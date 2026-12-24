@@ -16,6 +16,7 @@ from pytest import MonkeyPatch
 from sqlglot import exp
 
 from auto_ontology.catalog.normalize import normalize_columns
+from auto_ontology.connectors.athena import AthenaDatabase
 from auto_ontology.connectors.base import StatementTimeout
 from auto_ontology.connectors.connection_string_factory import build_connection_string
 from auto_ontology.connectors import oracle as oracle_module
@@ -1104,7 +1105,9 @@ def test_the_session_user_is_ingest_scope_only_without_an_allowlist(
 
 
 def test_no_other_connector_adds_ingest_scope_terms() -> None:
-    for connector_class in set(CONNECTOR_REGISTRY.values()) - {OracleDatabase}:
+    # Athena adds its region; see ``test_the_region_is_part_of_what_is_ingested``.
+    with_terms = {OracleDatabase, AthenaDatabase}
+    for connector_class in set(CONNECTOR_REGISTRY.values()) - with_terms:
         terms = connector_class.ingest_scope_terms({"user": "someone"}, [])
         assert terms == [], connector_class.__name__
 

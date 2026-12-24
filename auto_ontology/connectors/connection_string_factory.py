@@ -438,6 +438,40 @@ def build_connection_string(connection: Mapping[str, Any]) -> str:
             url += f"?{'&'.join(params)}"
         return url
 
+    if conn_type == "athena":
+        region = _require(connection, "region")
+        catalog = _require(connection, "database")
+        # Required here even though the connector can fall back to the AWS
+        # default credential chain: that chain is the pod's own identity, and a
+        # connection saved through the API must not be able to borrow it.
+        access_key_id = _require(connection, "user")
+        secret_access_key = _require(connection, "password")
+        params = []
+        # The two server settings are read as the edit check in the connections
+        # service compares them: only a missing value is left out, so a JSON
+        # ``0`` is the name "0" and not the default.
+        for key in ("workgroup", "output_location"):
+            raw = connection.get(key)
+            value = "" if raw is None else str(raw).strip()
+            if value:
+                params.append(f"{key}={_enc(value)}")
+        # ``session_token`` accompanies a temporary key pair; without it AWS
+        # rejects the other two.
+        for key in ("schema", "session_token"):
+            value = str(connection.get(key) or "").strip()
+            if value:
+                params.append(f"{key}={_enc(value)}")
+        include_query_history = connection.get("include_query_history")
+        if str(include_query_history).strip().lower() in ("1", "true", "yes"):
+            params.append("include_query_history=true")
+        url = (
+            f"athena://{_enc(access_key_id)}:{_enc(secret_access_key)}"
+            f"@{_enc(region)}/{_enc(catalog)}"
+        )
+        if params:
+            url += f"?{'&'.join(params)}"
+        return url
+
     if conn_type == "odbc":
         # A DSN, or a driver name plus driver-specific attributes. Everything in
         # ``attributes`` (Server, Port, Database, ...) goes to the ODBC driver

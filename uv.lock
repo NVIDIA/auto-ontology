@@ -217,6 +217,7 @@ source = { editable = "." }
 dependencies = [
     { name = "alembic" },
     { name = "apache-ossie-nvidia-auto-ontology" },
+    { name = "boto3" },
     { name = "cryptography" },
     { name = "databricks-sql-connector", extra = ["pyarrow"] },
     { name = "duckdb" },
@@ -283,6 +284,7 @@ requires-dist = [
     { name = "alembic", specifier = ">=1.19.1" },
     { name = "apache-ossie-nvidia-auto-ontology", git = "https://github.com/apache/ossie-converters.git?subdirectory=nvidia&rev=ba8c7b8eb9be74f46a75c0389f2057f463e7eeb6" },
     { name = "azure-identity", marker = "extra == 'fabric'", specifier = ">=1.27.0" },
+    { name = "boto3", specifier = ">=1.35.0" },
     { name = "cryptography", specifier = ">=50.0.1" },
     { name = "databricks-sql-connector", extras = ["pyarrow"], specifier = ">=4.4.0" },
     { name = "duckdb", specifier = ">=1.5.5" },

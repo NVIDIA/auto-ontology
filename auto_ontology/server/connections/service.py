@@ -84,9 +84,14 @@ SECRET_FIELDS = frozenset(
         "password_env",
         "private_key",
         "private_key_passphrase",
+        "session_token",
         "truststore_password",
     }
 )
+
+# Types whose ``user`` and ``password`` are an access key pair: the ID is issued
+# with its secret and authenticates with no other.
+KEY_PAIR_TYPES = frozenset({"athena"})
 
 
 def _database_already_connected(database_name: str) -> bool:
@@ -268,13 +273,34 @@ def _with_stored_secrets(
     that list does, so a connector added later fails closed. A setting the
     request clears or leaves out is a change, unless the connector's default is
     what it was stored as (see ``_changed_settings``).
+
+    A session token is the one credential that is not carried over once the
+    key pair it came with is replaced. It is issued with one pair and rejected
+    with any other, so a new pair and a blank token mean long-lived keys are
+    taking over from temporary ones: the stored token is neither reused nor
+    asked for. The same pair typed in again keeps its token. Only the types in
+    ``KEY_PAIR_TYPES`` have one; for every other type the field is ignored.
     """
     merged = dict(connection)
+    # A secret typed again as it is stored is not a new one. The edit form opens
+    # with it blank, so an operator may re-enter the pair to change something
+    # else, and its token still belongs to it.
+    incoming_secret = str(merged.get("password") or "").strip()
+    incoming_user = str(merged.get("user") or "").strip()
+    pair_replaced = bool(incoming_secret) and (
+        incoming_secret != str(stored.get("password") or "").strip()
+        or (incoming_user and incoming_user != str(stored.get("user") or "").strip())
+    )
+    # Lower-cased as ``build_connection_string`` reads it: "Athena" is stored
+    # as typed and connects all the same.
+    stored_type = str(stored.get("type") or "").strip().lower()
+    keeps_token = stored_type in KEY_PAIR_TYPES and not pair_replaced
+    reusable = SECRET_FIELDS if keeps_token else SECRET_FIELDS - {"session_token"}
     changed = _changed_destination(merged, stored)
     if changed:
         blank = sorted(
             field
-            for field in SECRET_FIELDS
+            for field in reusable
             if stored.get(field) and not str(merged.get(field) or "").strip()
         )
         if blank:
@@ -283,7 +309,7 @@ def _with_stored_secrets(
                 f"{', '.join(blank)} is not reused: enter it again"
             )
         return merged
-    for field in SECRET_FIELDS:
+    for field in reusable:
         if not str(merged.get(field) or "").strip() and stored.get(field):
             merged[field] = stored[field]
     return merged
@@ -423,7 +449,13 @@ def test_connection(
             raise ValueError("A connection's database name cannot be changed")
         stored_type = str(stored.get("type") or "").strip()
         incoming_type = str(connection.get("type") or "").strip()
-        if incoming_type and stored_type and incoming_type != stored_type:
+        # Case is not a change: ``build_connection_string`` lower-cases the
+        # type, so "Postgres" and "postgres" are one driver.
+        if (
+            incoming_type
+            and stored_type
+            and incoming_type.lower() != stored_type.lower()
+        ):
             raise ValueError("A connection's type cannot be changed")
         connection = _with_stored_secrets(
             {**connection, "type": stored_type or incoming_type}, stored
@@ -465,6 +497,14 @@ def _validate_required_fields(connection: dict[str, Any]) -> None:
     conn_type = str(connection.get("type") or "").strip().lower()
     if conn_type == "fabric":
         build_connection_string(connection)
+    elif conn_type in KEY_PAIR_TYPES:
+        # Saving does not go through ``test_connection``, so a record the
+        # connector rejects would be stored and then fail every time the saved
+        # connections are loaded. The connector's own parser refuses settings
+        # the builder accepts (a region that is not one, a result location
+        # that is not ``s3://``), so it is the one asked. Constructing it
+        # makes no AWS call.
+        create_connector(build_connection_string(connection)).close()
     elif conn_type == "oracle":
         validate_oracle_schemas(schema_filter(connection))
     elif conn_type == "odbc":
@@ -549,7 +589,7 @@ def update_connection(
 
     stored_type = str(stored.get("type") or "").strip()
     incoming_type = str(connection.get("type") or "").strip()
-    if incoming_type and stored_type and incoming_type != stored_type:
+    if incoming_type and stored_type and incoming_type.lower() != stored_type.lower():
         raise ValueError("A connection's type cannot be changed")
 
     updated = _with_stored_secrets(
