@@ -44,6 +44,7 @@ _CANDIDATES: tuple[tuple[str, str], ...] = (
     ("%Y-%m-%d %H:%M", "YYYY-MM-DD HH:MM"),
     ("%Y-%m-%d", "YYYY-MM-DD"),
     ("%Y/%m/%d", "YYYY/MM/DD"),
+    ("%Y.%m.%d", "YYYY.MM.DD"),
     ("%d/%m/%Y", "DD/MM/YYYY"),
     ("%m/%d/%Y", "MM/DD/YYYY"),
     ("%d-%m-%Y", "DD-MM-YYYY"),
@@ -54,6 +55,12 @@ _CANDIDATES: tuple[tuple[str, str], ...] = (
     ("%d-%m-%y", "DD-MM-YY"),
     ("%m-%d-%y", "MM-DD-YY"),
     ("%d.%m.%y", "DD.MM.YY"),
+    # East Asian date forms: year/month/day spelt with characters.
+    # Common in Japanese, Chinese, and Korean datasets.
+    ("%Y年%m月%d日", "YYYY年MM月DD日"),
+    ("%Y年%m月", "YYYY年MM月"),
+    ("%Y년%m월%d일", "YYYY년MM월DD일"),
+    ("%Y년%m월", "YYYY년MM월"),
     ("%Y%m%d", "YYYYMMDD"),
     ("%Y%m", "YYYYMM"),
     ("%y%m%d", "YYMMDD"),
