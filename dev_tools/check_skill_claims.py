@@ -77,7 +77,7 @@ def _template(path: str) -> str:
 @lru_cache(maxsize=1)
 def _openapi() -> dict[str, dict[str, set[str]]]:
     """``{normalized path: {METHOD: {"resource:action", ...}}}``."""
-    spec = json.loads(OPENAPI.read_text())
+    spec = json.loads(OPENAPI.read_text(encoding="utf-8"))
     out: dict[str, dict[str, set[str]]] = {}
     for path, ops in spec["paths"].items():
         methods = out.setdefault(_template(path), {})
@@ -105,7 +105,9 @@ def _all_permissions() -> set[str]:
 def _mcp_tools() -> set[str]:
     names: set[str] = set()
     for source in MCP_SOURCES.glob("*.py"):
-        names.update(re.findall(r'\bname="([a-z_]+)"', source.read_text()))
+        names.update(
+            re.findall(r'\bname="([a-z_]+)"', source.read_text(encoding="utf-8"))
+        )
     return names
 
 
@@ -147,7 +149,9 @@ def check_file(path: Path) -> list[Finding]:
         findings.append(Finding(rel, line, kind, claim, problem))
 
     previous = ""
-    for number, line in enumerate(path.read_text().splitlines(), start=1):
+    for number, line in enumerate(
+        path.read_text(encoding="utf-8").splitlines(), start=1
+    ):
         context, previous = previous, line
         claimed_ops = set()
         for method, api_path in _OPERATION.findall(line):
