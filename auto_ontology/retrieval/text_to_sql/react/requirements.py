@@ -75,8 +75,15 @@ _DISPLAY_PARTICIPLE = (
     r"(?:shown|displayed|reported|returned|presented|printed|"
     r"rendered|given|listed|formatted|appearing)"
 )
+_COMPUTED_PARTICIPLE = (
+    r"(?:calculated|computed|derived|obtained|aggregated|summed|"
+    r"averaged|tallied|estimated|determined|produced|generated|evaluated)"
+)
 _FINAL_IN = re.compile(r"\bin (?:the |your )?final (?:answer|output|result)\b")
-_CLAUSE_BOUNDARY = re.compile(r"\b(?:used|included|that|which|whose)\b")
+_LEADING_FRAMING = re.compile(
+    r"^(?:(?:also|then|please) )*(?:(?:ensure|make sure)(?: that)? )?"
+)
+_CLAUSE_BOUNDARY = re.compile(r"\b(?:used|included|which|whose|before)\b|\s+that\b")
 _DETERMINER_OR_ADJ = (
     r"(?:the|a|an|your|our|this|that|its|these|those|all|each|every|any|no|"
     r"overall|grand|net|gross|exact|raw|single|distinct|cumulative|"
@@ -292,15 +299,13 @@ def _targets_final(target: str, *, strip_verb: bool = False) -> bool:
     if _FINAL_TARGET.search(target):
         return True
     for part in re.split(r"\b(?:and|or)\b", target):
-        candidate = (
-            re.sub(
+        candidate = _LEADING_FRAMING.sub("", part.strip())
+        if strip_verb:
+            candidate = re.sub(
                 r"^(?:return|report|show|give|display|keep|leave|output|print|render)\s+",
                 "",
-                part.strip(),
-            )
-            if strip_verb
-            else part
-        )
+                candidate,
+            ).strip()
         if _FINAL_TARGET.search(candidate):
             return True
         head = _CLAUSE_BOUNDARY.split(candidate, maxsplit=1)[0].strip()
@@ -308,6 +313,12 @@ def _targets_final(target: str, *, strip_verb: bool = False) -> bool:
             continue
         before = head[: match.start()].strip()
         before = re.sub(rf"(?:^|\s+)(?:{_DISPLAY_PARTICIPLE})+$", "", before).strip()
+        before = re.sub(
+            rf"\b({_OUTPUT_HEAD})\s+{_COMPUTED_PARTICIPLE}"
+            r"(?=\s+(?:from|by|of|across|over)\b)",
+            r"\1",
+            before,
+        )
         if not before or _POST_NOMINAL_PARTICIPLE.search(before):
             continue
         if prep := _PREPOSITION.search(before):

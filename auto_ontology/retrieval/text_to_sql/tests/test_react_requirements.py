@@ -791,6 +791,69 @@ def test_precision_hold_does_not_suppress_empty_result_diagnostic(
             False,
         ),
         (
+            "Round each sale to two decimals and compute the average. "
+            "Return that average in the final answer without rounding.",
+            False,
+        ),
+        (
+            "Round each sale to two decimals. "
+            "Return the average calculated from those sales "
+            "in the final answer without rounding.",
+            False,
+        ),
+        (
+            "Round each sale to two decimals. "
+            "Return the result derived from those sales "
+            "in the final answer without rounding.",
+            False,
+        ),
+        (
+            "Ensure that the total in the final answer is not rounded. "
+            "Round each sale to two decimals.",
+            False,
+        ),
+        (
+            "Round each sale to two decimals. "
+            "Do not round the tax rates or that total in the final answer.",
+            False,
+        ),
+        (
+            "Do not round a value added to the total in the final answer. "
+            "Return the total to two decimals.",
+            True,
+        ),
+        (
+            "Do not round a value subtracted from the total in the final answer. "
+            "Return the total to two decimals.",
+            True,
+        ),
+        (
+            "Do not round a value deducted from the total in the final answer. "
+            "Return the total to two decimals.",
+            True,
+        ),
+        (
+            "Do not round the value of each sale added to the total in the final answer. "
+            "Return the total to two decimals.",
+            True,
+        ),
+        (
+            "Do not round the rate of tax applied to the total in the final answer. "
+            "Return the total to two decimals.",
+            True,
+        ),
+        (
+            "Do not round the discount value computed for each item before you "
+            "subtract it from the total in the final answer. "
+            "Return the total to two decimals.",
+            True,
+        ),
+        (
+            "Do not round source amounts feeding the average of sales in the final output. "
+            "Return the average to two decimals.",
+            True,
+        ),
+        (
             "Individual sales that feed this final total must not be rounded. "
             "Report the total to two decimals.",
             True,
