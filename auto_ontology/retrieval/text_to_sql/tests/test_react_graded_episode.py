@@ -550,15 +550,19 @@ def test_a_failed_ask_and_a_new_grade_allow_the_decision_to_be_revisited(
     assert asked == ["Gross or net?", "Gross or net?", "Net of discount?"]
 
 
-def test_a_trailing_ask_cannot_claim_a_follow_up_decision(ctx: ToolContext) -> None:
+@pytest.mark.parametrize(
+    "grade",
+    [
+        SubmitOutcome(SubmitStatus.PHASE1_PASSED, follow_up="How many customers?"),
+        SubmitOutcome(SubmitStatus.FAILED, "Wrong customer count."),
+    ],
+)
+def test_a_trailing_ask_cannot_claim_a_decision_after_grading(
+    ctx: ToolContext, grade: SubmitOutcome
+) -> None:
     asked: list[str] = []
     ctx.ask_user = lambda question: asked.append(question) or "Active only."
-    ctx.submit_sql = Grader(
-        [
-            SubmitOutcome(SubmitStatus.PHASE1_PASSED, follow_up="How many customers?"),
-            SubmitOutcome(SubmitStatus.PASSED),
-        ]
-    )
+    ctx.submit_sql = Grader([grade, SubmitOutcome(SubmitStatus.PASSED)])
     model = ScriptedModel(
         [
             _reply(
