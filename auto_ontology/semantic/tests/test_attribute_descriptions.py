@@ -150,6 +150,28 @@ def test_a_scale_must_come_from_its_own_column(
     assert stored == ({"attr:measurements.value": expected} if expected else {})
 
 
+@pytest.mark.parametrize("included", [True, False])
+def test_a_documented_cutoff_keeps_the_value_format_once(
+    dal: dict[str, MagicMock], included: bool
+) -> None:
+    source = "Values below 240101 are legacy order dates."
+    dal["rows"].return_value = [
+        _row(
+            "orders",
+            "placed",
+            column_description=source + (" Format: YYMMDD." if included else ""),
+            format="YYMMDD",
+        )
+    ]
+    dal["describe"].return_value = {"placed": "Order date as YYMMDD."}
+
+    stage.describe_column_attributes("shop")
+
+    written = dal["store"].call_args.args[0]["attr:orders.placed"]
+    assert source in written
+    assert written.count("YYMMDD") == 1
+
+
 def test_a_reference_out_of_the_column_is_named(dal) -> None:
     dal["rows"].return_value = [_row("employees", "manager_id")]
     dal["ends"].return_value = [

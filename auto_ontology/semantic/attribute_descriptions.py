@@ -194,6 +194,9 @@ def _describe_round(
             # no source can belong to a neighbouring column in the same batch.
             scale = _SCALE_RULE.search(source) or _SCALE_RULE.search(text)
             description = source if scale else text
+            value_format = _text(row.get("format"))
+            if scale and source and value_format and value_format not in source:
+                description = f"{source} Format: {value_format}."
             if description:
                 descriptions[row["attribute_id"]] = description
     return store_attribute_descriptions(descriptions)

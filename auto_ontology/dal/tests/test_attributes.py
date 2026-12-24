@@ -1940,7 +1940,7 @@ def test_documented_scales_survive_attribute_generation_and_scoped_retrieval(
     (table,) = d.fetch_tables_by_ids([world.tables["deliveries"]])
     text = react_catalog._table_block(table, set(), seen_before=False)
     assert (
-        "Delay risk is High below 30, Medium from 30 through 69, and Low at 70 or above."
+        "Higher scores mean earlier delivery. Delay risk is High <30, Medium 30–69, and Low ≥70."
         in text
     )
     assert (

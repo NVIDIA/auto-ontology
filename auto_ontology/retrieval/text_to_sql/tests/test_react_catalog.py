@@ -442,6 +442,30 @@ def test_a_long_description_is_clipped() -> None:
     assert text.count(clipped) == 2
 
 
+@pytest.mark.parametrize(
+    "lead",
+    [
+        "Scores are measured in milliseconds.",
+        "These bands apply to domestic deliveries only.",
+    ],
+)
+def test_showing_scale_direction_keeps_units_and_scope(
+    monkeypatch: pytest.MonkeyPatch, lead: str
+) -> None:
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_MAX_DESCRIPTION_CHARS", "160")
+    description = (
+        f"{lead} Delay risk is High below 30, Medium from 30 through 69, and Low "
+        "at 70 or above. Timeliness and delay risk use the same cutoffs in opposite directions."
+    )
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_CLIP_CATALOG", "true")
+    shown = tool._described(description, False)
+    assert shown.startswith(lead)
+    assert len(shown) <= 160
+
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_CLIP_CATALOG", "false")
+    assert tool._described(description + "…", False) == description + "…"
+
+
 def _text(length: int) -> str:
     """Words of *length* characters once whitespace is collapsed, stored with
     extra spaces and line breaks, as a hand-written description often is."""

@@ -597,20 +597,21 @@ _CERTIFIED_MARK = "[certified]"
 def _described(text: Any, certified: Any) -> str:
     """*text* clipped for display, marked when it is certified."""
     limit = config.max_description_chars()
-    clipped = _clip(text, limit)
-    if clipped.endswith("…"):
-        # Keep the direction after the bands if dropping introductory
-        # sentences fits both in the same budget without losing any numbers.
-        whole = " ".join(str(text).split())
+    whole = " ".join(str(text or "").split())
+    clipped = whole
+    if config.catalog_clipping_enabled() and len(whole) > limit:
+        clipped = whole[: limit - 1] + "…"
+        # Units and scope can precede the bands. Only shorten the comparison
+        # notation when it lets us keep the entire definition.
         direction = re.search(r"\b(?:same|opposite) directions?\b", whole, re.I)
-        if (
-            direction
-            and direction.end() >= limit
-            and (number := re.search(r"\d", whole))
-        ):
-            start = whole.rfind(". ", 0, number.start())
-            if start >= 0 and len(whole) - start <= limit:
-                clipped = "… " + whole[start + 2 :]
+        if direction and direction.end() >= limit:
+            compact = re.sub(r"\bbelow (?=\d)", "<", whole, flags=re.I)
+            compact = re.sub(
+                r"\bfrom (\d+) through (\d+)\b", r"\1–\2", compact, flags=re.I
+            )
+            compact = re.sub(r"\bat (\d+) or above\b", r"≥\1", compact, flags=re.I)
+            if len(compact) <= limit:
+                clipped = compact
     return f"{_CERTIFIED_MARK} {clipped}" if certified else clipped
 
 
