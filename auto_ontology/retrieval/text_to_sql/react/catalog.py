@@ -599,15 +599,24 @@ def _compact_scale(text: str, limit: int) -> str:
     direction = re.search(r"\b(?:same|opposite) directions?\b", text, re.I)
     if not direction or direction.end() < limit:
         return text
-    # Quoted bands may be stored labels that must match a filter verbatim.
-    if re.search(r"""['"`‘’“”«»「」『』]""", text):
+    # Limit this to plain prose with labeled bands. Quotes can delimit an
+    # exact stored value, and "5 points below 30" is an offset.
+    if re.search(r"[^\w ,.]", text):
         return text
-    compact = re.sub(r"\bbelow (\d+)(?=,|\.(?:\s|$)|$)", r"<\1", text, flags=re.I)
     compact = re.sub(
-        r"\bfrom (\d+) through (\d+)(?=,|\.(?:\s|$)|$)", r"\1–\2", compact, flags=re.I
+        r"\b(High|Low) below (\d+)(?=,|\.(?:\s|$)|$)", r"\1 <\2", text, flags=re.I
     )
     compact = re.sub(
-        r"\bat (\d+) or above(?=\.(?:\s|$)|$)", r"≥\1", compact, flags=re.I
+        r"\b(Medium|Moderate) from (\d+) through (\d+)(?=,|\.(?:\s|$)|$)",
+        r"\1 \2–\3",
+        compact,
+        flags=re.I,
+    )
+    compact = re.sub(
+        r"\b(High|Low) at (\d+) or above(?=\.(?:\s|$)|$)",
+        r"\1 ≥\2",
+        compact,
+        flags=re.I,
     )
     return compact if len(compact) <= limit else text
 

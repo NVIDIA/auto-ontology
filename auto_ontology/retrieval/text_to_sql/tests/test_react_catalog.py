@@ -491,12 +491,20 @@ def test_a_separate_comparison_after_or_above_keeps_its_operand(
 
 
 @pytest.mark.parametrize(
-    "quoted", ["'below 30, review'", '"below 30, review"', "“below 30, review”"]
+    "prefix",
+    [
+        "Status 'below 30, review' applies.",
+        'Status "below 30, review" applies.',
+        "Status “below 30, review” applies.",
+        "Status ‹High below 30, review› applies.",
+        "Status ＂High below 30, review＂ applies.",
+        "The alert threshold is 5 points below 30.",
+    ],
 )
-def test_a_scale_description_keeps_literal_labels(
-    monkeypatch: pytest.MonkeyPatch, quoted: str
+def test_a_scale_description_keeps_literal_labels_and_offsets(
+    monkeypatch: pytest.MonkeyPatch, prefix: str
 ) -> None:
-    text = f"Status {quoted} applies. The scores move in opposite directions."
+    text = f"{prefix} The scores move in opposite directions."
     limit = len(text) - 3
     monkeypatch.setenv("TEXT_TO_SQL_REACT_CLIP_CATALOG", "true")
     monkeypatch.setenv("TEXT_TO_SQL_REACT_MAX_DESCRIPTION_CHARS", str(limit))
