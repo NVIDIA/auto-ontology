@@ -30,7 +30,16 @@ from collections.abc import Iterable
 import logging
 
 import pandas as pd
-from sqlalchemy import Text, cast, distinct, func, literal, select, update
+from sqlalchemy import (
+    ColumnElement,
+    Text,
+    cast,
+    distinct,
+    func,
+    literal,
+    select,
+    update,
+)
 from sqlalchemy.dialects.postgresql import ARRAY, insert
 
 from auto_ontology.catalog.constants import Edges, Props
@@ -119,28 +128,184 @@ def add_query(edges: Iterable[tuple[CatalogNode, CatalogNode, dict]]) -> None:
             _write_link(source, target, properties)
 
 
-def add_history_query(query: Query) -> None:
-    """Claim the unique SQL text before publishing a new history entry.
+class SqlBindingConflict(ValueError):
+    """A shared SQL row cannot safely represent these catalog bindings."""
 
-    Another ingest may have inserted it since the parser checked. Never let
-    a racing upsert replace its counts or join unrelated sources to that row.
-    """
+
+def _database_name(table_ids: set[str], column_ids: set[str]) -> str | None:
+    """Resolve physical IDs, including the parents of any remaining column links."""
+    table, column = s.catalog_table, s.catalog_column
+    rows = store().query_read(
+        select(table.c.id, column.c.id.label("column_id"), s.catalog_database.c.name)
+        .select_from(
+            table.join(s.catalog_schema)
+            .join(s.catalog_database)
+            .outerjoin(
+                column, (column.c.table_id == table.c.id) & column.c.id.in_(column_ids)
+            )
+        )
+        .where(table.c.id.in_(table_ids))
+    )
+    if {r["id"] for r in rows} != table_ids or {
+        r["column_id"] for r in rows if r["column_id"] is not None
+    } != column_ids:
+        raise SqlBindingConflict("SQL refers to missing or unrelated catalog IDs")
+    names = {r["name"] for r in rows}
+    return names.pop() if len(names) == 1 else None
+
+
+def _remove_old_links(sql_id: str, tables: set[str], columns: set[str]) -> None:
+    """Remove stale bindings for this statement without deleting other references."""
+    for link, key, ids in (
+        (s.sql_query__table, "table_id", tables),
+        (s.sql_query__column, "column_id", columns),
+    ):
+        if ids:
+            store().query_write(
+                link.delete().where(link.c.sql_query_id == sql_id, link.c[key].in_(ids))
+            )
+    if not columns:
+        return
+    for link in (s.column__join, s.column__union):
+        left, right = link.c.source_column_id, link.c.target_column_id
+        rows = store().query_read(
+            select(link)
+            .where(left.in_(columns) | right.in_(columns))
+            .order_by(left, right)
+            .with_for_update()
+        )
+        for row in rows:
+            refs = [ref for ref in row["refs"] if not ref.startswith(f"{sql_id}|")]
+            if refs != row["refs"]:
+                statement = link.update().values(refs=refs) if refs else link.delete()
+                store().query_write(
+                    statement.where(
+                        left == row["source_column_id"],
+                        right == row["target_column_id"],
+                    )
+                )
+
+
+def add_artifact_query(query: Query) -> None:
+    """Save a definition without inventing a history sighting."""
+    _store_query(query, history=False)
+
+
+def add_history_query(query: Query, *, equivalent_id: str | None = None) -> bool:
+    """Write a sighting and report if its stored bindings changed."""
+    return _store_query(query, history=True, equivalent_id=equivalent_id)
+
+
+def _store_query(
+    query: Query, *, history: bool, equivalent_id: str | None = None
+) -> bool:
+    """Serialize all writers on the unique statement before inspecting its links."""
     node = query.sql_node
     values = registry.projected(node.get_label(), node.get_properties())
+    tables, columns = set(query.get_tables_ids()), set(query.get_column_ids())
     with write_transaction():
-        inserted = store().query_write(
-            insert(s.sql_query)
-            .values(**values)
-            .on_conflict_do_nothing()
-            .returning(s.sql_query.c.id)
+        owner = _database_name(tables, columns)
+        if history and owner is None:
+            raise SqlBindingConflict("History requires a single source database")
+        if equivalent_id is None:
+            if not history:
+                values.update(total_counter=0, last_query_timestamp=None)
+            inserted = store().query_write(
+                insert(s.sql_query)
+                .values(**values, source_database_name=owner)
+                .on_conflict_do_nothing()
+                .returning(s.sql_query.c.id)
+            )
+            if inserted:
+                add_query(query.get_edges())
+                return True
+
+        # Read the links in a separate statement after any concurrent writer commits.
+        lookup = (
+            s.sql_query.c.id == equivalent_id
+            if equivalent_id is not None
+            else _same_text(values["sql_full_query"])
         )
-        if inserted:
-            add_query(query.get_edges())
-            return
-        existing = get_sql_by_full_query(values["sql_full_query"], query)
-        if existing is None:
-            raise ValueError("Could not resolve the conflicting history entry")
-        update_counters_and_timestamps_for_query_and_affected_data(existing, node)
+        rows = store().query_read(select(s.sql_query).where(lookup).with_for_update())
+        if not rows:
+            raise SqlBindingConflict("Could not resolve the conflicting SQL statement")
+        row = rows[0]
+        sql_id = row["id"]
+        prior_tables, prior_columns = (
+            {
+                r[key]
+                for r in store().query_read(
+                    select(link.c[key]).where(link.c.sql_query_id == sql_id)
+                )
+            }
+            for link, key in (
+                (s.sql_query__table, "table_id"),
+                (s.sql_query__column, "column_id"),
+            )
+        )
+        changed = prior_tables != tables or prior_columns != columns
+        observed = row["total_counter"] > 0 or row["last_query_timestamp"] is not None
+        previous = row["source_database_name"]
+        if history or observed:
+            # A reset can leave only one of several sources linked. A matching
+            # set of live IDs cannot override an unknown or conflicting origin.
+            if not owner or previous != owner:
+                raise SqlBindingConflict(
+                    "SQL is already bound to a different or unknown source"
+                )
+            if changed:
+                # Only an exact history sighting may revise existing bindings.
+                # A saved definition can restore an entirely reset source.
+                if equivalent_id is not None or (
+                    not history and (prior_tables or prior_columns)
+                ):
+                    raise SqlBindingConflict("SQL has different physical bindings")
+                if prior_tables - tables or prior_columns - columns:
+                    if query.unresolved_tables or (
+                        _database_name(tables | prior_tables, columns | prior_columns)
+                        != owner
+                    ):
+                        raise SqlBindingConflict("SQL has different physical bindings")
+                if history:
+                    # A column still in SELECT can cease to be a JOIN key.
+                    # Replay all pairs from the current parse under the stored ID.
+                    _remove_old_links(sql_id, prior_tables, prior_columns)
+        elif previous != owner:
+            # Definitions may share text across databases until history owns the row.
+            owner = None
+
+        updates = {"source_database_name": owner}
+        if history:
+            updates.update(
+                total_counter=s.sql_query.c.total_counter + values["total_counter"],
+                last_query_timestamp=func.greatest(
+                    s.sql_query.c.last_query_timestamp, values["last_query_timestamp"]
+                ),
+            )
+            if changed:
+                updates.update(
+                    nodes_count=query.get_nodes_counter(),
+                    join_count=query.get_join_count(),
+                    union_count=query.get_union_count(),
+                )
+        store().query_write(
+            update(s.sql_query).where(s.sql_query.c.id == sql_id).values(**updates)
+        )
+
+        # Use the persistent ID for the owner's return value and all pair references.
+        node.replace_id(sql_id)
+        if history and not changed:
+            return False
+        for source, target, props in query.get_edges():
+            if "refs" in props:
+                props = {
+                    **props,
+                    "refs": [
+                        f"{sql_id}|{ref.partition('|')[2]}" for ref in props["refs"]
+                    ],
+                }
+            _write_link(source, target, props)
+        return changed
 
 
 def _write_link(source: CatalogNode, target: CatalogNode, properties: dict) -> None:
@@ -245,92 +410,19 @@ def _dedupe(array):
     ).scalar_subquery()
 
 
-def get_sql_by_full_query(
-    sql_full_query: str, query: Query | None = None
-) -> str | None:
-    """The statement's id, or None. History can only reuse the same bindings.
-
-    Matched through ``md5`` on both sides so the ``uq_sql_query_text_md5``
-    expression index applies; comparing the column directly is a sequential
-    scan. See ``registry.EntitySpec.key_expressions``.
-    """
-    statement = select(s.sql_query.c.id).where(
-        func.md5(s.sql_query.c.sql_full_query)
-        == func.md5(literal(sql_full_query, Text))
-    )
-    if query is not None:
-        for link, key in (
-            (s.sql_query__table, "table_id"),
-            (s.sql_query__column, "column_id"),
-        ):
-            statement = statement.add_columns(
-                select(func.array_agg(link.c[key]))
-                .where(link.c.sql_query_id == s.sql_query.c.id)
-                .scalar_subquery()
-                .label(key)
-            )
-    rows = store().query_read(statement)
-    if not rows:
-        return None
-    row = rows[0]
-    # The store has one row per text, shared with SQL attributes and analyses.
-    # Report conflicts for retry instead of mixing two databases' lineage.
-    if query is not None and (
-        set(row["table_id"] or ()) != set(query.get_tables_ids())
-        or set(row["column_id"] or ()) != set(query.get_column_ids())
-    ):
-        raise ValueError(
-            "The same SQL text is already bound to different tables or columns"
-        )
-    return row["id"]
-
-
-def update_counters_and_timestamps_for_query_and_affected_data(
-    identical_sql_id: str,
-    sql_node: CatalogNode,
-    update_data_last_query_timestamp: bool = True,
-):
-    """Add this sighting's count to the stored statement, and stamp the time.
-
-    The per-month counters ``get_sql_counters`` also returns are ignored — see
-    the module docstring.
-    """
-    latest_timestamp = sql_node.get_properties()["last_query_timestamp"]
-    total_counter, _unreadable_month_counters = get_sql_counters(sql_node)
-
-    store().query_write(
-        update(s.sql_query)
-        .where(s.sql_query.c.id == identical_sql_id)
-        .values(
-            last_query_timestamp=latest_timestamp,
-            total_counter=s.sql_query.c.total_counter + total_counter,
-        )
+def _same_text(sql: str) -> ColumnElement[bool]:
+    """Use the expression index, then confirm the original text."""
+    return (func.md5(s.sql_query.c.sql_full_query) == func.md5(literal(sql, Text))) & (
+        s.sql_query.c.sql_full_query == sql
     )
 
-    if not update_data_last_query_timestamp:
-        return
 
-    # A statement references both tables and columns, through two association
-    # tables -- so two updates.
-    for association, target, key in (
-        (s.sql_query__table, s.catalog_table, "table_id"),
-        (s.sql_query__column, s.catalog_column, "column_id"),
-    ):
-        if "last_query_timestamp" not in target.c:
-            # Only statements carry a last-query timestamp; the catalog tier
-            # has no column for one, and nothing reads it there.
-            continue
-        store().query_write(
-            update(target)
-            .where(
-                target.c.id.in_(
-                    select(association.c[key]).where(
-                        association.c.sql_query_id == identical_sql_id
-                    )
-                )
-            )
-            .values(last_query_timestamp=latest_timestamp)
-        )
+def get_sql_by_full_query(sql_full_query: str) -> str | None:
+    """Find a possible match. The writer checks bindings after locking it."""
+    rows = store().query_read(
+        select(s.sql_query.c.id).where(_same_text(sql_full_query))
+    )
+    return rows[0]["id"] if rows else None
 
 
 def load_sqls_to_tables() -> pd.DataFrame:

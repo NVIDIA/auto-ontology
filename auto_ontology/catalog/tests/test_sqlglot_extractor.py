@@ -136,6 +136,25 @@ def test_bare_sort_input_can_correlate_only_past_known_sources(
     assert result.tables["public.t"].columns == expected
 
 
+@pytest.mark.parametrize("source,expected", [("public.u", {"a"}), ("missing", set())])
+def test_correlated_sort_input_through_set_operations(
+    source: str, expected: set[str]
+) -> None:
+    schema = MagicMock()
+    schema.columns_df = pd.DataFrame(
+        [("t", "a"), ("u", "b")], columns=["table_name", "column_name"]
+    )
+    result = extract_tables_and_columns(
+        f"""SELECT 1 FROM public.t WHERE EXISTS (
+            ((SELECT 1 AS a FROM {source} ORDER BY ABS(a) LIMIT 1)
+             UNION ALL SELECT 1 FROM public.u)
+            INTERSECT SELECT 1 FROM public.u)""",
+        ["postgres"],
+        {"public": schema},
+    )
+    assert result.tables["public.t"].columns == expected
+
+
 def test_schema_lookup_keeps_bare_and_qualified_uses_of_the_same_table() -> None:
     schema = MagicMock()
     schema.columns_df = pd.DataFrame([{"table_name": "t", "column_name": "a"}])
@@ -152,6 +171,7 @@ def test_schema_lookup_keeps_bare_and_qualified_uses_of_the_same_table() -> None
     ("sql", "expected"),
     [
         ("UPDATE public.t SET a=b", {"a", "b"}),
+        ("UPDATE public.t SET a=(SELECT t.b)", {"a", "b"}),
         ("DELETE FROM public.t WHERE a>0", {"a"}),
         ('WITH c AS (SELECT 1 AS d) SELECT "ID" FROM public.t CROSS JOIN c', {"id"}),
     ],

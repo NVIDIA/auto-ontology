@@ -27,7 +27,7 @@ from sqlalchemy.dialects.postgresql import ARRAY, insert
 
 from auto_ontology.catalog.constants import Props
 from auto_ontology.catalog.model import CatalogNode
-from auto_ontology.catalog.store.queries import add_query
+from auto_ontology.catalog.store.queries import SqlBindingConflict, add_artifact_query
 from auto_ontology.dal import schema as s
 from auto_ontology.dal import session
 from auto_ontology.dal.column_attribute_reviews import (
@@ -3122,16 +3122,10 @@ def _persist_sql_object(
 ) -> None:
     """Parse the SQL and link the owner to it through the catalog write path.
 
-    Reuses ``add_query`` rather than writing the statement here, so an imported
-    statement lands with the same table and column links an ingested one gets —
-    which is what makes the SQL attribute show up in the exploration graph and
-    the zone checks afterwards.
+    Imported definitions use the same table and column links as interactive
+    saves for the exploration graph and zone checks.
     """
     dialects, schemas = _cached_dialects_and_schemas(schema_cache, database_name)
-    try:
-        query_obj = validate_sql(sql, dialects, schemas)
-    except SqlParseError as exc:
-        raise ModelImportValidationError(f"{node_label} {name!r}: {exc}") from exc
     props: dict[str, Any] = {"name": name, "description": description}
     if extra_props:
         props.update(extra_props)
@@ -3142,9 +3136,13 @@ def _persist_sql_object(
         existing_id=node_id,
         match_props={"id": node_id},
     )
-    query_obj.sql_node.match_props = {"sql_full_query": sql}
-    query_obj.edges.append((node, query_obj.sql_node, {Props.ANALYSIS_ID: node_id}))
-    add_query(query_obj.get_edges())
+    try:
+        query_obj = validate_sql(sql, dialects, schemas)
+        query_obj.sql_node.match_props = {"sql_full_query": sql}
+        query_obj.edges.append((node, query_obj.sql_node, {Props.ANALYSIS_ID: node_id}))
+        add_artifact_query(query_obj)
+    except (SqlParseError, SqlBindingConflict) as exc:
+        raise ModelImportValidationError(f"{node_label} {name!r}: {exc}") from exc
 
 
 def _import_sql_attributes(

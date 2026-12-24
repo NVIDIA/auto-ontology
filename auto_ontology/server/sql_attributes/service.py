@@ -6,7 +6,7 @@
 
 All direct store access lives in auto_ontology/dal/sql_attributes.py.
 This module keeps orchestration: connector resolution, SQL validation,
-node persistence via add_query, and VDB embedding lifecycle.
+node persistence via add_artifact_query, and VDB embedding lifecycle.
 """
 
 from __future__ import annotations
@@ -14,7 +14,7 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Any
 
-from auto_ontology.catalog.store.queries import add_query
+from auto_ontology.catalog.store.queries import SqlBindingConflict, add_artifact_query
 from auto_ontology.catalog.model import CatalogNode
 from auto_ontology.catalog.constants import Props
 
@@ -114,13 +114,16 @@ def _persist_attr_with_sql(
     sql: str,
     query_obj: Any,
 ) -> dict[str, Any]:
-    """Create the Sql node via add_query and link it to the SqlAttribute."""
+    """Link the SqlAttribute to its validated statement."""
     query_obj.sql_node.match_props = {"sql_full_query": sql}
 
     edge_props = {Props.ANALYSIS_ID: attr_node.get_id()}
     query_obj.edges.append((attr_node, query_obj.sql_node, edge_props))
 
-    add_query(query_obj.get_edges())
+    try:
+        add_artifact_query(query_obj)
+    except SqlBindingConflict as exc:
+        raise SqlAttributeSqlError(str(exc)) from exc
 
     props = attr_node.get_properties()
     return {
@@ -212,7 +215,7 @@ def _reembed_sql_attribute(attr_id: str, database_name: str | None) -> None:
 def _relink_reviewed_sql(attr_id: str, name: str, expression: str, query: Any) -> None:
     """Rebuild the statement's catalog links, which a source reset cascades away.
 
-    The attribute row already exists, so ``add_query`` leaves it untouched.
+    The attribute row already exists, so the catalog writer leaves it untouched.
     """
     attr_node = CatalogNode(
         name=name,

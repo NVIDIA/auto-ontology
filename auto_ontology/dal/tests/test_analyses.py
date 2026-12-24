@@ -385,12 +385,7 @@ def test_a_second_save_waits_for_the_first_to_finish(world) -> None:
 
 
 def test_delete_removes_the_analysis_and_its_statement(world) -> None:
-    """`DETACH DELETE ca, sql` deleted both, and that is preserved.
-
-    An analysis's statement is not shared — it is parsed from text typed into
-    this analysis — so leaving it behind accumulates unreachable rows that still
-    surface in query-history reads.
-    """
+    """An artifact-only statement with no other owner is unreachable."""
     analysis = world.analysis("revenue", sql="SELECT 1")
     query_id = world.queries[-1]
 
@@ -401,6 +396,60 @@ def test_delete_removes_the_analysis_and_its_statement(world) -> None:
         store().query_read(select(s.sql_query.c.id).where(s.sql_query.c.id == query_id))
         == []
     )
+
+
+def test_saving_and_deleting_an_analysis_preserves_history(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from auto_ontology.catalog.store.queries import add_history_query
+    from auto_ontology.server.custom_analyses import service
+    from auto_ontology.server.sql_utils import get_schemas, validate_sql
+
+    table = world.table("orders")
+    sql = f"SELECT id FROM orders /* {world.prefix} */"
+    schemas = get_schemas(world.prefix)
+    monkeypatch.setattr(service, "get_schemas", lambda: schemas)
+    history = validate_sql(sql, ["postgres"], schemas)
+    add_history_query(history)
+    query_id = history.sql_node.get_id()
+    world.queries.append(query_id)
+
+    analysis = service.create_custom_analysis(world.prefix, "", sql, embed=False)
+    assert store().query_read(
+        select(s.custom_analysis__sql.c.sql_query_id).where(
+            s.custom_analysis__sql.c.analysis_id == analysis["id"]
+        )
+    ) == [{"sql_query_id": query_id}]
+
+    ca.delete_custom_analysis_node(analysis["id"])
+    assert store().query_read(
+        select(s.sql_query.c.total_counter, s.sql_query__table.c.table_id)
+        .join(s.sql_query__table)
+        .where(s.sql_query.c.id == query_id)
+    ) == [{"total_counter": 1, "table_id": table}]
+
+
+@pytest.mark.parametrize("other", ["analysis", "attribute"])
+def test_delete_keeps_another_owners_statement(world: World, other: str) -> None:
+    analysis = world.analysis("revenue", sql="SELECT 1")
+    query_id = world.queries[-1]
+    if other == "analysis":
+        link = s.custom_analysis__sql
+        _link(link, analysis_id=world.analysis("other"), sql_query_id=query_id)
+    else:
+        link = s.sql_attribute__sql
+        attr_id = _add(s.sql_attribute, name=world.prefix)
+        _link(link, attribute_id=attr_id, sql_query_id=query_id)
+    try:
+        ca.delete_custom_analysis_node(analysis)
+        assert store().query_read(
+            select(link.c.sql_query_id).where(link.c.sql_query_id == query_id)
+        ) == [{"sql_query_id": query_id}]
+    finally:
+        if other == "attribute":
+            store().query_write(
+                s.sql_attribute.delete().where(s.sql_attribute.c.id == attr_id)
+            )
 
 
 def test_delete_cascades_the_link_row(world) -> None:

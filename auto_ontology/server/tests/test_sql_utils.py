@@ -203,6 +203,67 @@ def test_quoted_input_cannot_bind_to_a_differently_cased_column() -> None:
     ).get_column_ids() == ["east-orders-id"]
 
 
+@pytest.mark.parametrize(
+    "physical,valid,invalid",
+    [("ID", "id", '"id"'), ("id", '"id"', "id"), ("Id", '"Id"', '"ID"')],
+)
+def test_snowflake_review_checks_the_physical_column_spelling(
+    physical: str, valid: str, invalid: str
+) -> None:
+    from auto_ontology.dal import sql_attribute_baselines as baselines
+
+    schemas = _sales_snapshot("east", schema="SALES", table="ORDERS")
+    schemas["sales"].columns_df["column_name"] = physical
+    connector = SnowflakeDatabase(
+        "snowflake://user:password@account?warehouse=wh&database=east"
+    )
+    sql = "WITH orders AS (SELECT {} FROM east.sales.orders) SELECT * FROM orders"
+    with (
+        patch.object(sql_parse, "get_connectors", return_value=[connector]),
+        patch.object(baselines, "get_schemas", return_value=schemas),
+        patch.object(baselines, "review_sources", return_value=[("east", "snowflake")]),
+    ):
+        with pytest.raises(sql_utils.SqlParseError, match="Cannot verify column"):
+            baselines.validate_for_review("attr", sql.format(invalid))
+        _, query = baselines.validate_for_review("attr", sql.format(valid))
+        assert query.get_column_ids() == ["east-ORDERS-id"]
+
+
+def test_using_checks_identifiers_before_join_rewriting() -> None:
+    schemas = _snapshot(("east", "ORDERS"), ("east", "ITEMS"), schema="SALES")
+    schemas["sales"].columns_df["column_name"] = "ID"
+    sql = "SELECT 1 FROM sales.orders JOIN sales.items USING ({})"
+    with pytest.raises(sql_utils.SqlParseError, match="Cannot verify column"):
+        sql_utils.validate_sql(sql.format('"id"'), ["snowflake"], schemas)
+    query = sql_utils.validate_sql(sql.format("id"), ["snowflake"], schemas)
+    assert set(query.get_column_ids()) == {"east-ORDERS-id", "east-ITEMS-id"}
+
+
+def test_using_respects_explicit_column_aliases() -> None:
+    schemas = _snapshot(("east", "orders"), ("east", "items"))
+    query = sql_utils.validate_sql(
+        'SELECT 1 FROM sales.orders AS o("ID") JOIN sales.items AS i("ID") USING ("ID")',
+        ["postgres"],
+        schemas,
+    )
+    assert set(query.get_column_ids()) == {"east-orders-id", "east-items-id"}
+
+
+def test_using_checks_the_only_left_input_after_another_join() -> None:
+    schemas = _snapshot(
+        ("east", "ORDERS"), ("east", "LINES"), ("east", "ITEMS"), schema="SALES"
+    )
+    schemas["sales"].columns_df["column_name"] = ["id", "X", "ID"]
+    with pytest.raises(
+        sql_utils.SqlParseError, match="Cannot verify column sales.orders"
+    ):
+        sql_utils.validate_sql(
+            "SELECT 1 FROM sales.orders JOIN sales.lines ON TRUE JOIN sales.items USING (id)",
+            ["snowflake"],
+            schemas,
+        )
+
+
 def test_review_binds_a_table_sharing_a_cte_name_only_in_its_own_catalog() -> None:
     from auto_ontology.dal import sql_attribute_baselines as baselines
 
@@ -314,6 +375,8 @@ def test_column_spelling_uses_the_physical_source_dialect(dialects: list[str]) -
         assert query.get_column_ids() == ["east-ORDERS-id"]
         with pytest.raises(sql_utils.SqlParseError, match="Cannot verify column"):
             sql_utils.validate_sql('SELECT "ID" FROM shop.orders', dialects, schemas)
+        with pytest.raises(sql_utils.SqlParseError, match="Cannot verify column"):
+            sql_utils.validate_sql('SELECT "id" FROM sales.orders', dialects, schemas)
 
 
 def test_duckdb_accepts_only_the_connected_database() -> None:
@@ -457,6 +520,7 @@ def test_snowflake_folds_only_unquoted_catalog_names(
         f"snowflake://user:password@account?warehouse=wh&database={configured}"
     )
     schemas = _sales_snapshot(connector.database_name, schema="SALES", table="ORDERS")
+    schemas["sales"].columns_df["column_name"] = "ID"
     with patch.object(connector, "execute", return_value=pd.DataFrame()) as execute:
         connector.get_views()
         expected_db = valid if valid.startswith('"') else f'"{valid.upper()}"'

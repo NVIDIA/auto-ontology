@@ -485,6 +485,62 @@ def test_link_to_term_is_idempotent(world) -> None:
     assert len(linked) == 1
 
 
+def test_cross_source_edit_preserves_history_and_previous_sql(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace
+
+    from auto_ontology.catalog.store.queries import (
+        SqlBindingConflict,
+        add_history_query,
+    )
+    from auto_ontology.server.sql_attributes import service
+    from auto_ontology.server.sql_utils import get_schemas, validate_sql
+
+    source = World(f"{world.prefix}-history")
+    try:
+        original_table = source.table("orders")
+        shared = f"SELECT id FROM orders /* {world.prefix} */"
+        history = validate_sql(shared, ["postgres"], get_schemas(source.prefix))
+        add_history_query(history)
+        history_id = history.sql_node.get_id()
+        world.queries.append(history_id)
+
+        world.table("orders")
+        term_id = world.term("Orders")
+        old = f"SELECT COUNT(*) FROM orders /* {world.prefix} */"
+        attr_id = world.attribute(
+            "count", "Orders", expression=old, sql=old, tables=("orders",)
+        )
+        old_id = world.queries[-1]
+        connector = SimpleNamespace(database_name=world.prefix)
+        monkeypatch.setattr(service, "get_connectors", lambda: [connector])
+        with pytest.raises(service.SqlAttributeSqlError) as error:
+            service.update_sql_attribute(
+                attr_id=attr_id,
+                name=f"{world.prefix}-count",
+                expression=shared,
+                term_id=term_id,
+            )
+        assert isinstance(error.value.__cause__, SqlBindingConflict)
+        assert store().query_read(
+            select(s.sql_attribute.c.expression, s.sql_attribute__sql.c.sql_query_id)
+            .join(s.sql_attribute__sql)
+            .where(s.sql_attribute.c.id == attr_id)
+        ) == [{"expression": old, "sql_query_id": old_id}]
+        assert store().query_read(
+            select(s.sql_query__table.c.table_id).where(
+                s.sql_query__table.c.sql_query_id == history_id
+            )
+        ) == [{"table_id": original_table}]
+    finally:
+        store().query_write(
+            s.catalog_database.delete().where(
+                s.catalog_database.c.id == source.database
+            )
+        )
+
+
 def test_update_leaves_omitted_fields_alone(world) -> None:
     world.term("Revenue")
     attr = world.attribute("revenue", "Revenue", sql="SELECT 1", source="manual")

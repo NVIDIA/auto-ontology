@@ -15,7 +15,7 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Any
 
-from auto_ontology.catalog.store.queries import add_query
+from auto_ontology.catalog.store.queries import SqlBindingConflict, add_artifact_query
 from auto_ontology.catalog.model import CatalogNode
 from auto_ontology.catalog.constants import (
     Labels,
@@ -121,7 +121,10 @@ def _persist_analysis_with_sql(
     edge_props = {Props.ANALYSIS_ID: analysis_node.get_id()}
     query_obj.edges.append((analysis_node, query_obj.sql_node, edge_props))
 
-    add_query(query_obj.get_edges())
+    try:
+        add_artifact_query(query_obj)
+    except SqlBindingConflict as exc:
+        raise CustomAnalysisSqlError(str(exc)) from exc
 
     props = analysis_node.get_properties()
     return {
@@ -268,7 +271,7 @@ def update_custom_analysis(
 
 
 def delete_custom_analysis(analysis_id: str) -> dict[str, str] | None:
-    """Remove a CustomAnalysis, its Sql node, and its VDB embedding.
+    """Remove a CustomAnalysis, any unshared SQL, and its VDB embedding.
 
     Returns ``{"id": analysis_id}`` on success, or ``None`` when not found.
     """

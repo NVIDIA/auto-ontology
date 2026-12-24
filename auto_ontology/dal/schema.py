@@ -937,6 +937,9 @@ sql_query = Table(
     METADATA,
     _id(),
     Column("sql_full_query", Text, nullable=False),
+    # Survives a source reset, which removes the catalog IDs and their links.
+    # NULL when the query has no single known source.
+    Column("source_database_name", Text, nullable=True),
     Column("query_count", Integer, nullable=False, server_default=text("0")),
     Column("created", DateTime(timezone=True), server_default=func.now()),
     Column("last_seen", DateTime(timezone=True), nullable=True),

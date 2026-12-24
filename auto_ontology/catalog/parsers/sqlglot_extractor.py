@@ -33,6 +33,7 @@ import logging
 import sqlglot
 from sqlglot import exp
 from sqlglot.errors import OptimizeError, ParseError, TokenError
+from sqlglot.optimizer.normalize_identifiers import normalize_identifiers
 from sqlglot.optimizer.qualify import qualify
 from sqlglot.optimizer.scope import traverse_scope, walk_in_scope
 
@@ -279,12 +280,14 @@ def _build_scoped_alias_maps(
     if isinstance(expression, exp.DML):
         # DML targets live outside SQLGlot's SELECT scopes.
         select_sources[id(expression)] = {
-            t.alias_or_name: _qualified_table_name(t)
+            t.alias_or_name.lower(): _qualified_table_name(t)
             for t in walk_in_scope(expression)
             if isinstance(t, exp.Table)
         }
     for scope in scopes:
-        if isinstance(scope.expression, exp.Select):
+        # Nested set operations connect their branches to the enclosing
+        # SELECT without exposing the other branches' source tables.
+        if isinstance(scope.expression, (exp.Select, exp.SetOperation)):
             select_sources[id(scope.expression)] = local_maps[id(scope)]
             if scope.can_be_correlated and scope.parent:
                 outer_select[id(scope.expression)] = id(scope.parent.expression)
@@ -302,13 +305,17 @@ def _build_scoped_alias_maps(
             current = scope
             real = None
             while current is not None:
+                local = local_maps.get(id(current))
+                if local is None:
+                    # A DML parent is reachable but not yielded by traverse_scope.
+                    local = select_sources.get(id(current.expression), {})
                 # qualify() may infer an outer qualifier when the local
                 # source is missing metadata or still projects a star.
                 if col.meta.get("was_bare") and id(current) in unknown_sources:
                     real = _DERIVED_SHADOW
                     break
                 if not ref:
-                    if _DERIVED_SHADOW in local_maps[id(current)].values() and all(
+                    if _DERIVED_SHADOW in local.values() and all(
                         isinstance(source, exp.Table)
                         or (
                             isinstance(source.expression, exp.Query)
@@ -319,8 +326,8 @@ def _build_scoped_alias_maps(
                     ):
                         col.meta["excluded_derived_scope"] = id(query)
                     break
-                if ref in local_maps[id(current)]:
-                    real = local_maps[id(current)][ref]
+                if ref in local:
+                    real = local[ref]
                     break
                 if not current.can_be_correlated:
                     break
@@ -866,6 +873,31 @@ def extract_tables_and_columns(
         t: TableMatch(schema_name=table_to_schema.get(t)) for t in source_table_names
     }
 
+    schema_dict, source_columns = _build_schema_dict(all_schemas, table_to_schema)
+    # The source, not necessarily the dialect that parsed the statement,
+    # decides how unquoted names fold. Quoted names keep their spelling.
+    folding_dialects = {"postgres", "snowflake", "oracle"}
+    preserve_spelling = not folding_dialects.isdisjoint(source_dialects.values())
+
+    def check_spelling_for(key: str, name: str, quoted: bool) -> None:
+        source = source_dialects.get(key)
+        if source in folding_dialects:
+            physical = source_columns.get(key, {}).get(name.lower())
+            identifier = exp.to_identifier(name, quoted=quoted)
+            spelling = normalize_identifiers(identifier, dialect=source).name
+            if physical is not None and physical != spelling:
+                raise ValueError(f"Cannot verify column {key}.{spelling}")
+
+    def direct_source(side: exp.Expression) -> str | None:
+        # A derived output or explicit column alias list can rename the key.
+        if (
+            isinstance(side, exp.Table)
+            and not side.alias_column_names
+            and not _is_cte_reference(side, cte_names)
+        ):
+            return _qualified_table_name(side)
+        return None
+
     # qualify() mutates the AST in-place, rewriting USING into ON — extract
     # join keys now, before qualify destroys them.
     # Maps each USING column to the set of real tables joined on that column,
@@ -879,25 +911,27 @@ def extract_tables_and_columns(
         if not from_clause or not joins:
             continue
         # Build the ordered list of real tables for this SELECT's join chain.
-        chain: list[str] = []
-        ft = from_clause.this
-        if isinstance(ft, exp.Table):
-            n = alias_map.get((ft.alias or ft.name).lower())
-            if n:
-                chain.append(n)
+        chain = [direct_source(from_clause.this)]
         for join in joins:
-            right = join.this
-            right_name = None
-            if isinstance(right, exp.Table):
-                right_name = alias_map.get((right.alias or right.name).lower())
+            right_name = direct_source(join.this)
 
             # Collect join-key column names from USING or equivalent ON conditions.
             # Some dialects (or sqlglot itself) convert USING to ON during parsing,
             # so we check both: USING args first, then ON equalities where both sides
             # share the same column name (t1.col = t2.col ≡ USING (col)).
-            key_cols: list[str] = [
-                c.name.lower() for c in (join.args.get("using") or [])
-            ]
+            using = join.args.get("using") or []
+            # USING contains identifiers, not Column nodes. Check direct
+            # inputs here, before qualify rewrites them into generated columns.
+            for key in using:
+                if right_name:
+                    check_spelling_for(right_name, key.name, key.quoted)
+                if all(t in source_columns for t in chain):
+                    left = [
+                        t for t in chain if t and key.name.lower() in source_columns[t]
+                    ]
+                    if len(left) == 1:
+                        check_spelling_for(left[0], key.name, key.quoted)
+            key_cols = [c.name.lower() for c in using]
             if not key_cols:
                 on_expr = join.args.get("on")
                 if on_expr:
@@ -911,25 +945,20 @@ def extract_tables_and_columns(
                             key_cols.append(lc.name.lower())
 
             for col_name in key_cols:
-                participants = {t for t in chain if t in source_table_names}
+                participants = {t for t in chain if t and t in source_table_names}
                 if right_name and right_name in source_table_names:
                     participants.add(right_name)
                 if participants:
                     join_keys.setdefault(col_name, set()).update(participants)
 
-            if right_name:
-                chain.append(right_name)
+            chain.append(right_name)
 
     # qualify() annotates every Column node with its resolved source table.
-    schema_dict, source_columns = _build_schema_dict(all_schemas, table_to_schema)
-    has_postgres = "postgres" in source_dialects.values()
     for column in statement.find_all(exp.Column):
-        if has_postgres and isinstance(column.this, exp.Identifier):
+        if preserve_spelling and isinstance(column.this, exp.Identifier):
             # Save explicit input spelling before qualification quotes every
             # identifier. Generated columns from expanding * have no spelling.
-            column.meta["input_name"] = (
-                column.name if column.this.quoted else column.name.lower()
-            )
+            column.meta["input_name"] = (column.name, column.this.quoted)
         if not column.table:
             column.meta["was_bare"] = True
     try:
@@ -968,11 +997,9 @@ def extract_tables_and_columns(
 
     def record_column(key: str, column: exp.Column) -> None:
         name = column.name.lower()
-        spelling = column.meta.get("input_name")
-        if spelling is not None and source_dialects.get(key) == "postgres":
-            physical = source_columns.get(key, {}).get(name)
-            if physical is not None and physical != spelling:
-                raise ValueError(f"Cannot verify column {key}.{spelling}")
+        original = column.meta.get("input_name")
+        if original is not None:
+            check_spelling_for(key, *original)
         result[key].columns.add(name)
 
     # Walk every Column node; after qualify, col.table names the resolved table/alias.

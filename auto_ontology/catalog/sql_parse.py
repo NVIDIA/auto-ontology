@@ -23,7 +23,6 @@ from auto_ontology.catalog.store.queries import (
     get_candidate_sql_ids,
     get_sql_by_full_query,
     load_sqls_to_tables,
-    update_counters_and_timestamps_for_query_and_affected_data,
 )
 from auto_ontology.catalog.parsers.sqlglot_extractor import (
     ExtractionResult,
@@ -339,19 +338,28 @@ def _try_merge_with_graph(
 ) -> bool:
     """Check whether an equivalent query already exists in the graph.
 
-    1. Exact text with the same table and column IDs.
+    1. Exact text, rechecking the source and repairing stale bindings on write.
     2. Structural comparison against candidates pre-filtered by
        table-set, column-set (leaves), and AST node count — mirroring
        the old ``get_sqls_connected_to_tables`` heuristic.
 
     Returns ``True`` if a match was found and counters were updated.
     """
-    exact_id = get_sql_by_full_query(sql_text, query_obj)
-    if exact_id:
-        update_counters_and_timestamps_for_query_and_affected_data(
-            identical_sql_id=exact_id,
-            sql_node=query_obj.sql_node,
-        )
+    if get_sql_by_full_query(sql_text):
+        if add_history_query(query_obj) and not sqls_tbls_df.empty:
+            # Later literal variants in this batch must see the repaired bindings.
+            sql_id = query_obj.sql_node.get_id()
+            matches = sqls_tbls_df.index[sqls_tbls_df["sql_id"] == sql_id]
+            for index in matches:
+                sqls_tbls_df.loc[index] = {
+                    "sql_id": sql_id,
+                    "tbls": query_obj.get_tables_ids(),
+                    "cols": query_obj.get_column_ids(),
+                    "nodes_count": query_obj.get_nodes_counter(),
+                    "join_count": query_obj.get_join_count(),
+                    "union_count": query_obj.get_union_count(),
+                    "sql_full_query": sql_text,
+                }
         logger.info("Found existing SQL in graph by full text; updated counters.")
         return True
 
@@ -368,10 +376,7 @@ def _try_merge_with_graph(
         if not cand_sql:
             continue
         if _compare_queries(sql_text, cand_sql, dialects):
-            update_counters_and_timestamps_for_query_and_affected_data(
-                identical_sql_id=cand["sql_id"],
-                sql_node=query_obj.sql_node,
-            )
+            add_history_query(query_obj, equivalent_id=cand["sql_id"])
             logger.info(
                 "Found structurally equivalent SQL %s in graph; updated counters.",
                 cand["sql_id"],
@@ -450,7 +455,10 @@ def _try_merge_in_memory(
         if new_norm == existing_norm:
             props = existing_q.sql_node.get_properties()
             props["total_counter"] = props.get("total_counter", 0) + sql_count
-            existing_q.sql_node.add_property("total_counter", props["total_counter"])
+            props["last_query_timestamp"] = max(
+                props["last_query_timestamp"],
+                query_obj.sql_node.get_properties()["last_query_timestamp"],
+            )
             # Carry over the incoming query's per-month counters so a
             # different month from the deduplicated query is not lost.
             for key, val in query_obj.sql_node.get_properties().items():

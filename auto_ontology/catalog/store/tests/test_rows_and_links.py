@@ -384,6 +384,167 @@ def test_history_does_not_merge_identical_text_across_databases(
         )
 
 
+def test_matching_ids_cannot_claim_history_with_an_unknown_source() -> None:
+    from auto_ontology.server.sql_utils import get_schemas
+
+    db = _db_name()
+    table, column = _column(db, "orders", "id")
+    sql = f"SELECT id FROM shop.orders -- {db}"
+    query = sql_parse.parse_query_single(sql, get_schemas(db), ["postgres"])
+    assert query
+    try:
+        pg_queries.add_history_query(query)
+        # Migration leaves the source unknown when a surviving physical
+        # binding and a review of a reset database disagree.
+        store().query_write(
+            s.sql_query.update()
+            .where(s.sql_query.c.id == query.id)
+            .values(source_database_name=None)
+        )
+        with pytest.raises(pg_queries.SqlBindingConflict):
+            pg_queries.add_history_query(query)
+        with pytest.raises(pg_queries.SqlBindingConflict):
+            pg_queries.add_artifact_query(query)
+        _check_history(sql, table, column, count=1)
+    finally:
+        store().query_write(s.sql_query.delete().where(s.sql_query.c.id == query.id))
+
+
+def test_artifact_can_restore_empty_history_but_cannot_expand_live_bindings() -> None:
+    from auto_ontology.server.sql_utils import get_schemas
+
+    db = _db_name()
+    table, column = _column(db, "orders", "id")
+    sql = f"SELECT id FROM shop.orders -- {db}"
+    query = sql_parse.parse_query_single(sql, get_schemas(db), ["postgres"])
+    assert query
+    try:
+        pg_queries.add_history_query(query)
+        store().query_write(
+            s.sql_query__column.delete().where(
+                s.sql_query__column.c.sql_query_id == query.id
+            )
+        )
+        with pytest.raises(pg_queries.SqlBindingConflict):
+            pg_queries.add_artifact_query(query)
+        assert pg_queries.add_history_query(query)
+        _check_history(sql, table, column, count=2)
+
+        store().query_write(
+            s.catalog_table.delete().where(s.catalog_table.c.id == table)
+        )
+        new_table, new_column = _column(db, "orders", "id")
+        restored = sql_parse.parse_query_single(sql, get_schemas(db), ["postgres"])
+        assert restored
+        pg_queries.add_artifact_query(restored)
+        assert restored.sql_node.get_id() == query.id
+        _check_history(sql, new_table, new_column, count=2)
+    finally:
+        store().query_write(s.sql_query.delete().where(s.sql_query.c.id == query.id))
+
+
+@pytest.mark.parametrize(
+    "label", [registry.LABEL_SQL_ATTRIBUTE, Labels.CUSTOM_ANALYSIS]
+)
+def test_history_restores_only_the_original_source_after_a_reset(label: str) -> None:
+    from auto_ontology.dal import reset
+    from auto_ontology.dal.session import write_transaction
+    from auto_ontology.server.sql_utils import get_schemas
+
+    east, west = _db_name(), _db_name()
+    _column(east, "orders", "id")
+    _column(west, "orders", "id")
+    sql = f"WITH orders AS (SELECT id FROM shop.orders) SELECT id FROM orders WHERE id > 1 -- {east}"
+    artifact = _node(label, {"name": east}, {"name": east})
+    query = sql_parse.parse_query_single(sql, get_schemas(east), ["postgres"])
+    assert query
+    query.edges.append((artifact, query.sql_node, {Props.ANALYSIS_ID: artifact.id}))
+    try:
+        pg_queries.add_artifact_query(query)
+        with write_transaction():
+            reset._delete_data_rows(east)
+        table_id, column_id = _column(east, "orders", "id")
+        rows = pd.DataFrame(
+            [
+                {"query_text": sql, "end_time": pd.Timestamp("2026-02-01")},
+                {
+                    "query_text": sql.replace("> 1", "> 2"),
+                    "end_time": pd.Timestamp("2026-01-01"),
+                },
+            ]
+        )
+        assert sql_parse.populate_queries(
+            get_schemas(west), rows.head(1), 1, ["postgres"]
+        )
+        assert not sql_parse.populate_queries(get_schemas(east), rows, 1, ["postgres"])
+        _check_history(sql, table_id, column_id, count=2)
+        assert pg_queries.get_sql_by_full_query(sql) == query.id
+        assert not pg_queries.get_sql_by_full_query(rows.iloc[1]["query_text"])
+        row = store().query_read(
+            select(s.sql_query).where(s.sql_query.c.id == query.id)
+        )[0]
+        assert row["last_query_timestamp"].month == 2
+        link = registry.link_spec(Edges.HAS_SQL, label, Labels.SQL)
+        assert store().query_read(
+            select(link.table).where(link.table.c.sql_query_id == query.id)
+        )
+    finally:
+        owner = registry.entity_spec(label).table
+        store().query_write(owner.delete().where(owner.c.name == east))
+        store().query_write(
+            s.sql_query.delete().where(s.sql_query.c.sql_full_query.like(f"%{east}"))
+        )
+
+
+def test_history_replaces_stale_pair_refs_but_retains_other_statements() -> None:
+    from auto_ontology.server.sql_utils import get_schemas
+
+    db = _db_name()
+    (_, a), (_, b), (_, c) = [_column(db, table, "id") for table in ("a", "b", "c")]
+    sql = (
+        "SELECT a.id FROM shop.a a CROSS JOIN shop.b b JOIN shop.c c ON a.id = c.id "
+        f"WHERE b.id > 1 UNION ALL SELECT c.id FROM shop.c c -- {db}"
+    )
+    schemas = get_schemas(db)
+    # Simulate a legacy parse that bound c.id to b.id. Both a.id and b.id
+    # remain referenced, but their pair no longer belongs to this statement.
+    prior = sql_parse.parse_query_single(
+        sql.replace("shop.c", "shop.b"), schemas, ["postgres"]
+    )
+    assert prior
+    prior.sql_node.add_property("sql_full_query", sql)
+    prior.sql_node.add_property("join_count", 0)
+    prior.sql_node.add_property("union_count", 0)
+    try:
+        pg_queries.add_history_query(prior)
+        for link in (s.column__join, s.column__union):
+            store().query_write(
+                link.update()
+                .where(link.c.source_column_id == a, link.c.target_column_id == b)
+                .values(refs=[f"{prior.id}|old", "other|keep"])
+            )
+        current = sql_parse.parse_query_single(sql, schemas, ["postgres"])
+        assert current
+        pg_queries.add_history_query(current)
+        assert current.sql_node.get_id() == prior.id
+        row = store().query_read(
+            select(s.sql_query).where(s.sql_query.c.id == prior.id)
+        )[0]
+        assert row["join_count"] == row["union_count"] == 1
+        assert row["total_counter"] == 2
+        for link in (s.column__join, s.column__union):
+            refs = {
+                r["target_column_id"]: r["refs"]
+                for r in store().query_read(
+                    select(link).where(link.c.source_column_id == a)
+                )
+            }
+            assert refs[b] == ["other|keep"]
+            assert len(refs[c]) == 1 and refs[c][0].startswith(f"{prior.id}|")
+    finally:
+        store().query_write(s.sql_query.delete().where(s.sql_query.c.id == prior.id))
+
+
 def test_unknown_link_shape_raises() -> None:
     with pytest.raises(registry.UnknownLink):
         registry.link_spec(Edges.FOREIGN_KEY, Labels.DB, Labels.SCHEMA)

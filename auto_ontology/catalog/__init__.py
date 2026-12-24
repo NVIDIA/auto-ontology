@@ -4,12 +4,13 @@
 
 """Auto Ontology-owned catalog layer — the data catalog's vocabulary and write path.
 
-The public surface is deliberately four entry points:
+The public entry points are:
 
 * :func:`auto_ontology.catalog.ingest_catalog` — extract a connector's catalog and write it
 * :func:`auto_ontology.catalog.sql_parse.parse_query_single` — parse one SQL statement
   against the catalog
-* :func:`auto_ontology.catalog.store.queries.add_query` — persist a parsed query
+* :func:`auto_ontology.catalog.store.queries.add_history_query` — record a sighting
+* :func:`auto_ontology.catalog.store.queries.add_artifact_query` — save a definition
 * :class:`auto_ontology.catalog.model.Schema` / :class:`auto_ontology.catalog.model.CatalogNode`
 
 Everything above :mod:`auto_ontology.catalog.store` is storage-agnostic — keep SQL and

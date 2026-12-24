@@ -226,6 +226,38 @@ def _document(world: World):
     )
 
 
+def test_import_rejects_sql_bound_to_another_sources_history(world: World) -> None:
+    from auto_ontology.catalog.store.queries import (
+        SqlBindingConflict,
+        add_history_query,
+    )
+    from auto_ontology.server.model_interchange.schemas import ModelCustomAnalysis
+    from auto_ontology.server.sql_utils import get_schemas, validate_sql
+
+    source = World(f"{world.prefix}-history")
+    sql = f"SELECT id FROM orders /* {world.prefix} */"
+    history = validate_sql(sql, ["postgres"], get_schemas(source.prefix))
+    add_history_query(history)
+    try:
+        document = _document(world)
+        name = f"{world.prefix}-analysis"
+        document.semantic_layer.custom_analyses.append(
+            ModelCustomAnalysis(
+                id=name, name=name, sql=sql, sql_column_is=[world.order_id]
+            )
+        )
+        with pytest.raises(mi.ModelImportValidationError, match=name) as error:
+            mi.apply_import_model(document, replace=False)
+        assert isinstance(error.value.__cause__, SqlBindingConflict)
+        assert not store().query_read(
+            select(s.custom_analysis.c.id).where(s.custom_analysis.c.name == name)
+        )
+    finally:
+        store().query_write(
+            s.sql_query.delete().where(s.sql_query.c.id == history.sql_node.get_id())
+        )
+
+
 @pytest.mark.parametrize(
     ("condition_column", "should_publish"),
     [("customer_id", True), ("missing_customer_id", False)],

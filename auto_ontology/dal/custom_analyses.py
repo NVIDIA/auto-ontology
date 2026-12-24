@@ -463,6 +463,14 @@ def custom_analysis_exists(database_name: str | None = None) -> bool:
 # ---------------------------------------------------------------------------
 
 
+def _lock_analysis(analysis_id: str) -> None:
+    store().query_read(
+        select(s.custom_analysis.c.id)
+        .where(s.custom_analysis.c.id == analysis_id)
+        .with_for_update()
+    )
+
+
 def detach_existing_sql_edges(analysis_id: str) -> None:
     """Unlink every statement from the analysis, leaving the statements alone.
 
@@ -471,11 +479,7 @@ def detach_existing_sql_edges(analysis_id: str) -> None:
     the same analysis then waits, so the caller's existence re-check that
     follows cannot be overtaken by a delete before its write.
     """
-    store().query_read(
-        select(s.custom_analysis.c.id)
-        .where(s.custom_analysis.c.id == analysis_id)
-        .with_for_update()
-    )
+    _lock_analysis(analysis_id)
     store().query_write(
         delete(s.custom_analysis__sql).where(
             s.custom_analysis__sql.c.analysis_id == analysis_id
@@ -484,30 +488,36 @@ def detach_existing_sql_edges(analysis_id: str) -> None:
 
 
 def delete_custom_analysis_node(analysis_id: str) -> None:
-    """Delete the analysis **and the statements it owns**.
-
-    The SQL's ``DETACH DELETE ca, sql`` deleted both, and that is preserved
-    rather than left to the cascade — which would only remove the link row. An
-    analysis's statement is not shared: it is parsed from text the user typed
-    into this analysis, so leaving it behind accumulates unreachable rows that
-    still show up in query-history reads.
-    """
+    """Remove the analysis and only statements with no history or other owner."""
     owned = select(s.custom_analysis__sql.c.sql_query_id).where(
         s.custom_analysis__sql.c.analysis_id == analysis_id
     )
-
-    # One unit: deleting the analysis first drops the link rows by cascade, so
-    # a failure before the second delete loses the only route back to those
-    # statements. They then survive as exactly the unreachable rows this
-    # function exists to prevent.
     with write_transaction():
-        sql_ids = [r["sql_query_id"] for r in store().query_read(owned)]
+        _lock_analysis(analysis_id)
+        # Serialize with writers reusing the same SQL before checking its owners.
+        statements = (
+            select(s.sql_query.c.id)
+            .where(s.sql_query.c.id.in_(owned))
+            .order_by(s.sql_query.c.id)
+            .with_for_update()
+        )
+        sql_ids = [r["id"] for r in store().query_read(statements)]
         store().query_write(
             delete(s.custom_analysis).where(s.custom_analysis.c.id == analysis_id)
         )
         if sql_ids:
             store().query_write(
-                delete(s.sql_query).where(s.sql_query.c.id.in_(sql_ids))
+                delete(s.sql_query).where(
+                    s.sql_query.c.id.in_(sql_ids),
+                    s.sql_query.c.total_counter == 0,
+                    s.sql_query.c.last_query_timestamp.is_(None),
+                    s.sql_query.c.id.not_in(
+                        select(s.custom_analysis__sql.c.sql_query_id)
+                    ),
+                    s.sql_query.c.id.not_in(
+                        select(s.sql_attribute__sql.c.sql_query_id)
+                    ),
+                )
             )
 
 
