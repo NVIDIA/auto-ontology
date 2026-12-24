@@ -473,6 +473,22 @@ def test_showing_scale_direction_keeps_units_and_scope(
     )
 
 
+def test_an_owner_format_does_not_hide_the_scale_direction(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_CLIP_CATALOG", "true")
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_MAX_DESCRIPTION_CHARS", "160")
+    marker = "Format of deliveries.score: 000."
+    text = (
+        f"{marker} Delay risk is High below 30, Medium from 30 through 69, and Low "
+        "at 70 or above. Timeliness and delay risk use the same cutoffs in opposite directions."
+    )
+    shown = tool._described(text, False, data_type="INT")
+    assert shown.startswith(marker)
+    assert shown.endswith("opposite directions.")
+    assert len(shown) <= 160
+
+
 def test_a_separate_comparison_after_or_above_keeps_its_operand(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

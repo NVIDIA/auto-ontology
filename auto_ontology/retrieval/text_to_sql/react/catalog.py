@@ -599,12 +599,16 @@ def _compact_scale(text: str, limit: int) -> str:
     direction = re.search(r"\b(?:same|opposite) directions?\b", text, re.I)
     if not direction or direction.end() < limit:
         return text
+    # Keep the owner's format verbatim, outside the prose being abbreviated.
+    marker = re.match(r"Format of \w+\.\w+: [\w./%-]+\. ", text)
+    prefix = marker.group() if marker else ""
+    prose = text[len(prefix) :]
     # Limit this to plain prose with labeled bands. Quotes can delimit an
     # exact stored value, and "5 points below 30" is an offset.
-    if re.search(r"[^\w ,.]", text):
+    if re.search(r"[^\w ,.]", prose):
         return text
     compact = re.sub(
-        r"\b(High|Low) below (\d+)(?=,|\.(?:\s|$)|$)", r"\1 <\2", text, flags=re.I
+        r"\b(High|Low) below (\d+)(?=,|\.(?:\s|$)|$)", r"\1 <\2", prose, flags=re.I
     )
     compact = re.sub(
         r"\b(Medium|Moderate) from (\d+) through (\d+)(?=,|\.(?:\s|$)|$)",
@@ -618,7 +622,7 @@ def _compact_scale(text: str, limit: int) -> str:
         compact,
         flags=re.I,
     )
-    return compact if len(compact) <= limit else text
+    return prefix + compact if len(prefix) + len(compact) <= limit else text
 
 
 def _described(text: Any, certified: Any, *, data_type: str | None = None) -> str:
