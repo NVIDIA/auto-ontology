@@ -801,7 +801,14 @@ def test_a_not_a_number_retry_after_is_ignored() -> None:
         assert llm_invoke._retry_after_seconds(error) is None
 
 
-@pytest.mark.parametrize("bad", ["not json", _requests.exceptions.ReadTimeout("slow")])
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "not json",
+        _requests.exceptions.ReadTimeout("slow"),
+        Exception("litellm.Timeout: Request timed out."),
+    ],
+)
 def test_more_attempts_do_not_multiply_timeouts_or_bad_answers(
     monkeypatch: pytest.MonkeyPatch, bad: str | Exception
 ) -> None:
@@ -842,3 +849,30 @@ def test_an_invalid_attempt_count_names_the_setting(
     monkeypatch.setenv("LLM_RETRY_MAX_ATTEMPTS", raw)
     with pytest.raises(ValueError, match="LLM_RETRY_MAX_ATTEMPTS must be"):
         llm_invoke._positive_int_from_env("LLM_RETRY_MAX_ATTEMPTS", "3", "whole number")
+
+
+@pytest.mark.parametrize(
+    ("error", "max_attempts", "tries"),
+    [
+        (Exception("[429] Too Many Requests"), None, 8),
+        (Exception("Request timed out."), None, 3),
+        (_requests.exceptions.ReadTimeout("Read timed out."), None, 3),
+        # A caller that sets its own number keeps it.
+        (Exception("Request timed out."), 5, 5),
+    ],
+)
+def test_invoke_with_retry_spends_extra_attempts_on_rate_limits_only(
+    monkeypatch: pytest.MonkeyPatch,
+    error: Exception,
+    max_attempts: int | None,
+    tries: int,
+) -> None:
+    llm = MagicMock()
+    llm.invoke.side_effect = error
+    monkeypatch.setattr(llm_invoke, "RETRY_MAX_ATTEMPTS", 8)
+    monkeypatch.setattr(llm_invoke.time, "sleep", lambda _s: None)
+
+    with pytest.raises(type(error)):
+        llm_invoke.invoke_with_retry(llm, [], max_attempts=max_attempts)
+
+    assert llm.invoke.call_count == tries

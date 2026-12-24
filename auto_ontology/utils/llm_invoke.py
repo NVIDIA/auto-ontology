@@ -65,9 +65,9 @@ RETRY_MAX_ATTEMPTS = _positive_int_from_env(
     "LLM_RETRY_MAX_ATTEMPTS", "3", "whole number"
 )
 _RETRY_MAX_WAIT_S = 60.0
-# Of those, the tries a structured call may lose to timeouts and unusable
-# answers. Waiting does not cure these, and each costs a full model call, so a
-# higher RETRY_MAX_ATTEMPTS does not raise it.
+# Of those, the tries a call may lose to timeouts and unusable answers. Waiting
+# does not cure these, and each costs a full model call, so a higher
+# RETRY_MAX_ATTEMPTS does not raise it.
 _MAX_FAILED_ANSWERS = 3
 
 LLM_INVOKE_TIMEOUT_S = _positive_int_from_env(
@@ -217,6 +217,13 @@ def _is_retryable(e: Exception) -> bool:
     """Whether *e* signals a transient, retryable server condition."""
     return any(tok in str(e) for tok in _RETRYABLE_TOKENS) or (
         type(e).__name__ in _RETRYABLE_EXCEPTION_TYPES
+    )
+
+
+def _is_timeout(e: Exception) -> bool:
+    """Whether *e* says the model took too long, however the client words it."""
+    return type(e).__name__ in {"APITimeoutError", "ReadTimeout"} or any(
+        text in str(e) for text in ("timed out", "APITimeoutError", "ReadTimeout")
     )
 
 
@@ -659,7 +666,7 @@ def invoke_with_retry(
     llm: BaseChatModel,
     messages: list[BaseMessage],
     *,
-    max_attempts: int = RETRY_MAX_ATTEMPTS,
+    max_attempts: int | None = None,
     base_wait: float = 2.0,
     max_wait: float = 60.0,
 ):
@@ -671,13 +678,26 @@ def invoke_with_retry(
     rate-limited endpoint needs; the shorter waits of the other helpers here
     do not outlast it. An error that is not transient is raised at once, and
     so is the last one once the attempts run out.
+
+    Without *max_attempts* the call gets ``RETRY_MAX_ATTEMPTS`` tries, of which
+    ``_MAX_FAILED_ANSWERS`` may be timeouts. A caller that passes its own number
+    gets that many, whatever the error.
     """
+    max_timeouts = _MAX_FAILED_ANSWERS if max_attempts is None else max_attempts
+    if max_attempts is None:
+        max_attempts = RETRY_MAX_ATTEMPTS
+    timeouts = 0
     for attempt in range(max(max_attempts, 1)):
         try:
             with _inflight_guard():
                 return llm.invoke(messages)
         except Exception as e:
-            if not _is_retryable(e) or attempt >= max_attempts - 1:
+            timeouts += _is_timeout(e)
+            if (
+                not _is_retryable(e)
+                or attempt >= max_attempts - 1
+                or timeouts >= max_timeouts
+            ):
                 raise
             wait = min(max_wait, base_wait * 2**attempt)
             retry_after = _retry_after_seconds(e)
@@ -773,7 +793,7 @@ def safe_invoke_with_structured_output(
                 )
                 raise
         except Exception as e:
-            if type(e).__name__ == "APITimeoutError":
+            if _is_timeout(e):
                 failed_answers += 1
             if _is_retryable(e) and _may_retry(attempt):
                 wait = _retry_wait(attempt, e)
