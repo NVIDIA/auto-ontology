@@ -1949,6 +1949,42 @@ def test_documented_scales_survive_attribute_generation_and_scoped_retrieval(
     assert vendor in text
 
 
+def test_a_referenced_scale_identifies_which_column_uses_the_format(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from auto_ontology.semantic import attribute_descriptions
+
+    world.table("days")
+    world.column(
+        "days",
+        "day_key",
+        data_type="INT",
+        format="YYMMDD",
+        description="Keys below 240101 refer to archived orders.",
+    )
+    world.table("orders")
+    world.column("orders", "placed", data_type="INT", format="YYYYMMDD")
+    _link(
+        s.column_attribute__term,
+        attribute_id=world.attribute("day", owner="days.day_key"),
+        term_id=world.term("Day"),
+    )
+    world.references("orders.placed", "day")
+    monkeypatch.setattr(
+        attribute_descriptions,
+        "describe_columns",
+        lambda *_args, **_kwargs: {"day_key": "Calendar day."},
+    )
+    assert (
+        attribute_descriptions.describe_column_attributes(f"{world.prefix}-shopdb") == 1
+    )
+
+    (orders,) = d.fetch_tables_by_ids([world.tables["orders"]])
+    line = react_catalog._column_line(orders["columns"][0], {})
+    assert "Format of days.day_key: YYMMDD." in line
+    assert "format: YYYYMMDD" in line
+
+
 def test_semantic_fk_ends_name_the_owning_column(describable) -> None:
     (end,) = a.fetch_semantic_fk_ends(f"{describable.prefix}-shopdb")
 

@@ -195,11 +195,12 @@ def _describe_round(
             scale = _SCALE_RULE.search(source) or _SCALE_RULE.search(text)
             description = source if scale else text
             if scale and source and (value_format := _text(row.get("format"))):
-                # The information view clips the end. A substring match would
-                # also confuse YYMMDD with a mention of YYYYMMDD.
+                # An FK may display the owner's description beside a different
+                # local format. Name the owner before the information view clips it.
+                owner = f"{row['table_name']}.{name}"
                 marker = f"Format: {value_format}."
-                if not source.startswith(marker):
-                    description = f"{marker} {source.removesuffix(' ' + marker)}"
+                prose = source.removeprefix(marker + " ").removesuffix(" " + marker)
+                description = f"Format of {owner}: {value_format}. {prose}"
             if description:
                 descriptions[row["attribute_id"]] = description
     return store_attribute_descriptions(descriptions)

@@ -170,7 +170,7 @@ def test_a_documented_cutoff_keeps_the_value_format_once(
     written = dal["store"].call_args.args[0]["attr:orders.placed"]
     assert source in written
     assert written.count("YYMMDD") == 1
-    assert written.startswith("Format: YYMMDD.")
+    assert written.startswith("Format of orders.placed: YYMMDD.")
 
 
 def test_a_long_scale_cannot_hide_the_actual_format_inside_a_different_one(
@@ -188,13 +188,15 @@ def test_a_long_scale_cannot_hide_the_actual_format_inside_a_different_one(
     stage.describe_column_attributes("shop")
 
     written = dal["store"].call_args.args[0]["attr:orders.placed"]
-    assert written.startswith("Format: YYMMDD. Legacy extracts use YYYYMMDD.")
+    assert written.startswith(
+        "Format of orders.placed: YYMMDD. Legacy extracts use YYYYMMDD."
+    )
     assert source.strip() in written
     monkeypatch.setenv("TEXT_TO_SQL_REACT_MAX_INFORMATION_DESCRIPTION_CHARS", "200")
     shown = information._attribute_line(
         {"attr_name": "Placed", "attr_description": written}
     )
-    assert "Format: YYMMDD. Legacy extracts use YYYYMMDD." in shown
+    assert "Format of orders.placed: YYMMDD. Legacy extracts use YYYYMMDD." in shown
 
 
 def test_a_reference_out_of_the_column_is_named(dal) -> None:
