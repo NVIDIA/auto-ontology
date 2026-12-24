@@ -487,9 +487,13 @@ def create_connection(
     # truth for what gets ingested, so drop it.
     connection = {key: value for key, value in connection.items() if key != "schema"}
 
-    database_name = str(connection.get("database"))
+    database_name = str(connection.get("database") or "").strip()
     if not database_name:
         raise ValueError("Database name is required")
+    # Keep the payload and the serialized response on the same identity as the
+    # catalog key: a padded name would otherwise be advertised back to clients
+    # and then fail the lookup on update or delete.
+    connection["database"] = database_name
 
     # Raises InvalidTableFilterError (a ValueError) -> 422, rather than storing
     # a pattern that can never be honoured.
