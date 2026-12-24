@@ -11,11 +11,14 @@ import os
 import re
 import threading
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager, nullcontext
 from typing import Any, Mapping, NamedTuple
 from urllib.parse import unquote_plus, urlparse
 
 from auto_ontology.catalog.table_filter import TableFilter, from_connection
 from auto_ontology.connectors.base import SQLDatabase
+from auto_ontology.dal.scope_lock import share_scope
 
 from auto_ontology.connectors.connection_string_factory import build_connection_string
 from auto_ontology.connectors.bigquery import BigQueryDatabase
@@ -386,6 +389,8 @@ def _load_connector(
             redact_connection_string(cs),
         )
         return False
+    if connection is not None and isinstance(connector, MSSQLDatabase):
+        connector.saved_database = source.database
     database_name = connector.database_name
     if (existing_names and database_name in existing_names) or any(
         other.database_name == database_name for other in loaded
@@ -400,6 +405,53 @@ def _load_connector(
     return True
 
 
+@contextmanager
+def guard_catalog_publication(connector: SQLDatabase) -> Iterator[None]:
+    """Recheck a saved SQL Server extraction after reads, before publishing."""
+    if not isinstance(connector, MSSQLDatabase) or connector.saved_database is None:
+        yield
+        return
+
+    from auto_ontology.dal.connections import list_connections
+
+    name = connector.saved_database
+    with share_scope(name):
+        current = list_connections(database_name=name)
+        if len(current) != 1 or not connector.matches_settings(
+            build_connection_string(current[0]),
+            schema_filter(current[0]),
+            from_connection(current[0]),
+        ):
+            raise RuntimeError(f"Skipped stale SQL Server catalog write for {name}")
+        yield
+
+
+def _publish_retry(
+    source: _Source,
+    connector: SQLDatabase,
+    connection: dict[str, Any] | None,
+    generation: int,
+) -> bool:
+    """Revalidate after login and publish while API mutations are excluded."""
+    from auto_ontology.dal.connections import list_connections
+
+    # Never take the process cache lock during a database or Vault read.
+    guard = share_scope(source.database) if connection is not None else nullcontext()
+    with guard:
+        if connection is not None and list_connections(
+            database_name=source.database
+        ) != [connection]:
+            return False
+        with _connectors_condition:
+            if generation != _cache_generation or _connectors is None:
+                return False
+            if source not in _pending:
+                return False
+            _pending.remove(source)
+            _connectors.append(connector)
+            return True
+
+
 def _retry_connectors(
     sources: list[_Source],
     generation: int,
@@ -407,7 +459,6 @@ def _retry_connectors(
 ) -> None:
     """Retry unavailable sources off the request path and publish the results."""
     global _connectors, _pending, _retry_after, _retrying_generation
-    loaded: list[SQLDatabase] = []
     pending: list[_Source] = []
     # Resolve the current catalog once per batch, outside the cache lock.
     # A failed read must not replay old credentials or trigger env fallback.
@@ -422,7 +473,7 @@ def _retry_connectors(
         except Exception:
             logger.exception("Failed to refresh unavailable connections")
 
-    for source in sources:
+    for source in sources.copy():
         connection = None
         if source.env_url is None:
             if current is None:
@@ -441,32 +492,36 @@ def _retry_connectors(
                     logger.exception("Could not verify removal of %r", source.database)
                     pending.append(source)
                 continue
+        loaded: list[SQLDatabase] = []
         if not _load_connector(
             source, loaded, connection=connection, existing_names=existing_names
         ):
             pending.append(source)
+            continue
+        [connector] = loaded
+        try:
+            published = _publish_retry(source, connector, connection, generation)
+        except Exception:
+            logger.exception("Failed to verify retried connection %r", source.database)
+            published = False
+        if published:
+            existing_names.add(connector.database_name)
+            continue
+        pending.append(source)
+        try:
+            connector.close()
+        except Exception:
+            logger.exception("Failed to close an unpublished connector")
 
     with _connectors_condition:
-        if generation != _cache_generation or _connectors is None:
-            stale_connectors = loaded
-        else:
-            _connectors.extend(loaded)
+        if generation == _cache_generation and _connectors is not None:
             if not _connectors and not pending:
                 # The last failed record was deleted. Allow a fresh cold load.
                 _connectors = None
             _pending = pending
             _retry_after = time.monotonic() + _RETRY_INTERVAL_S
-            stale_connectors = []
         if _retrying_generation == generation:
             _retrying_generation = None
-
-    for connector in stale_connectors:
-        try:
-            connector.close()
-        except Exception:
-            logger.exception(
-                "Failed to close a stale connector after cache invalidation"
-            )
 
 
 class ConnectorSnapshot(NamedTuple):
