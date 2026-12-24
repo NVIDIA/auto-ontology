@@ -151,7 +151,8 @@ The identity needs `athena:StartQueryExecution`, `athena:GetQueryExecution`,
 `athena:GetQueryResults` and `athena:StopQueryExecution` on the workgroup, and
 read access to the Glue Data Catalog and the data in S3. It also needs read and
 write access to the result location when results go to your own bucket, and
-`athena:GetDataCatalog` for a catalog other than `AwsDataCatalog`.
+`athena:GetDataCatalog` on the `datacatalog` resource of a catalog other than
+`AwsDataCatalog`.
 
 Each connection needs its own catalog name. To connect a second account or
 region, register its Glue catalog in Athena under another name and point the

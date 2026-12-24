@@ -66,6 +66,9 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 import numpy as np
 import pandas as pd
+import sqlglot
+from sqlglot import exp
+from sqlglot.optimizer.scope import traverse_scope
 
 from auto_ontology.catalog.constants import TableTypes
 from auto_ontology.connectors.base import SQLDatabase, StatementTimeout
@@ -514,6 +517,46 @@ def _reads_as_select(query_text: str) -> bool:
     return _QUERY_KEYWORD.match(query_text, start) is not None
 
 
+def _with_database(query_text: str, database: str) -> str:
+    """Prefix the bare table names in *query_text* with the database it ran in.
+
+    The history hands over text alone, and the catalog matches a bare name to
+    any ingested schema that has a table called that. The prefix is spliced in
+    where each name stands, so the rest of the text is kept as typed. Names of
+    CTEs are left alone. Text sqlglot cannot parse is returned as it is: the
+    catalog reads it with the same parser and leaves it out.
+    """
+    try:
+        statement = sqlglot.parse_one(query_text, read="athena")
+        tables = {
+            id(source): source
+            for scope in traverse_scope(statement)
+            for source in scope.sources.values()
+            if isinstance(source, exp.Table) and source.name and not source.db
+        }
+    except (sqlglot.errors.SqlglotError, ValueError):
+        logger.debug("Could not parse a history statement to qualify its tables")
+        return query_text
+
+    starts: set[int] = set()
+    located = True
+    for table in tables.values():
+        start = table.this.meta.get("start")
+        if isinstance(start, int) and query_text.startswith(
+            (table.name, _quoted_identifier(table.name)), start
+        ):
+            starts.add(start)
+        else:
+            located = False
+        table.set("db", exp.to_identifier(database, quoted=True))
+    if not located:
+        return statement.sql(dialect="athena")
+    prefix = f"{_quoted_identifier(database)}."
+    for start in sorted(starts, reverse=True):
+        query_text = query_text[:start] + prefix + query_text[start:]
+    return query_text
+
+
 def _relation_unavailable(error: AthenaQueryError) -> bool:
     """Whether a statement failed because the catalog lacks what it read."""
     return error.state == "FAILED" and error.reason.upper().startswith(
@@ -592,7 +635,9 @@ class AthenaDatabase(SQLDatabase):
             allowlist = [str(pinned)]
         # Compared case-insensitively: Glue stores database names in lower case,
         # so a user typing "Sales" must still match the database named "sales".
-        self._schema_names: list[str] = sorted({s.strip() for s in allowlist})
+        self._schema_names: list[str] = sorted(
+            {s.strip().casefold(): s.strip() for s in allowlist}.values()
+        )
         self._schema_filter: set[str] | None = (
             {s.casefold() for s in self._schema_names} if self._schema_names else None
         )
@@ -1109,30 +1154,38 @@ class AthenaDatabase(SQLDatabase):
 
         A workgroup is shared by every database its users query, so a statement
         run with another catalog as its context, or with a database outside the
-        schema allowlist, is left out.
+        schema allowlist, is left out. Bare table names in the others are given
+        the database the statement ran in.
         """
         if not self._settings["include_query_history"]:
             return pd.DataFrame(columns=_QUERY_SCHEMA)
         window_start = datetime.now(timezone.utc) - timedelta(hours=int(hours))
         rows: list[tuple[datetime, str]] = []
         for workgroup in self._settings["history_workgroups"]:
+            found: list[tuple[datetime, str]] = []
             try:
-                rows.extend(self._workgroup_history(workgroup, window_start))
+                self._read_workgroup_history(workgroup, window_start, found)
             except Exception:
                 logger.exception(
                     "Failed to fetch Athena query history from workgroup %s",
                     workgroup,
                 )
+            # Kept when a later page failed: a long walk is many requests, and
+            # one of them failing must not discard what the others returned.
+            rows.extend(found)
         if not rows:
             return pd.DataFrame(columns=_QUERY_SCHEMA)
         rows.sort(key=lambda row: row[0], reverse=True)
         return pd.DataFrame(rows[:_QUERY_HISTORY_LIMIT], columns=_QUERY_SCHEMA)
 
     @_naming_connection_errors()
-    def _workgroup_history(
-        self, workgroup: str, window_start: datetime
-    ) -> list[tuple[datetime, str]]:
-        """Read one workgroup's executions that ended since *window_start*.
+    def _read_workgroup_history(
+        self,
+        workgroup: str,
+        window_start: datetime,
+        rows: list[tuple[datetime, str]],
+    ) -> None:
+        """Add one workgroup's executions that ended since *window_start* to *rows*.
 
         Athena offers no filter by time and does not promise an order, so the
         walk is not cut short at an old execution or at a page of them: an
@@ -1142,7 +1195,6 @@ class AthenaDatabase(SQLDatabase):
         """
         client = self._client()
 
-        rows: list[tuple[datetime, str]] = []
         examined = 0
         pages = client.get_paginator("list_query_executions").paginate(
             WorkGroup=workgroup,
@@ -1169,7 +1221,6 @@ class AthenaDatabase(SQLDatabase):
                 or examined >= _QUERY_HISTORY_SCAN_LIMIT
             ):
                 break
-        return rows
 
     def _history_row(
         self, execution: dict[str, Any], window_start: datetime
@@ -1210,6 +1261,8 @@ class AthenaDatabase(SQLDatabase):
         end_time = status.get("CompletionDateTime") or status.get("SubmissionDateTime")
         if end_time is None or end_time < window_start:
             return None
+        if database:
+            query_text = _with_database(query_text, str(database))
         return end_time, query_text
 
     def get_pks(self) -> pd.DataFrame:

@@ -1870,7 +1870,7 @@ def test_history_leaves_out_queries_run_in_a_schema_that_was_not_ingested() -> N
     )
 
     assert sorted(database.get_queries()["query_text"]) == [
-        "SELECT 1 FROM orders",
+        'SELECT 1 FROM "sales".orders',
         "SELECT 3 FROM sales.orders",
     ]
 
@@ -1881,7 +1881,9 @@ def test_history_is_not_narrowed_without_a_schema_allowlist() -> None:
         database, "primary", [_execution("SELECT 1 FROM orders", database="finance")]
     )
 
-    assert database.get_queries()["query_text"].tolist() == ["SELECT 1 FROM orders"]
+    assert database.get_queries()["query_text"].tolist() == [
+        'SELECT 1 FROM "finance".orders'
+    ]
 
 
 def test_history_reads_the_text_of_executions_without_a_substatement_type() -> None:
@@ -2146,6 +2148,97 @@ def test_history_is_empty_for_a_quiet_workgroup() -> None:
 # ----------------------------------------------------------------------
 # Lifecycle
 # ----------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("query", "expected"),
+    [
+        ("SELECT * FROM orders", 'SELECT * FROM "sales".orders'),
+        ('SELECT * FROM "orders" o', 'SELECT * FROM "sales"."orders" o'),
+        ("SELECT * FROM finance.orders", "SELECT * FROM finance.orders"),
+        (
+            "SELECT o.id -- caf\u00e9\nFROM orders o, items",
+            'SELECT o.id -- caf\u00e9\nFROM "sales".orders o, "sales".items',
+        ),
+        # A CTE is not a table, even one named like the table it reads.
+        (
+            "WITH orders AS (SELECT * FROM orders) SELECT * FROM orders",
+            'WITH orders AS (SELECT * FROM "sales".orders) SELECT * FROM orders',
+        ),
+        (
+            "SELECT 1 FROM a WHERE EXISTS (SELECT 1 FROM b WHERE b.i = a.i)"
+            " UNION SELECT 1 FROM c",
+            'SELECT 1 FROM "sales".a WHERE EXISTS'
+            ' (SELECT 1 FROM "sales".b WHERE b.i = a.i)'
+            ' UNION SELECT 1 FROM "sales".c',
+        ),
+        (
+            "SELECT x FROM t CROSS JOIN UNNEST(arr) AS u(x)",
+            'SELECT x FROM "sales".t CROSS JOIN UNNEST(arr) AS u(x)',
+        ),
+        ("SELECT FROM WHERE (", "SELECT FROM WHERE ("),
+    ],
+)
+def test_history_names_the_database_a_bare_table_was_read_from(
+    query: str, expected: str
+) -> None:
+    database = AthenaDatabase(HISTORY_URL, schemas=["sales", "finance"])
+    _with_history(database, "primary", [_execution(query, database="sales")])
+
+    assert database.get_queries()["query_text"].tolist() == [expected]
+
+
+def test_history_links_a_bare_table_to_the_schema_it_ran_in() -> None:
+    from types import SimpleNamespace
+
+    from auto_ontology.catalog.parsers.sqlglot_extractor import (
+        extract_tables_and_columns,
+    )
+
+    database = AthenaDatabase(HISTORY_URL, schemas=["sales", "finance"])
+    _with_history(
+        database, "primary", [_execution("SELECT id FROM orders", database="sales")]
+    )
+    columns = pd.DataFrame({"table_name": ["orders"], "column_name": ["id"]})
+    # ``finance`` comes first, which is where a bare name used to land.
+    schemas = {
+        name: SimpleNamespace(
+            columns_df=columns, table_exists=lambda table: table == "orders"
+        )
+        for name in ("finance", "sales")
+    }
+    text = database.get_queries()["query_text"].iloc[0]
+
+    matches = extract_tables_and_columns(text, ["athena"], schemas).tables
+
+    assert [match.schema_name for match in matches.values()] == ["sales"]
+
+
+def test_a_failure_on_a_later_page_keeps_the_history_already_read() -> None:
+    database = AthenaDatabase(HISTORY_URL)
+    fake = _with_history(
+        database, "primary", [_execution(f"SELECT {n}") for n in range(4)]
+    )
+    read = fake.batch_get_query_execution
+
+    def fail_on_the_second_page(QueryExecutionIds: list[str]) -> dict[str, Any]:
+        if fake.batches:
+            raise RuntimeError("ThrottlingException")
+        return read(QueryExecutionIds)
+
+    fake.batch_get_query_execution = fail_on_the_second_page  # type: ignore[method-assign]
+
+    assert sorted(database.get_queries()["query_text"]) == ["SELECT 0", "SELECT 1"]
+
+
+def test_one_schema_named_in_two_cases_is_still_the_default_database() -> None:
+    database = AthenaDatabase(URL, schemas=["Sales", "sales"])
+    fake = _wire(database)
+
+    database.execute("SELECT 1")
+
+    context = fake.started[0]["QueryExecutionContext"]
+    assert context["Database"].casefold() == "sales"
 
 
 def test_ping_runs_a_real_query() -> None:
