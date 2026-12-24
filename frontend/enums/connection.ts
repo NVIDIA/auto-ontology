@@ -14,6 +14,7 @@ export enum ConnectionType {
 	TRINO = 'trino',
 	CLICKHOUSE = 'clickhouse',
 	BIGQUERY = 'bigquery',
+	PINOT = 'pinot',
 	FABRIC = 'fabric',
 	ODBC = 'odbc',
 }
@@ -29,6 +30,7 @@ export const connectionDisplayName: Record<ConnectionType, string> = {
 	[ConnectionType.TRINO]: 'Trino',
 	[ConnectionType.CLICKHOUSE]: 'ClickHouse',
 	[ConnectionType.BIGQUERY]: 'BigQuery',
+	[ConnectionType.PINOT]: 'Apache Pinot',
 	[ConnectionType.FABRIC]: 'Microsoft Fabric',
 	[ConnectionType.ODBC]: 'ODBC',
 };
@@ -56,6 +58,7 @@ export type ConnectionFieldKey =
 	| 'ssl_server_cert_dn'
 	| 'schema'
 	| 'http_scheme'
+	| 'controller'
 	| 'sso_federation'
 	| 'auth_mode'
 	| 'credentials_json'
@@ -71,6 +74,8 @@ export type ConnectionFieldKey =
 	| 'dialect'
 	| 'token_auth'
 	| 'include_query_history'
+	| 'multistage'
+	| 'verify_ssl'
 	| 'table_allow_regex'
 	| 'table_deny_regex';
 
@@ -384,6 +389,65 @@ export const CONNECTION_FIELDS: Record<ConnectionType, ConnectionField[]> = {
 			placeholder: 'US',
 			optional: true,
 			hint: 'Optional BigQuery processing location, for example US or EU.',
+		},
+	],
+	[ConnectionType.PINOT]: [
+		{
+			key: 'host',
+			label: 'Broker Host',
+			placeholder: 'pinot-broker.example.com',
+			hint: 'The broker runs queries. A pasted https:// or http:// is kept as the transport; with a password or token, http also needs Protocol set to http.',
+		},
+		{ key: 'port', label: 'Broker Port', placeholder: '8099', optional: true },
+		{
+			key: 'controller',
+			label: 'Controller URL',
+			placeholder: 'https://pinot-controller.example.com:9443',
+			optional: true,
+			hint: 'Table schemas are read from the controller, with the same credentials as the broker. Leave empty to use the broker host on port 9000. An http:// controller with a password or token needs Protocol set to http.',
+		},
+		{
+			key: 'user',
+			label: 'User',
+			optional: true,
+			hint: 'Leave empty for an unauthenticated cluster, or to send the password below as a bearer token.',
+		},
+		{
+			key: 'password',
+			label: 'Password or Token',
+			secret: true,
+			optional: true,
+			hint: 'With a user, sent as basic auth. Without one, sent as a bearer token, the shape of a managed Pinot API key.',
+		},
+		{
+			key: 'database',
+			label: 'Database',
+			placeholder: 'default',
+			defaultValue: 'default',
+			hint: 'The Pinot database to ingest, which also names the connection. Clusters without logical databases (before Pinot 1.1) keep every table in default.',
+		},
+		{
+			key: 'http_scheme',
+			label: 'Protocol',
+			placeholder: 'http',
+			optional: true,
+			hint: 'Leave empty to use a scheme pasted in the broker host, or else https when a password or token is set or on ports 443 and 8443, and http otherwise.',
+		},
+		{
+			key: 'multistage',
+			label: 'Multi-Stage Engine',
+			defaultValue: 'true',
+			optional: true,
+			boolean: true,
+			hint: 'Runs queries on the multi-stage engine, which supports joins. Turn off for a cluster that does not run it.',
+		},
+		{
+			key: 'verify_ssl',
+			label: 'Verify TLS Certificate',
+			defaultValue: 'true',
+			optional: true,
+			boolean: true,
+			hint: 'Checks the broker and controller certificates over https. Turn off only for a cluster with a self-signed or private-CA certificate you trust.',
 		},
 	],
 	[ConnectionType.FABRIC]: [

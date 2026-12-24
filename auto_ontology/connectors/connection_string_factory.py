@@ -24,6 +24,7 @@ DEFAULT_HEAVYDB_PORT = "6274"
 DEFAULT_KYUUBI_PORT = "10000"
 DEFAULT_TRINO_PORT = "8080"
 DEFAULT_CLICKHOUSE_PORT = "8123"
+DEFAULT_PINOT_BROKER_PORT = "8099"
 DEFAULT_FABRIC_PORT = "1433"
 DEFAULT_HEAVYDB_PROTOCOL = "binary"
 
@@ -91,6 +92,79 @@ def _encode_private_key(pem: str) -> str:
     if "BEGIN" not in pem:
         return pem
     return base64.urlsafe_b64encode(pem.encode()).decode()
+
+
+def _pinot_port(value: str) -> str:
+    """Return a numeric TCP port, never URL syntax."""
+    if not re.fullmatch(r"[0-9]{1,5}", value) or not 1 <= int(value) <= 65535:
+        raise ValueError("Pinot port must be an integer between 1 and 65535")
+    return str(int(value))
+
+
+def _pinot_flag(connection: dict[str, Any], key: str) -> bool | None:
+    """A Pinot on/off setting: a real bool from the form, or a string form from
+    a hand-edited connection. None when unset or blank."""
+    value = connection.get(key)
+    if value is None or isinstance(value, bool):
+        return value
+    flag = str(value).strip().lower()
+    if not flag:
+        return None
+    if flag not in ("1", "true", "yes", "on", "0", "false", "no", "off"):
+        raise ValueError(f"Pinot {key} must be a boolean")
+    return flag in ("1", "true", "yes", "on")
+
+
+def _pinot_broker(connection: Mapping[str, Any]) -> tuple[str, str, str]:
+    """Split a pasted broker endpoint into its scheme, host and port.
+
+    Only an authority is accepted. A path, query string, fragment or userinfo
+    would otherwise reach the URL ahead of the connection's own options, so
+    ``broker/db?http_scheme=http&x=`` could turn an https connection with
+    credentials into plain http.
+
+    Returns:
+        The scheme pasted in front of the host (``""`` if none), the host --
+        an IPv6 address in brackets -- and the port pasted after it (``""`` if
+        none).
+    """
+    host = _require(connection, "host").rstrip("/")
+    scheme = ""
+    if host.lower().startswith(("https://", "http://")):
+        scheme, host = host.split("://", 1)
+        scheme = scheme.lower()
+    if any(char in host for char in "/?#@\\") or any(
+        char.isspace() or ord(char) < 32 or ord(char) == 127 for char in host
+    ):
+        raise ValueError(
+            "Pinot broker host must be a host name or address, with no path, "
+            "credentials or URL options"
+        )
+    port = ""
+    if host.startswith("["):
+        address, bracket, rest = host[1:].partition("]")
+        if not bracket or not re.fullmatch(r"[0-9A-Fa-f:.]+", address):
+            raise ValueError("Pinot broker host has a malformed IPv6 address")
+        if rest:
+            if not rest.startswith(":"):
+                raise ValueError("Pinot broker host has a malformed IPv6 address")
+            port = _pinot_port(rest[1:])
+        host = f"[{address}]"
+    elif host.count(":") > 1:
+        # A bare IPv6 address: its colons are not a port separator.
+        if not re.fullmatch(r"[0-9A-Fa-f:.]+", host):
+            raise ValueError("Pinot broker host has a malformed IPv6 address")
+        host = f"[{host}]"
+    else:
+        # A pasted endpoint carries its port too. Appending the Port field (or
+        # the default) as well would yield ``host:443:8099``, which does not
+        # parse, so a port in the host is taken out and used as the fallback.
+        name, sep, candidate = host.partition(":")
+        if sep:
+            host, port = name, _pinot_port(candidate)
+        if not re.fullmatch(r"[A-Za-z0-9._-]+", host):
+            raise ValueError("Pinot broker host must be a host name or address")
+    return scheme, host, port
 
 
 def build_connection_string(connection: Mapping[str, Any]) -> str:
@@ -281,6 +355,82 @@ def build_connection_string(connection: Mapping[str, Any]) -> str:
             params.append(f"http_scheme={_enc(http_scheme)}")
 
         url = f"trino://{credentials}@{host}:{port}/{_enc(catalog)}"
+        if params:
+            url += f"?{'&'.join(params)}"
+        return url
+
+    if conn_type == "pinot":
+        # The host is the broker, which runs queries. A pasted scheme is kept as
+        # the transport, since the broker port alone rarely implies TLS.
+        scheme_from_host, host, port_from_host = _pinot_broker(connection)
+        # Optional, as in the URL: a cluster without logical databases keeps
+        # every table in "default".
+        database = str(connection.get("database") or "").strip() or "default"
+        explicit_port = str(connection.get("port") or "").strip()
+        # A pasted URL without a port means its scheme's port, as it does for
+        # the controller: that is how a broker behind an ingress is addressed.
+        scheme_port = {"https": "443", "http": "80"}.get(scheme_from_host)
+        port = (
+            _pinot_port(explicit_port)
+            if explicit_port
+            else port_from_host or scheme_port or DEFAULT_PINOT_BROKER_PORT
+        )
+
+        # Both credentials are optional: an open cluster takes none. A password
+        # with no user is a bearer token -- the shape of a managed Pinot API key
+        # -- and travels as ``token=`` rather than as basic auth.
+        # The password is sent as entered: a credential can legitimately begin
+        # or end with whitespace, and only a blank one means "none".
+        user = str(connection.get("user") or "").strip()
+        password = str(connection.get("password") or "")
+        if not password.strip():
+            password = ""
+        credentials = ""
+        params = []
+        if user and password:
+            credentials = f"{_enc(user)}:{_enc(password)}@"
+        elif user:
+            credentials = f"{_enc(user)}@"
+        elif password:
+            params.append(f"token={_enc(password)}")
+
+        # Metadata comes from the controller, which defaults to the broker's
+        # host on port 9000 in the connector when unset.
+        controller = str(connection.get("controller") or "").strip().rstrip("/")
+        if controller:
+            # The connector refuses this too; checking here gives the form a
+            # plain message before any other setting is looked at.
+            authority = controller.split("://", 1)[-1].split("/", 1)[0]
+            if "@" in authority:
+                raise ValueError(
+                    "Pinot controller URL must not contain credentials; "
+                    "use the password or token field"
+                )
+            params.append(f"controller={_enc(controller)}")
+        explicit_scheme = str(connection.get("http_scheme") or "").strip().lower()
+        if explicit_scheme and scheme_from_host and explicit_scheme != scheme_from_host:
+            # Either answer could be the mistake, and picking http would send
+            # credentials in cleartext to a broker pasted as https.
+            raise ValueError(
+                f"Pinot broker address uses {scheme_from_host}:// but Protocol "
+                f"is {explicit_scheme}; make them match or leave Protocol empty"
+            )
+        if scheme_from_host == "http" and not explicit_scheme and (user or password):
+            # Credentials otherwise imply https; a pasted http:// alone is too
+            # easy to carry over from a browser tab to count as consent.
+            raise ValueError(
+                "Pinot broker address uses http:// with credentials; set "
+                "Protocol to http to send them in cleartext, or use https://"
+            )
+        http_scheme = explicit_scheme or scheme_from_host
+        if http_scheme:
+            params.append(f"http_scheme={_enc(http_scheme)}")
+        # Both default to on in the connector, so only "off" is written.
+        for flag in ("multistage", "verify_ssl"):
+            if _pinot_flag(connection, flag) is False:
+                params.append(f"{flag}=false")
+
+        url = f"pinot://{credentials}{host}:{port}/{_enc(database)}"
         if params:
             url += f"?{'&'.join(params)}"
         return url

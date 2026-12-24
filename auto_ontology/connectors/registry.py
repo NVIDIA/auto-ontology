@@ -26,6 +26,7 @@ from auto_ontology.connectors.kyuubi import KyuubiDatabase
 from auto_ontology.connectors.mysql import MySQLDatabase
 from auto_ontology.connectors.odbc import ODBCDatabase
 from auto_ontology.connectors.oracle import OracleDatabase
+from auto_ontology.connectors.pinot import PinotDatabase
 from auto_ontology.connectors.postgres import PostgresDatabase
 from auto_ontology.connectors.snowflake import SnowflakeDatabase
 from auto_ontology.connectors.sqlite import SQLiteDatabase
@@ -58,6 +59,7 @@ CONNECTOR_REGISTRY: dict[str, type[SQLDatabase]] = {
     "clickhouse": ClickHouseDatabase,
     "heavydb": HeavyDBDatabase,
     "kyuubi": KyuubiDatabase,
+    "pinot": PinotDatabase,
     "sqlite": SQLiteDatabase,
     "trino": TrinoDatabase,
     "bigquery": BigQueryDatabase,
@@ -103,10 +105,17 @@ def _redact_query(query: str) -> str:
     pairs = []
     for pair in query.split("&"):
         name, separator, value = pair.partition("=")
-        decoded = unquote_plus(name)
+        # Tab, CR and LF are dropped as ``urllib.parse`` drops them before it
+        # splits a URL: ``to<TAB>ken=`` reaches a connector as ``token=``.
+        decoded = unquote_plus(re.sub(r"[\t\r\n]", "", name))
         if separator and value:
             if decoded == "truststore_data":
                 pair = f"{name}=<keystore>"
+            elif decoded == "controller":
+                # Pinot's controller URL. Credentials pasted into it are
+                # refused, but the refused string is still logged, and a
+                # secret can sit in the userinfo, the path or the query.
+                pair = f"{name}=***"
             elif _SECRET_QUERY_NAME.search(decoded):
                 pair = f"{name}=***"
         pairs.append(pair)
@@ -123,7 +132,8 @@ def redact_connection_string(connection_string: str) -> str:
     and runs to hundreds of kilobytes, which would otherwise be emitted verbatim
     on every connector failure. Secrets that travel in the query string rather
     than the password slot — a BigQuery service-account key, a Snowflake private
-    key and its passphrase, a Kyuubi truststore password — are masked by name.
+    key and its passphrase, a Kyuubi truststore password, a Pinot bearer token —
+    are masked by name.
     """
     base, question, query = connection_string.partition("?")
     connection_string = base + question + _redact_query(query)

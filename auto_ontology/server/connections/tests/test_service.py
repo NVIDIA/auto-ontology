@@ -779,6 +779,224 @@ def test_update_connection_refuses_a_fabric_record_missing_a_required_field() ->
     write_secret.assert_not_called()
 
 
+def test_create_connection_refuses_a_pinot_record_the_factory_rejects() -> None:
+    connection = {
+        "type": "pinot",
+        "host": "broker.example.com",
+        "port": "65536",
+        "database": "default",
+    }
+    with (
+        patch.object(service, "_database_already_connected", return_value=False),
+        patch.object(service, "insert_connection") as insert_connection,
+        patch.object(service, "write_secret") as write_secret,
+        patch.object(service, "trigger_ingest"),
+    ):
+        with pytest.raises(ValueError, match="port"):
+            service.create_connection(connection=connection)
+
+    insert_connection.assert_not_called()
+    write_secret.assert_not_called()
+
+
+def _pinot_connection(**overrides: object) -> dict[str, object]:
+    return {
+        "type": "pinot",
+        "host": "broker.example.com",
+        "database": "database",
+        "password": "token",
+        **overrides,
+    }
+
+
+def test_create_connection_refuses_credentials_in_the_pinot_controller_url() -> None:
+    with (
+        patch.object(service, "_database_already_connected", return_value=False),
+        patch.object(service, "insert_connection") as insert_connection,
+        patch.object(service, "write_secret") as write_secret,
+        patch.object(service, "trigger_ingest"),
+    ):
+        with pytest.raises(ValueError, match="must not contain credentials"):
+            service.create_connection(
+                connection=_pinot_connection(controller="https://admin:s3cret@ctl")
+            )
+
+    insert_connection.assert_not_called()
+    write_secret.assert_not_called()
+
+
+def test_update_connection_refuses_credentials_in_the_pinot_controller_url() -> None:
+    with (
+        patch.object(service, "_stored_connection", return_value=_pinot_connection()),
+        patch.object(service, "insert_connection") as insert_connection,
+        patch.object(service, "write_secret") as write_secret,
+    ):
+        with pytest.raises(ValueError, match="must not contain credentials"):
+            service.update_connection(
+                database_name="database",
+                connection=_pinot_connection(controller="admin:s3cret@ctl:9000"),
+            )
+
+    insert_connection.assert_not_called()
+    write_secret.assert_not_called()
+
+
+def test_create_connection_refuses_a_token_sent_to_an_http_controller() -> None:
+    """The factory builds this string; only the connector's parser refuses it."""
+    with (
+        patch.object(service, "_database_already_connected", return_value=False),
+        patch.object(service, "insert_connection") as insert_connection,
+        patch.object(service, "write_secret") as write_secret,
+        patch.object(service, "trigger_ingest"),
+    ):
+        with pytest.raises(ValueError):
+            service.create_connection(
+                connection=_pinot_connection(controller="http://ctl:9000")
+            )
+
+    insert_connection.assert_not_called()
+    write_secret.assert_not_called()
+
+
+def test_update_connection_refuses_a_token_sent_to_an_http_controller() -> None:
+    with (
+        patch.object(service, "_stored_connection", return_value=_pinot_connection()),
+        patch.object(service, "insert_connection") as insert_connection,
+        patch.object(service, "write_secret") as write_secret,
+    ):
+        with pytest.raises(ValueError):
+            service.update_connection(
+                database_name="database",
+                connection=_pinot_connection(controller="http://ctl:9000"),
+            )
+
+    insert_connection.assert_not_called()
+    write_secret.assert_not_called()
+
+
+@pytest.mark.parametrize("name", [None, "  ", "\t"])
+def test_create_connection_names_a_blank_pinot_database_default(
+    name: str | None,
+) -> None:
+    """Pinot's database is optional, as in its connection string."""
+    connection = _pinot_connection(database=name, controller="https://ctl:9443")
+    if name is None:
+        del connection["database"]
+    with (
+        patch.object(
+            service, "_database_already_connected", return_value=False
+        ) as already_connected,
+        patch.object(service, "is_vault_configured", return_value=False),
+        patch.object(service, "insert_connection") as insert_connection,
+        patch.object(service, "invalidate_connectors_cache"),
+        patch.object(service, "refresh_chat_workers"),
+        patch.object(service, "trigger_ingest"),
+    ):
+        service.create_connection(connection=connection)
+
+    already_connected.assert_called_once_with("default")
+    assert insert_connection.call_args.kwargs["database_name"] == "default"
+    assert (
+        json.loads(insert_connection.call_args.kwargs["connection"])["database"]
+        == "default"
+    )
+
+
+@pytest.mark.parametrize("name", [None, "  "])
+def test_create_connection_refuses_a_blank_name_for_other_types(
+    name: str | None,
+) -> None:
+    connection = _snowflake_connection()
+    if name is None:
+        del connection["database"]
+    else:
+        connection["database"] = name
+    with (
+        patch.object(service, "insert_connection") as insert_connection,
+        patch.object(service, "write_secret") as write_secret,
+        patch.object(service, "trigger_ingest"),
+    ):
+        with pytest.raises(ValueError, match="Database name is required"):
+            service.create_connection(connection=connection)
+
+    insert_connection.assert_not_called()
+    write_secret.assert_not_called()
+
+
+def test_create_connection_stores_the_database_name_trimmed() -> None:
+    with (
+        patch.object(
+            service, "_database_already_connected", return_value=False
+        ) as already_connected,
+        patch.object(service, "is_vault_configured", return_value=False),
+        patch.object(service, "insert_connection") as insert_connection,
+        patch.object(service, "invalidate_connectors_cache"),
+        patch.object(service, "refresh_chat_workers"),
+        patch.object(service, "trigger_ingest"),
+    ):
+        service.create_connection(connection=_pinot_connection(database=" sales "))
+
+    already_connected.assert_called_once_with("sales")
+    assert insert_connection.call_args.kwargs["database_name"] == "sales"
+    stored = json.loads(insert_connection.call_args.kwargs["connection"])
+    assert stored["database"] == "sales"
+
+
+def test_update_to_an_http_controller_keeps_the_stored_token_off_it() -> None:
+    """A blank token means "unchanged", but it is not sent to a new controller."""
+    with (
+        patch.object(service, "_stored_connection", return_value=_pinot_connection()),
+        patch.object(service, "insert_connection") as insert_connection,
+        patch.object(service, "write_secret") as write_secret,
+    ):
+        with pytest.raises(ValueError, match="not reused"):
+            service.update_connection(
+                database_name="database",
+                connection=_pinot_connection(controller="http://ctl:9000", password=""),
+            )
+
+    insert_connection.assert_not_called()
+    write_secret.assert_not_called()
+
+
+def test_update_refuses_an_http_controller_with_a_reentered_token() -> None:
+    with (
+        patch.object(service, "_stored_connection", return_value=_pinot_connection()),
+        patch.object(service, "insert_connection") as insert_connection,
+        patch.object(service, "write_secret") as write_secret,
+    ):
+        with pytest.raises(ValueError, match="cleartext"):
+            service.update_connection(
+                database_name="database",
+                connection=_pinot_connection(controller="http://ctl:9000"),
+            )
+
+    insert_connection.assert_not_called()
+    write_secret.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"controller": "https://ctl:9443"},
+        {"controller": "http://ctl:9000", "http_scheme": "http"},
+    ],
+)
+def test_create_connection_accepts_valid_pinot_controllers(
+    overrides: dict[str, str],
+) -> None:
+    with (
+        patch.object(service, "_database_already_connected", return_value=False),
+        patch.object(service, "is_vault_configured", return_value=False),
+        patch.object(service, "insert_connection") as insert_connection,
+        patch.object(service, "_refresh_connection_caches"),
+        patch.object(service, "trigger_ingest"),
+    ):
+        service.create_connection(connection=_pinot_connection(**overrides))
+
+    insert_connection.assert_called_once()
+
+
 def test_update_connection_accepts_a_fabric_record_with_its_stored_secret() -> None:
     """A blank secret means "unchanged", so the stored one satisfies the check."""
     with (
