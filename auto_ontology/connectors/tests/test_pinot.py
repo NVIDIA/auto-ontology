@@ -761,6 +761,27 @@ def test_timeout_codes_are_statement_timeouts(code: int) -> None:
         db.execute("SELECT 1", timeout_s=5)
 
 
+@pytest.mark.parametrize("status", [401, 403, 500, 503])
+def test_rejected_credentials_and_broker_failures_are_infrastructure(
+    status: int,
+) -> None:
+    """A rewritten query cannot fix these, so text-to-SQL must not retry them."""
+    db, cluster = _database()
+    cluster.queue({"code": status, "error": "nope"}, status=status)
+    with pytest.raises(PinotError) as error:
+        db.execute("SELECT 1")
+    assert f"HTTP {status}" in str(error.value)
+    assert is_infrastructure_error(str(error.value), "SELECT 1")
+
+
+def test_a_bad_request_without_exceptions_is_not_infrastructure() -> None:
+    db, cluster = _database()
+    cluster.queue({"code": 400, "error": "bad"}, status=400)
+    with pytest.raises(PinotError) as error:
+        db.execute("SELECT 1")
+    assert not is_infrastructure_error(str(error.value), "SELECT 1")
+
+
 def test_timeout_code_without_a_cap_is_an_ordinary_error() -> None:
     db, cluster = _database()
     cluster.queue({"exceptions": [{"errorCode": 250, "message": "timed out"}]})
@@ -1186,7 +1207,8 @@ def test_table_filter_skips_schema_calls_for_excluded_tables() -> None:
     assert "/tables/broken/schema" not in paths
 
 
-def test_close_waits_for_introspection_in_flight() -> None:
+def test_close_does_not_wait_for_introspection_in_flight() -> None:
+    """Introspection holds its lock across slow controller calls."""
     import threading
 
     db, _ = _database()
@@ -1194,11 +1216,24 @@ def test_close_waits_for_introspection_in_flight() -> None:
     with db._lock:
         worker = threading.Thread(target=lambda: (db.close(), closed.set()))
         worker.start()
-        assert not closed.wait(0.2), "close() ran while introspection held the lock"
-        # The client is still there for the introspection to finish with.
-        assert db._client is not None
+        assert closed.wait(5), "close() waited for the introspection lock"
     worker.join(5)
-    assert closed.is_set() and db._client is None
+    assert db._client is None
+
+
+def test_introspection_cut_by_close_is_not_cached() -> None:
+    db, cluster = _database()
+    cluster.tables = ["trips"]
+    cluster.schemas["trips"] = _trips_schema()
+
+    def close_mid_pass(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/schema"):
+            db.close()
+        return cluster.handle(request)
+
+    db._client = httpx.Client(transport=httpx.MockTransport(close_mid_pass))
+    assert db.get_tables()["table_name"].tolist() == ["trips"]
+    assert db._introspection is None
 
 
 def test_close_drops_cached_schemas() -> None:

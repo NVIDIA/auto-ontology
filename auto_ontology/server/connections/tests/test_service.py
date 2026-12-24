@@ -942,8 +942,24 @@ def test_create_connection_stores_the_database_name_trimmed() -> None:
     assert stored["database"] == "sales"
 
 
-def test_update_validates_an_http_controller_against_the_stored_token() -> None:
-    """A blank token means "unchanged"; the stored one still makes it unsafe."""
+def test_update_to_an_http_controller_keeps_the_stored_token_off_it() -> None:
+    """A blank token means "unchanged", but it is not sent to a new controller."""
+    with (
+        patch.object(service, "_stored_connection", return_value=_pinot_connection()),
+        patch.object(service, "insert_connection") as insert_connection,
+        patch.object(service, "write_secret") as write_secret,
+    ):
+        with pytest.raises(ValueError, match="not reused"):
+            service.update_connection(
+                database_name="database",
+                connection=_pinot_connection(controller="http://ctl:9000", password=""),
+            )
+
+    insert_connection.assert_not_called()
+    write_secret.assert_not_called()
+
+
+def test_update_refuses_an_http_controller_with_a_reentered_token() -> None:
     with (
         patch.object(service, "_stored_connection", return_value=_pinot_connection()),
         patch.object(service, "insert_connection") as insert_connection,
@@ -952,7 +968,7 @@ def test_update_validates_an_http_controller_against_the_stored_token() -> None:
         with pytest.raises(ValueError, match="cleartext"):
             service.update_connection(
                 database_name="database",
-                connection=_pinot_connection(controller="http://ctl:9000", password=""),
+                connection=_pinot_connection(controller="http://ctl:9000"),
             )
 
     insert_connection.assert_not_called()

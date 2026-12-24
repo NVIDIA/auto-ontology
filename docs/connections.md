@@ -130,7 +130,10 @@ controller receives the same credentials as the broker. Queries run on the
 multi-stage engine, which supports joins; add `multistage=false`, or turn off
 Multi-Stage Engine in the UI, for a cluster that does not run it. For a
 cluster with a self-signed or private-CA certificate, add `verify_ssl=false`, or
-turn off Verify TLS Certificate in the UI. Upsert and
+turn off Verify TLS Certificate in the UI. As for every engine, the connection
+is named after its database, and a blank Database means `default`, so a second
+Pinot cluster whose tables are also in `default` cannot be added beside the
+first. Upsert and
 dedup tables report their `primaryKeyColumns` as primary keys. Pinot has no foreign keys, views or
 query history. Nullability is read only from schemas that enable column-based
 null handling, and is unknown otherwise. A query the broker answers with any

@@ -481,6 +481,9 @@ class PinotDatabase(SQLDatabase):
         self._client_lock = threading.Lock()
         self._client: httpx.Client | None = None
         self._introspection: list[tuple[str, dict[str, Any]]] | None = None
+        # Bumped by close(), so an introspection that was in flight then does
+        # not cache what it read.
+        self._generation = 0
 
     # ------------------------------------------------------------------
     # Transport
@@ -603,9 +606,21 @@ class PinotDatabase(SQLDatabase):
 
         if not response.is_success or not isinstance(body, dict):
             detail = (response.text or "").strip()[:500] or response.reason_phrase
-            raise PinotError(
-                f"Pinot broker request failed (HTTP {response.status_code}): {detail}"
-            )
+            status = response.status_code
+            # Rejected credentials and a failing broker are not something a
+            # rewritten query fixes, so they are worded as the connection
+            # failures ``db_errors`` classifies as infrastructure.
+            if status in (401, 403):
+                raise PinotError(
+                    f"Could not connect to Pinot broker at {broker_url}: the "
+                    f"credentials were rejected (HTTP {status}): {detail}"
+                )
+            if status >= 500:
+                raise PinotError(
+                    f"Could not connect to Pinot broker at {broker_url}: the "
+                    f"broker failed (HTTP {status}): {detail}"
+                )
+            raise PinotError(f"Pinot broker request failed (HTTP {status}): {detail}")
 
         # Pinot answers HTTP 200 with no exception when it cuts a result short,
         # and the rows are then a prefix of the real answer. Exceptions were
@@ -811,6 +826,7 @@ class PinotDatabase(SQLDatabase):
         with self._lock:
             if self._introspection is not None:
                 return self._introspection
+            generation = self._generation
             names = self._table_names()
             # Filtered before the schema calls rather than only after ingestion
             # reads them: each one is a controller round trip, and a table the
@@ -840,7 +856,9 @@ class PinotDatabase(SQLDatabase):
                     f"Pinot controller listed {len(names)} tables in "
                     f"{self._database_name!r} but returned a schema for none"
                 )
-            self._introspection = described
+            with self._client_lock:
+                if self._generation == generation:
+                    self._introspection = described
             return described
 
     def get_tables(self) -> pd.DataFrame:
@@ -951,14 +969,17 @@ class PinotDatabase(SQLDatabase):
             )
 
     def close(self) -> None:
-        # ``_lock`` first, so an introspection in flight finishes before the
-        # client goes and cannot open a new one after close returns. As Kyuubi
-        # does, a connector used again reads fresh schemas, not cached ones.
-        with self._lock, self._client_lock:
-            if self._client is not None:
-                try:
-                    self._client.close()
-                except Exception:
-                    logger.debug("Failed to close Pinot client", exc_info=True)
-                self._client = None
+        # Not ``_lock``: introspection holds it across every controller call,
+        # so waiting for it could block close for as long as a slow cluster
+        # takes. An introspection in flight fails on the closed client or, if
+        # it opens a new one, does not cache what it read. As Kyuubi does, a
+        # connector used again reads fresh schemas, not cached ones.
+        with self._client_lock:
+            client, self._client = self._client, None
             self._introspection = None
+            self._generation += 1
+        if client is not None:
+            try:
+                client.close()
+            except Exception:
+                logger.debug("Failed to close Pinot client", exc_info=True)
