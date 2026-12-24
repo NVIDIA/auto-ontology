@@ -134,6 +134,38 @@ def test_first_ingest_creates_the_catalog(source_db: str) -> None:
     }
 
 
+def test_history_reuses_the_ingest_connector_when_registry_reload_fails(
+    source_db: str,
+) -> None:
+    from unittest.mock import patch
+
+    import pandas as pd
+
+    from auto_ontology.catalog import sql_parse
+    from auto_ontology.connectors.postgres import PostgresDatabase
+
+    sql = f"SELECT order_id FROM {source_db}.shop.orders"
+    history = pd.DataFrame(
+        {
+            "query_text": [sql.replace(source_db, "other"), sql],
+            "end_time": pd.Timestamp("2025-01-01"),
+        }
+    )
+    with (
+        patch.object(PostgresDatabase, "get_queries", return_value=history),
+        patch.object(
+            sql_parse, "get_connectors", side_effect=ConnectionError
+        ) as registry,
+        patch.object(sql_parse, "add_history_query") as save,
+    ):
+        _ingest(source_db)
+    registry.assert_not_called()
+    save.assert_called_once()
+    query = save.call_args.args[0]
+    assert query.sql_node.get_properties()["sql_full_query"] == sql
+    assert {target.name for _, target, _ in query.get_edges()} == {"orders", "order_id"}
+
+
 def test_reingest_without_changes_is_a_no_op(source_db: str) -> None:
     """The scheduler re-ingests every 24h; an unchanged source must not churn.
 

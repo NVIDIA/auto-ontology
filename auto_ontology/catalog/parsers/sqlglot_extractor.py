@@ -36,13 +36,13 @@ from sqlglot.errors import OptimizeError, ParseError, TokenError
 from sqlglot.optimizer.qualify import qualify
 from sqlglot.optimizer.scope import traverse_scope, walk_in_scope
 
-from auto_ontology.catalog.model import Schema
-
 logger = logging.getLogger(__name__)
 
 
 # The caller owns the source snapshot and its connector's naming rules.
-CatalogCheck = Callable[[exp.Table, Schema | None, list[str]], None]
+CatalogCheck = Callable[[exp.Table, str | None], str]
+# Source key -> folded column name -> physical spelling, or None on collision.
+_SourceColumns = dict[str, dict[str, str | None]]
 
 
 class SQLSyntaxError(ValueError):
@@ -155,15 +155,23 @@ _DERIVED_SHADOW = "<derived>"
 _OUTPUT_CLAUSES = (exp.Group, exp.Having, exp.Order, exp.Qualify)
 
 
-def _is_output_reference(col: exp.Column, outputs: set[str] | None = None) -> bool:
+def _is_output_reference(
+    col: exp.Column, outputs: set[str] | None = None, *, dialect: str | None = None
+) -> bool:
     """Whether a bare name refers to an output of its own SELECT."""
     # Stop at a subquery or aggregate. ORDER BY inside a window or WITHIN
-    # GROUP reads inputs, while ORDER BY ABS(total) can use an output alias.
+    # GROUP reads inputs rather than the SELECT's output aliases.
     clause = col.find_ancestor(exp.AggFunc, exp.Select, *_OUTPUT_CLAUSES)
     if not isinstance(clause, _OUTPUT_CLAUSES) or not isinstance(
         clause.parent, exp.Select
     ):
         return False
+    if dialect == "postgres" and isinstance(clause, exp.Order):
+        # Only a standalone sort item can name an output. ABS(a) and a + 1
+        # read the input column even when SELECT also defines an alias a.
+        item = col.find_ancestor(exp.Ordered)
+        if item is None or item.this.unnest() is not col:
+            return False
     return col.name in (outputs if outputs is not None else clause.parent.named_selects)
 
 
@@ -189,6 +197,8 @@ def _infer_single_table_columns(expression: exp.Expression) -> None:
             node for node in walk_in_scope(query) if isinstance(node, exp.Column)
         ]
         for column in columns:
+            # Without metadata, avoid inventing an input for an alias. Schema
+            # lookup can check dialect-specific sort expressions against real columns.
             if column.table or _is_output_reference(column, outputs):
                 continue
             column.set("table", exp.to_identifier(source.alias_or_name))
@@ -218,8 +228,8 @@ def _alias_to_table_map(
 
 
 def _build_scoped_alias_maps(
-    expression: exp.Expression, cte_names: set[str]
-) -> tuple[dict[int, str], dict[int, dict[str, str]], set[str]]:
+    expression: exp.Expression, cte_names: set[str], source_columns: _SourceColumns
+) -> tuple[dict[int, str], dict[int, dict[str, str]], dict[int, int]]:
     """Resolve table aliases per scope instead of per statement.
 
     The statement-wide ``_alias_to_table_map`` lets the last table win when
@@ -231,17 +241,17 @@ def _build_scoped_alias_maps(
     scope walks up through enclosing scopes, so correlated references still
     reach an outer alias.
 
-    Returns ``(column_tables, select_sources, unresolved)``:
+    Returns ``(column_tables, select_sources, outer_select)``:
 
     * ``column_tables`` — ``id(Column) -> real table name`` for every
       qualified column reference that resolved.
     * ``select_sources`` — ``id(Select) -> {alias_or_name: real table}`` for
       the sources that SELECT's own FROM/JOINs read.
-    * ``unresolved`` — CTE column names still needing a schema lookup.
+    * ``outer_select`` — enclosing SELECTs visible to bare input names.
     """
     scopes = list(traverse_scope(expression))
     local_maps: dict[int, dict[str, str]] = {}
-    wildcard_cte_outputs: dict[tuple[int, str], set[str]] = {}
+    unknown_sources: set[int] = set()
     for scope in scopes:
         local: dict[str, str] = {}
         for name, (_node, source) in scope.selected_sources.items():
@@ -251,28 +261,35 @@ def _build_scoped_alias_maps(
                 # in enclosing scopes: skipping it let the walk below climb
                 # out and attribute the reference to the outer table.
                 local[name.lower()] = _DERIVED_SHADOW
-                if (
-                    source.is_cte
-                    and isinstance(source.expression, exp.Query)
-                    and any(item.is_star for item in source.expression.selects)
+                if not isinstance(source.expression, exp.Query) or any(
+                    item.is_star for item in source.expression.selects
                 ):
-                    wildcard_cte_outputs[id(scope), name.lower()] = {
-                        output.lower() for output in source.expression.named_selects
-                    }
+                    unknown_sources.add(id(scope))
                 continue
             if _is_cte_reference(source, cte_names):
                 local[name.lower()] = _DERIVED_SHADOW
                 continue
             local[name.lower()] = _qualified_table_name(source)
+            if source_columns and local[name.lower()] not in source_columns:
+                unknown_sources.add(id(scope))
         local_maps[id(scope)] = local
 
     select_sources: dict[int, dict[str, str]] = {}
+    outer_select: dict[int, int] = {}
+    if isinstance(expression, exp.DML):
+        # DML targets live outside SQLGlot's SELECT scopes.
+        select_sources[id(expression)] = {
+            t.alias_or_name: _qualified_table_name(t)
+            for t in walk_in_scope(expression)
+            if isinstance(t, exp.Table)
+        }
     for scope in scopes:
         if isinstance(scope.expression, exp.Select):
             select_sources[id(scope.expression)] = local_maps[id(scope)]
+            if scope.can_be_correlated and scope.parent:
+                outer_select[id(scope.expression)] = id(scope.parent.expression)
 
     column_tables: dict[int, str] = {}
-    unresolved: set[str] = set()
     for scope in scopes:
         query = scope.expression
         if not isinstance(query, exp.Select):
@@ -282,11 +299,26 @@ def _build_scoped_alias_maps(
             if col.find_ancestor(exp.Select) is not query:
                 continue
             ref = col.table.lower() if col.table else None
-            if not ref:
-                continue
             current = scope
             real = None
             while current is not None:
+                # qualify() may infer an outer qualifier when the local
+                # source is missing metadata or still projects a star.
+                if col.meta.get("was_bare") and id(current) in unknown_sources:
+                    real = _DERIVED_SHADOW
+                    break
+                if not ref:
+                    if _DERIVED_SHADOW in local_maps[id(current)].values() and all(
+                        isinstance(source, exp.Table)
+                        or (
+                            isinstance(source.expression, exp.Query)
+                            and col.name.lower()
+                            not in {n.lower() for n in source.expression.named_selects}
+                        )
+                        for _, source in current.selected_sources.values()
+                    ):
+                        col.meta["excluded_derived_scope"] = id(query)
+                    break
                 if ref in local_maps[id(current)]:
                     real = local_maps[id(current)][ref]
                     break
@@ -295,17 +327,13 @@ def _build_scoped_alias_maps(
                 current = current.parent
             if real is not None:
                 column_tables[id(col)] = real
-            if real == _DERIVED_SHADOW and ref in cte_names:
-                # The CTE body already accounts for explicit outputs' inputs.
-                # Only an unexpanded star can supply another column.
-                outputs = wildcard_cte_outputs.get((id(current), ref))
-                if outputs is not None and col.name.lower() not in outputs:
-                    unresolved.add(col.name.lower())
-    return column_tables, select_sources, unresolved
+    return column_tables, select_sources, outer_select
 
 
-def _build_schema_dict(all_schemas: dict) -> dict[str, dict[str, str]]:
-    """Build a flat ``{table: {col: "TEXT"}}`` dict for sqlglot's qualify pass.
+def _build_schema_dict(
+    all_schemas: dict, table_to_schema: dict[str, str]
+) -> tuple[dict[str, dict[str, str]], _SourceColumns]:
+    """Build sqlglot's flat schema and a column index for each source key.
 
     qualify() resolves bare column references using this flat mapping.  A flat
     dict works for both unqualified SQL (``FROM orders``) and schema-qualified
@@ -315,15 +343,20 @@ def _build_schema_dict(all_schemas: dict) -> dict[str, dict[str, str]]:
     ``source_table_names`` (which use fully-qualified keys).
     """
     schema: dict[str, dict[str, str]] = {}
-    for s in all_schemas.values():
+    source_columns: _SourceColumns = {}
+    for schema_name, s in all_schemas.items():
         df = s.columns_df
         if df is None or df.empty:
             continue
-        for _, row in df.iterrows():
-            tbl = str(row["table_name"]).lower()
-            col = str(row["column_name"]).lower()
+        for table, column in zip(df["table_name"], df["column_name"]):
+            tbl = str(table).lower()
+            col = str(column).lower()
             schema.setdefault(tbl, {})[col] = "TEXT"
-    return schema
+            for key in (tbl, f"{schema_name}.{tbl}"):
+                if table_to_schema.get(key) == schema_name:
+                    names = source_columns.setdefault(key, {})
+                    names[col] = str(column) if col not in names else None
+    return schema, source_columns
 
 
 _BINARY_CMP = (exp.EQ, exp.GT, exp.GTE, exp.LT, exp.LTE, exp.NEQ)
@@ -821,12 +854,13 @@ def extract_tables_and_columns(
                 table_to_schema[tbl] = schema_key
                 bare_tables.discard(tbl)
 
+    source_dialects: dict[str, str] = {}
     if check_catalog is not None:
         # Different catalogs can collapse to the same schema.table key.
         # Check every occurrence, including both sides of a self-join.
         for table in sources:
             key = _qualified_table_name(table)
-            check_catalog(table, all_schemas.get(table_to_schema.get(key)), dialects)
+            source_dialects[key] = check_catalog(table, table_to_schema.get(key))
 
     result: dict[str, TableMatch] = {
         t: TableMatch(schema_name=table_to_schema.get(t)) for t in source_table_names
@@ -887,7 +921,17 @@ def extract_tables_and_columns(
                 chain.append(right_name)
 
     # qualify() annotates every Column node with its resolved source table.
-    schema_dict = _build_schema_dict(all_schemas) if all_schemas else {}
+    schema_dict, source_columns = _build_schema_dict(all_schemas, table_to_schema)
+    has_postgres = "postgres" in source_dialects.values()
+    for column in statement.find_all(exp.Column):
+        if has_postgres and isinstance(column.this, exp.Identifier):
+            # Save explicit input spelling before qualification quotes every
+            # identifier. Generated columns from expanding * have no spelling.
+            column.meta["input_name"] = (
+                column.name if column.this.quoted else column.name.lower()
+            )
+        if not column.table:
+            column.meta["was_bare"] = True
     try:
         qualified = qualify(
             statement,
@@ -910,8 +954,8 @@ def extract_tables_and_columns(
     # at the table its own scope reads, not the last one parsed.  Falls back
     # to the statement-wide map for references scopes don't cover.
     try:
-        column_tables, select_sources, unresolved = _build_scoped_alias_maps(
-            qualified, cte_names
+        column_tables, select_sources, outer_select = _build_scoped_alias_maps(
+            qualified, cte_names, source_columns
         )
     except Exception:
         # e.g. OptimizeError on a duplicate alias in one scope: keep the
@@ -920,7 +964,16 @@ def extract_tables_and_columns(
             "per-scope alias resolution failed; using the statement-wide map",
             exc_info=True,
         )
-        column_tables, select_sources, unresolved = {}, {}, set()
+        column_tables, select_sources, outer_select = {}, {}, {}
+
+    def record_column(key: str, column: exp.Column) -> None:
+        name = column.name.lower()
+        spelling = column.meta.get("input_name")
+        if spelling is not None and source_dialects.get(key) == "postgres":
+            physical = source_columns.get(key, {}).get(name)
+            if physical is not None and physical != spelling:
+                raise ValueError(f"Cannot verify column {key}.{spelling}")
+        result[key].columns.add(name)
 
     # Walk every Column node; after qualify, col.table names the resolved table/alias.
     for col in qualified.find_all(exp.Column):
@@ -930,50 +983,38 @@ def extract_tables_and_columns(
         table_ref = col.table.lower() if col.table else None
         real_table = column_tables.get(id(col))
         if real_table == _DERIVED_SHADOW:
-            # Column of a derived table / CTE; join extraction traces it to a
-            # real table through derived_map.  It is not a real table's own.
+            # A CTE's body already contributes explicit and expanded star inputs.
+            # An unexpanded star cannot justify a link to an unrelated table.
             continue
         if real_table is None:
             real_table = alias_map.get(table_ref) if table_ref else None
         if real_table and real_table in source_table_names:
-            result[real_table].columns.add(col_name)
-        elif not table_ref or table_ref in cte_names:
-            # qualify() may leave a projected CTE column bare in ORDER BY.
-            if not table_ref and _is_output_reference(col):
-                continue
-            unresolved.add(col_name)
-        # else: alias or subquery reference that doesn't map to a real table — skip.
-
-    # Schema-assisted resolution for columns not attributed by qualify.
-    if unresolved and all_schemas:
-        col_to_tables: dict[str, list[str]] = {}
-        for schema_name, s in all_schemas.items():
-            df = s.columns_df
-            if df is None or df.empty:
-                continue
-            skey = schema_name
-            for _, row in df.iterrows():
-                col_n = str(row["column_name"]).lower()
-                tbl_n = str(row["table_name"]).lower()
-                # Try the qualified name first (schema.table); fall back to bare
-                # table name for SQL that doesn't prefix tables with a schema.
-                qualified_name = f"{skey}.{tbl_n}"
-                matched = (
-                    qualified_name
-                    if qualified_name in source_table_names
-                    else (tbl_n if tbl_n in source_table_names else None)
-                )
-                if matched and matched not in col_to_tables.get(col_n, []):
-                    col_to_tables.setdefault(col_n, []).append(matched)
-
-        for col_name in unresolved:
-            candidates = col_to_tables.get(col_name, [])
+            record_column(real_table, col)
+        elif (
+            not table_ref
+            and source_columns
+            and not _is_output_reference(col, dialect=dialect)
+        ):
+            # Only look outward after ruling out every local input. Never
+            # search sibling queries or guess through an unknown projection.
+            select_id = id(col.find_ancestor(exp.Select, exp.DML))
+            candidates = set()
+            while select_id in select_sources:
+                visible = set(select_sources[select_id].values())
+                if col.meta.get("excluded_derived_scope") == select_id:
+                    visible.discard(_DERIVED_SHADOW)
+                if not visible.issubset(source_columns):
+                    break
+                candidates = {t for t in visible if col_name in source_columns[t]}
+                if candidates or select_id not in outer_select:
+                    break
+                select_id = outer_select[select_id]
             if len(candidates) == 1:
-                result[candidates[0]].columns.add(col_name)
+                record_column(candidates.pop(), col)
             elif len(candidates) > 1 and col_name in join_keys:
                 matched = [t for t in candidates if t in join_keys[col_name]]
                 for tbl in matched or candidates:
-                    result[tbl].columns.add(col_name)
+                    record_column(tbl, col)
             # else: ambiguous — omit rather than guess.
 
     join_pairs = _extract_join_pairs(
@@ -987,6 +1028,20 @@ def extract_tables_and_columns(
     union_pairs = _extract_union_pairs(
         qualified, alias_map, source_table_names, column_tables
     )
+
+    if check_catalog is not None:
+        # Table and column nodes are cached by lower-case keys. Check all
+        # referenced inputs, including USING keys, before consulting the cache.
+        def check_column(key: str, name: str) -> None:
+            if source_columns.get(key, {}).get(name, name) is None:
+                raise ValueError(f"Ambiguous column {key}.{name}")
+
+        for key, match in result.items():
+            for name in match.columns:
+                check_column(key, name)
+        for pair in (*join_pairs, *union_pairs):
+            check_column(pair.left_table, pair.left_column)
+            check_column(pair.right_table, pair.right_column)
 
     return ExtractionResult(
         tables=result,

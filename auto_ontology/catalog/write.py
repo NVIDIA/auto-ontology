@@ -29,12 +29,15 @@ from auto_ontology.catalog.store.schemas import (
     reset_pks,
 )
 from auto_ontology.catalog.services.schema import add_schema
+from auto_ontology.connectors.base import SQLDatabase
 from auto_ontology.dal.session import write_transaction
 
 logger = logging.getLogger(__name__)
 
 
-def populate_tabular_data(data, num_workers, dialect):
+def populate_tabular_data(
+    data: dict, num_workers: int, dialect: str, *, connector: SQLDatabase | None = None
+) -> dict:
     logger.info("Using Dialect: " + dialect)
 
     add_indices()
@@ -61,7 +64,13 @@ def populate_tabular_data(data, num_workers, dialect):
         populate_partition_columns(data["partitions"], database_name=database)
 
     if "queries" in data:
-        populate_queries(all_schemas, data["queries"], num_workers, [dialect])
+        failed = populate_queries(
+            all_schemas, data["queries"], num_workers, [dialect], connector=connector
+        )
+        if failed:
+            logger.warning(
+                "Skipped %d query history rows for %s", len(failed), database
+            )
 
     return all_schemas
 

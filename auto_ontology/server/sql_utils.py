@@ -91,7 +91,7 @@ def validate_sql(sql: str, dialects: list[str], schemas: dict) -> Any:
             "expression names no table. If the table is new, ingest its schema "
             "first.",
         )
-    unresolved = find_unresolved_columns(sql, query_obj.dialect_used, schemas)
+    unresolved = find_unresolved_columns(sql, query_obj.dialect_used, query_obj.schemas)
     if unresolved:
         raise SqlParseError(
             "SQL references columns the catalog does not have: "

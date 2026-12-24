@@ -53,7 +53,9 @@ def ingest_catalog(connector: "SQLDatabase") -> tuple[pd.DataFrame, pd.DataFrame
 
     database_name = data.get("database_name")
     deferred = _record_review_baselines(database_name)
-    schemas = populate_tabular_data(data, num_workers=4, dialect=connector.dialect)
+    schemas = populate_tabular_data(
+        data, num_workers=4, dialect=connector.dialect, connector=connector
+    )
     if not schemas:
         return empty
 

@@ -15,6 +15,8 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 import pandas as pd
 import snowflake.connector
+from sqlglot import exp
+from sqlglot.optimizer.normalize_identifiers import normalize_identifiers
 from cryptography.hazmat.primitives import serialization
 
 from auto_ontology.connectors.base import SQLDatabase, StatementTimeout
@@ -46,6 +48,12 @@ def _keep_integers_exact(
             values = [row[position] for row in rows]
             frame.isetitem(position, pd.Series(values, dtype=object))
     return frame
+
+
+def snowflake_catalog_name(database: str) -> str:
+    """Fold the configured database like SQL, preserving explicitly quoted names."""
+    identifier = exp.parse_identifier(database, dialect="snowflake")
+    return normalize_identifiers(identifier, dialect="snowflake").name
 
 
 def _quoted_identifier(name: str) -> str:
@@ -404,7 +412,7 @@ class SnowflakeDatabase(SQLDatabase):
             return pd.DataFrame(columns=["end_time", "query_text"])
 
     def get_views(self) -> pd.DataFrame:
-        db = _quoted_identifier(self._database_name)
+        db = _quoted_identifier(snowflake_catalog_name(self._database_name))
         df = self.execute(f"SHOW VIEWS IN DATABASE {db}")
         if df.empty:
             return pd.DataFrame(
@@ -425,7 +433,7 @@ class SnowflakeDatabase(SQLDatabase):
         return self._filter_by_schema(df)
 
     def get_pks(self) -> pd.DataFrame:
-        db = _quoted_identifier(self._database_name)
+        db = _quoted_identifier(snowflake_catalog_name(self._database_name))
         df = self.execute(f"SHOW PRIMARY KEYS IN DATABASE {db}")
         if df.empty:
             return pd.DataFrame(
@@ -447,7 +455,7 @@ class SnowflakeDatabase(SQLDatabase):
         return self._filter_by_schema(df)
 
     def get_fks(self) -> pd.DataFrame:
-        db = _quoted_identifier(self._database_name)
+        db = _quoted_identifier(snowflake_catalog_name(self._database_name))
         df = self.execute(f"SHOW IMPORTED KEYS IN DATABASE {db}")
         if df.empty:
             return pd.DataFrame(

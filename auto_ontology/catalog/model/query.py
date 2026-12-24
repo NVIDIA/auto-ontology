@@ -18,6 +18,7 @@ class Query:
         count,
     ):
         self.id = id
+        self.schemas = schemas
         self.tables: list = []
         self.tables_ids: list[str] = []
         # Physical tables the SQL names that the catalog does not have.

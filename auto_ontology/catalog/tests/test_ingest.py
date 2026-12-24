@@ -100,7 +100,11 @@ def test_concatenates_every_schema_and_keeps_them_distinguishable() -> None:
     ):
         tables_df, columns_df = ingest_catalog(connector)
 
-    assert write.call_args.kwargs == {"num_workers": 4, "dialect": "postgres"}
+    assert write.call_args.kwargs == {
+        "num_workers": 4,
+        "dialect": "postgres",
+        "connector": connector,
+    }
     reconcile.assert_called_once_with("pagila")
     assert list(tables_df["id"]) == ["t1", "t2"]
     assert list(columns_df["id"]) == ["c1", "c2"]

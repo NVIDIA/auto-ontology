@@ -60,6 +60,13 @@ The URL scheme selects the connector:
 The registry lives in
 [`auto_ontology/connectors/registry.py`](../auto_ontology/connectors/registry.py).
 
+### Snowflake
+
+For catalog-qualified SQL, the Snowflake database follows identifier rules.
+For example, `database=analytics` matches `ANALYTICS.SALES.ORDERS`. For a
+case-sensitive database named `"analytics"`, include the double quotes in
+the database setting and URL-encode them as `database=%22analytics%22`.
+
 ### BigQuery
 
 A BigQuery connection binds one project, and its datasets are the schemas.

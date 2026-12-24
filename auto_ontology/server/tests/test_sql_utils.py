@@ -16,6 +16,7 @@ import sqlglot
 from auto_ontology.catalog import sql_parse
 from auto_ontology.connectors.bigquery import BigQueryDatabase
 from auto_ontology.connectors.duckdb import DuckDBDatabase
+from auto_ontology.connectors.snowflake import SnowflakeDatabase
 from auto_ontology.connectors.trino import TrinoDatabase
 from auto_ontology.server import sql_utils
 
@@ -86,7 +87,7 @@ def test_sql_naming_a_column_its_table_lacks_is_rejected() -> None:
         "SELECT SUM(CASE WHEN order_line__quantity >= 20 THEN quantity END) "
         "AS bulk_units FROM dbt_wwi.wwi_order_lines"
     )
-    parsed = MagicMock(dialect_used="postgres")
+    parsed = MagicMock(dialect_used="postgres", schemas=schemas)
     with patch.object(sql_utils, "parse_query_single", return_value=parsed):
         with pytest.raises(sql_utils.SqlParseError, match="order_line__quantity"):
             sql_utils.validate_sql(sql, ["postgres"], schemas)
@@ -151,6 +152,57 @@ def test_dotted_identifiers_cannot_redirect_catalog_bindings(
             sql_utils.validate_sql(sql, ["trino"], schemas)
 
 
+@pytest.mark.parametrize(
+    "source", ['sales."audit.orders"', '"sales.orders"', '"sales.audit".orders']
+)
+def test_quoted_dots_never_redirect_to_another_table(source: str) -> None:
+    schemas = _snapshot(("east", "orders"), ("east", "audit.orders"))
+    sql = f"SELECT id FROM {source}"
+    with pytest.raises(sql_utils.SqlParseError, match="Cannot verify"):
+        sql_utils.validate_sql(sql, ["postgres"], schemas)
+
+
+@pytest.mark.parametrize("columns", [("id", "ID"), ("ID", "id")])
+def test_review_rejects_ambiguous_physical_column_ids(columns: tuple[str, str]) -> None:
+    from auto_ontology.dal import sql_attribute_baselines as baselines
+    from auto_ontology.retrieval.data_access import graph_schemas
+
+    rows = [
+        dict(
+            database_name="east",
+            table_schema="sales",
+            table_name="orders",
+            table_id="orders",
+            column_name=name,
+            column_id=f"col-{name}",
+            data_type="INT",
+        )
+        for name in (*columns, "amount")
+    ]
+    with (
+        patch.object(graph_schemas, "fetch_schemas_by_ids", return_value=rows),
+        patch.object(
+            baselines, "get_schemas", return_value=graph_schemas.get_schemas_by_ids()
+        ),
+        patch.object(baselines, "review_sources", return_value=[("east", "postgres")]),
+    ):
+        sql = 'WITH orders AS (SELECT "ID" FROM sales.orders) SELECT "ID" FROM orders'
+        with pytest.raises(sql_utils.SqlParseError, match="Ambiguous column"):
+            baselines.validate_for_review("attr", sql)
+        _, query = baselines.validate_for_review("attr", sql.replace('"ID"', "amount"))
+        assert query.get_column_ids() == ["col-amount"]
+
+
+def test_quoted_input_cannot_bind_to_a_differently_cased_column() -> None:
+    sql = 'WITH orders AS (SELECT "ID" FROM sales.orders) SELECT "ID" FROM orders'
+    schemas = _sales_snapshot("east")
+    with pytest.raises(sql_utils.SqlParseError, match="Cannot verify column"):
+        sql_utils.validate_sql(sql, ["postgres"], schemas)
+    assert sql_utils.validate_sql(
+        sql.replace('"ID"', "ID"), ["postgres"], schemas
+    ).get_column_ids() == ["east-orders-id"]
+
+
 def test_review_binds_a_table_sharing_a_cte_name_only_in_its_own_catalog() -> None:
     from auto_ontology.dal import sql_attribute_baselines as baselines
 
@@ -202,6 +254,41 @@ def test_shared_schema_resolves_the_owner_of_each_table(reverse: bool) -> None:
             )
 
 
+def test_explicit_catalog_selects_its_own_table_and_columns_in_a_shared_schema() -> (
+    None
+):
+    schemas = _sales_snapshot("west", "east")
+    connectors = [
+        TrinoDatabase(f"trino://analyst@localhost:8080/{name}")
+        for name in ("east", "west")
+    ]
+    with patch.object(sql_parse, "get_connectors", return_value=connectors):
+        for owner in ("east", "west", "east"):
+            sql = f"WITH orders AS (SELECT id FROM {owner}.sales.orders) SELECT id FROM orders"
+            query = sql_utils.validate_sql(sql, ["trino"], schemas)
+            assert query.get_tables_ids() == [f"{owner}-orders"]
+            assert query.get_column_ids() == [f"{owner}-orders-id"]
+        for sql in (
+            "SELECT id FROM sales.orders",
+            "SELECT a.id FROM east.sales.orders a JOIN west.sales.orders b ON a.id = b.id",
+        ):
+            with pytest.raises(sql_utils.SqlParseError, match="Ambiguous|Conflicting"):
+                sql_utils.validate_sql(sql, ["trino"], schemas)
+
+
+def test_two_part_source_does_not_hide_a_three_part_table() -> None:
+    mysql = _connector("sales", "mysql")
+    mysql.qualify.return_value = "`sales`.`_`"
+    trino = TrinoDatabase("trino://analyst@localhost:8080/east")
+    with patch.object(sql_parse, "get_connectors", return_value=[mysql, trino]):
+        query = sql_utils.validate_sql(
+            "SELECT id FROM east.sales.orders",
+            ["trino", "mysql"],
+            _sales_snapshot("sales", "east"),
+        )
+        assert query.get_column_ids() == ["east-orders-id"]
+
+
 def test_schema_qualified_table_uses_its_owners_dialect() -> None:
     connectors = [_connector("west", "snowflake"), _connector("east", "postgres")]
     with patch.object(sql_parse, "get_connectors", return_value=connectors):
@@ -211,6 +298,22 @@ def test_schema_qualified_table_uses_its_owners_dialect() -> None:
             _sales_snapshot("east"),
         )
         assert query.get_column_ids() == ["east-orders-id"]
+
+
+@pytest.mark.parametrize(
+    "dialects", [["snowflake", "postgres"], ["postgres", "snowflake"]]
+)
+def test_column_spelling_uses_the_physical_source_dialect(dialects: list[str]) -> None:
+    schemas = _sales_snapshot("east", schema="SALES", table="ORDERS") | _sales_snapshot(
+        "west", schema="shop"
+    )
+    schemas["sales"].columns_df["column_name"] = "ID"
+    connectors = [_connector("east", "snowflake"), _connector("west", "postgres")]
+    with patch.object(sql_parse, "get_connectors", return_value=connectors):
+        query = sql_utils.validate_sql("SELECT id FROM sales.orders", dialects, schemas)
+        assert query.get_column_ids() == ["east-ORDERS-id"]
+        with pytest.raises(sql_utils.SqlParseError, match="Cannot verify column"):
+            sql_utils.validate_sql('SELECT "ID" FROM shop.orders', dialects, schemas)
 
 
 def test_duckdb_accepts_only_the_connected_database() -> None:
@@ -338,19 +441,45 @@ def test_bigquery_uses_the_dataset_owner_instead_of_the_connection_name() -> Non
                 )
 
 
-def test_snowflake_folds_only_unquoted_catalog_names() -> None:
-    connector = _connector("EAST", "snowflake")
-    connector.qualify.return_value = '"SALES"."_"'
-    schemas = _sales_snapshot("EAST", schema="SALES", table="ORDERS")
+@pytest.mark.parametrize(
+    "configured,valid,invalid",
+    [
+        ("EAST", "east", '"east"'),
+        ("east", "EAST", '"east"'),
+        ("EaSt", "east", '"EaSt"'),
+        ("%22east%22", '"east"', "east"),
+    ],
+)
+def test_snowflake_folds_only_unquoted_catalog_names(
+    configured: str, valid: str, invalid: str
+) -> None:
+    connector = SnowflakeDatabase(
+        f"snowflake://user:password@account?warehouse=wh&database={configured}"
+    )
+    schemas = _sales_snapshot(connector.database_name, schema="SALES", table="ORDERS")
+    with patch.object(connector, "execute", return_value=pd.DataFrame()) as execute:
+        connector.get_views()
+        expected_db = valid if valid.startswith('"') else f'"{valid.upper()}"'
+        execute.assert_called_once_with(f"SHOW VIEWS IN DATABASE {expected_db}")
     with patch.object(sql_parse, "get_connectors", return_value=[connector]):
         query = sql_utils.validate_sql(
-            "SELECT id FROM east.sales.orders", ["snowflake"], schemas
+            f"SELECT id FROM {valid}.sales.orders", ["snowflake"], schemas
         )
-        assert query.get_tables_ids() == ["EAST-ORDERS"]
-        with pytest.raises(sql_utils.SqlParseError, match="east"):
+        assert query.get_tables_ids() == [f"{connector.database_name}-ORDERS"]
+        with pytest.raises(sql_utils.SqlParseError, match="Cannot verify"):
             sql_utils.validate_sql(
-                'SELECT id FROM "east".sales.orders', ["snowflake"], schemas
+                f"SELECT id FROM {invalid}.sales.orders", ["snowflake"], schemas
             )
+
+
+@pytest.mark.parametrize("prefix", ["", "sales."])
+def test_bigquery_bare_and_qualified_table_names_preserve_case(prefix: str) -> None:
+    schemas = _sales_snapshot("reporting", table="Orders")
+    sql = f"SELECT id FROM {prefix}Orders"
+    query = sql_utils.validate_sql(sql, ["bigquery"], schemas)
+    assert query.get_column_ids() == ["reporting-Orders-id"]
+    with pytest.raises(sql_utils.SqlParseError, match="Cannot verify"):
+        sql_utils.validate_sql(sql.replace("Orders", "orders"), ["bigquery"], schemas)
 
 
 def test_bigquery_wildcard_checks_the_catalog_without_loading_shards() -> None:

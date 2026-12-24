@@ -105,6 +105,20 @@ class Schema:
                 self.reset_tables_props()
                 self.reset_columns_props()
 
+    def for_table_owner(self, table: str, owner: str) -> "Schema":
+        """Narrow one merged table and its columns without reusing cached nodes."""
+
+        def select(frame: pd.DataFrame) -> pd.DataFrame:
+            same_name = frame["table_name_lower"] == table.lower()
+            return frame.loc[~same_name | (frame["database_name"] == owner)].copy()
+
+        tables = select(self.tables_df)
+        if not (tables["table_name_lower"] == table.lower()).any():
+            raise ValueError(f"Conflicting catalogs for {table}")
+        return Schema(
+            self.db_node, tables, select(self.columns_df), is_creation_mode=False
+        )
+
     def reset_tables_props(self):
         self.tables_df["props"] = self.tables_df.apply(
             lambda x: {

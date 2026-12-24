@@ -21,13 +21,16 @@ from __future__ import annotations
 
 import os
 import uuid
+from unittest.mock import patch
 
+import pandas as pd
 import pytest
 
 pytest.importorskip("sqlalchemy")
 
 from sqlalchemy import select  # noqa: E402
 
+from auto_ontology.catalog import sql_parse  # noqa: E402
 from auto_ontology.catalog.constants import Edges, Labels, Props  # noqa: E402
 from auto_ontology.catalog.model.node import CatalogNode  # noqa: E402
 from auto_ontology.catalog.store import queries as pg_queries  # noqa: E402
@@ -306,6 +309,79 @@ def test_repeated_sql_link_does_not_duplicate() -> None:
         s.sql_query__table.select().where(s.sql_query__table.c.table_id == table_id)
     )
     assert len(rows) == 1
+
+
+def _check_history(sql: str, table_id: str, column_id: str, count: int) -> None:
+    statements = pg_queries.load_sqls_to_tables()
+    stored = statements.loc[statements.sql_full_query == sql].iloc[0]
+    assert stored.tbls == [table_id]
+    assert stored.cols == [column_id]
+    assert store().query_read(
+        select(s.sql_query.c.total_counter).where(s.sql_query.c.id == stored.sql_id)
+    ) == [{"total_counter": count}]
+
+
+def test_failed_history_write_rolls_back_and_returns_every_merged_row() -> None:
+    from auto_ontology.server.sql_utils import get_schemas
+
+    db = _db_name()
+    table_id, column_id = _column(db, "orders", "id")
+    schemas = get_schemas(db)
+    sql = f"WITH orders AS (SELECT id FROM shop.orders) SELECT id FROM orders -- {db}"
+    rows = pd.DataFrame(
+        [
+            {"query_text": sql, "end_time": pd.Timestamp("2026-01-01"), "count": n}
+            for n in (1, 2)
+        ]
+    )
+    write = pg_queries._write_link
+
+    def fail_column(source: CatalogNode, target: CatalogNode, props: dict) -> None:
+        if target.get_label() == Labels.COLUMN:
+            raise RuntimeError("injected column write failure")
+        write(source, target, props)
+
+    try:
+        with patch.object(pg_queries, "_write_link", side_effect=fail_column):
+            failed = sql_parse.populate_queries(schemas, rows, 1, ["postgres"])
+        assert not pg_queries.get_sql_by_full_query(sql)
+        assert failed == rows.to_dict("records")
+        assert not sql_parse.populate_queries(
+            schemas, pd.DataFrame(failed), 1, ["postgres"]
+        )
+        _check_history(sql, table_id, column_id, count=3)
+    finally:
+        store().query_write(
+            s.sql_query.delete().where(s.sql_query.c.sql_full_query == sql)
+        )
+
+
+@pytest.mark.parametrize("concurrent_insert", [False, True])
+def test_history_does_not_merge_identical_text_across_databases(
+    monkeypatch: pytest.MonkeyPatch,
+    concurrent_insert: bool,
+) -> None:
+    from auto_ontology.server.sql_utils import get_schemas
+
+    east, west = _db_name(), _db_name()
+    table_id, column_id = _column(east, "orders", "id")
+    _column(west, "orders", "id")
+    sql = f"WITH orders AS (SELECT id FROM shop.orders) SELECT id FROM orders -- {east}"
+    rows = pd.DataFrame([{"query_text": sql, "end_time": pd.Timestamp("2026-01-01")}])
+    try:
+        assert not sql_parse.populate_queries(get_schemas(east), rows, 1, ["postgres"])
+        if concurrent_insert:
+            # Neither parser lookup sees the winner until INSERT hits the unique key.
+            monkeypatch.setattr(sql_parse, "get_sql_by_full_query", lambda *args: None)
+            monkeypatch.setattr(sql_parse, "load_sqls_to_tables", pd.DataFrame)
+        assert not sql_parse.populate_queries(get_schemas(east), rows, 1, ["postgres"])
+        failed = sql_parse.populate_queries(get_schemas(west), rows, 1, ["postgres"])
+        assert failed == rows.to_dict("records")
+        _check_history(sql, table_id, column_id, count=2)
+    finally:
+        store().query_write(
+            s.sql_query.delete().where(s.sql_query.c.sql_full_query == sql)
+        )
 
 
 def test_unknown_link_shape_raises() -> None:
