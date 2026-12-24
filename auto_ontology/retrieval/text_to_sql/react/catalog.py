@@ -946,42 +946,38 @@ def _hop_text(hop: dict, dialect: str = "") -> str:
             hop.get("target_schema"), hop.get("target_table"), column, dialect=dialect
         )
 
-    source_type = hop.get("source_type") or ""
-    target_type = hop.get("target_type") or ""
-    trim = bool(hop.get("trim"))
-    source = _join_operand(
-        left(hop.get("source_column")),
-        source_type,
-        target_type,
-        trim=trim,
-        dialect=dialect,
-    )
-    target = _join_operand(
-        right(hop.get("target_column")),
-        target_type,
-        source_type,
-        trim=trim,
-        dialect=dialect,
-    )
-    condition = f"{source} = {target}"
+    source_is_child = hop.get("source_is_child")
+
+    def comparison(pair: dict) -> str:
+        source = left(pair.get("source_column"))
+        target = right(pair.get("target_column"))
+        source_type = pair.get("source_type") or ""
+        target_type = pair.get("target_type") or ""
+        if (
+            dialect == "sqlite"
+            and source_is_child is not None
+            and source_type
+            and target_type
+            and is_string_type(source_type) != is_string_type(target_type)
+        ):
+            child, parent = (source, target) if source_is_child else (target, source)
+            # The parent's affinity and collation govern SQLite FK comparisons.
+            # COALESCE keeps the child's value but removes its column affinity.
+            return f"{parent} = COALESCE({child}, NULL)"
+        trim = bool(pair.get("trim"))
+        source = _join_operand(
+            source, source_type, target_type, trim=trim, dialect=dialect
+        )
+        target = _join_operand(
+            target, target_type, source_type, trim=trim, dialect=dialect
+        )
+        return f"{source} = {target}"
+
     # A declared composite key is joined on all its columns; one alone matches
     # rows the key does not.
-    for pair in hop.get("also") or []:
-        other_source = _join_operand(
-            left(pair.get("source_column")),
-            pair.get("source_type") or "",
-            pair.get("target_type") or "",
-            trim=bool(pair.get("trim")),
-            dialect=dialect,
-        )
-        other_target = _join_operand(
-            right(pair.get("target_column")),
-            pair.get("target_type") or "",
-            pair.get("source_type") or "",
-            trim=bool(pair.get("trim")),
-            dialect=dialect,
-        )
-        condition += f" AND {other_source} = {other_target}"
+    condition = " AND ".join(
+        comparison(pair) for pair in [hop, *(hop.get("also") or [])]
+    )
     method = hop.get("method")
     if method is not None and not semantic_fk_is_data_backed(method):
         return f"{condition} /* unverified */"

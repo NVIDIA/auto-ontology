@@ -631,6 +631,77 @@ def test_a_hop_over_a_composite_key_joins_on_every_column() -> None:
     )
 
 
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("mixed_pair_first", [False, True])
+@pytest.mark.parametrize(
+    ("parent_type", "child_type", "parent_id", "child_id", "other_id"),
+    [
+        ("INTEGER", "TEXT", 1, "001", 2),
+        ("TEXT", "INTEGER", "1", 1, "001"),
+    ],
+)
+def test_sqlite_composite_key_uses_parent_affinity(
+    reverse: bool,
+    mixed_pair_first: bool,
+    parent_type: str,
+    child_type: str,
+    parent_id: int | str,
+    child_id: int | str,
+    other_id: int | str,
+) -> None:
+    source_table, target_table = ("parent", "child") if reverse else ("child", "parent")
+    source_type, target_type = (
+        (parent_type, child_type) if reverse else (child_type, parent_type)
+    )
+    region = {
+        "source_column": "region",
+        "source_type": "TEXT",
+        "target_column": "region",
+        "target_type": "TEXT",
+    }
+    key = {
+        "source_column": "id",
+        "source_type": source_type,
+        "target_column": "id",
+        "target_type": target_type,
+    }
+    first, second = (key, region) if mixed_pair_first else (region, key)
+    condition = tool._hop_text(
+        {
+            **first,
+            "source_table": source_table,
+            "target_table": target_table,
+            "method": "declared",
+            "source_is_child": not reverse,
+            "also": [second],
+        },
+        dialect="sqlite",
+    )
+
+    db = sqlite3.connect(":memory:")
+    try:
+        db.execute("PRAGMA foreign_keys = ON")
+        db.execute(
+            f"CREATE TABLE parent (id {parent_type}, region TEXT, PRIMARY KEY (id, region))"
+        )
+        db.execute(
+            f"CREATE TABLE child (id {child_type}, region TEXT, "
+            "FOREIGN KEY (id, region) REFERENCES parent (id, region))"
+        )
+        db.executemany(
+            "INSERT INTO parent VALUES (?, ?)",
+            [(parent_id, "west"), (other_id, "west"), (parent_id, "east")],
+        )
+        db.execute("INSERT INTO child VALUES (?, 'west')", (child_id,))
+
+        rows = db.execute(
+            f"SELECT parent.id, parent.region FROM child JOIN parent ON {condition}"
+        ).fetchall()
+        assert rows == [(parent_id, "west")]
+    finally:
+        db.close()
+
+
 def test_names_that_need_quoting_are_quoted_in_join_text() -> None:
     hop = {
         "source_table": "Orders",
