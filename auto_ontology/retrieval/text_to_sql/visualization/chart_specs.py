@@ -154,16 +154,17 @@ def _aggregate(
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Aggregate the result set down to the (rows, series) a chart draws.
 
-    Each of ``y_cols`` is one series, or ``hue_col`` splits the only one. A row
-    where some of the measures are missing keeps the others and leaves a gap.
+    Each of ``y_cols`` is one series, or ``hue_col`` splits the only one. With
+    several measures, a missing value leaves a gap and the row keeps its place on
+    the x axis, even when none of them has a value there.
 
     Returns empty lists when there is nothing to plot — including when one of
     ``y_cols`` holds no numeric measure. Such a result is a listing, and counting
     its rows to have something to draw would chart a question nobody asked.
     """
     keys = [c for c in dict.fromkeys((x_col, hue_col)) if c]
-    work = df[list(dict.fromkeys([*keys, *y_cols]))]
-    work = work.dropna(subset=keys).dropna(subset=y_cols, how="all").copy()
+    required = keys if len(y_cols) > 1 else [*keys, *y_cols]
+    work = df[list(dict.fromkeys([*keys, *y_cols]))].dropna(subset=required).copy()
     if work.empty:
         return [], []
 

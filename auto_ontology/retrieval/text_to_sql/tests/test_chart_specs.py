@@ -496,6 +496,20 @@ def test_missing_value_of_one_measure_is_a_gap_and_keeps_the_other() -> None:
     ]
 
 
+def test_day_without_any_measure_keeps_its_place_as_a_gap() -> None:
+    rows = [
+        {"day": 1, "average": 72, "longest": 315},
+        {"day": 2, "average": None, "longest": None},
+        {"day": 3, "average": 76, "longest": 356},
+    ]
+    spec = build_chart_spec(
+        _parsed(rows), _plot(plot_type="line", x="day", y=["average", "longest"])
+    )
+
+    assert spec is not None
+    assert spec["data"] == rows
+
+
 @pytest.mark.parametrize(
     "plot",
     [
