@@ -312,6 +312,11 @@ def build_chart_spec(
 
     notes: list[str] = []
     data = _truncate_rows(rows, [str(s["key"]) for s in series], plot_type)
+    # The frontend rejects a chart with an empty series, and a measure can lose all
+    # its values here when it only has them in rows that were cut.
+    if any(all(row[s["key"]] is None for row in data) for s in series):
+        logger.info("build_chart_spec: empty series for %s — skip", plot.title)
+        return None
     if len(data) < len(rows):
         # Say which rows were dropped, otherwise the chart reads as the whole
         # result and any caption counting its points understates the total.

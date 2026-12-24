@@ -527,6 +527,22 @@ def test_measures_one_chart_cannot_show_fall_back_to_the_table(
     assert build_chart_spec(df, _plot(plot_type="line", x="month", **plot)) is None
 
 
+def test_measure_with_no_value_in_the_kept_rows_falls_back_to_the_table() -> None:
+    """A station that closed before the last MAX_ROWS days has nothing to draw."""
+
+    def spec_when_closed_after(day: int) -> dict[str, object] | None:
+        rows = [
+            {"day": d, "open": 100 + d, "closed": 90 + d if d <= day else None}
+            for d in range(1, 101)
+        ]
+        return build_chart_spec(
+            _parsed(rows), _plot(plot_type="line", x="day", y=["open", "closed"])
+        )
+
+    assert spec_when_closed_after(41) is not None
+    assert spec_when_closed_after(40) is None
+
+
 def test_more_measures_than_the_series_cap_fall_back_to_the_table() -> None:
     names = [f"m{i}" for i in range(7)]
     df = pd.DataFrame({"month": ["a", "b"], **{name: [1, 2] for name in names}})
