@@ -38,7 +38,7 @@ flowchart LR
     ing["Ingestion and semantic compilation (FastAPI, port 3002)"]
     pg[("Postgres + pgvector: app data, catalog, ontology, embeddings")]
   end
-  src[("Source databases: 11 connectors")]
+  src[("Source databases: 13 connectors")]
   models["Model endpoints: NVIDIA NIM or OpenAI-compatible (reasoning, non-reasoning, embed, rerank)"]
   vault["Vault (optional): connection credentials"]
   kumo["KumoRFM (optional): predictions"]
@@ -127,6 +127,7 @@ yet, so terms you've edited are kept.
 | Input | Source | Required |
 | --- | --- | --- |
 | Tables, columns, views, primary keys, declared foreign keys | Each connection | Yes |
+| Table and column descriptions | Comments in the source, where the connector reads them (PostgreSQL `COMMENT ON`, BigQuery table descriptions). A comment becomes the description of a table or column the first time it is catalogued. Later ingests keep the stored description, so edits made in the UI are not overwritten. A column with no stored description can receive its source comment on a later ingest that changes its data type or nullability. Compilation writes a description only for columns that have none. | No |
 | Query history | The connector, where the engine exposes it (for example Snowflake's `QUERY_HISTORY`) | No |
 | Custom analyses (saved SQL) | Created in the UI or API, or imported | No |
 | Prior ontologies and semantic models | **Settings → Import / Export** (Ossie YAML) | No |
@@ -146,13 +147,15 @@ yet, so terms you've edited are kept.
 
 `auto_ontology/semantic/visit_enter.py` (`process_table`), three tables at a
 time. All LLM calls in compilation use the `REASONING` model, capped at
-`SEMANTIC_LLM_MAX_INFLIGHT` (6) concurrent requests.
+`SEMANTIC_LLM_MAX_INFLIGHT` (6) concurrent requests, or at `LLM_MAX_INFLIGHT`
+when that is set lower.
 
 | Step | Kind | Default | Controlled by |
 | --- | --- | --- | --- |
 | Sample up to 1,000 rows; mark a column unique when at least 95% of its sampled values are distinct (`distinct_ratio`); keep the lowest distinct values of suspected key columns | SQL | On | Needs a live connection. The sample runs when any of `data_profiling_enabled` (uniqueness and `distinct_ratio`), `columns_sample_values_enabled` (sample values) or `date_time_format_detection_enabled` is on; each saves only its own part |
 | Distinct values of low-cardinality columns | SQL | On | `distinct_value_probing_enabled` flag (**Settings → Management**); also needs `columns_sample_values_enabled` |
 | Find columns that hold no value: a column that is NULL in every sampled row is counted over the whole table, one `COUNT` statement per 500 columns. A column with no value is stored with an empty `sample_values` list, and text-to-SQL says so when it shows the column | SQL | On | Same flags as the distinct values step: `distinct_value_probing_enabled` and `columns_sample_values_enabled` |
+| Take sample values from column descriptions instead (`Possible values: …`, `Example: …`): the foreign key detection call below names the values and the passages listing them; the values are stored as `sample_values` and the passages removed from the description. No sample, distinct or key values are queried or stored; earlier ones are kept, since a recompile no longer sees removed values | LLM, in the foreign key detection call (`semantic/description_values.py`) | Off | `description_sample_values_enabled` flag (env `DESCRIPTION_SAMPLE_VALUES_ENABLED`); overrides `columns_sample_values_enabled`, `distinct_value_probing_enabled` and the key-value probes of `semantic_fk_validation_enabled` |
 | Infer date formats from samples | Rules (`semantic/date_format.py`) | On | `date_time_format_detection_enabled` flag |
 | Find foreign key candidates; mark junction tables | LLM, merged with declared keys (`semantic/fk_suggester.py`) | On; a table is marked as a junction only when the `junction_tables_enabled` flag is on (on by default; env `JUNCTION_TABLES_ENABLED`) | — |
 | Write column descriptions | LLM (`semantic/deterministic.py`) | When the `description_generation_enabled` flag is on (on by default; env `DESCRIPTION_GENERATION_ENABLED`). Also gates the descriptions written for unmatched foreign key columns | — |

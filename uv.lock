@@ -264,6 +264,9 @@ fabric = [
 kumo = [
     { name = "kumo-relational-client", extra = ["relational"] },
 ]
+odbc = [
+    { name = "pyodbc" },
+]
 
 [package.dev-dependencies]
 dev = [
@@ -306,6 +309,7 @@ requires-dist = [
     { name = "pyhive", extras = ["hive-pure-sasl"], specifier = ">=0.7.0" },
     { name = "pyjks", specifier = ">=20.0.0" },
     { name = "pyodbc", marker = "extra == 'fabric'", specifier = ">=5.3.0" },
+    { name = "pyodbc", marker = "extra == 'odbc'", specifier = ">=5.5.0" },
     { name = "python-dotenv", specifier = ">=1.2.3" },
     { name = "python-multipart", specifier = ">=0.0.32" },
     { name = "pyyaml", specifier = ">=6.0.3" },
@@ -320,7 +324,7 @@ requires-dist = [
     { name = "trino", specifier = ">=0.339.0" },
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.52.4" },
 ]
-provides-extras = ["kumo", "fabric"]
+provides-extras = ["kumo", "fabric", "odbc"]
 
 [package.metadata.requires-dev]
 dev = [

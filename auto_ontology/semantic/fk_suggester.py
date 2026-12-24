@@ -18,7 +18,9 @@ from auto_ontology.utils.llm_invoke import (
 )
 from auto_ontology.utils.sample_values import stringify_sample_values
 from auto_ontology.semantic.models import (
+    DescriptionValues,
     FkAndPkResult,
+    FkAndPkWithValuesResult,
     PotentialFkResult,
     PotentialFkSuggestion,
 )
@@ -29,7 +31,9 @@ _SYSTEM = """\
 You review relational table metadata and produce four outputs:
 
 1. fk_suggestions — columns that are likely foreign keys but are not already declared as
-   FOREIGN_KEY or primary-key columns.
+   FOREIGN_KEY columns or as the table's single-column primary key. A column that is one part
+   of a composite primary key can still be a foreign key (e.g. race_id in
+   lap_times(race_id, driver_id, lap)).
 
    A likely foreign key typically:
    - ends with _id or Id and has a meaningful prefix naming a different entity (e.g. customer_id,
@@ -79,6 +83,21 @@ pk_column_names. If it is identifier-like, including a bare "id", evaluate it as
 foreign key using its name, type, description, and samples. Non-uniqueness alone does not prove
 that a non-identifier attribute is a foreign key."""
 
+_DESCRIPTION_VALUES_TASK = """
+
+5. description_values — every column in "All table columns" whose description lists values
+   the column holds, under any label: possible values, allowed values, examples, sample
+   values (e.g. "Possible values: Minor, Moderate, Severe.", "Example: 13 Sep 2024."). For
+   each, return:
+   - column_name, exactly as given
+   - values: each listed value verbatim, in order, without duplicates
+   - value_text: every passage that lists the values, copied character for character from
+     the description, label and trailing period included. A passage repeated in the
+     description is returned once.
+   Leave out values mentioned inside an explanatory sentence (e.g. "Type of the robot (e.g.,
+   industrial, collaborative)", "NULL means not recorded") and JSON columns whose
+   description documents nested keys. Empty when no description lists values."""
+
 
 def declared_pk_column_names(table: dict[str, Any]) -> set[str]:
     pk = table.get("pk") or []
@@ -120,35 +139,90 @@ def _format_column_line(col: dict[str, Any], is_unique: bool | None = None) -> s
     return f"  - {col['name']} ({col.get('data_type', '')}){suffix}"
 
 
+def _sanitize_description_values(
+    raw: list[DescriptionValues], descriptions: dict[str, str]
+) -> list[DescriptionValues]:
+    """The model's entries for known columns, one per column, with values to store.
+
+    Only values occurring in the column's description (ignoring case) are kept,
+    since stored samples steer the SQL literals text-to-SQL writes.
+    """
+    kept: list[DescriptionValues] = []
+    seen: set[str] = set()
+    for item in raw:
+        name = item.column_name.strip()
+        if name not in descriptions or name in seen:
+            continue
+        description = descriptions[name].casefold()
+        values = list(
+            dict.fromkeys(
+                value
+                for v in item.values
+                if (value := v.strip()) and value.casefold() in description
+            )
+        )
+        if not values:
+            continue
+        seen.add(name)
+        kept.append(
+            DescriptionValues(
+                column_name=name,
+                values=values,
+                value_text=[t for t in item.value_text if t.strip()],
+            )
+        )
+    return kept
+
+
 def suggest_potential_foreign_keys(
     table: dict[str, Any],
     ctx: dict[str, Any],
     columns_profiling_samples: dict[str, dict[str, Any]] | None = None,
+    *,
+    extract_description_values: bool = False,
 ) -> PotentialFkResult:
-    """Ask the LLM which non-PK, non-declared-FK columns may be foreign keys.
+    """Ask the LLM which undeclared columns may be foreign keys.
 
     *columns_profiling_samples* maps each column to its profiling data
     (``{"sample_values": [...], "is_unique": bool}``) when a live sample was
     available. Columns referenced by declared foreign keys are not candidates:
     they identify rows in this table rather than referencing another table.
+    Neither is a single-column primary key, but the parts of a composite one
+    are: in ``lap_times(race_id, driver_id, lap)`` two of them reference
+    other tables.
+
+    *extract_description_values* also asks, in the same call, which columns'
+    descriptions list the values they hold (``Possible values: …``,
+    ``Example: …``), returned as ``description_values``.
     """
     columns = ctx.get("columns", [])
     fks = ctx.get("fks", [])
     pk_names = declared_pk_column_names(table)
     known_fk_names = fk_source_columns(fks)
-    excluded = pk_names | known_fk_names
+    # Only a one-column key identifies this table's rows by itself; each part
+    # of a composite key may reference another table (#1114).
+    own_key = pk_names if len(pk_names) == 1 else set()
+    excluded = own_key | known_fk_names
     candidates = _candidate_columns(columns, excluded=excluded)
 
     # A payload-bearing junction can have no FK-suggestion candidates because
     # all of its key columns are already declared. Tables wider than two
     # columns still need the table-grain decision from this same LLM call.
-    if not candidates and len(columns) <= 2:
+    if not candidates and len(columns) <= 2 and not extract_description_values:
         return PotentialFkResult()
 
     schema_name = table.get("schema_name") or ""
     table_header = f"{schema_name}.{table['name']}" if schema_name else table["name"]
     known_fk_block = ", ".join(sorted(known_fk_names)) if known_fk_names else "(none)"
-    pk_block = ", ".join(sorted(pk_names)) if pk_names else "(none)"
+    if len(pk_names) > 1:
+        pk_line = (
+            "Primary key columns (composite; a part may still be a foreign key): "
+            + ", ".join(sorted(pk_names))
+        )
+    else:
+        pk_line = "Primary key columns (exclude from suggestions): " + (
+            ", ".join(sorted(pk_names)) if pk_names else "(none)"
+        )
     profiling = columns_profiling_samples or {}
     all_column_lines = "\n".join(
         _format_column_line(col, (profiling.get(col["name"]) or {}).get("is_unique"))
@@ -179,22 +253,38 @@ def suggest_potential_foreign_keys(
     prompt = (
         f"Table: {table_header}\n"
         f"Description: {table.get('description') or ''}\n"
-        f"Primary key columns (exclude from suggestions): {pk_block}\n"
+        f"{pk_line}\n"
         f"Known foreign key columns (exclude from suggestions): {known_fk_block}\n"
         f"Known foreign key roles:\n{known_fk_lines}\n"
         f"All table columns:\n{all_column_lines}\n"
         f"Candidate columns:\n{candidate_lines}\n"
     )
 
+    system = _SYSTEM
+    output_model: type[FkAndPkResult] = FkAndPkResult
+    if extract_description_values:
+        system = (
+            _SYSTEM.replace("produce four outputs", "produce five outputs", 1)
+            + _DESCRIPTION_VALUES_TASK
+        )
+        output_model = FkAndPkWithValuesResult
     result = invoke_with_structured_output(
         get_llm_client(temperature=0.0),
-        [SystemMessage(content=_SYSTEM), HumanMessage(content=prompt)],
-        FkAndPkResult,
+        [SystemMessage(content=system), HumanMessage(content=prompt)],
+        output_model,
     )
     if result is None:
         return PotentialFkResult()
 
     column_names = {col.get("name") for col in columns}
+    descriptions = {
+        col["name"]: col.get("description") or "" for col in columns if col.get("name")
+    }
+    description_values = (
+        _sanitize_description_values(result.description_values, descriptions)
+        if isinstance(result, FkAndPkWithValuesResult)
+        else []
+    )
     # A declared key is a join the catalog already knows; flagging it would
     # cut every table that references it off from this one.
     declared_keys = (
@@ -231,6 +321,9 @@ def suggest_potential_foreign_keys(
         is_unique = (profiling.get(name) or {}).get("is_unique")
         if (
             (col.get("data_type") or "").lower() == "uuid"
+            # Composite parts remain eligible for explicit LLM nomination,
+            # but repetition alone is not evidence that a declared key is an FK.
+            and name not in pk_names
             and name not in llm_pk_names
             and is_unique is False
         ):
@@ -253,4 +346,5 @@ def suggest_potential_foreign_keys(
         is_junction_table=result.is_junction_table,
         junction_table_rationale=result.junction_table_rationale.strip(),
         not_useful_column_names=sorted(not_useful),
+        description_values=description_values,
     )

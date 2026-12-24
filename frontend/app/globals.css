@@ -168,6 +168,25 @@
 	--animate-progress-indeterminate: progress-indeterminate 1.4s ease-in-out infinite;
 }
 
+/* A dot that slowly swells and fades between 30% and 100% opacity, like breathing: marks work in progress. */
+@keyframes status-breathe {
+	0%,
+	100% {
+		opacity: 0.3;
+		transform: scale(0.8);
+	}
+	50% {
+		opacity: 1;
+		transform: scale(1.15);
+	}
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.status-breathe {
+		animation: none !important;
+	}
+}
+
 @keyframes progress-indeterminate {
 	0% {
 		transform: translateX(-100%);

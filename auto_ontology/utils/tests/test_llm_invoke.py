@@ -15,6 +15,7 @@ from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
+import requests as _requests
 from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
 from pydantic import BaseModel
 
@@ -31,6 +32,17 @@ def _isolate_fallback_state(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(llm_invoke, "_NON_REASONING_IDS", set())
     monkeypatch.setattr(llm_invoke, "_NON_REASONING_STRONG_REFS", {})
     monkeypatch.setattr(llm_invoke, "_REASONING_FALLBACK_CLIENT", None)
+
+
+@pytest.fixture(autouse=True)
+def _no_env_inflight_bound(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Ignore LLM_MAX_INFLIGHT from the developer's .env.
+
+    The bound is read at import time, after conftest has loaded ``.env``. Tests
+    assert on the unbounded default, so pin it rather than inherit the setting.
+    """
+    monkeypatch.setattr(llm_invoke, "_ENV_INFLIGHT", None)
+    monkeypatch.setattr(llm_invoke, "_INFLIGHT", None)
 
 
 class _Model:
@@ -235,6 +247,35 @@ def test_an_exception_inside_the_block_still_releases_the_bound() -> None:
             assert _bound() == 3
             raise RuntimeError("boom")
     assert _bound() is None
+
+
+def _set_env_bound(monkeypatch: pytest.MonkeyPatch, value: int) -> None:
+    monkeypatch.setattr(llm_invoke, "LLM_MAX_INFLIGHT", value)
+    monkeypatch.setattr(
+        llm_invoke,
+        "_ENV_INFLIGHT",
+        threading.BoundedSemaphore(value) if value > 0 else None,
+    )
+    monkeypatch.setattr(llm_invoke, "_INFLIGHT", llm_invoke._ENV_INFLIGHT)
+
+
+def test_a_block_does_not_loosen_a_lower_env_bound(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """LLM_MAX_INFLIGHT=1 must hold through compilation's limit of 6."""
+    _set_env_bound(monkeypatch, 1)
+    with llm_invoke.limit_inflight(6):
+        assert _bound() == 1
+    assert _bound() == 1
+
+
+def test_a_block_tightens_a_higher_env_bound(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _set_env_bound(monkeypatch, 8)
+    with llm_invoke.limit_inflight(3):
+        assert _bound() == 3
+    assert _bound() == 8
 
 
 class _Schema:
@@ -752,3 +793,52 @@ def test_retry_waits_are_capped(monkeypatch: pytest.MonkeyPatch) -> None:
     assert llm_invoke._retry_wait(0, huge) == llm_invoke._RETRY_MAX_WAIT_S
     assert llm_invoke._retry_after_seconds(Exception("[429]")) is None
     assert llm_invoke._retry_after_seconds(_HttpError("429", {})) is None
+
+
+def test_a_not_a_number_retry_after_is_ignored() -> None:
+    for value in ("nan", "inf"):
+        error = _HttpError("429", {"retry-after": value})
+        assert llm_invoke._retry_after_seconds(error) is None
+
+
+@pytest.mark.parametrize("bad", ["not json", _requests.exceptions.ReadTimeout("slow")])
+def test_more_attempts_do_not_multiply_timeouts_or_bad_answers(
+    monkeypatch: pytest.MonkeyPatch, bad: str | Exception
+) -> None:
+    """The setting is for rate limits; each of these costs a full model call."""
+    client, payloads = _hosted_chat_nvidia(monkeypatch, [bad] * 8)
+    monkeypatch.setattr(llm_invoke, "RETRY_MAX_ATTEMPTS", 8)
+
+    with contextlib.suppress(Exception):
+        llm_invoke.safe_invoke_with_structured_output(
+            client, [HumanMessage(content="q")], _GuidedAnswer
+        )
+
+    assert len(payloads) == 3
+
+
+def test_a_bad_answer_after_rate_limits_is_still_corrected(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, payloads = _hosted_chat_nvidia(
+        monkeypatch,
+        [Exception("[429] Too Many Requests")] * 4 + ['{"wrong": 1}', '{"name": "x"}'],
+    )
+    monkeypatch.setattr(llm_invoke, "RETRY_MAX_ATTEMPTS", 8)
+
+    result = llm_invoke.safe_invoke_with_structured_output(
+        client, [HumanMessage(content="q")], _GuidedAnswer
+    )
+
+    assert result == _GuidedAnswer(name="x")
+    assert len(payloads) == 6
+    assert "did not validate" in str(payloads[-1])
+
+
+@pytest.mark.parametrize("raw", ["0", "-1", "many", ""])
+def test_an_invalid_attempt_count_names_the_setting(
+    monkeypatch: pytest.MonkeyPatch, raw: str
+) -> None:
+    monkeypatch.setenv("LLM_RETRY_MAX_ATTEMPTS", raw)
+    with pytest.raises(ValueError, match="LLM_RETRY_MAX_ATTEMPTS must be"):
+        llm_invoke._positive_int_from_env("LLM_RETRY_MAX_ATTEMPTS", "3", "whole number")

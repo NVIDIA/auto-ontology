@@ -29,6 +29,10 @@ from auto_ontology.version import get_app_version  # noqa: E402
 from auto_ontology.dal import close_store  # noqa: E402
 from auto_ontology.vdb.postgres import dispose_engine  # noqa: E402
 from auto_ontology.dal.schema_version import require_current_schema  # noqa: E402
+from auto_ontology.infra.gateway_auth import (  # noqa: E402
+    GatewayAuthMiddleware,
+    require_gateway_secret,
+)
 from auto_ontology.server.chat.router import router as chat_router  # noqa: E402
 from auto_ontology.server.chat.worker import get_pool, shutdown_pool  # noqa: E402
 from auto_ontology.server.connections.router import router as connections_router  # noqa: E402
@@ -62,6 +66,7 @@ async def lifespan(_app: FastAPI):
     # lifespan runs only when the app is actually served, which covers both
     # documented commands: `python -m auto_ontology.server` and `uvicorn ... --factory`.
     require_current_schema()
+    require_gateway_secret()
 
     # Kick off the chat worker pool's initial warm spawn at boot. The pool
     # itself is lazy on first use, but eagerly initialising here means the
@@ -77,6 +82,11 @@ async def lifespan(_app: FastAPI):
         await asyncio.to_thread(dispose_engine)
 
 
+# Probes carry no credentials and return only a status. Everything else under
+# /api, the OpenAPI document included, needs the gateway token.
+HEALTH_PATHS = ("/api/health", "/api/health/live")
+
+
 def create_app() -> FastAPI:
     """Build the API app without serving it.
 
@@ -86,6 +96,9 @@ def create_app() -> FastAPI:
     """
     app = FastAPI(title="Auto Ontology API", lifespan=lifespan)
 
+    # Added before CORS, which makes CORS the outer layer: a preflight is
+    # answered there, and a refused request still carries CORS headers.
+    app.add_middleware(GatewayAuthMiddleware, exempt_paths=HEALTH_PATHS)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=[
