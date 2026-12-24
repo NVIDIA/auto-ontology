@@ -325,6 +325,7 @@ Auto Ontology supports these data sources:
 
 - PostgreSQL
 - MySQL
+- StarRocks
 - Oracle
 - Databricks
 - Snowflake

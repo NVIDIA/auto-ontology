@@ -47,6 +47,7 @@ The URL scheme selects the connector:
 | ------------- | --------------------------- | :-----------: |
 | PostgreSQL    | `postgresql://`, `postgres://` | yes        |
 | MySQL         | `mysql://`                  | yes           |
+| StarRocks     | `starrocks://`              | yes           |
 | Oracle        | `oracle://`                 | yes           |
 | Databricks    | `databricks://`             | yes           |
 | Snowflake     | `snowflake://`              | yes           |
@@ -62,6 +63,43 @@ The URL scheme selects the connector:
 
 The registry lives in
 [`auto_ontology/connectors/registry.py`](../auto_ontology/connectors/registry.py).
+
+### StarRocks
+
+In **Settings → Connections**, choose **StarRocks** and enter the Frontend
+(FE) host, query port (default `9030`), user, password, and database. Use
+a read-only account with access to the tables and views you want to ingest.
+Each connection covers one database in the default catalog.
+
+Upgrade all ingestion and chat workers before adding StarRocks. Older
+workers can fail to load the entire connection list when they encounter
+an unknown connector. Verify a catalog ingest after testing the connection.
+Remove StarRocks entries from Settings and `CONNECTION_STRINGS` before
+rolling back to a version without StarRocks support.
+
+The connector uses the [MySQL driver's TLS defaults](https://dev.mysql.com/doc/connector-python/en/connector-python-connectargs.html).
+It does not require encryption, verify the FE certificate or hostname,
+or forward TLS options from the URI. Use a protected network path that
+authenticates the FE. On StarRocks 3.4.1 or later, configure
+[FE TLS](https://docs.starrocks.io/docs/administration/user_privs/ssl_authentication/)
+and set `ssl_force_secure_transport=true` to reject unencrypted connections.
+
+For `CONNECTION_STRINGS`, use the FE's MySQL protocol endpoint and
+percent-encode reserved characters in the credentials:
+
+```text
+starrocks://reader:password@fe.example.com:9030/analytics
+```
+
+The connector reads tables, views, asynchronous materialized views, column
+and table comments, primary keys and partition columns. It uses the StarRocks
+SQL dialect and the session's `query_timeout` in whole seconds. StarRocks
+does not enforce the MySQL read-only transaction setting, so restrict the
+account's grants on the server.
+
+Unique, Duplicate and Aggregate Keys are not reported as primary keys.
+Optimizer-only foreign key declarations and optional AuditLoader query
+history are outside the connector's scope.
 
 ### BigQuery
 

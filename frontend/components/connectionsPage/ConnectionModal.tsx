@@ -278,14 +278,11 @@ export const ConnectionModal = ({
 			const fields = connectionFieldsFor(connectionType).filter(
 				(field) => forTest || !field.testOnly,
 			);
-			const entries = fields.map((field) => [
-				field.key,
-				// Checkbox fields go over the wire as real booleans; the form
-				// stores them as 'true'/'' like every other value.
-				field.boolean
-					? values[field.key] === 'true'
-					: (values[field.key] ?? field.defaultValue ?? '').trim(),
-			]);
+			const entries = fields.map((field) => {
+				if (field.boolean) return [field.key, values[field.key] === 'true'];
+				const value = values[field.key] ?? field.defaultValue ?? '';
+				return [field.key, field.preserveWhitespace ? value : value.trim()];
+			});
 			const base = { type: connectionType, ...Object.fromEntries(entries) };
 			if (supportsSchemaSelection) {
 				// A named schema is the allowlist; otherwise use whatever was picked.
