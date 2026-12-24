@@ -739,6 +739,58 @@ def test_precision_hold_does_not_suppress_empty_result_diagnostic(
             True,
         ),
         (
+            "Do not round source amounts contributing to the total in the final answer. "
+            "Return the total to two decimals.",
+            True,
+        ),
+        (
+            "Source amounts contributing to the total in the final answer must not be rounded. "
+            "Return the total to two decimals.",
+            True,
+        ),
+        (
+            "Do not round individual sales feeding the average in the final output. "
+            "Return the average to two decimals.",
+            True,
+        ),
+        (
+            "Do not round source amounts for the total in the final answer. "
+            "Return the total to two decimals.",
+            True,
+        ),
+        (
+            "Do not round the input value for the total in the final answer. "
+            "Return the total to two decimals.",
+            True,
+        ),
+        (
+            "Do not round source amounts contributing to the total in the final answer "
+            "and shown in the final answer. Return the total to two decimals.",
+            True,
+        ),
+        (
+            "Return source amounts contributing to the total in the final answer "
+            "without rounding. Return the total to two decimals.",
+            True,
+        ),
+        (
+            "Do not round the total of sales in the final answer.",
+            False,
+        ),
+        (
+            "Do not round the unrounded total in the final answer.",
+            False,
+        ),
+        (
+            "Do not round the total shown in the final answer.",
+            False,
+        ),
+        (
+            "Return the total in the final answer without rounding. "
+            "Round each sale to two decimals.",
+            False,
+        ),
+        (
             "Individual sales that feed this final total must not be rounded. "
             "Report the total to two decimals.",
             True,

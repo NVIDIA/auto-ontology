@@ -71,6 +71,34 @@ _FINAL_TARGET = re.compile(
     r"(?:(?:the|a|an|any|your|our|this|that|its|these|those) )?"
     r"(?:(?:overall|computed) )?final\b"
 )
+_DISPLAY_PARTICIPLE = (
+    r"(?:shown|displayed|reported|returned|presented|printed|"
+    r"rendered|given|listed|formatted|appearing)"
+)
+_FINAL_IN = re.compile(r"\bin (?:the |your )?final (?:answer|output|result)\b")
+_CLAUSE_BOUNDARY = re.compile(r"\b(?:used|included|that|which|whose)\b")
+_DETERMINER_OR_ADJ = (
+    r"(?:the|a|an|your|our|this|that|its|these|those|all|each|every|any|no|"
+    r"overall|grand|net|gross|exact|raw|single|distinct|cumulative|"
+    r"monthly|daily|weekly|yearly|annual|quarterly|"
+    r"weighted|unrounded|rounded|combined|computed|running|rolling|"
+    r"aggregate|aggregated|total|average|mean|median)"
+)
+_POST_NOMINAL_PARTICIPLE = re.compile(
+    rf"\b(?!(?:{_DETERMINER_OR_ADJ}|of|for|in|on|to|into|by|with|from|at|as|per|than|without)\b)"
+    rf"\w+\s+(?!{_DISPLAY_PARTICIPLE}\b)[a-z]+(?:ing|ed)\s+"
+    r"(?:to|into|for|from|in|on|with|by|up|of|the|a|an|this|that|these|those|its|your|our)\b"
+)
+_OUTPUT_HEAD = (
+    r"(?:total|sum|average|mean|median|count|ratio|rate|share|percentage|"
+    r"value|figure|score|metric|measure|result|output|answer)"
+)
+_SOURCE_MODIFIER = re.compile(
+    r"\b(?:sources?|inputs?|individual|raw|line|intermediate)\b"
+)
+_PREPOSITION = re.compile(
+    r"\b(?:for|to|into|toward|towards|behind|from|of|in|on|with)\b"
+)
 _YEAR = re.compile(r"(?<!\d)(?:19|20)\d{2}(?!\d)")
 _NUMBER = re.compile(r"-?\d+(?:\.\d+)?")
 _DATE_TEXT = re.compile(r"\d{4}-\d{2}")
@@ -258,14 +286,38 @@ def _input_precision(part: str) -> bool:
     )
 
 
-def _targets_final(target: str) -> bool:
-    # "The total in the final answer" is an output. "Sales used in the
-    # final answer" refers to the inputs instead.
-    head = re.split(r"\b(?:used|included|that|which)\b", target, maxsplit=1)[0]
-    return bool(
-        _FINAL_TARGET.search(target)
-        or re.search(r"\bin (?:the |your )?final (?:answer|output|result)\b", head)
-    )
+def _targets_final(target: str, *, strip_verb: bool = False) -> bool:
+    # "The total in the final answer" is an output; "source amounts
+    # contributing to the total in the final answer" still governs the inputs.
+    if _FINAL_TARGET.search(target):
+        return True
+    for part in re.split(r"\b(?:and|or)\b", target):
+        candidate = (
+            re.sub(
+                r"^(?:return|report|show|give|display|keep|leave|output|print|render)\s+",
+                "",
+                part.strip(),
+            )
+            if strip_verb
+            else part
+        )
+        if _FINAL_TARGET.search(candidate):
+            return True
+        head = _CLAUSE_BOUNDARY.split(candidate, maxsplit=1)[0].strip()
+        if not (match := _FINAL_IN.search(head)):
+            continue
+        before = head[: match.start()].strip()
+        before = re.sub(rf"(?:^|\s+)(?:{_DISPLAY_PARTICIPLE})+$", "", before).strip()
+        if not before or _POST_NOMINAL_PARTICIPLE.search(before):
+            continue
+        if prep := _PREPOSITION.search(before):
+            lead = before[: prep.start()].strip()
+            if _SOURCE_MODIFIER.search(lead) or not re.search(
+                rf"\b{_OUTPUT_HEAD}$", lead
+            ):
+                continue
+        return True
+    return False
 
 
 def _grounded(requirement: Requirement, question: str) -> bool:
@@ -360,10 +412,7 @@ def _grounded(requirement: Requirement, question: str) -> bool:
                         clauses.append(following)
                 elif not obj or re.match(r"(?:to|it|them)\b", obj):
                     # "Return the final total without rounding."
-                    subject = re.split(
-                        r"\b(?:used|included) (?:for|in|to)\b", prefix, maxsplit=1
-                    )[0]
-                    if re.search(r"\bfinal\b", subject):
+                    if _targets_final(prefix, strip_verb=True):
                         return False
                 elif _targets_final(obj):
                     return False
