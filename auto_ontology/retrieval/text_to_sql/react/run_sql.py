@@ -222,22 +222,27 @@ class SchemaCatalog:
         if not schema:
             return set()
         key = self._identifier_key
+        # The graph loader folds the dictionary key even for case-sensitive
+        # databases. Only the physical schema/table pair can prove ownership.
         matches = [
-            (owner, name)
-            for schema_name, owner in self._schemas.items()
-            if schema_name
-            and key(schema_name) == key(schema)
-            and getattr(owner, "tables_df", None) is not None
-            for name in owner.tables_df["table_name"].unique()
-            if key(name) == key(table)
+            (owner, physical_schema, name)
+            for owner in self._schemas.values()
+            if getattr(owner, "tables_df", None) is not None
+            for physical_schema, name in owner.tables_df[
+                ["table_schema", "table_name"]
+            ].itertuples(index=False, name=None)
+            if key(physical_schema) == key(schema) and key(name) == key(table)
         ]
         if len(matches) != 1:
             return set()
-        owner, name = matches[0]
+        owner, physical_schema, name = matches[0]
         columns = getattr(owner, "columns_df", None)
         if columns is None:
             return set()
-        return set(columns.loc[columns["table_name"] == name, "column_name"])
+        selected = (columns["table_schema"] == physical_schema) & (
+            columns["table_name"] == name
+        )
+        return set(columns.loc[selected, "column_name"])
 
     def schemas_with(self, table: str) -> list[str]:
         return [

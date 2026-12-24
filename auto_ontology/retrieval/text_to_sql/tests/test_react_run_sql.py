@@ -1010,3 +1010,38 @@ def test_column_method_cannot_borrow_another_tables_column(
     result = tool.run_sql(ctx, "SELECT r.shape.STArea() FROM sales.Orders AS r")
     assert "Not allowed: catalog" in result
     assert connector.executed == []
+
+
+def test_column_method_uses_physical_schema_not_folded_catalog_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from auto_ontology.retrieval.data_access import graph_schemas
+
+    monkeypatch.setattr(
+        graph_schemas,
+        "fetch_schemas_by_ids",
+        lambda _: [
+            {
+                "database_name": "Shop",
+                "table_schema": "Sales",
+                "table_name": "Orders",
+                "table_id": "t",
+                "column_name": "shape",
+                "column_id": "c",
+                "data_type": "geometry",
+            }
+        ],
+    )
+    schemas = graph_schemas.get_schemas_by_ids(["s"])
+    assert list(schemas) == ["sales"]
+    catalog = tool.SchemaCatalog(schemas, identifier_case_sensitive=True)
+    assert catalog.original_columns("Orders", "Sales") == {"shape"}
+    assert catalog.original_columns("Orders", "sales") == set()
+    for schema in ("Sales", "sales"):
+        statement = parse_one(
+            f"SELECT o.shape.STArea() FROM {schema}.Orders AS o", read="tsql"
+        )
+        problems = tool.catalog_scope_problems(
+            statement, "Shop", "tsql", schema_catalog=catalog
+        )
+        assert bool(problems) == (schema != "Sales")

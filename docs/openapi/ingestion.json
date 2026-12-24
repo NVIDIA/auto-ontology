@@ -216,6 +216,46 @@
         "summary": "Ingest Delete"
       }
     },
+    "/ingest/delete-disconnected": {
+      "post": {
+        "description": "Queue cleanup after a connection is removed.\n\nSkip cleanup if the database has a saved connection again when the\nworker acquires its scope lock. An explicit reset uses /ingest/delete.",
+        "operationId": "ingest_delete_disconnected_ingest_delete_disconnected_post",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "database_name",
+            "required": true,
+            "schema": {
+              "title": "Database Name",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StatusResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Ingest Delete Disconnected"
+      }
+    },
     "/semantic/compile": {
       "post": {
         "description": "Trigger a non-blocking semantic compilation pass.\n\nEnsures the scheduler is running first (``start()`` is idempotent), so this\nalso takes effect when compilation is enabled while the service is already\nup \u2014 no restart needed. Runs on the scheduler's own task; when it finishes,\nthe next automatic run is rescheduled for 24h later.",

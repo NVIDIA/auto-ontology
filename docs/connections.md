@@ -124,6 +124,12 @@ removes the previous catalog schemas and their table and column embeddings.
 The connection and conversation uploads remain. Check the selected names and
 the login's metadata visibility before narrowing the scope.
 
+If you delete and recreate a saved connection under the same name, the
+background cleanup skips a database that has already been reconnected.
+Deploy the updated ingestion service before the API so it accepts the
+guarded `POST /ingest/delete-disconnected` request. The administrative
+`POST /ingest/delete` reset remains unconditional.
+
 #### Rolling back to a release without SQL Server
 
 A release without the SQL Server connector cannot build URLs for saved `mssql`

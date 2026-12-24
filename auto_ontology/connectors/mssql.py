@@ -20,6 +20,7 @@ from urllib.parse import unquote, urlparse
 import pandas as pd
 
 from auto_ontology.catalog.constants import TableTypes
+from auto_ontology.catalog.table_filter import TableFilter
 from auto_ontology.connectors._odbc import DEFAULT_DRIVER, odbc_value, sqlstate
 from auto_ontology.connectors.base import SQLDatabase, StatementTimeout
 
@@ -198,6 +199,7 @@ class MSSQLDatabase(SQLDatabase):
     requires_bound_catalog = True
     catalog_case_sensitive = True
     identifier_case_sensitive = True
+    saved_database: str | None = None
 
     def __init__(
         self,
@@ -221,6 +223,19 @@ class MSSQLDatabase(SQLDatabase):
         # Fail early on unreachable hosts and make sure the named database is
         # actually selected, without including credentials in the exception.
         self.ping()
+
+    def matches_settings(
+        self,
+        connection_string: str,
+        schemas: list[str] | None,
+        table_filter: TableFilter,
+    ) -> bool:
+        """Compare effective connection and extraction settings without reconnecting."""
+        return (
+            self._connect_kwargs == _parse_connection_string(connection_string)
+            and set(self._schema_allowlist) == set(schemas or ())
+            and (self.table_filter or TableFilter()) == table_filter
+        )
 
     @property
     def dialect(self) -> str:

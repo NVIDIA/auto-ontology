@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import threading
 import time
+from contextlib import nullcontext
 from types import SimpleNamespace
 
 import pandas as pd
@@ -168,6 +169,8 @@ def test_get_connectors_skips_a_connection_it_cannot_build(
     """One saved connection this runtime cannot serve must not hide the others."""
     from auto_ontology.connectors import registry
 
+    monkeypatch.setattr(registry, "share_scope", lambda _: nullcontext())
+
     def fake_build(conn: dict[str, str]) -> str:
         if conn["type"] == "mssql":
             raise ValueError("Unsupported database type: 'mssql'")
@@ -191,10 +194,14 @@ def test_get_connectors_skips_a_connection_it_cannot_build(
     monkeypatch.setattr(registry, "build_connection_string", fake_build)
     monkeypatch.setattr(
         "auto_ontology.dal.connections.list_connections",
-        lambda: [
-            {"database": "sales", "type": "mssql"},
-            {"database": "flaky", "type": "sqlite"},
-            {"database": "ok", "type": "sqlite"},
+        lambda database_name=None: [
+            record
+            for record in [
+                {"database": "sales", "type": "mssql"},
+                {"database": "flaky", "type": "sqlite"},
+                {"database": "ok", "type": "sqlite"},
+            ]
+            if database_name is None or record["database"] == database_name
         ],
     )
     monkeypatch.setenv("CONNECTION_STRINGS", "sqlite:///from_env")
@@ -367,6 +374,8 @@ def test_retry_connectors_warns_when_recovered_name_duplicates_cached(
 ) -> None:
     from auto_ontology.connectors import registry
 
+    monkeypatch.setattr(registry, "share_scope", lambda _: nullcontext())
+
     state = {"ready": False}
     flaky_loaded = threading.Event()
 
@@ -389,13 +398,21 @@ def test_retry_connectors_warns_when_recovered_name_duplicates_cached(
     )
     monkeypatch.setattr(
         "auto_ontology.dal.connections.list_connections",
-        lambda: [
-            {"database": "ok", "connection_string": "sqlite:///ok", "type": "sqlite"},
-            {
-                "database": "flaky",
-                "connection_string": "sqlite:///flaky",
-                "type": "sqlite",
-            },
+        lambda database_name=None: [
+            record
+            for record in [
+                {
+                    "database": "ok",
+                    "connection_string": "sqlite:///ok",
+                    "type": "sqlite",
+                },
+                {
+                    "database": "flaky",
+                    "connection_string": "sqlite:///flaky",
+                    "type": "sqlite",
+                },
+            ]
+            if database_name is None or record["database"] == database_name
         ],
     )
     monkeypatch.setattr(registry, "_connectors", None)
@@ -590,6 +607,8 @@ def test_retry_rereads_saved_credentials_and_filters(
 ) -> None:
     from auto_ontology.connectors import registry
 
+    monkeypatch.setattr(registry, "share_scope", lambda _: nullcontext())
+
     records = [{"database": "shop", "password": "old", "schemas": ["legacy"]}]
     attempts = []
 
@@ -609,7 +628,7 @@ def test_retry_rereads_saved_credentials_and_filters(
     )
     monkeypatch.setattr(registry, "create_connector", create)
     monkeypatch.setattr(
-        "auto_ontology.dal.connections.list_connections", lambda: records
+        "auto_ontology.dal.connections.list_connections", lambda **_: records
     )
     assert registry.get_connector_snapshot().unavailable("shop")
 
@@ -654,3 +673,45 @@ def test_retry_drops_deleted_source_only_after_confirmed_removal(
         snapshot = registry.get_connector_snapshot()
         assert snapshot.loaded == (healthy,)
         assert snapshot.unavailable("gone") is present
+
+
+@pytest.mark.parametrize("change", ["edited", "deleted", "unreadable"])
+def test_retry_rechecks_the_saved_record_after_login(
+    monkeypatch: pytest.MonkeyPatch,
+    change: str,
+) -> None:
+    from unittest.mock import Mock
+    from auto_ontology.connectors import registry
+
+    monkeypatch.setattr(registry, "share_scope", lambda _: nullcontext())
+
+    saved = {"database": "shop", "password": "old"}
+    records = [saved]
+    stale = SimpleNamespace(database_name="shop", close=Mock())
+    healthy = SimpleNamespace(database_name="live")
+
+    def create(*args: object, **kwargs: object) -> SimpleNamespace:
+        # A different API process commits a change during the slow login.
+        records[:] = [{**saved, "password": "new"}] if change == "edited" else []
+        return stale
+
+    def read(**_: object) -> list[dict[str, str]]:
+        if not records and change == "unreadable":
+            raise RuntimeError("catalog unavailable after login")
+        return records
+
+    monkeypatch.setattr("auto_ontology.dal.connections.list_connections", read)
+    monkeypatch.setattr(registry, "_connectors", [healthy])
+    monkeypatch.setattr(registry, "_pending", [registry._Source("shop")])
+    monkeypatch.setattr(registry, "_retry_after", 0.0)
+    monkeypatch.setattr(
+        registry, "build_connection_string", lambda cfg: cfg["password"]
+    )
+    monkeypatch.setattr(registry, "create_connector", create)
+    registry._retry_connectors(
+        list(registry._pending), registry._cache_generation, {"live"}
+    )
+    snapshot = registry.get_connector_snapshot()
+    assert snapshot.loaded == (healthy,)
+    assert snapshot.unavailable("shop")
+    stale.close.assert_called_once_with()

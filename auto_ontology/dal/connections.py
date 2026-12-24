@@ -26,8 +26,8 @@ from auto_ontology.dal.session import store
 logger = logging.getLogger(__name__)
 
 
-def list_connections() -> list[dict[str, Any]]:
-    """Every catalog database's resolved connection.
+def list_connections(*, database_name: str | None = None) -> list[dict[str, Any]]:
+    """Resolve saved connections, optionally restricted to one exact catalog name.
 
     Vault wins when it holds a secret for the database name; otherwise the
     stored value is used. Databases with neither are skipped, which is what
@@ -35,11 +35,10 @@ def list_connections() -> list[dict[str, Any]]:
     no UI connection has nothing to return.
     """
     connections: list[dict[str, Any]] = []
-    for row in store().query_read(
-        select(s.catalog_database.c.name, s.catalog_database.c.connection).order_by(
-            s.catalog_database.c.name
-        )
-    ):
+    query = select(s.catalog_database.c.name, s.catalog_database.c.connection)
+    if database_name is not None:
+        query = query.where(s.catalog_database.c.name == database_name)
+    for row in store().query_read(query.order_by(s.catalog_database.c.name)):
         secret = read_secret(str(row["name"]))
         if secret:
             connections.append(secret)

@@ -187,6 +187,91 @@ def test_newly_denied_table_is_removed_from_the_catalog(source_db: str) -> None:
     assert catalog.columns(source_db, "orders") == set()
 
 
+def test_saved_sql_server_refresh_rechecks_scope_after_extraction(
+    source_db: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import json
+
+    from auto_ontology.catalog import ingest
+    from auto_ontology.catalog.extract import data_for_populate_tabular
+    from auto_ontology.connectors import registry
+    from auto_ontology.connectors.mssql import MSSQLDatabase
+    from auto_ontology.dal.connections import insert_connection
+
+    saved = {
+        "type": "mssql",
+        "database": source_db,
+        "host": "db.example.com",
+        "user": "reader",
+        "password": "secret",
+        "schemas": ["shop"],
+    }
+    insert_connection(database_name=source_db, connection=json.dumps(saved))
+    monkeypatch.setattr(MSSQLDatabase, "ping", lambda self: None)
+    loaded = []
+    assert registry._load_connector(
+        registry._Source(source_db), loaded, connection=saved
+    )
+    [older] = loaded
+
+    # Use the fixture's real table and column frames as the SQL Server result.
+    pg = registry.create_connector(_pg_dsn(source_db))
+    try:
+        data = data_for_populate_tabular(pg)
+    finally:
+        pg.close()
+    with monkeypatch.context() as initial:
+        initial.setattr(ingest, "extract_tabular_db_data", lambda _: data)
+        ingest.ingest_catalog(older)
+    assert catalog.tables(source_db) == {"customer", "orders"}
+
+    # The first connector still holds that nonempty result when the new
+    # settings and narrower nonempty catalog land.
+    narrowed = {**saved, "table_deny_regex": "^orders$"}
+    insert_connection(database_name=source_db, connection=json.dumps(narrowed))
+    _ingest(source_db, deny="^orders$")
+    assert catalog.tables(source_db) == {"customer"}
+    monkeypatch.setattr(ingest, "extract_tabular_db_data", lambda _: data)
+    with pytest.raises(RuntimeError, match="stale SQL Server catalog write"):
+        ingest.ingest_catalog(older)
+    assert catalog.tables(source_db) == {"customer"}
+
+
+def test_saved_sql_server_empty_selection_reconciles_under_one_lock(
+    source_db: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import json
+    from auto_ontology.catalog import ingest_catalog
+    from auto_ontology.connectors import registry
+    from auto_ontology.connectors.mssql import MSSQLDatabase
+    from auto_ontology.dal.connections import insert_connection, list_connections
+
+    _ingest(source_db)
+    saved = {
+        "type": "mssql",
+        "database": source_db,
+        "host": "db.example.com",
+        "user": "reader",
+        "password": "secret",
+        "schemas": ["hidden"],
+        "scope_version": "rev-1",
+    }
+    insert_connection(database_name=source_db, connection=json.dumps(saved))
+    monkeypatch.setattr(MSSQLDatabase, "ping", lambda self: None)
+    loaded = []
+    assert registry._load_connector(
+        registry._Source(source_db), loaded, connection=saved
+    )
+    [db] = loaded
+    monkeypatch.setattr(db, "_list_user_schemas", lambda: ["shop"])
+    tables, columns = ingest_catalog(db)
+    assert tables.empty and columns.empty
+    assert catalog.tables(source_db) == set()
+    assert list_connections(database_name=source_db) == [saved]
+
+
 def test_dropped_table_takes_its_columns_with_it(source_db: str) -> None:
     _ingest(source_db)
     _mutate(source_db, "DROP TABLE shop.orders")

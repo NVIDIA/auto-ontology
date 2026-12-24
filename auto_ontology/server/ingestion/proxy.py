@@ -158,8 +158,10 @@ def trigger_semantic_reset(database_name: str | None = None) -> None:
 
 
 def trigger_reset(database_name: str) -> None:
-    """Ask the ingestion service to reset a database's data (best-effort)."""
-    url = f"{_base_url()}/ingest/delete"
+    """Queue cleanup after disconnect, without resetting a replacement."""
+    # An old worker must reject this request, not ignore a new query parameter
+    # and perform an unconditional reset during a rolling upgrade.
+    url = f"{_base_url()}/ingest/delete-disconnected"
     try:
         httpx.post(
             url,

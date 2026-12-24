@@ -25,6 +25,7 @@ def client(monkeypatch: pytest.MonkeyPatch) -> TestClient:
     [
         ("post", "/ingest"),
         ("post", "/ingest/delete"),
+        ("post", "/ingest/delete-disconnected"),
         ("post", "/semantic/reset"),
         ("post", "/semantic/compile"),
     ],
@@ -79,3 +80,31 @@ def test_reset_handoff_uses_the_same_gateway_auth_as_status(
         == 202
     )
     assert calls == ["Sales"]
+
+
+def test_disconnect_handoff_guards_the_background_delete(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from httpx import Response
+    from threading import Event
+    from unittest.mock import Mock
+    from auto_ontology.ingestion_service import ingest
+    from auto_ontology.server.ingestion import proxy
+
+    done = Event()
+    delete = Mock(side_effect=lambda *args, **kwargs: done.set())
+    monkeypatch.setattr(ingest, "delete_all_data", delete)
+    monkeypatch.setattr(proxy, "_base_url", lambda: "http://testserver")
+
+    def send(
+        url: str, *, params: dict[str, str], headers: dict[str, str], timeout: float
+    ) -> Response:
+        return client.post(url, params=params, headers=headers)
+
+    post = Mock(side_effect=send)
+    monkeypatch.setattr(proxy.httpx, "post", post)
+    proxy.trigger_reset("Sales")
+    assert post.call_args.args[0].endswith("/ingest/delete-disconnected")
+    assert done.wait(timeout=3)
+    delete.assert_called_once_with("Sales", only_if_disconnected=True)

@@ -32,6 +32,7 @@ from sqlalchemy import delete, select, union
 from auto_ontology.catalog.store.empty_cleanup import (
     clear_empty_vector_cleanup_pending,
 )
+from auto_ontology.connectors.vault import has_secret
 from auto_ontology.dal import schema as s
 from auto_ontology.dal.column_attribute_reviews import (
     mark_column_reviews_of_deleted_sources,
@@ -414,7 +415,11 @@ def _delete_data_vectors(database_name: str | None) -> int:
     return data_deleted
 
 
-def delete_all_data(database_name: str | None = None) -> ResetResult:
+def delete_all_data(
+    database_name: str | None = None,
+    *,
+    only_if_disconnected: bool = False,
+) -> ResetResult:
     """Delete every trace of a database, both layers included.
 
     **Order matters**: the semantic rows are identified *through* the catalog — a Term by the tables that
@@ -426,7 +431,24 @@ def delete_all_data(database_name: str | None = None) -> ResetResult:
     cannot recreate it between the commit and the vector deletes and lose its
     vectors to the second half.
     """
+    if only_if_disconnected and not database_name:
+        raise ValueError("Disconnect cleanup requires a database name")
     with hold_scope(database_name):
+        if only_if_disconnected and database_name is not None:
+            # Creation uses the same exclusive lock. Check after waiting and
+            # keep it through vector deletion. Vault errors must abort cleanup.
+            db = s.catalog_database
+            # Both SQL NULL and JSON null decode to None. The latter is
+            # written by clear_connection and by Vault-backed saves.
+            rows = store().query_read(
+                select(db.c.connection).where(db.c.name == database_name)
+            )
+            if (rows and rows[0]["connection"] is not None) or has_secret(
+                database_name
+            ):
+                logger.info("Skipping stale disconnect cleanup for %s", database_name)
+                return ResetResult(database_name, 0, 0)
+
         # Both layers in one transaction. Previously each delete autocommitted,
         # so a failure part-way through left the semantic layer gone and the
         # catalog intact -- and the semantic layer is user-authored, so nothing
