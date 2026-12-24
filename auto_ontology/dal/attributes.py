@@ -1786,23 +1786,22 @@ def find_join_path(anchor_col_id: str, dest_col_id: str) -> list[dict]:
             "trim": source_id in padded or target_id in padded,
             "method": method,
         }
-        if also := composite.get((source_id, target_id)):
-            hop["also"] = also
+        if key := composite.get((source_id, target_id)):
+            hop.update(key)
         hops.append(hop)
     return hops
 
 
 def _composite_key_pairs(
     table_ids: set[str],
-) -> dict[tuple[str, str], list[dict[str, Any]]]:
+) -> dict[tuple[str, str], dict[str, Any]]:
     """For each column pair of a declared composite key among *table_ids*, the
     key's other pairs, oriented the same way.
 
     Keyed both ways round, since a route may cross the key from either end.
-    Each other pair is ``{source_column, source_type, target_column,
-    target_type, trim}``: joining on one pair alone matches rows the key does
-    not. ``trim`` is the pair's own, as padding in one key column says nothing
-    about another.
+    ``source_is_child`` identifies the referencing side and ``also`` carries
+    the rest of the column pairs. ``trim`` is the pair's own, as padding in
+    one key column says nothing about another.
     """
     keys = fetch_composite_foreign_keys(sorted(table_ids))
     _, _, padded = _join_columns(
@@ -1819,7 +1818,7 @@ def _composite_key_pairs(
     # (dest_code, region), or ``x`` in fk_x (x) and fk_xy (x, y)) cannot say
     # which key a route crossing it means, so a hop on it alone gets no other
     # pairs; each key's own pair still does.
-    found: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    found: dict[tuple[str, str], dict[str, Any]] = {}
     for key in keys:
         pairs = key["pairs"]
         for pair in pairs:
@@ -1835,26 +1834,32 @@ def _composite_key_pairs(
                 for other in pairs
                 if other is not pair
             ]
-            found[forward] = [
-                {
-                    "source_column": other["source_column"] or "",
-                    "source_type": other["source_type"] or "",
-                    "target_column": other["target_column"] or "",
-                    "target_type": other["target_type"] or "",
-                    "trim": trim,
-                }
-                for other, trim in rest
-            ]
-            found[forward[::-1]] = [
-                {
-                    "source_column": other["target_column"] or "",
-                    "source_type": other["target_type"] or "",
-                    "target_column": other["source_column"] or "",
-                    "target_type": other["source_type"] or "",
-                    "trim": trim,
-                }
-                for other, trim in rest
-            ]
+            found[forward] = {
+                "source_is_child": True,
+                "also": [
+                    {
+                        "source_column": other["source_column"] or "",
+                        "source_type": other["source_type"] or "",
+                        "target_column": other["target_column"] or "",
+                        "target_type": other["target_type"] or "",
+                        "trim": trim,
+                    }
+                    for other, trim in rest
+                ],
+            }
+            found[forward[::-1]] = {
+                "source_is_child": False,
+                "also": [
+                    {
+                        "source_column": other["target_column"] or "",
+                        "source_type": other["target_type"] or "",
+                        "target_column": other["source_column"] or "",
+                        "target_type": other["source_type"] or "",
+                        "trim": trim,
+                    }
+                    for other, trim in rest
+                ],
+            }
     return found
 
 
