@@ -19,6 +19,8 @@ logger = logging.getLogger(__name__)
 
 MAX_ROWS = 60
 MAX_SERIES = 6
+# The frontend rejects a card with more tiles than this.
+MAX_KPIS = 4
 CHART_COLORS = ("green", "blue", "amber", "red", "neutral")
 # Types whose x axis is a ranking, so sorting rows by magnitude and cutting the
 # tail is exactly what the chart means.
@@ -105,6 +107,11 @@ def _build_kpi_spec(
         for col in df.columns
         if bool(pd.to_numeric(df[col], errors="coerce").notna().all())
     ]
+    tiled = measures or list(df.columns)
+    if len(tiled) > MAX_KPIS:
+        logger.info("kpi: %d values do not fit on the card, skip", len(tiled))
+        return None
+
     # A grouping column says which group the number describes — it is context,
     # not a metric, so it captions the card instead of claiming a tile. With no
     # measure at all the result is itself textual, so tile what there is.
@@ -118,10 +125,7 @@ def _build_kpi_spec(
         else ""
     )
 
-    kpis = [
-        {"label": str(col), "value": _format_kpi_value(row[col])}
-        for col in (measures or list(df.columns))[:4]
-    ]
+    kpis = [{"label": str(col), "value": _format_kpi_value(row[col])} for col in tiled]
     if not kpis:
         return None
     if context:
