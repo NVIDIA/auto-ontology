@@ -588,6 +588,7 @@ def _graded(
         return outcome.message or observation, submission
     if outcome.status in (SubmitStatus.PASSED, SubmitStatus.UNAFFORDABLE):
         return outcome.message or observation, submission
+    ctx.asked_decisions.clear()
     if outcome.status == SubmitStatus.PHASE1_PASSED:
         _start_follow_up(ctx, outcome.follow_up)
         return (
@@ -644,13 +645,23 @@ def _with_cost_status(ctx: ToolContext, text: str) -> str:
     return f"{text}\n\n{status}" if status else text
 
 
-def _ask_user(ctx: ToolContext, question: str) -> str:
+def _ask_user(ctx: ToolContext, question: str, decision: str = "") -> str:
     if question in ctx.answered_questions:
         return _REPEATED_CALL
+    if not isinstance(decision, str):
+        raise TypeError("decision must be a string")
+    key = " ".join(decision.casefold().split()) if ctx.submit_sql is not None else ""
+    if key in ctx.asked_decisions:
+        return (
+            "Not asked: this decision was already put to the user. If the reply "
+            "left it open, look for new evidence or state your assumption."
+        )
     if refusal := _ask_refusal(ctx):
         return refusal
     reply = ctx.ask_user(question)
     ctx.answered_questions.add(question)
+    if key:
+        ctx.asked_decisions.add(key)
     ctx.ask_before_resubmit = False
     if precision.mentions_precision(question):
         ctx.precision_asked = True
@@ -685,12 +696,15 @@ def _dispatch(
         ToolName.GREP: lambda page=0, pattern="", offset=0: grep(
             ctx, page, pattern, offset
         ),
-        ToolName.ASK_USER: lambda question: _ask_user(ctx, question),
+        ToolName.ASK_USER: lambda question, decision="": _ask_user(
+            ctx, question, decision
+        ),
     }
     try:
         if name not in offered:
             return f"Unknown tool {name!r}. Use {', '.join(offered)}.", None
-        ask_offered = ToolName.ASK_USER in offered
+        # An earlier call in this reply may have used the last question slot.
+        ask_offered = ToolName.ASK_USER in offered and not ctx.last_answer_attempt
         if name == ToolName.SUBMIT:
             return _graded(ctx, *submit(ctx, **args), ask_offered)
         if name == ToolName.RUN_SQL and prompts.is_answer(name, args):
@@ -836,12 +850,13 @@ def run_episode(
             conversation_answers=ctx.conversation_answers,
             conversation_briefing=briefing,
             ask_user=asks,
+            graded=ctx.submit_sql is not None,
             lookups=_lookups(ctx),
         )
         if keep_lookups:
             return [t for t in tools if t["function"]["name"] != ToolName.RUN_SQL]
         if asks and graded_lookups:
-            tools = [*tools, prompts.ASK_USER_TOOL]
+            tools = [*tools, prompts.GRADED_ASK_USER_TOOL]
         return tools
 
     offered: list[str] = []
@@ -919,6 +934,8 @@ def run_episode(
             continue
         nudges = 0
         answered_over_budget = False
+        reply_phase = ctx.follow_ups
+        previous_failures = len(ctx.graded_wrong)
 
         for call in tool_calls:
             name = call.get("name") or ""
@@ -935,6 +952,13 @@ def run_episode(
                 # Past the budget a reply gets one answer attempt; each attempt
                 # can run SQL, so further ones in the same reply are refused.
                 observation, answer = (prompts.out_of_calls_for(mode), None)
+            elif name == ToolName.ASK_USER and (
+                ctx.follow_ups != reply_phase
+                or len(ctx.graded_wrong) != previous_failures
+            ):
+                # A stale ask still uses a tool slot, like an exact repeat.
+                calls += 1
+                observation = "Not asked: read the grader's feedback first."
             elif key in made and not answers and name != ToolName.ASK_USER:
                 # Counted though not run: otherwise a model that repeats one
                 # call never reaches the budget and the episode never ends.

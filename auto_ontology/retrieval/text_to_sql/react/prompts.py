@@ -487,6 +487,10 @@ _ASK_LINES = (
     "- Unless the question says which columns the result returns, ask that: the "
     "result is graded column by column.\n"
     "- One question per ask_user call, the one that matters most first.\n"
+    "- Send a submission on its own. Wait for the grade before asking again.\n"
+    "- If a reply leaves a choice open, keep it unresolved. Do not spend "
+    "another ask rewording the same alternatives. A concrete example or a "
+    "new distinction may help the user answer.\n"
     "- A question costs less than a wrong submission. Before you submit, list "
     "the assumptions your query makes -- what each term of the question means, "
     "each formula, filter and threshold, the output columns -- and ask about "
@@ -853,6 +857,36 @@ ASK_USER_TOOL = {
 }
 
 
+def _graded_ask_user_tool() -> dict:
+    function = ASK_USER_TOOL["function"]
+    parameters = function["parameters"]
+    properties = {
+        **parameters["properties"],
+        "decision": {
+            "type": "string",
+            "description": (
+                "Short label for the question's subject and alternatives. Reuse "
+                "the same label for a paraphrase. Include a new distinction or "
+                "example in the label if it changes what the user can answer."
+            ),
+        },
+    }
+    return {
+        "type": "function",
+        "function": {
+            **function,
+            "parameters": {
+                **parameters,
+                "properties": properties,
+                "required": ["question", "decision"],
+            },
+        },
+    }
+
+
+GRADED_ASK_USER_TOOL = _graded_ask_user_tool()
+
+
 FINAL_RUN_SQL_TOOL = {
     "type": "function",
     "function": {
@@ -1131,6 +1165,7 @@ def tools_for(
     conversation_answers: bool = False,
     conversation_briefing: bool = False,
     ask_user: bool = False,
+    graded: bool = False,
     lookups: tuple[str, ...] = (),
 ) -> list[dict]:
     """The tools offered in *mode*; on the last turn, only the ones that answer.
@@ -1158,7 +1193,7 @@ def tools_for(
         conversation_briefing,
     )
     if ask_user and mode == EpisodeMode.SQL and not last_turn:
-        return [*tools, ASK_USER_TOOL]
+        return [*tools, GRADED_ASK_USER_TOOL if graded else ASK_USER_TOOL]
     return tools
 
 
