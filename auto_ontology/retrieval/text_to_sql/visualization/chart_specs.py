@@ -259,15 +259,23 @@ def build_chart_spec(
 
     columns = list(df.columns)
     x_col = map_column(plot.x, columns)
-    y_cols = list(dict.fromkeys(map_column(name, columns) for name in plot.y))
+    # Ignore repeated requests, but never merge distinct measures after lookup.
+    y_cols = [map_column(name, columns) for name in dict.fromkeys(plot.y)]
     hue_col = map_column(plot.hue, columns) if plot.hue else None
 
-    if not x_col or not y_cols or not all(y_cols):
+    if not x_col or not y_cols or not all(y_cols) or (plot.hue and not hue_col):
         logger.info(
-            "build_chart_spec: missing x/y (got x=%r y=%r) for %s — skip",
+            "build_chart_spec: unresolved column (x=%r y=%r hue=%r) for %s — skip",
             plot.x,
             plot.y,
+            plot.hue,
             plot_type,
+        )
+        return None
+
+    if len(set(y_cols)) != len(y_cols):
+        logger.info(
+            "build_chart_spec: measures share a column for %s — skip", plot.title
         )
         return None
 

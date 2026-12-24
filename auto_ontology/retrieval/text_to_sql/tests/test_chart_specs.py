@@ -478,6 +478,46 @@ def test_compared_measures_are_one_series_each(recommended: str, drawn: str) -> 
     ]
 
 
+@pytest.mark.parametrize("columns", [["C++", "C#"], ["C#", "C++"]])
+def test_case_insensitive_matches_keep_punctuation(columns: list[str]) -> None:
+    rows = [
+        {"month": "Jan", "C++": 10, "C#": 21},
+        {"month": "Feb", "C++": 11, "C#": 25},
+    ]
+    df = pd.DataFrame(rows, columns=["month", *columns])
+
+    spec = build_chart_spec(df, _plot(x="month", y=["c++", "c#"]))
+
+    assert spec is not None
+    assert [s["key"] for s in spec["series"]] == ["C++", "C#"]
+    assert spec["data"] == rows
+
+
+@pytest.mark.parametrize(
+    "plot",
+    [
+        {"x": "month", "y": "c"},
+        {"x": "month", "y": ["cost", "Cost"]},
+        {"x": "month", "y": "cost", "hue": "c"},
+        {"x": "c", "y": "cost"},
+    ],
+    ids=["ambiguous measure", "same column", "ambiguous group", "ambiguous axis"],
+)
+def test_ambiguous_columns_fall_back_to_the_table(plot: dict[str, object]) -> None:
+    df = _monthly().rename(columns={"revenue": "C++"})
+    df["C#"] = [1, 2, 3]
+
+    assert build_chart_spec(df, _plot(**plot)) is None
+
+
+def test_repeated_measure_still_matches_a_unique_normalized_name() -> None:
+    df = _monthly().rename(columns={"revenue": "Total_Revenue"})
+    spec = build_chart_spec(df, _plot(x="month", y=["total revenue", "total revenue"]))
+
+    assert spec is not None
+    assert [s["key"] for s in spec["series"]] == ["Total_Revenue"]
+
+
 def test_missing_value_of_one_measure_is_a_gap_and_keeps_the_other() -> None:
     df = _parsed(
         [
