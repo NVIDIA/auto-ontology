@@ -560,6 +560,7 @@ def test_a_failed_ask_and_a_new_grade_allow_the_decision_to_be_revisited(
 def test_a_trailing_ask_cannot_claim_a_decision_after_grading(
     ctx: ToolContext, grade: SubmitOutcome
 ) -> None:
+    ctx.max_tool_calls = 2
     asked: list[str] = []
     ctx.ask_user = lambda question: asked.append(question) or "Active only."
     ctx.submit_sql = Grader([grade, SubmitOutcome(SubmitStatus.PASSED)])
@@ -578,6 +579,7 @@ def test_a_trailing_ask_cannot_claim_a_decision_after_grading(
 
     assert result.reason == "submitted"
     assert asked == ["Who counts?"]
+    assert result.tool_calls == 3  # First submit, revised ask, answer-only submit.
     assert _observations(result)[2] == "Active only."
 
 
