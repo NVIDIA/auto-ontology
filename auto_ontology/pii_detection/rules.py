@@ -245,6 +245,16 @@ def evaluate_rules(column: ColumnInput) -> PiiDecision | None:
                 "rules",
             )
         if NON_PERSON_TABLE_PATTERN.fullmatch(table_name):
+            # A person-role prefix (customer_id, employee_id; account too,
+            # since it can be a person's account) names who the identifier
+            # belongs to, so the table being a non-person table does not
+            # make it non-personal. Defer to the classifier, as on an
+            # unknown table. Bare id / account number stay not PII here.
+            if pattern.category == "identifier" and compact_column_name not in (
+                "id",
+                "accountnumber",
+            ):
+                return None
             return PiiDecision(
                 PiiStatus.NOT_PII,
                 None,

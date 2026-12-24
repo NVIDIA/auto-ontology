@@ -146,6 +146,46 @@ def test_compact_sql_identifiers_match_rules(
     assert decision.source == "rules"
 
 
+@pytest.mark.parametrize(
+    ("column_name", "table_name"),
+    [
+        ("customer_id", "products"),
+        ("employee_id", "assets"),
+        ("user_id", "catalogs"),
+        ("customerid", "products"),
+        ("account_id", "products"),
+        ("customer_account_number", "products"),
+        ("customeraccountnumber", "products"),
+        ("customer_employee_id", "inventory"),
+        ("member_account_id", "inventory"),
+    ],
+)
+def test_person_identifier_on_non_person_table_is_reviewed(
+    column_name: str, table_name: str
+) -> None:
+    """A person-role prefix names who the identifier belongs to.
+
+    ``customer_id`` on ``products`` is still a customer reference, so the
+    non-person table must not decide it is not PII. Like an unknown table,
+    it falls through for review instead of being marked processed untagged.
+    """
+    column = ColumnInput(column_name=column_name, table_name=table_name)
+
+    assert evaluate_rules(column) is None
+    assert PiiDetector().detect(column).status is PiiStatus.REVIEW
+
+
+@pytest.mark.parametrize(
+    "column_name", ["id", "account_number", "accountnumber", "Account-Number"]
+)
+def test_bare_identifier_on_non_person_table_is_not_pii(column_name: str) -> None:
+    decision = PiiDetector().detect(
+        ColumnInput(column_name=column_name, table_name="products")
+    )
+
+    assert decision.status is PiiStatus.NOT_PII
+
+
 def test_compact_id_suffix_does_not_match_unrelated_word() -> None:
     decision = PiiDetector().detect(
         ColumnInput(column_name="paid", table_name="customers")
