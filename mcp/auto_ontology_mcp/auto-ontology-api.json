@@ -2307,14 +2307,135 @@
     },
     "/api/conversation-uploads": {
       "get": {
-        "description": "conversationUploadsApi.list — every uploaded conversation and its status\n(admin only). The uploaders come back resolved to names: the File Management\npage is the only reader, and it shows who uploaded each file. The identity\ngoes down because an app chat's memory is listed only to its owner.",
+        "description": "conversationUploadsApi.list — one page of the uploaded files and their status\n(admin only), searched, filtered and ordered by the backend; the query string\ngoes down as it came. The uploaders come back resolved to names: the File\nManagement page is the only reader, and it shows who uploaded each file. App\nchats' memory is not listed.",
         "operationId": "get_api_conversation_uploads",
+        "parameters": [
+          {
+            "description": "Case-insensitive substring filter on the file name.",
+            "in": "query",
+            "name": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Case-insensitive substring filter on the file name.",
+              "title": "Query"
+            }
+          },
+          {
+            "description": "Comma-separated file types, as the extension in upper case (``CSV``), or ``none`` for a name without one: only files of any of them.",
+            "in": "query",
+            "name": "file_types",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Comma-separated file types, as the extension in upper case (``CSV``), or ``none`` for a name without one: only files of any of them.",
+              "title": "File Types"
+            }
+          },
+          {
+            "description": "Comma-separated states, of ``ingesting``, ``ingest_stalled``, ``ingested``, ``building``, ``ready``, ``build_failed``, ``ingest_failed``, ``deleting``, ``delete_failed``: only files in any of them.",
+            "in": "query",
+            "name": "states",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Comma-separated states, of ``ingesting``, ``ingest_stalled``, ``ingested``, ``building``, ``ready``, ``build_failed``, ``ingest_failed``, ``deleting``, ``delete_failed``: only files in any of them.",
+              "title": "States"
+            }
+          },
+          {
+            "description": "What to order the files by. ``name`` leaves the extension out, ``status`` follows the order a file moves through its states, and ``uploaded_by`` orders by the uploader's account name. Ties fall back to the newest upload.",
+            "in": "query",
+            "name": "sort_by",
+            "required": false,
+            "schema": {
+              "default": "uploaded_at",
+              "description": "What to order the files by. ``name`` leaves the extension out, ``status`` follows the order a file moves through its states, and ``uploaded_by`` orders by the uploader's account name. Ties fall back to the newest upload.",
+              "enum": [
+                "name",
+                "type",
+                "status",
+                "size",
+                "uploaded_by",
+                "uploaded_at"
+              ],
+              "title": "Sort By",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Reverse the order.",
+            "in": "query",
+            "name": "descending",
+            "required": false,
+            "schema": {
+              "default": true,
+              "description": "Reverse the order.",
+              "title": "Descending",
+              "type": "boolean"
+            }
+          },
+          {
+            "description": "Rows to skip before the page starts.",
+            "in": "query",
+            "name": "skip",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "description": "Rows to skip before the page starts.",
+              "minimum": 0,
+              "title": "Skip",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Page size, at most 100. Omit to return every matching row in one response.",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maximum": 100,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Page size, at most 100. Omit to return every matching row in one response.",
+              "title": "Limit"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ListResponse_ConversationUpload_"
+                  "$ref": "#/components/schemas/ConversationUploadPageResponse"
                 }
               }
             },
@@ -2325,6 +2446,16 @@
           },
           "403": {
             "description": "The caller lacks the required permission"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
           }
         },
         "summary": "List Conversation Uploads",
@@ -6146,62 +6277,6 @@
         "x-auto-ontology-proxied": true
       }
     },
-    "/api/question-entity-coverage": {
-      "post": {
-        "description": "Grade how well the semantic layer covers the entities in a free-text\nquestion. Same retrieval capability as chat, so it is gated on\n`chat: ['use']`.",
-        "operationId": "post_api_question_entity_coverage",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/EntityCoverageRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/DataResponse_EntityCoverageResult_"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "401": {
-            "description": "No authenticated caller could be resolved"
-          },
-          "403": {
-            "description": "The caller lacks the required permission"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          }
-        },
-        "summary": "Grade how well the semantic layer covers the entities in a free-text question.",
-        "tags": ["question-entity-coverage"],
-        "security": [
-          {
-            "ApiToken": []
-          }
-        ],
-        "x-auto-ontology-source": "frontend/app/api/question-entity-coverage/route.ts",
-        "x-auto-ontology-permissions": {
-          "chat": ["use"]
-        },
-        "x-auto-ontology-proxied": true
-      }
-    },
     "/api/rules": {
       "get": {
         "description": "rulesApi.getAll — list rules.\n\n`manage` rather than the `read` that guards the tag *list*: a rule names the\nsearch it replays, so the list of them describes the catalog the way a tag's\nown page does. The only screen that asks for it is Settings → Rules, and that\nwhole section is admin-only already.\n\n`withTagAuthors` despite the name: it resolves `created_by` / `modified_by` in\na `{ data }` envelope, and a rule stores those two columns for the same reason\na tag does — the accounts live in the `frontend` schema, which the backend has\nno model for. Unconditionally, without the `?authors=` the tag list gates it\nbehind: that param exists because the tag picker reads the vocabulary on every\nnavigation and throws the names away, and nothing reads rules but the one page\nthat shows an owner on every card.",
@@ -6357,7 +6432,7 @@
     },
     "/api/rules/{rule_id}": {
       "delete": {
-        "description": "rulesApi.delete — remove a rule, and with it the tags it applied unless\n`?keep_tags=true` says to leave them (admin only). `tag: ['manage']` rather\nthan the `catalog: ['edit']` that guards applying a single tag: this un-tags\nevery object the rule matched in one request, and can remove a tag from the\nvocabulary outright when the rule was the whole of what used it — a change to\nthe vocabulary rather than an edit of any one object.\n\nNo identity forwarded: nothing survives the delete to record an actor on.",
+        "description": "rulesApi.delete — remove a rule, and with it the tags it applied unless\n`?keep_tags=true` says to leave them (admin only). `tag: ['manage']` rather\nthan the `catalog: ['edit']` that guards applying a single tag: this un-tags\nevery object the rule matched in one request, and can remove a tag from the\nvocabulary outright when the rule was the whole of what used it — a change to\nthe vocabulary rather than an edit of any one object.\n\nThe identity goes down so the backend can check the caller is an admin.",
         "operationId": "delete_api_rules_rule_id_",
         "parameters": [
           {
@@ -7670,7 +7745,7 @@
     },
     "/api/tags/{tag_id}": {
       "delete": {
-        "description": "tagsApi.delete — remove a tag (admin only). Nothing survives the delete to\nrecord an author on, so no identity is forwarded.",
+        "description": "tagsApi.delete — remove a tag (admin only). The identity goes down so the\nbackend can check the caller is an admin.",
         "operationId": "delete_api_tags_tag_id_",
         "parameters": [
           {
@@ -9027,14 +9102,23 @@
             }
           },
           {
-            "description": "Admin user id performing the request",
+            "deprecated": true,
+            "description": "Ignored; the caller is authenticated",
             "in": "query",
             "name": "admin_uid",
-            "required": true,
+            "required": false,
             "schema": {
-              "description": "Admin user id performing the request",
-              "title": "Admin Uid",
-              "type": "string"
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "deprecated": true,
+              "description": "Ignored; the caller is authenticated",
+              "title": "Admin Uid"
             }
           }
         ],
@@ -10130,6 +10214,55 @@
         "title": "ConversationUploadConflict",
         "type": "object"
       },
+      "ConversationUploadPageResponse": {
+        "additionalProperties": true,
+        "description": "A page of uploaded files, and what the page needs about all of them.\n\n``file_types`` and ``states`` are the values present among every uploaded\nfile whatever the filters, for the filters to offer; ``processing`` counts\nthe files still on their way somewhere, for the page to know whether to\nlook again.",
+        "properties": {
+          "count": {
+            "title": "Count",
+            "type": "integer"
+          },
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/ConversationUpload"
+            },
+            "title": "Data",
+            "type": "array"
+          },
+          "file_types": {
+            "items": {
+              "type": "string"
+            },
+            "title": "File Types",
+            "type": "array"
+          },
+          "processing": {
+            "title": "Processing",
+            "type": "integer"
+          },
+          "states": {
+            "items": {
+              "type": "string"
+            },
+            "title": "States",
+            "type": "array"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "data",
+          "count",
+          "total",
+          "file_types",
+          "states",
+          "processing"
+        ],
+        "title": "ConversationUploadPageResponse",
+        "type": "object"
+      },
       "CountFilter": {
         "description": "A numeric comparison against a count.\n\n``value_to`` is the upper bound of ``between`` and is required for it;\nthe other operators ignore it.",
         "properties": {
@@ -10667,17 +10800,6 @@
         "title": "DataResponse[dict[str, list[ZoneChip]]]",
         "type": "object"
       },
-      "DataResponse_EntityCoverageResult_": {
-        "additionalProperties": true,
-        "properties": {
-          "data": {
-            "$ref": "#/components/schemas/EntityCoverageResult"
-          }
-        },
-        "required": ["data"],
-        "title": "DataResponse[EntityCoverageResult]",
-        "type": "object"
-      },
       "DataResponse_ExplorationLinkPath_": {
         "additionalProperties": true,
         "properties": {
@@ -10937,112 +11059,6 @@
         },
         "required": ["data"],
         "title": "DescriptionSuggestionResponse",
-        "type": "object"
-      },
-      "EntityCoverageCandidate": {
-        "additionalProperties": true,
-        "description": "One retrieved semantic candidate, ranked by vector distance.",
-        "properties": {
-          "attribute": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Attribute"
-          },
-          "id": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Id"
-          },
-          "label": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Label"
-          },
-          "term": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Term"
-          }
-        },
-        "title": "EntityCoverageCandidate",
-        "type": "object"
-      },
-      "EntityCoverageRequest": {
-        "description": "Payload for the entity-coverage route.",
-        "properties": {
-          "max_distance": {
-            "default": 0.75,
-            "description": "Maximum L2 vector distance for a candidate to count (lower score = closer match).",
-            "exclusiveMinimum": 0,
-            "title": "Max Distance",
-            "type": "number"
-          },
-          "question": {
-            "minLength": 1,
-            "title": "Question",
-            "type": "string"
-          }
-        },
-        "required": ["question"],
-        "title": "EntityCoverageRequest",
-        "type": "object"
-      },
-      "EntityCoverageResult": {
-        "additionalProperties": true,
-        "description": "A 0–1 coverage grade with the candidates it was graded from.\n\n``uncovered_entities`` is only present when the flow was asked for it.",
-        "properties": {
-          "candidates": {
-            "items": {
-              "$ref": "#/components/schemas/EntityCoverageCandidate"
-            },
-            "title": "Candidates",
-            "type": "array"
-          },
-          "coverage": {
-            "title": "Coverage",
-            "type": "number"
-          },
-          "uncovered_entities": {
-            "anyOf": [
-              {
-                "items": {
-                  "type": "string"
-                },
-                "type": "array"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Uncovered Entities"
-          }
-        },
-        "required": ["coverage"],
-        "title": "EntityCoverageResult",
         "type": "object"
       },
       "ExplorationEdge": {
@@ -12040,25 +12056,6 @@
         },
         "required": ["id"],
         "title": "IdRef",
-        "type": "object"
-      },
-      "ListResponse_ConversationUpload_": {
-        "additionalProperties": true,
-        "properties": {
-          "count": {
-            "title": "Count",
-            "type": "integer"
-          },
-          "data": {
-            "items": {
-              "$ref": "#/components/schemas/ConversationUpload"
-            },
-            "title": "Data",
-            "type": "array"
-          }
-        },
-        "required": ["data", "count"],
-        "title": "ListResponse[ConversationUpload]",
         "type": "object"
       },
       "ListResponse_DatabaseSummary_": {
@@ -15757,8 +15754,15 @@
             "type": "string"
           },
           "created_by": {
-            "title": "Created By",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created By"
           },
           "description": {
             "anyOf": [
@@ -15802,7 +15806,7 @@
             "title": "Owner Id"
           }
         },
-        "required": ["name", "color", "items", "created_by"],
+        "required": ["name", "color", "items"],
         "title": "ZoneCreate",
         "type": "object"
       },
