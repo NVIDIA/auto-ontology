@@ -955,8 +955,8 @@ def run_episode(
                 ctx.follow_ups != reply_phase
                 or len(ctx.graded_wrong) != previous_failures
             ):
-                # The submission already cost a turn. Leave the next turn for a
-                # question written after the model has seen the grade.
+                # A stale ask still uses a tool slot, like an exact repeat.
+                calls += 1
                 observation = "Not asked: read the grader's feedback first."
             elif key in made and not answers and name != ToolName.ASK_USER:
                 # Counted though not run: otherwise a model that repeats one

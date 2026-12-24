@@ -560,7 +560,7 @@ def test_a_failed_ask_and_a_new_grade_allow_the_decision_to_be_revisited(
 def test_a_trailing_ask_cannot_claim_a_decision_after_grading(
     ctx: ToolContext, grade: SubmitOutcome
 ) -> None:
-    ctx.max_tool_calls = 2
+    ctx.max_tool_calls = 3
     asked: list[str] = []
     ctx.ask_user = lambda question: asked.append(question) or "Active only."
     ctx.submit_sql = Grader([grade, SubmitOutcome(SubmitStatus.PASSED)])
@@ -579,8 +579,42 @@ def test_a_trailing_ask_cannot_claim_a_decision_after_grading(
 
     assert result.reason == "submitted"
     assert asked == ["Who counts?"]
-    assert result.tool_calls == 3  # First submit, revised ask, answer-only submit.
+    assert result.tool_calls == 4  # Three calls plus the answer-only submit.
     assert _observations(result)[2] == "Active only."
+
+
+def test_a_stale_ask_uses_the_last_tool_slot_without_calling_the_hook(
+    ctx: ToolContext,
+) -> None:
+    ctx.max_tool_calls = 2
+    asked: list[str] = []
+    ctx.ask_user = lambda question: asked.append(question) or "Active only."
+    ctx.submit_sql = Grader(
+        [
+            SubmitOutcome(SubmitStatus.FAILED, "Wrong."),
+            SubmitOutcome(SubmitStatus.PASSED),
+        ]
+    )
+    model = ScriptedModel(
+        [
+            _reply(
+                call("submit", "1", sql=WRONG_SQL),
+                call(
+                    "ask_user", "2", question="Which customers?", decision="customers"
+                ),
+                call("run_sql", "3", sql=RIGHT_SQL),
+            ),
+            _reply(call("submit", "4", sql=RIGHT_SQL)),
+        ]
+    )
+
+    result = loop.run_episode(model, ctx, "Revenue?")
+
+    assert result.reason == "submitted"
+    assert result.tool_calls == 3
+    assert not asked
+    assert not ctx.connectors[0].executed
+    assert "ask_user" not in model.bound_tool_names[-1]
 
 
 def test_an_ask_that_cannot_be_paid_for_is_refused(ctx: ToolContext) -> None:

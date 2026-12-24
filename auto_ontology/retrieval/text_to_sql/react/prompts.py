@@ -487,6 +487,7 @@ _ASK_LINES = (
     "- Unless the question says which columns the result returns, ask that: the "
     "result is graded column by column.\n"
     "- One question per ask_user call, the one that matters most first.\n"
+    "- Send a submission on its own. Wait for the grade before asking again.\n"
     "- If a reply leaves a choice open, keep it unresolved. Do not spend "
     "another ask rewording the same alternatives. A concrete example or a "
     "new distinction may help the user answer.\n"
