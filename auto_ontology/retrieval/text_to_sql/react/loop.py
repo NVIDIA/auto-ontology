@@ -703,7 +703,8 @@ def _dispatch(
     try:
         if name not in offered:
             return f"Unknown tool {name!r}. Use {', '.join(offered)}.", None
-        ask_offered = ToolName.ASK_USER in offered
+        # An earlier call in this reply may have used the last question slot.
+        ask_offered = ToolName.ASK_USER in offered and not ctx.last_answer_attempt
         if name == ToolName.SUBMIT:
             return _graded(ctx, *submit(ctx, **args), ask_offered)
         if name == ToolName.RUN_SQL and prompts.is_answer(name, args):
