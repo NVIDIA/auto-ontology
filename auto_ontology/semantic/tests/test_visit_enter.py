@@ -6,7 +6,9 @@
 
 from __future__ import annotations
 
+import os
 import re
+import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager, nullcontext
 from datetime import date, datetime
@@ -28,6 +30,8 @@ from auto_ontology.semantic.visit_enter import (
     _PROFILING_SAMPLE_LIMIT,
     _json_ready_sample,
     _keep_persisted_sample,
+    _random_sample,
+    _random_sample_sql,
     _read_count,
     _sample_key,
     _sampling_breaker,
@@ -65,6 +69,27 @@ def store_key_values():
 def store_empty_marks():
     with patch("auto_ontology.semantic.visit_enter.store_empty_column_marks") as store:
         yield store
+
+
+@pytest.fixture(autouse=True)
+def store_samples_complete() -> Iterator[MagicMock]:
+    with patch(
+        "auto_ontology.semantic.visit_enter.store_column_sample_values_complete"
+    ) as store:
+        yield store
+
+
+@pytest.fixture(autouse=True)
+def first_rows_sampling() -> Iterator[MagicMock]:
+    """Profile from the first rows, so a test scripts only the LIMIT sample.
+
+    The tests of the random sample call it directly, or patch it back in.
+    """
+    with patch(
+        "auto_ontology.semantic.visit_enter._random_sample",
+        return_value=(None, False),
+    ) as sample:
+        yield sample
 
 
 @pytest.fixture(autouse=True)
@@ -649,13 +674,15 @@ def test_calculate_columns_profiling_distinct_only_when_under_top_n(
     mock_store_unique: MagicMock,
     mock_store_dates: MagicMock,
 ) -> None:
-    """DISTINCT probes run only for text columns with fewer than 5 sample values."""
+    """DISTINCT probes run for text columns with at most 25 sampled values."""
+    cities = [f"city{i}" for i in range(26)]
     sample_df = pd.DataFrame(
         {
-            # 5+ distinct values in the sample → no DISTINCT probe.
-            "city": ["a", "b", "c", "d", "e", "a"],
-            # Fewer than 5 distinct values → DISTINCT probe for rare enums.
-            "status": ["open", "open", "closed", "open", "open", "open"],
+            # 26 distinct values in the sample: the table holds at least as
+            # many, so it is no category and gets no DISTINCT probe.
+            "city": cities * 2,
+            # Few values: the probe finds the rare one the sample missed.
+            "status": ["open"] * 50 + ["closed"] * 2,
         }
     )
     status_distinct_df = pd.DataFrame({"status": ["open", "closed", "banned"]})
@@ -677,7 +704,7 @@ def test_calculate_columns_profiling_distinct_only_when_under_top_n(
     assert '"status"' in distinct_sql
     assert '"city"' not in distinct_sql
 
-    assert result["city"]["sample_values"] == ["a", "b", "c", "d", "e"]
+    assert result["city"]["sample_values"] == cities[:5]
     assert "banned" in result["status"]["sample_values"]
     assert "open" in result["status"]["sample_values"]
     assert "closed" in result["status"]["sample_values"]
@@ -1575,21 +1602,27 @@ def test_resetting_one_database_leaves_another_run_alone() -> None:
     )
 
 
-def test_distinct_probe_timeouts_count_toward_the_breaker() -> None:
-    """The probe is a full column scan; silent timeouts burn the cap per column."""
+def test_distinct_probe_timeouts_stop_the_probes_but_not_the_samples() -> None:
+    """The probe is a full column scan; silent timeouts burn the cap per column.
+
+    They have a streak of their own: the row samples of later tables go on.
+    """
     connector = _CappedConnector()
+    dead = _CappedConnector(TimeoutError("cancelled"))
     for _ in range(_MAX_CONSECUTIVE_SAMPLE_FAILURES):
         assert (
-            _distinct_values_if_low_cardinality(
-                _CappedConnector(TimeoutError("cancelled")),
-                "`raw`.`elk_log`",
-                "status",
-                25,
-            )
+            _distinct_values_if_low_cardinality(dead, "`raw`.`elk_log`", "status", 25)
             is None
         )
 
-    assert _sampling_breaker.is_open(connector)
+    assert _sampling_breaker.distinct_is_open(connector)
+    assert not _sampling_breaker.is_open(connector)
+    calls = len(dead.calls)
+    assert (
+        _distinct_values_if_low_cardinality(dead, "`raw`.`elk_log`", "status", 25)
+        is None
+    )
+    assert len(dead.calls) == calls
 
 
 @patch("auto_ontology.semantic.visit_enter.calculate_columns_profiling")
@@ -3237,3 +3270,424 @@ def test_check_timeouts_trip_their_own_streak_whatever_else_succeeds() -> None:
     assert _sampling_breaker.uniqueness_is_open(connector)
     assert not _sampling_breaker.is_open(connector)
     assert not _sampling_breaker.count_is_open(connector)
+
+
+_TIERS = ["Low", "Medium", "Medium2", "High", "Highest", "Highest2", "Highest3"]
+
+
+def _tier_connector(sample: pd.DataFrame, table_values: list[str] | None) -> MagicMock:
+    """Answers the row sample, and the DISTINCT probe with *table_values*.
+
+    ``None`` stands for a column past the probe's cap.
+    """
+    connector = _mock_connector()
+
+    def _execute(sql: str) -> pd.DataFrame:
+        if sql.startswith("SELECT DISTINCT"):
+            values = table_values if table_values is not None else _TIERS * 4
+            return pd.DataFrame({"tier": values[:26]})
+        return sample
+
+    connector.execute.side_effect = _execute
+    return connector
+
+
+_TIER_TABLE = {"id": "t1", "name": "queue", "schema_name": "public"}
+_TIER_COLUMNS = [{"name": "tier", "data_type": "text"}]
+
+
+@patch("auto_ontology.semantic.visit_enter.store_column_date_formats")
+@patch("auto_ontology.semantic.visit_enter.store_column_uniqueness")
+@patch("auto_ontology.semantic.visit_enter.store_column_sample_values")
+def test_a_category_the_sample_holds_no_row_of_gets_every_value(
+    mock_store_samples: MagicMock,
+    _unique: MagicMock,
+    _dates: MagicMock,
+    store_samples_complete: MagicMock,
+) -> None:
+    # A full sample of one day: 6 tiers, no 'Medium'. Before, 5 or more
+    # sampled values skipped the probe and the top 5 were all that was stored.
+    seen = [t for t in _TIERS if t != "Medium"]
+    sample = pd.DataFrame({"tier": (seen * 200)[:_PROFILING_SAMPLE_LIMIT]})
+    connector = _tier_connector(sample, _TIERS)
+
+    _profile(_TIER_TABLE, _TIER_COLUMNS, connector)
+
+    stored = mock_store_samples.call_args[0][1]
+    assert sorted(stored["tier"]) == sorted(_TIERS)
+    store_samples_complete.assert_called_once_with("t1", {"tier": True})
+
+
+@patch("auto_ontology.semantic.visit_enter.store_column_date_formats")
+@patch("auto_ontology.semantic.visit_enter.store_column_uniqueness")
+@patch("auto_ontology.semantic.visit_enter.store_column_sample_values")
+def test_a_column_past_the_probe_cap_is_stored_as_examples(
+    mock_store_samples: MagicMock,
+    _unique: MagicMock,
+    _dates: MagicMock,
+    store_samples_complete: MagicMock,
+) -> None:
+    sample = pd.DataFrame({"tier": (_TIERS * 200)[:_PROFILING_SAMPLE_LIMIT]})
+    connector = _tier_connector(sample, None)
+
+    _profile(_TIER_TABLE, _TIER_COLUMNS, connector)
+
+    assert len(mock_store_samples.call_args[0][1]["tier"]) == 5
+    store_samples_complete.assert_called_once_with("t1", {"tier": False})
+
+
+@patch("auto_ontology.semantic.visit_enter.store_column_date_formats")
+@patch("auto_ontology.semantic.visit_enter.store_column_uniqueness")
+@patch("auto_ontology.semantic.visit_enter.store_column_sample_values")
+def test_a_sample_of_the_whole_table_holds_every_value_without_a_probe(
+    mock_store_samples: MagicMock,
+    _unique: MagicMock,
+    _dates: MagicMock,
+    store_samples_complete: MagicMock,
+) -> None:
+    # 21 rows is the whole table, so with the probe off its 7 values are all.
+    sample = pd.DataFrame({"tier": _TIERS * 3})
+    connector = _tier_connector(sample, _TIERS)
+
+    _profile(_TIER_TABLE, _TIER_COLUMNS, connector, probe_distinct_values=False)
+
+    assert connector.execute.call_count == 1
+    assert sorted(mock_store_samples.call_args[0][1]["tier"]) == sorted(_TIERS)
+    store_samples_complete.assert_called_once_with("t1", {"tier": True})
+
+
+def _sql_connector(dialect: str, answer: pd.DataFrame | None = None) -> MagicMock:
+    connector = _mock_connector(dialect)
+    connector.execute.return_value = answer
+    return connector
+
+
+@pytest.mark.parametrize(
+    ("dialect", "sql"),
+    [
+        ("snowflake", 'SELECT * FROM "public"."events" SAMPLE (1000 ROWS)'),
+        (
+            "duckdb",
+            'SELECT * FROM "public"."events" USING SAMPLE reservoir(1000 ROWS) '
+            "REPEATABLE (7)",
+        ),
+    ],
+)
+def test_engines_that_sample_a_number_of_rows_need_no_row_count(
+    dialect: str, sql: str
+) -> None:
+    connector = _sql_connector(dialect)
+
+    assert _random_sample_sql(connector, "*", '"public"."events"') == (sql, False)
+    connector.execute.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("dialect", "clause"),
+    [
+        ("databricks", "TABLESAMPLE (0.2 PERCENT) REPEATABLE (7) ORDER BY rand(7)"),
+        ("spark", "TABLESAMPLE (0.2 PERCENT) REPEATABLE (7) ORDER BY rand(7)"),
+        ("trino", "TABLESAMPLE BERNOULLI (0.2) ORDER BY random()"),
+    ],
+)
+def test_engines_that_sample_a_share_size_it_from_the_row_count(
+    dialect: str, clause: str
+) -> None:
+    connector = _sql_connector(dialect, pd.DataFrame({"n": [1_000_000]}))
+
+    sql, share = _random_sample_sql(connector, "*", "t")
+
+    assert sql == f"SELECT * FROM t {clause} LIMIT 1000"
+    assert share is True
+    assert connector.execute.call_args[0][0] == "SELECT COUNT(*) AS ao_rows FROM t"
+
+
+def test_postgres_sizes_the_share_from_the_planner_estimate() -> None:
+    connector = _sql_connector("postgres", pd.DataFrame({"n": [500_000]}))
+
+    sql, _ = _random_sample_sql(connector, "*", '"public"."events"')
+
+    assert sql == (
+        'SELECT * FROM "public"."events" TABLESAMPLE SYSTEM (4) REPEATABLE (7) '
+        "ORDER BY md5(tableoid::text || ctid::text) LIMIT 1000"
+    )
+    (estimate,) = [c[0][0] for c in connector.execute.call_args_list]
+    assert "pg_class" in estimate
+    # A partitioned parent adds up its leaves' estimates instead of counting.
+    assert "pg_partition_tree" in estimate
+    assert 'to_regclass(\'"public"."events"\')' in estimate
+
+
+def test_a_postgres_view_is_not_counted_and_samples_the_first_rows() -> None:
+    # pg_class holds no table row for a view, and TABLESAMPLE refuses one.
+    connector = _sql_connector("postgres", pd.DataFrame({"n": []}))
+
+    assert _random_sample_sql(connector, "*", '"public"."v"') == (None, False)
+    assert connector.execute.call_count == 1
+
+
+@pytest.mark.parametrize("dialect", ["databricks", "postgres"])
+def test_a_table_no_larger_than_the_cap_samples_the_first_rows(dialect: str) -> None:
+    connector = _sql_connector(dialect, pd.DataFrame({"n": [800]}))
+
+    assert _random_sample_sql(connector, "*", "t") == (None, False)
+
+
+def test_an_engine_without_a_sampling_clause_samples_the_first_rows() -> None:
+    connector = _sql_connector("sqlite")
+
+    assert _random_sample_sql(connector, "*", "t") == (None, False)
+    connector.execute.assert_not_called()
+
+
+def test_a_random_sample_spreads_over_a_table_loaded_by_date() -> None:
+    duckdb = pytest.importorskip("duckdb")
+    db = duckdb.connect()
+    db.execute(
+        "CREATE TABLE events AS SELECT i, 'day' || (i // 1000) AS day "
+        "FROM range(100000) t(i) ORDER BY i"
+    )
+    connector = _mock_connector("duckdb")
+    connector.execute.side_effect = lambda sql, **_: db.execute(sql).df()
+
+    first_rows = db.execute("SELECT day FROM events LIMIT 1000").df()
+    sampled, share = _random_sample(connector, "events", "day", "events")
+
+    assert first_rows["day"].nunique() == 1
+    assert sampled is not None and len(sampled) == 1000
+    assert sampled["day"].nunique() > 50
+    assert share is False
+
+
+def test_a_random_sample_that_fails_falls_back_and_has_its_own_streak() -> None:
+    reset_sampling_breaker("dbx")
+    connector = _sql_connector("snowflake")
+    connector.database_name = "dbx"
+    connector.execute.side_effect = TimeoutError("slow")
+
+    for _ in range(_MAX_CONSECUTIVE_SAMPLE_FAILURES):
+        assert _random_sample(connector, "t", "*", "t") == (None, False)
+
+    assert _sampling_breaker.random_is_open(connector)
+    assert not _sampling_breaker.is_open(connector)
+    connector.execute.reset_mock()
+    assert _random_sample(connector, "t", "*", "t") == (None, False)
+    connector.execute.assert_not_called()
+    reset_sampling_breaker("dbx")
+
+
+@patch("auto_ontology.semantic.visit_enter.store_column_date_formats")
+@patch("auto_ontology.semantic.visit_enter.store_column_uniqueness")
+@patch("auto_ontology.semantic.visit_enter.store_column_sample_values")
+def test_a_column_none_of_whose_values_can_be_stored_is_not_complete(
+    mock_store_samples: MagicMock,
+    _unique: MagicMock,
+    _dates: MagicMock,
+    store_samples_complete: MagicMock,
+) -> None:
+    # A list stored as complete before must not keep that claim once no
+    # current value can be stored to replace it.
+    sample = pd.DataFrame({"tier": ["x" * 300, "y" * 300] * 5})
+    connector = _tier_connector(sample, ["x" * 300, "y" * 300])
+
+    _profile(_TIER_TABLE, _TIER_COLUMNS, connector)
+
+    assert "tier" not in mock_store_samples.call_args[0][1]
+    store_samples_complete.assert_called_once_with("t1", {"tier": False})
+
+
+@patch("auto_ontology.semantic.visit_enter.store_column_date_formats")
+@patch("auto_ontology.semantic.visit_enter.store_column_uniqueness")
+@patch("auto_ontology.semantic.visit_enter.store_column_sample_values")
+def test_a_list_holding_the_mixed_date_warning_is_not_complete(
+    _samples: MagicMock,
+    _unique: MagicMock,
+    _dates: MagicMock,
+    store_samples_complete: MagicMock,
+) -> None:
+    sample = pd.DataFrame({"tier": ["2020-01-01", "2020/01/02"] * 5})
+    connector = _tier_connector(sample, ["2020-01-01", "2020/01/02"])
+
+    _profile(_TIER_TABLE, _TIER_COLUMNS, connector)
+
+    store_samples_complete.assert_called_once_with("t1", {"tier": False})
+
+
+# --------------------------------------------------------------------------
+# Acceptance: a category absent from the first rows of a date-loaded table
+# --------------------------------------------------------------------------
+
+
+def _date_loaded_orders(tiers: int) -> Any:
+    """100,000 orders loaded by day; ``enterprise`` exists only in the last
+    five rows, so the first 1,000 rows never hold it. *tiers* is how many other
+    tier values the earlier rows cycle through."""
+    duckdb = pytest.importorskip("duckdb")
+    db = duckdb.connect()
+    db.execute(
+        "CREATE TABLE orders AS SELECT i AS order_id, i // 1000 AS day, "
+        f"CASE WHEN i >= 99995 THEN 'enterprise' ELSE 'tier' || (i % {tiers}) END "
+        "AS tier FROM range(100000) t(i) ORDER BY i"
+    )
+    return db
+
+
+_ORDERS = {"id": "t-orders", "name": "orders", "schema_name": None}
+_ORDER_COLUMNS = [
+    {"name": "order_id", "data_type": "BIGINT"},
+    {"name": "day", "data_type": "BIGINT"},
+    {"name": "tier", "data_type": "VARCHAR"},
+]
+
+
+@pytest.mark.parametrize(
+    ("case", "tiers", "check_on", "check_fails"),
+    [
+        ("verified", 2, True, False),
+        ("check disabled", 2, False, False),
+        ("over the cap", 40, True, False),
+        ("check timed out", 2, True, True),
+    ],
+)
+@patch("auto_ontology.semantic.visit_enter.store_column_date_formats")
+@patch("auto_ontology.semantic.visit_enter.store_column_uniqueness")
+@patch("auto_ontology.semantic.visit_enter.store_column_sample_values")
+def test_a_category_missing_from_the_first_rows(
+    store_samples: MagicMock,
+    _unique: MagicMock,
+    _dates: MagicMock,
+    store_samples_complete: MagicMock,
+    first_rows_sampling: MagicMock,
+    case: str,
+    tiers: int,
+    check_on: bool,
+    check_fails: bool,
+) -> None:
+    """The model gets ``enterprise`` when the list is verified complete, and is
+    told the list holds only examples whenever it is not, so it looks the value
+    up rather than concluding it does not exist."""
+    from auto_ontology.retrieval.text_to_sql.react.catalog import _sample_values
+    from auto_ontology.semantic.visit_enter import ProfilingCost
+
+    first_rows_sampling.side_effect = _random_sample
+    db = _date_loaded_orders(tiers)
+    reset_sampling_breaker("acceptance")
+    connector = _mock_connector("duckdb")
+    connector.database_name = "acceptance"
+    connector.qualify.side_effect = lambda _schema, name: name
+
+    def execute(sql: str, **_: Any) -> pd.DataFrame:
+        if check_fails and "SELECT DISTINCT" in sql.upper():
+            raise TimeoutError("statement timeout")
+        return db.execute(sql).df()
+
+    connector.execute.side_effect = execute
+    cost = ProfilingCost()
+
+    _profile(
+        _ORDERS, _ORDER_COLUMNS, connector, probe_distinct_values=check_on, cost=cost
+    )
+
+    values = store_samples.call_args.args[1]["tier"]
+    complete = store_samples_complete.call_args.args[1]["tier"]
+    shown = _sample_values(values, complete)
+    if case == "verified":
+        assert complete is True
+        assert "enterprise" in values
+        assert shown.startswith("values (all when profiled): ")
+    else:
+        assert complete is False
+        assert shown.startswith("values (examples, not all): ")
+    if case == "check disabled":
+        # The first rows are all that is read, and they hold no enterprise row.
+        assert "enterprise" not in values
+    # Sampling and the category check are counted apart.
+    assert cost.reads["sampling"] >= 1
+    assert (cost.reads["category"] > 0) == (check_on and tiers <= 25)
+    reset_sampling_breaker("acceptance")
+
+
+@patch("auto_ontology.semantic.visit_enter.store_column_date_formats")
+@patch("auto_ontology.semantic.visit_enter.store_column_uniqueness")
+@patch("auto_ontology.semantic.visit_enter.store_column_sample_values")
+def test_a_result_cut_at_the_connectors_row_cap_is_not_complete(
+    store_samples: MagicMock,
+    _unique: MagicMock,
+    _dates: MagicMock,
+    store_samples_complete: MagicMock,
+    first_rows_sampling: MagicMock,
+) -> None:
+    """ClickHouse with ``max_rows`` of 20 cuts every result there without an
+    error: the sample is not the whole table, and a 26-row category check
+    could come back short, so it is not run."""
+    first_rows_sampling.side_effect = _random_sample
+    db = _date_loaded_orders(2)
+    reset_sampling_breaker("capped")
+    connector = _mock_connector("clickhouse")
+    connector.database_name = "capped"
+    connector.result_row_cap = 20
+    connector.qualify.side_effect = lambda _schema, name: name
+    connector.execute.side_effect = lambda sql, **_: db.execute(sql).df().head(20)
+
+    _profile(_ORDERS, _ORDER_COLUMNS, connector)
+
+    assert store_samples_complete.call_args.args[1]["tier"] is False
+    assert not any(
+        "SELECT DISTINCT" in c.args[0].upper() for c in connector.execute.call_args_list
+    )
+    reset_sampling_breaker("capped")
+
+
+@patch("auto_ontology.semantic.visit_enter.store_column_date_formats")
+@patch("auto_ontology.semantic.visit_enter.store_column_uniqueness")
+@patch("auto_ontology.semantic.visit_enter.store_column_sample_values")
+def test_a_json_columns_key_names_are_not_complete(
+    store_samples: MagicMock,
+    _unique: MagicMock,
+    _dates: MagicMock,
+    store_samples_complete: MagicMock,
+) -> None:
+    # The key names are capped at 20, so they are never the whole list.
+    sample = pd.DataFrame({"tier": [{"plan": "pro"}, {"seats": 3}] * 5})
+    connector = _tier_connector(sample, [])
+
+    _profile(_TIER_TABLE, [{"name": "tier", "data_type": "jsonb"}], connector)
+
+    assert "tier" in store_samples.call_args[0][1]
+    store_samples_complete.assert_called_once_with("t1", {"tier": False})
+
+
+def test_a_never_analyzed_partitioned_table_is_counted_not_read_as_empty() -> None:
+    # Its leaves' estimates are -1, which must not add up to an empty table.
+    if not os.environ.get("POSTGRES_USER"):
+        pytest.skip("POSTGRES_* not set")
+    import sqlalchemy as sa
+
+    from auto_ontology.connectors.postgres import PostgresDatabase
+    from auto_ontology.infra.postgres import get_postgres_connection_string
+    from auto_ontology.semantic.visit_enter import _row_count
+
+    url = get_postgres_connection_string()
+    table = f"ao_unanalyzed_{uuid.uuid4().hex[:8]}"
+    engine = sa.create_engine(url.replace("postgresql://", "postgresql+psycopg://"))
+    try:
+        engine.connect().close()
+    except sa.exc.OperationalError as exc:
+        pytest.skip(f"postgres not reachable: {exc}")
+    with engine.begin() as conn:
+        conn.execute(
+            sa.text(f"CREATE TABLE {table} (day int) PARTITION BY RANGE (day)")
+        )
+        for low in (0, 1000, 2000):
+            conn.execute(
+                sa.text(
+                    f"CREATE TABLE {table}_{low} PARTITION OF {table} "
+                    f"FOR VALUES FROM ({low}) TO ({low + 1000})"
+                )
+            )
+        conn.execute(sa.text(f"INSERT INTO {table} SELECT generate_series(0, 2999)"))
+    try:
+        assert _row_count(PostgresDatabase(url), table) == 3000
+    finally:
+        with engine.begin() as conn:
+            conn.execute(sa.text(f"DROP TABLE {table}"))

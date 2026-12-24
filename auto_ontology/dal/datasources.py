@@ -593,6 +593,7 @@ def store_empty_column_marks(
 #: The ``catalog_column`` fields profiling derives from a column's values.
 VALUE_PROFILE_COLUMNS = (
     "sample_values",
+    "sample_values_complete",
     "distinct_values",
     "is_unique",
     "distinct_ratio",
@@ -673,6 +674,17 @@ def store_column_distinct_values(table_id: str, values: dict[str, list]) -> None
         if (dumped := dump_sample_values(column_values)) is not None
     }
     _set_column_property(table_id, encoded, "distinct_values")
+
+
+def store_column_sample_values_complete(
+    table_id: str, complete: dict[str, bool]
+) -> None:
+    """Write whether each column's ``sample_values`` hold all of its values."""
+    _set_column_property(
+        table_id,
+        {name: bool(flag) for name, flag in complete.items()},
+        "sample_values_complete",
+    )
 
 
 def store_column_distinct_ratios(table_id: str, ratios: dict[str, float]) -> None:
@@ -1339,6 +1351,7 @@ def fetch_tables_by_ids(table_ids: list[str]) -> list[dict[str, Any]]:
                 column_attribute_certified_expr().label("attribute_certified"),
                 s.catalog_column.c.format,
                 s.catalog_column.c.sample_values,
+                s.catalog_column.c.sample_values_complete,
                 s.catalog_column.c.is_nullable,
                 s.catalog_column.c.is_not_useful,
                 semantic_fk_target.label("semantic_fk"),
@@ -1403,12 +1416,107 @@ def fetch_tables_by_ids(table_ids: list[str]) -> list[dict[str, Any]]:
                     "own_description_certified": bool(row["own_certified"]),
                     "format": row["format"],
                     "sample_values": _stored_sample_values(row["sample_values"]),
+                    "sample_values_complete": row.get("sample_values_complete"),
                     "is_nullable": row["is_nullable"],
                     "is_not_useful": bool(row["is_not_useful"]),
                     "semantic_fk": row["semantic_fk"],
                 }
             )
     return list(tables.values())
+
+
+def fetch_composite_foreign_keys(table_ids: list[str]) -> list[dict[str, Any]]:
+    """Declared foreign keys of more than one column touching *table_ids*.
+
+    Each key is ``{table_id, referenced_table_id, referenced_schema,
+    referenced_table, pairs}``, where ``pairs`` lists every
+    ``{source_column_id, source_column, source_type, target_column_id,
+    target_column, target_type}`` of the key in the source table's column
+    order. A key is included when either end is in *table_ids*. Its pairs are
+    stored as separate rows; the shared constraint name is what groups them,
+    so a key whose connector reports no name is never composite here. A pair
+    two keys share appears in both, and every pair carries ``shared``: whether
+    it belongs to more than one declared key, one-column keys included.
+
+    Returns ``[]`` rather than raising if the query fails, like
+    :func:`fetch_tables_by_ids`, whose output it decorates.
+    """
+    if not table_ids:
+        return []
+    source = s.catalog_column.alias("fk_source_column")
+    target = s.catalog_column.alias("fk_target_column")
+    target_table = s.catalog_table.alias("fk_target_table")
+    target_schema = s.catalog_schema.alias("fk_target_schema")
+    ids = list(table_ids)
+    member = s.column__foreign_key_constraint
+    try:
+        rows = store().query_read(
+            select(
+                member.c.constraint_name,
+                source.c.table_id,
+                source.c.id.label("source_column_id"),
+                source.c.name.label("source_column"),
+                source.c.data_type.label("source_type"),
+                target.c.id.label("target_column_id"),
+                target.c.name.label("target_column"),
+                target.c.data_type.label("target_type"),
+                target_table.c.id.label("referenced_table_id"),
+                target_table.c.name.label("referenced_table"),
+                target_schema.c.name.label("referenced_schema"),
+            )
+            .select_from(
+                member.join(source, source.c.id == member.c.source_column_id)
+                .join(target, target.c.id == member.c.target_column_id)
+                .join(target_table, target_table.c.id == target.c.table_id)
+                .join(target_schema, target_schema.c.id == target_table.c.schema_id)
+            )
+            .where(or_(source.c.table_id.in_(ids), target.c.table_id.in_(ids)))
+            .order_by(
+                source.c.table_id,
+                member.c.constraint_name,
+                source.c.ordinal_position,
+                source.c.id,
+            )
+        )
+    except Exception:
+        logger.warning("fetch_composite_foreign_keys: query failed", exc_info=True)
+        return []
+
+    keys: dict[tuple[str, str, str], dict[str, Any]] = {}
+    for row in rows:
+        key = keys.setdefault(
+            (row["table_id"], row["constraint_name"], row["referenced_table_id"]),
+            {
+                "table_id": row["table_id"],
+                "referenced_table_id": row["referenced_table_id"],
+                "referenced_schema": row["referenced_schema"] or "",
+                "referenced_table": row["referenced_table"] or "",
+                "pairs": [],
+            },
+        )
+        key["pairs"].append(
+            {
+                "source_column_id": row["source_column_id"],
+                "source_column": row["source_column"],
+                "source_type": row["source_type"],
+                "target_column_id": row["target_column_id"],
+                "target_column": row["target_column"],
+                "target_type": row["target_type"],
+            }
+        )
+    # Counted before one-column keys are dropped: x in both fk_x (x) and
+    # fk_xy (x, y) is joined on x alone under fk_x, so it is shared too.
+    memberships: dict[tuple[str, str], int] = {}
+    for key in keys.values():
+        for pair in key["pairs"]:
+            ids = (pair["source_column_id"], pair["target_column_id"])
+            memberships[ids] = memberships.get(ids, 0) + 1
+    composite = [key for key in keys.values() if len(key["pairs"]) > 1]
+    for key in composite:
+        for pair in key["pairs"]:
+            ids = (pair["source_column_id"], pair["target_column_id"])
+            pair["shared"] = memberships[ids] > 1
+    return composite
 
 
 def fetch_table_column_names(database_name: str | None) -> list[dict[str, Any]]:

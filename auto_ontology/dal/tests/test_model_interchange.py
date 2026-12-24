@@ -35,7 +35,7 @@ import pytest
 
 pytest.importorskip("sqlalchemy")
 
-from sqlalchemy import select  # noqa: E402
+from sqlalchemy import delete, select  # noqa: E402
 
 from auto_ontology.dal import model_interchange as mi  # noqa: E402
 from auto_ontology.dal import schema as s  # noqa: E402
@@ -772,6 +772,163 @@ def test_nullability_survives_the_whole_round_trip(world) -> None:
         assert columns["customer_id"].is_nullable is True
     finally:
         _cleanup(f"{world.prefix}-copy")
+
+
+def _name_pair(source_column_id: str, *names: str) -> None:
+    """Give the foreign key from *source_column_id* exactly *names*."""
+    member = s.column__foreign_key_constraint
+    target = store().query_read(
+        select(s.column__foreign_key.c.target_column_id).where(
+            s.column__foreign_key.c.source_column_id == source_column_id
+        )
+    )[0]["target_column_id"]
+    store().query_write(
+        delete(member).where(member.c.source_column_id == source_column_id)
+    )
+    for name in names:
+        _link(
+            member,
+            source_column_id=source_column_id,
+            target_column_id=target,
+            constraint_name=name,
+        )
+
+
+def _pair_names(source_column_id: str) -> list[str]:
+    member = s.column__foreign_key_constraint
+    return sorted(
+        row["constraint_name"]
+        for row in store().query_read(
+            select(member.c.constraint_name).where(
+                member.c.source_column_id == source_column_id
+            )
+        )
+    )
+
+
+def test_a_foreign_key_constraint_name_survives_the_round_trip(world: World) -> None:
+    """The name is what groups a composite key's pairs; losing it on import
+    would turn the key back into separate one-column joins."""
+    _name_pair(world.customer_ref, "fk_customer")
+    target = f"{world.prefix}-copy"
+    document = _reid(_document(world), target)
+    document.data_layer.databases[0].schemas[0].database_name = target
+
+    try:
+        mi.apply_import_model(document, replace=False)
+        copied_id = store().query_read(
+            select(s.catalog_database.c.id).where(s.catalog_database.c.name == target)
+        )[0]["id"]
+
+        reexported = mi.assemble_export_document(
+            mi.fetch_export_rows([copied_id]),
+            dialect_by_db_name={},
+            sql_column_resolver=lambda sql, database_name: [],
+        )
+        assert [fk.constraint_name for fk in reexported.data_layer.foreign_keys] == [
+            "fk_customer"
+        ]
+    finally:
+        _cleanup(f"{world.prefix}-copy")
+
+
+@pytest.mark.parametrize(
+    ("stored", "expected"),
+    [(None, []), ("fk_from_warehouse", ["fk_from_warehouse"])],
+    ids=["missing-name-stays-missing", "stored-name-kept"],
+)
+def test_importing_onto_a_stored_foreign_key_never_changes_its_names(
+    world: World, stored: str | None, expected: list[str]
+) -> None:
+    _name_pair(world.customer_ref, "fk_from_document")
+    document = _document(world)
+    _name_pair(world.customer_ref, *([stored] if stored else []))
+
+    mi.apply_import_model(document, replace=False)
+
+    assert _pair_names(world.customer_ref) == expected
+
+
+def test_a_foreign_key_listed_twice_imports_once(world: World) -> None:
+    _name_pair(world.customer_ref)
+    document = _document(world)
+    listed = document.data_layer.foreign_keys
+    pair = next(f for f in listed if f.source_column_id == world.customer_ref)
+    listed.append(pair.model_copy(update={"constraint_name": "fk_customer"}))
+
+    mi.apply_import_model(document, replace=False)
+
+    assert _pair_names(world.customer_ref) == []
+
+
+def test_an_import_cannot_add_a_pair_to_a_stored_key(world: World) -> None:
+    """An additive import must not amend the warehouse's ``fk_customer``: the
+    new pair is linked, but without the name that would group it into the key."""
+    _name_pair(world.customer_ref, "fk_customer")
+    regions = [
+        _add(
+            s.catalog_column,
+            table_id=table,
+            name="region",
+            data_type="text",
+            ordinal_position=9,
+            is_nullable=True,
+        )
+        for table in (world.orders, world.customers)
+    ]
+    document = _document(world)
+    pair = next(
+        f
+        for f in document.data_layer.foreign_keys
+        if f.source_column_id == world.customer_ref
+    )
+    document.data_layer.foreign_keys.append(
+        pair.model_copy(
+            update={"source_column_id": regions[0], "target_column_id": regions[1]}
+        )
+    )
+
+    mi.apply_import_model(document, replace=False)
+
+    assert store().query_read(
+        select(s.column__foreign_key.c.target_column_id).where(
+            s.column__foreign_key.c.source_column_id == regions[0]
+        )
+    ) == [{"target_column_id": regions[1]}]
+    assert _pair_names(regions[0]) == []
+    assert _pair_names(world.customer_ref) == ["fk_customer"]
+
+
+def test_a_pair_in_two_keys_keeps_both_names_through_export_and_import(
+    world: World,
+) -> None:
+    _name_pair(world.customer_ref, "fk_dest", "fk_origin")
+    target = f"{world.prefix}-copy"
+    document = _reid(_document(world), target)
+    document.data_layer.databases[0].schemas[0].database_name = target
+    assert sorted(
+        fk.constraint_name
+        for fk in document.data_layer.foreign_keys
+        if fk.constraint_name
+    ) == ["fk_dest", "fk_origin"]
+
+    try:
+        mi.apply_import_model(document, replace=False)
+        copied_id = store().query_read(
+            select(s.catalog_database.c.id).where(s.catalog_database.c.name == target)
+        )[0]["id"]
+        reexported = mi.assemble_export_document(
+            mi.fetch_export_rows([copied_id]),
+            dialect_by_db_name={},
+            sql_column_resolver=lambda sql, database_name: [],
+        )
+        assert sorted(
+            fk.constraint_name
+            for fk in reexported.data_layer.foreign_keys
+            if fk.constraint_name
+        ) == ["fk_dest", "fk_origin"]
+    finally:
+        _cleanup(target)
 
 
 def test_an_unresolvable_reference_is_rejected(world) -> None:
@@ -2022,6 +2179,16 @@ def _admin_caller(monkeypatch: pytest.MonkeyPatch) -> None:
     from auto_ontology.server import owners
 
     monkeypatch.setattr(owners.postgres_dal, "get_user_role", lambda _user_id: "admin")
+
+
+@pytest.fixture(autouse=True)
+def _no_env_connections(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep the developer's CONNECTION_STRINGS (from .env) out of these tests.
+
+    Import paths load connectors from it, which would open connections to the
+    developer's real source database. Tests that need a connector inject one.
+    """
+    monkeypatch.delenv("CONNECTION_STRINGS", raising=False)
 
 
 def _http_client() -> TestClient:

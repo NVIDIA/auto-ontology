@@ -30,6 +30,17 @@ def _isolate_fallback_state(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(llm_invoke, "_REASONING_FALLBACK_CLIENT", None)
 
 
+@pytest.fixture(autouse=True)
+def _no_env_inflight_bound(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Ignore LLM_MAX_INFLIGHT from the developer's .env.
+
+    The bound is read at import time, after conftest has loaded ``.env``. Tests
+    assert on the unbounded default, so pin it rather than inherit the setting.
+    """
+    monkeypatch.setattr(llm_invoke, "_ENV_INFLIGHT", None)
+    monkeypatch.setattr(llm_invoke, "_INFLIGHT", None)
+
+
 class _Model:
     """Stand-in exposing the model name the way langchain clients do."""
 
@@ -232,6 +243,35 @@ def test_an_exception_inside_the_block_still_releases_the_bound() -> None:
             assert _bound() == 3
             raise RuntimeError("boom")
     assert _bound() is None
+
+
+def _set_env_bound(monkeypatch: pytest.MonkeyPatch, value: int) -> None:
+    monkeypatch.setattr(llm_invoke, "LLM_MAX_INFLIGHT", value)
+    monkeypatch.setattr(
+        llm_invoke,
+        "_ENV_INFLIGHT",
+        threading.BoundedSemaphore(value) if value > 0 else None,
+    )
+    monkeypatch.setattr(llm_invoke, "_INFLIGHT", llm_invoke._ENV_INFLIGHT)
+
+
+def test_a_block_does_not_loosen_a_lower_env_bound(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """LLM_MAX_INFLIGHT=1 must hold through compilation's limit of 6."""
+    _set_env_bound(monkeypatch, 1)
+    with llm_invoke.limit_inflight(6):
+        assert _bound() == 1
+    assert _bound() == 1
+
+
+def test_a_block_tightens_a_higher_env_bound(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _set_env_bound(monkeypatch, 8)
+    with llm_invoke.limit_inflight(3):
+        assert _bound() == 3
+    assert _bound() == 8
 
 
 class _Schema:
