@@ -466,6 +466,19 @@ def test_showing_scale_direction_keeps_units_and_scope(
     assert tool._described(description + "…", False) == description + "…"
 
 
+def test_a_separate_comparison_after_or_above_keeps_its_operand(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    text = (
+        "Low at 70 or above the vendor limit. "
+        "Timeliness and delay risk move in opposite directions."
+    )
+    limit = len(text) - 5
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_CLIP_CATALOG", "true")
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_MAX_DESCRIPTION_CHARS", str(limit))
+    assert tool._described(text, True) == "[certified] " + text[: limit - 1] + "…"
+
+
 def _text(length: int) -> str:
     """Words of *length* characters once whitespace is collapsed, stored with
     extra spaces and line breaks, as a hand-written description often is."""
