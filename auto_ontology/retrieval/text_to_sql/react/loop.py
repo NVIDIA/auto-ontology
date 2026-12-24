@@ -933,6 +933,7 @@ def run_episode(
             continue
         nudges = 0
         answered_over_budget = False
+        reply_phase = ctx.follow_ups
 
         for call in tool_calls:
             name = call.get("name") or ""
@@ -949,6 +950,10 @@ def run_episode(
                 # Past the budget a reply gets one answer attempt; each attempt
                 # can run SQL, so further ones in the same reply are refused.
                 observation, answer = (prompts.out_of_calls_for(mode), None)
+            elif name == ToolName.ASK_USER and ctx.follow_ups != reply_phase:
+                # This question was written before the grader supplied the follow-up.
+                calls += 1
+                observation = "Not asked: read the follow-up question first."
             elif key in made and not answers and name != ToolName.ASK_USER:
                 # Counted though not run: otherwise a model that repeats one
                 # call never reaches the budget and the episode never ends.

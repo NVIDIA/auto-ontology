@@ -550,6 +550,33 @@ def test_a_failed_ask_and_a_new_grade_allow_the_decision_to_be_revisited(
     assert asked == ["Gross or net?", "Gross or net?", "Net of discount?"]
 
 
+def test_a_trailing_ask_cannot_claim_a_follow_up_decision(ctx: ToolContext) -> None:
+    asked: list[str] = []
+    ctx.ask_user = lambda question: asked.append(question) or "Active only."
+    ctx.submit_sql = Grader(
+        [
+            SubmitOutcome(SubmitStatus.PHASE1_PASSED, follow_up="How many customers?"),
+            SubmitOutcome(SubmitStatus.PASSED),
+        ]
+    )
+    model = ScriptedModel(
+        [
+            _reply(
+                call("submit", "1", sql=RIGHT_SQL),
+                call("ask_user", "2", question="Whose revenue?", decision="customers"),
+            ),
+            _reply(call("ask_user", "3", question="Who counts?", decision="customers")),
+            _reply(call("submit", "4", sql=FOLLOW_UP_SQL)),
+        ]
+    )
+
+    result = loop.run_episode(model, ctx, "Revenue?")
+
+    assert result.reason == "submitted"
+    assert asked == ["Who counts?"]
+    assert _observations(result)[2] == "Active only."
+
+
 def test_an_ask_that_cannot_be_paid_for_is_refused(ctx: ToolContext) -> None:
     asked: list[str] = []
     ctx.ask_user = lambda q: asked.append(q) or "yes"
