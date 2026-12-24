@@ -23,6 +23,8 @@ CHART_COLORS = ("green", "blue", "amber", "red", "neutral")
 # Types whose x axis is a ranking, so sorting rows by magnitude and cutting the
 # tail is exactly what the chart means.
 RANKING_TYPES = frozenset({"hbar", "delta"})
+# The frontend keeps this many rows of a ranking, the ones with the largest value.
+MAX_RANKING_ROWS = 15
 # Types whose x axis is a sequence. Dropping rows out of the middle would draw a
 # line between points that are not adjacent, so these keep a contiguous window.
 ORDERED_TYPES = frozenset({"line", "area"})
@@ -291,6 +293,15 @@ def build_chart_spec(
     if not rows or not series:
         logger.info("build_chart_spec: empty aggregation for %s — skip", plot.title)
         return None
+
+    if len(y_cols) > 1 and plot_type not in ORDERED_TYPES:
+        # Rows are cut by their largest value, whichever measure it belongs to. A
+        # ranking by a smaller measure would lose its top rows.
+        if len(rows) > MAX_ROWS:
+            logger.info("build_chart_spec: too many rows for %s — skip", plot.title)
+            return None
+        if plot_type in RANKING_TYPES and len(rows) > MAX_RANKING_ROWS:
+            plot_type = "grouped-bar"
 
     if plot_type == "delta" and len(series) > 1:
         series = series[:1]

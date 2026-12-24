@@ -543,6 +543,32 @@ def test_measure_with_no_value_in_the_kept_rows_falls_back_to_the_table() -> Non
     assert spec_when_closed_after(40) is None
 
 
+@pytest.mark.parametrize(
+    ("row_count", "drawn"),
+    [(15, "hbar"), (16, "grouped-bar"), (60, "grouped-bar"), (61, None)],
+)
+def test_ranking_with_several_measures_never_loses_rows(
+    row_count: int, drawn: str | None
+) -> None:
+    """The station with the highest repair cost has the lowest revenue here, so
+    keeping the largest values would cut the top of the ranking."""
+    rows = [
+        {"station": f"S{i}", "repair_cost": 500 - i, "revenue": 1000 + i}
+        for i in range(row_count)
+    ]
+    spec = build_chart_spec(
+        _parsed(rows),
+        _plot(plot_type="hbar", x="station", y=["repair_cost", "revenue"]),
+    )
+
+    if drawn is None:
+        assert spec is None
+    else:
+        assert spec is not None
+        assert spec["type"] == drawn
+        assert spec["data"] == rows
+
+
 def test_more_measures_than_the_series_cap_fall_back_to_the_table() -> None:
     names = [f"m{i}" for i in range(7)]
     df = pd.DataFrame({"month": ["a", "b"], **{name: [1, 2] for name in names}})
