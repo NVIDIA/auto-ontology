@@ -343,7 +343,7 @@ URL schemes, scoping, and credential storage.
 
 ### Models
 
-Auto Ontology uses four model roles. With an `nvapi-` key, each defaults to an
+Auto Ontology uses five model roles. With an `nvapi-` key, each defaults to an
 NVIDIA NIM on [build.nvidia.com](https://build.nvidia.com):
 
 | Role            | Default model                           | What it does                                                                                                             |
@@ -352,12 +352,15 @@ NVIDIA NIM on [build.nvidia.com](https://build.nvidia.com):
 | `NON_REASONING` | `nvidia/nemotron-3.5-lightning-30b-a3b` | Rewrites follow-up questions, plans charts, writes PQL for predictions, and runs the quick steps of interactive analysis |
 | `EMBED`         | `nvidia/nemotron-3.5-embed-1b`          | Indexes tables, columns, terms, and SQL attributes in pgvector, and matches each question to them                        |
 | `RERANK`        | `nvidia/nemotron-3.5-rerank-8b`         | Picks the term that owns each bridge-table SQL attribute during compilation; not used to answer questions                |
+| `PARSE`         | `nvidia/nemotron-3.5-parse`             | Reads the pages of uploaded pdf files and the pictures inside docx and pptx files                                        |
 
 To use self-hosted NIM or any OpenAI-compatible endpoint, set
 `<ROLE>_ENDPOINT`, `<ROLE>_API_KEY`, and `<ROLE>_MODEL`. Any field you leave
 unset falls back to `DEFAULT_MODELS_<FIELD>`, so the simplest setup fills in
 `DEFAULT_MODELS_*` and overrides only what differs; `*_API_KEY` also falls back
-to the legacy `NVIDIA_API_KEY`. Use models
+to the legacy `NVIDIA_API_KEY`. `PARSE` shares only the key, because a chat
+model cannot read a page: with a key that isn't `nvapi-`, set its endpoint and
+model, or pdf uploads are refused and pictures are skipped. Use models
 that support structured output, and keep the embedding model the same for
 ingestion and queries. [`.env.example`](./.env.example) documents every
 variable.

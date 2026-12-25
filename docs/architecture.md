@@ -351,6 +351,38 @@ directly. `retrieve` covers what the term and table tools expose, and an MCP
 client reaches the ReAct agent through `ask_question`, which calls
 `POST /api/chat/completions`.
 
+## Uploaded files
+
+**Settings → File Management** and `POST /api/documents` take one kind of
+request for every file. The server applies the same checks to both.
+
+| File | Becomes | Who can find it |
+| --- | --- | --- |
+| json laid out as a chat transcript | A conversation, stored before the request returns (`201`) | Its uploader |
+| docx, pptx, html, pdf, txt, md, any other json | A document, queued for the ingestion service (`202`) | Everyone who can use the database |
+
+A document moves through `queued`, `parsing` and `embedding` to `ready`, or to
+`failed` with the reason. An API caller polls `GET /api/documents/{file_id}`
+until it is one of the last two. The file itself is deleted at that point: only
+its text, split into chunks, and their embeddings are kept.
+
+- **Reading:** docx, pptx and html are read locally with Docling, and txt, md and
+  json by built-in readers. Pdf pages, and the pictures inside docx and pptx
+  files, are sent as images to the `PARSE` model. No link in a file is followed.
+- **Replacing:** `replace=true` uploads a new version. The current one stays
+  searchable until the new one is ready, and text that did not change keeps its
+  embedding.
+- **Finding:** `GET /api/documents/search` returns the closest chunks. Each has
+  its page, slide, section or JSON path. The answering agent does not search
+  documents yet.
+- **Not read:** hidden slides, reviewer comments, files with macros, and files
+  that need a password.
+- **Personal data:** PII detection covers table columns only. Text in uploaded
+  documents is indexed without being checked.
+
+The ingestion service keeps waiting files on its own disk, so it runs as a
+single replica.
+
 ## Settings
 
 | Where | Setting | Affects |
@@ -361,7 +393,8 @@ client reaches the ReAct agent through `ask_question`, which calls
 | **Settings → Semantic Input** | Glossary definitions and custom prompts | Answering |
 | **Settings → Import / Export** | Ossie YAML import and export, Regenerate Embeddings | Ontology |
 | **Settings → Single Sign-On** | SSO | Access |
-| Environment (`.env`, Helm values) | `REASONING_*`, `NON_REASONING_*`, `EMBED_*`, `RERANK_*`, `DEFAULT_MODELS_*` | Every model call |
+| Environment (`.env`, Helm values) | `REASONING_*`, `NON_REASONING_*`, `EMBED_*`, `RERANK_*`, `PARSE_*`, `DEFAULT_MODELS_*` | Every model call |
+| Environment | `DOCUMENTS_*` | Limits for [uploaded files](#uploaded-files), and where they are kept while processed |
 | Environment | `KUMO_RFM_API_URL`, `KUMO_RFM_API_KEY`, `KUMO_PREDICTION_ENABLED`, `KUMO_MAX_*` | Predictions |
 | Environment | `TEXT_TO_SQL_REACT_*` | ReAct limits (see [Limits](#limits)) and the optional `submit` checks |
 | Environment | `SEMANTIC_LLM_MAX_INFLIGHT`, `SEMANTIC_FK_VALIDATION_ENABLED`, `TABLE_SQL_ATTRIBUTES_ENABLED` | Compilation concurrency, whether foreign key inference queries the source, and whether terms get table-derived SQL attributes. The last two replace `PREVENT_SEMANTIC_FK_DB_QUERIES` (inverted: `true` there is `SEMANTIC_FK_VALIDATION_ENABLED=false`) and `ENABLE_TABLE_SQL_ATTRIBUTES`, which are no longer read |
