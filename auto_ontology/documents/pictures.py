@@ -20,7 +20,7 @@ from PIL import Image
 
 from auto_ontology.documents.errors import ParseFailedError, ParserUnavailableError
 from auto_ontology.documents.limits import max_pictures, min_picture_pixels
-from auto_ontology.documents.model import Element, ParsedDocument
+from auto_ontology.documents.model import Element, ElementKind, ParsedDocument
 from auto_ontology.documents.parsers.nemotron_parse import (
     PageReaderDownError,
     ParseClient,
@@ -50,8 +50,9 @@ def read_pictures(document: ParsedDocument) -> ParsedDocument:
     """*document* with the text of its pictures filled in and their bytes dropped.
 
     A figure keeps its caption, followed by what was read. The counts cover
-    every picture, a repeated one each time it appears; one passed over for its
-    size, format or the cap is counted as skipped.
+    every picture, a repeated one each time it appears; one that came without
+    bytes, or is passed over for its size, format or the cap, is counted as
+    skipped.
     """
     keys = [
         hashlib.sha256(element.image).hexdigest() if element.image else None
@@ -63,7 +64,10 @@ def read_pictures(document: ParsedDocument) -> ParsedDocument:
         if key is not None and element.image is not None
     }
     texts = _read(pictures) if pictures and parsing_available() else {}
-    count = max(document.picture_count, sum(key is not None for key in keys))
+    figures = sum(element.kind is ElementKind.FIGURE for element in document.elements)
+    # The parser also counts a picture that left no element, having neither
+    # bytes nor a caption.
+    count = max(document.picture_count, figures)
     read = sum(key in texts for key in keys)
     return replace(
         document,

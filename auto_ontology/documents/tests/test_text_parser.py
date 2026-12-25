@@ -2,6 +2,7 @@
 # All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+import time
 from pathlib import Path
 
 import pytest
@@ -83,6 +84,11 @@ def test_front_matter_is_not_a_heading(read) -> None:
     [
         "# about\ntitle: Plan\n\ntags:\n- a\n- b\nnote: >\n  long\n\n  text",
         '"a b": [\n  1,\n]\n# next\nlast_edit:',
+        "og:title: Plan",
+        "$schema: https://example.com/plan.json",
+        "\"@type\": Article\n'dc:creator': Ann",
+        "# about\n\ntitle: Plan",
+        "title: Plan\n\n# dates\n\ndue: May",
     ],
 )
 def test_front_matter_of_any_shape_is_one_element(read, matter: str) -> None:
@@ -106,6 +112,23 @@ def test_a_divider_at_the_top_is_not_front_matter(read, gap: str) -> None:
         ("heading", "Usage", ("Overview", "Usage")),
         ("paragraph", "run", ("Overview", "Usage")),
     ]
+
+
+def test_a_heading_between_two_dividers_is_not_front_matter(read) -> None:
+    elements = read("---\n# Overview\n\nowner: Ann\n\n---\nrun")
+    assert _outline(elements) == [
+        ("heading", "Overview", ("Overview",)),
+        ("paragraph", "owner: Ann", ("Overview",)),
+        ("paragraph", "run", ("Overview",)),
+    ]
+
+
+def test_a_long_run_of_backticks_is_read_in_linear_time(read) -> None:
+    line = "`" * 200_000 + "x" * 200_000 + "`"
+    started = time.perf_counter()
+    elements = read(line)
+    assert time.perf_counter() - started < 2
+    assert _outline(elements) == [("paragraph", line, ())]
 
 
 def test_a_code_block_stays_whole(read) -> None:

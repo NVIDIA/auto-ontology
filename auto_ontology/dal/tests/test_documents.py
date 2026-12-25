@@ -18,7 +18,7 @@ import os
 import threading
 import uuid
 from collections.abc import Callable, Iterator
-from concurrent.futures import ThreadPoolExecutor, wait
+from concurrent.futures import Future, ThreadPoolExecutor, wait
 from datetime import timedelta
 from typing import Any
 
@@ -32,6 +32,7 @@ from sqlalchemy.exc import IntegrityError  # noqa: E402
 from auto_ontology.dal import conversation_uploads as uploads  # noqa: E402
 from auto_ontology.dal import documents as dal  # noqa: E402
 from auto_ontology.dal import schema as s  # noqa: E402
+from auto_ontology.dal.scope_lock import hold_scope  # noqa: E402
 from auto_ontology.dal.session import store, write_transaction  # noqa: E402
 from auto_ontology.documents.model import Chunk, ChunkKind, Locator  # noqa: E402
 
@@ -310,6 +311,20 @@ def test_workers_claiming_at_once_take_different_documents(scope: str) -> None:
     assert sorted(taken) == sorted(ids)
 
 
+def test_a_document_another_worker_is_claiming_is_passed_over(scope: str) -> None:
+    """Not waited for: one slow claim would hold up every worker."""
+    first, second = _create(scope, "one"), _create(scope, "two")
+
+    with ThreadPoolExecutor(max_workers=1) as other:
+        with write_transaction():
+            _claim(first)
+            claiming = other.submit(dal.claim_next_document, stale_after_seconds=STALE)
+            assert wait([claiming], timeout=5).done, "the claim waited for the row"
+        claimed = claiming.result()
+
+    assert claimed is not None and claimed["id"] == second["id"]
+
+
 def test_a_document_goes_from_queued_to_ready(scope: str) -> None:
     attempt = _claim(_create(scope))
     embedding = _embedding(attempt)
@@ -358,6 +373,33 @@ def test_a_document_is_claimed_again_only_once_its_heartbeat_lapses(
     assert _claim(attempt)["claimed_at"] > attempt["claimed_at"]
 
 
+@pytest.mark.parametrize(
+    "write",
+    [
+        dal.heartbeat_document,
+        lambda attempt: _embedding(attempt),
+        lambda attempt: dal.store_chunks(attempt, []),
+    ],
+    ids=["heartbeat", "set_embedding", "store_chunks"],
+)
+def test_a_heartbeat_that_waited_is_stored_with_the_time_it_was_written(
+    scope: str, write: Callable[[dict[str, Any]], Any]
+) -> None:
+    """Else one that waited longer than the limit would be stale on arrival."""
+    attempt = _claim(_create(scope))
+
+    with ThreadPoolExecutor(max_workers=1) as other:
+        with write_transaction():
+            assert dal.holds_document(attempt)
+            writing = other.submit(write, attempt)
+            _assert_waiting(writing)
+            [released] = store().query_read("SELECT clock_timestamp() AS at")
+        assert writing.result(timeout=10)
+
+    row = dal.get_document(attempt["id"])
+    assert row is not None and row["heartbeat_at"] >= released["at"]
+
+
 def test_a_second_attempt_is_told_of_the_firsts_chunks(scope: str) -> None:
     """Until it stores its own, so that dying before that loses track of none."""
     first = _claim(_create(scope))
@@ -374,6 +416,10 @@ def test_a_second_attempt_is_told_of_the_firsts_chunks(scope: str) -> None:
     assert dal.store_chunks(third, new)
 
     assert [row["id"] for row in dal.get_chunks(first["id"])] == [i for i, _ in new]
+
+
+def _assert_waiting(call: Future[Any]) -> None:
+    assert not wait([call], timeout=1).done, "it did not wait for the lock"
 
 
 def _holds(attempt: dict[str, Any]) -> bool:
@@ -418,6 +464,22 @@ def test_an_attempt_whose_scope_was_reset_writes_nothing(scope: str) -> None:
     )
 
     _assert_lost(attempt)
+
+
+def test_whether_an_attempt_holds_the_row_is_answered_after_a_reset(
+    scope: str,
+) -> None:
+    """A yes during one would let vectors in that the reset does not see."""
+    attempt = _claim(_create(scope))
+
+    with ThreadPoolExecutor(max_workers=1) as other:
+        with hold_scope(scope):
+            asking = other.submit(_holds, attempt)
+            _assert_waiting(asking)
+            store().query_write(
+                s.catalog_database.delete().where(s.catalog_database.c.name == scope)
+            )
+        assert asking.result(timeout=10) is False
 
 
 def test_whether_an_attempt_holds_the_row_is_asked_inside_a_transaction(

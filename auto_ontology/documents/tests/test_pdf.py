@@ -243,6 +243,18 @@ def test_a_page_that_fails_fails_the_document_by_name(
     assert calls == 2
 
 
+@pytest.mark.parametrize(
+    "pages", [["", ""], ["one", ""]], ids=["blank", "nothing read"]
+)
+def test_a_pdf_without_any_text_fails(
+    tmp_path: Path, reader: Callable[[Handler], None], pages: list[str]
+) -> None:
+    reader(lambda _: _answer(""))
+
+    with pytest.raises(ParseFailedError, match="No text was found in this pdf"):
+        PdfParser(FileType.PDF).parse(_pdf(tmp_path / "a.pdf", pages))
+
+
 def test_an_answer_that_cannot_be_decoded_names_the_page(
     tmp_path: Path, reader: Callable[[Handler], None]
 ) -> None:

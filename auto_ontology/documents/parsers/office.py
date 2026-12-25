@@ -152,9 +152,10 @@ class _PageBackend(HTMLDocumentBackend):
 
 
 class _DeckBackend(MsPowerpointDocumentBackend):
-    """Keeps a scatter chart's X values, and a deck with an oversized picture.
+    """Keeps a scatter chart's X values, and the place of a picture it cannot load.
 
-    A picture over Pillow's pixel limit fails the whole deck, so it is skipped.
+    Docling drops a picture that is linked or damaged without a trace, and fails
+    the whole deck on one over Pillow's pixel limit.
     """
 
     def _chart_to_table_data(self, chart: Any, plots: list[Any]) -> TableData | None:
@@ -173,13 +174,16 @@ class _DeckBackend(MsPowerpointDocumentBackend):
         slide_size: Any,
         fill_rid: str | None = None,
     ) -> None:
+        before = len(parent_slide.children)
         try:
             super()._handle_pictures(
                 shape, parent_slide, slide_ind, doc, slide_size, fill_rid
             )
         except Image.DecompressionBombError:
             logger.warning("Skipped an oversized picture on slide %d", slide_ind + 1)
-            # Its place, without an image, so that it is counted as skipped.
+        # Without an image, so that it is counted as skipped. A video is not
+        # counted, with or without the picture that stands for it.
+        if len(parent_slide.children) == before and self._media_of(shape) is None:
             doc.add_picture(parent=parent_slide)
 
 

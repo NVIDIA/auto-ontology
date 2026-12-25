@@ -443,24 +443,35 @@ def _this_attempt(document: Mapping[str, Any]) -> ColumnElement[bool]:
 
 
 def _write_attempt(document: Mapping[str, Any], **values: Any) -> bool:
-    """Write to the attempt's row and keep it locked; ``False`` when it was lost."""
-    written = store().query_write(
-        update(s.document)
-        .where(_this_attempt(document))
-        .values(**values)
-        .returning(s.document.c.id)
-    )
-    if not written:
+    """Write to the attempt's row and keep it locked; ``False`` when it was lost.
+
+    The row is locked first, by a statement of its own: an update works out its
+    values before it waits for a lock, so even ``clock_timestamp()`` would store
+    the time the wait began.
+    """
+    with write_transaction():
+        held = store().query_read(
+            select(s.document.c.id)
+            .where(_this_attempt(document))
+            .with_for_update(key_share=True)
+        )
+        if held:
+            store().query_write(
+                update(s.document)
+                .where(s.document.c.id == document["id"])
+                .values(**values)
+            )
+    if not held:
         logger.warning(
             "Document %s was taken over, deleted or reset; dropping a late write",
             document["id"],
         )
-    return bool(written)
+    return bool(held)
 
 
 def heartbeat_document(document: Mapping[str, Any]) -> bool:
     """Mark the attempt alive. ``False`` when it no longer has the row."""
-    return _write_attempt(document, heartbeat_at=func.now())
+    return _write_attempt(document, heartbeat_at=func.clock_timestamp())
 
 
 def holds_document(document: Mapping[str, Any]) -> bool:
@@ -499,7 +510,7 @@ def set_embedding(
         held = _write_attempt(
             document,
             status=DocumentStatus.EMBEDDING.value,
-            heartbeat_at=func.now(),
+            heartbeat_at=func.clock_timestamp(),
             parser=parser,
             parser_version=parser_version,
             page_count=page_count,
@@ -531,7 +542,7 @@ def store_chunks(
     ]
     with write_transaction():
         wait_for_reset(document["database_name"])
-        if not _write_attempt(document, heartbeat_at=func.now()):
+        if not _write_attempt(document, heartbeat_at=func.clock_timestamp()):
             return False
         _delete_chunks(str(document["id"]))
         for start in range(0, len(rows), _CHUNK_BATCH):

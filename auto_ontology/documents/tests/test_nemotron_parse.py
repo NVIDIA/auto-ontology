@@ -199,6 +199,17 @@ def test_a_key_that_cannot_be_sent_is_reported(parse_env: pytest.MonkeyPatch) ->
     assert "nvapi-" not in str(raised.value)
 
 
+@pytest.mark.parametrize("name", ["PARSE_TIMEOUT_SECONDS", "PARSE_MAX_CONCURRENCY"])
+@pytest.mark.parametrize("value", ["fast", "0", "1.5"])
+def test_a_number_that_cannot_be_used_is_reported_by_name(
+    parse_env: pytest.MonkeyPatch, name: str, value: str
+) -> None:
+    parse_env.setenv(name, value)
+    with pytest.raises(ParserUnavailableError, match=name) as raised:
+        ParseClient()
+    assert "PARSE_API_KEY" not in str(raised.value)
+
+
 def test_a_rate_limit_is_waited_out_for_over_a_minute(
     parse_env: pytest.MonkeyPatch,
 ) -> None:
@@ -393,6 +404,22 @@ def test_a_malformed_table_keeps_its_source_as_text(body: str) -> None:
     source = f"\\begin{{tabular}}{body}\\end{{tabular}}"
     element = _only("Table", source)
     assert (element.kind, element.text) == (ElementKind.PARAGRAPH, source)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        ("\\multicolumn{500}{c}{" + "x" * 1000 + "}\\\\\n") * 10,
+        "\\multirow{9999}{*}{" + "x" * 1000 + "}" + "\\\\\n&" * 5000,
+        "&" * 500 + "x" + "\\\\\nx" * 9000,
+    ],
+    ids=["columns", "rows", "padding"],
+)
+def test_a_table_that_would_expand_without_end_keeps_its_source(body: str) -> None:
+    source = f"\\begin{{tabular}}{{c}}{body}\\end{{tabular}}"
+    element = _only("Table", source)
+    assert element.kind is ElementKind.PARAGRAPH
+    assert element.text == source
 
 
 def test_a_chart_is_a_table_beside_its_caption() -> None:

@@ -396,6 +396,7 @@ def test_word_external_references_are_never_opened(tmp_path: Path, reached_out) 
 
     assert ("paragraph", "text") in _outline(document)
     assert all(element.image is None for element in document.elements)
+    assert (document.picture_count, document.pictures_skipped) == (1, 1)
     assert reached_out == []
 
 
@@ -414,6 +415,7 @@ def test_deck_external_references_are_never_opened(tmp_path: Path, reached_out) 
 
     assert ("heading", "text") in _outline(document)
     assert all(element.image is None for element in document.elements)
+    assert (document.picture_count, document.pictures_skipped) == (1, 1)
     assert reached_out == []
 
 
