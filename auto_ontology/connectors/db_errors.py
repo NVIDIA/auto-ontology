@@ -61,6 +61,11 @@ _CONNECTIVITY_MARKERS = (
     "server closed the connection",
     "consuming input failed",
     "the connection is closed",
+    # Postgres ending a session itself: a restart, or an administrator.
+    "terminating connection due to",
+    # MySQL.
+    "lost connection to mysql server",
+    "mysql server has gone away",
     "name or service not known",
     "temporary failure in name resolution",
     # Microsoft ODBC drivers (Fabric, SQL Server).
@@ -73,6 +78,13 @@ _CONNECTIVITY_MARKERS = (
 # at us: markers are multi-word English, so they reach an error message as
 # something the caller quoted, not as an identifier.
 _QUOTED_LITERAL = re.compile(r"""'([^']*)'|"([^"]*)"|`([^`]*)`""")
+
+# Unlike the markers above, a name can contain these (``request_timeout_ms``).
+# Matching only from a word's start keeps a very long word from costing a scan
+# per character.
+_TIMEOUT = re.compile(
+    r"""(["'`]?)(?<![\w$])([\w$]*(timeout|timed out)[\w$]*)(["'`]?)"""
+)
 
 
 def _collapse(text: str) -> str:
@@ -153,4 +165,23 @@ def is_infrastructure_error(
     )
 
 
-__all__ = ["is_infrastructure_error", "is_session_lost"]
+def is_timeout_error(error: BaseException | str, statement: str | None = None) -> bool:
+    """Whether *error* says that something ran out of time.
+
+    A driver echoes the names in *statement*, which may contain ``timeout``,
+    and may cut the echo short, as Postgres does (``LINE 1: ... IN (SELECT
+    "request_timeout_...``), so removing whole names would miss some. Instead,
+    a word found in the statement is taken for an echo, except a plain
+    ``timeout`` without quotes, which is how servers report one. A word in
+    quotes is always a name or a value (``converting the varchar value
+    'TIMEOUT'``).
+    """
+    sent = _collapse(statement or "")
+    return any(
+        not (before and after)
+        and (word not in sent or (word == marker and not (before or after)))
+        for before, word, marker, after in _TIMEOUT.findall(_diagnosis(error))
+    )
+
+
+__all__ = ["is_infrastructure_error", "is_session_lost", "is_timeout_error"]

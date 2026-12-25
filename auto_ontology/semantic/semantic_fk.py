@@ -27,7 +27,8 @@ Algorithm
       few, text with unrelated key columns of similar length. Text with
       surrounding whitespace is compared trimmed, here and in the join check.
       A count that times out is retried once over a capped set of FK values,
-      never as text. When no hit is confirmed, every key column
+      never as text; when it still cannot run and no link is found, the column
+      is left for the next compile. When no hit is confirmed, every key column
       whose stored values hold the FK's is shortlisted and the LLM picks from
       that list instead. Neither path offers another term family's copy of a
       table the column's own family has. A key on the column's own table is
@@ -81,7 +82,10 @@ from auto_ontology.dal.attributes import (
 )
 from auto_ontology.dal.datasources import store_column_distinct_values
 from auto_ontology.dal.pii import pii_tagged_column_ids
-from auto_ontology.connectors.db_errors import is_infrastructure_error
+from auto_ontology.connectors.db_errors import (
+    is_infrastructure_error,
+    is_timeout_error,
+)
 from auto_ontology.dal.term_families import fetch_table_families
 from auto_ontology.infra.feature_flags import is_flag_enabled
 from auto_ontology.semantic.fk_values import (
@@ -200,20 +204,30 @@ the schema context is genuinely insufficient. Never invent an ID.
 
 
 def resolve_semantic_fks(
-    database_name: str, *, excluded_table_ids: frozenset[str] = frozenset()
+    database_name: str,
+    *,
+    excluded_table_ids: frozenset[str] = frozenset(),
+    deferred_column_ids: set[str] | None = None,
 ) -> int:
     """Create SEMANTIC_FK edges for unlinked columns not deferred by failures.
 
     Runs after the taxonomy while-loop in ``compile_semantic_layer``.
-    Returns the total number of SEMANTIC_FK edges created.
+    Returns the total number of SEMANTIC_FK edges created. A column left
+    unlinked because a value count could not run is added to
+    *deferred_column_ids*, for the unmatched-attribute stage to skip so that a
+    later compile can retry it.
     """
-    created = _resolve_semantic_fks(database_name, excluded_table_ids)
+    created = _resolve_semantic_fks(
+        database_name, excluded_table_ids, deferred_column_ids
+    )
     select_semantic_fk_join_defaults(database_name)
     return created
 
 
 def _resolve_semantic_fks(
-    database_name: str, excluded_table_ids: frozenset[str]
+    database_name: str,
+    excluded_table_ids: frozenset[str],
+    deferred_column_ids: set[str] | None = None,
 ) -> int:
     """Create missing semantic FK edges before default selection."""
     candidates = find_unlinked_fk_columns(
@@ -255,6 +269,7 @@ def _resolve_semantic_fks(
     )
 
     declared_written = 0
+    linked: set[str] = set()
     total_candidates = len(candidates)
     llm_queue: list[tuple[int, dict[str, Any]]] = []
 
@@ -291,6 +306,7 @@ def _resolve_semantic_fks(
                     col["id"], attr_id, SemanticFkEvidence(method="declared")
                 ):
                     declared_written += 1
+                    linked.add(col["id"])
                     logger.debug(
                         "resolve_semantic_fks [declared]: %s.%s → attr %s",
                         col.get("table_name"),
@@ -343,7 +359,7 @@ def _resolve_semantic_fks(
     families = _Families(fetch_table_families(database_name))
     inferred_written = 0
 
-    def _resolve_one(index: int, col: dict[str, Any]) -> bool:
+    def _resolve_one(index: int, col: dict[str, Any]) -> bool | None:
         _log_start(index, col)
         trace = _Trace()
         try:
@@ -352,10 +368,10 @@ def _resolve_semantic_fks(
             )
             if attr_id and keys is not None:
                 if not _join_returns_rows(keys, col, attr_id):
-                    return False
+                    return trace.no_link()
                 trace.join_verified = True
                 if not _passes_coincidence_guard(keys, col, attr_id, trace=trace):
-                    return False
+                    return trace.no_link()
             # The VDB where-filter already scopes hits to database_name, but
             # it's a query-time filter over a collection shared by every
             # ingested database, not physical isolation -- the same shape of
@@ -375,15 +391,34 @@ def _resolve_semantic_fks(
                 "resolve_semantic_fks [llm]: unexpected error for column %s",
                 col.get("id"),
             )
-        return False
+        return trace.no_link()
 
+    deferred: dict[str, str] = {}
     with ThreadPoolExecutor(max_workers=_WORKERS) as pool:
         futures = {
             pool.submit(_resolve_one, index, col): col for index, col in llm_queue
         }
         for future in as_completed(futures):
-            if future.result():
+            col = futures[future]
+            outcome = future.result()
+            if outcome is True:
                 inferred_written += 1
+                linked.add(col["id"])
+            elif outcome is None:
+                deferred[col["id"]] = f"{col.get('table_name')}.{col.get('name')}"
+    # A column with several declared FKs is queued once for each of them.
+    for column_id in linked:
+        deferred.pop(column_id, None)
+    if deferred_column_ids is not None:
+        deferred_column_ids.update(deferred)
+    if deferred:
+        logger.warning(
+            "resolve_semantic_fks: %d column(s) left for the next compile — a "
+            "value count timed out or lost its connection, and no link was "
+            "found: %s",
+            len(deferred),
+            sorted(deferred.values()),
+        )
 
     total = declared_written + inferred_written
     logger.info(
@@ -737,6 +772,13 @@ class _Trace:
     vector_distance: float | None = None
     join_verified: bool | None = None
     rationale: str | None = None
+    # A value count timed out or lost its connection: finding no link is then
+    # not a verdict on the column.
+    unchecked: bool = False
+
+    def no_link(self) -> bool | None:
+        """The outcome of a column left unlinked: ``None`` to defer it."""
+        return None if self.unchecked else False
 
     def evidence(self) -> SemanticFkEvidence | None:
         if self.method is None:
@@ -899,7 +941,8 @@ def _confirm_by_values(
     is contained in ``comments.Id`` without referring to it.
 
     Hits the full columns reject are added to *rejected*, so the value-only
-    search does not offer them again on their stored values.
+    search does not offer them again on their stored values. A hit whose count
+    could not run marks *trace* as unchecked.
     """
     ordered = [selected] if selected else []
     # An ambiguous column may only confirm the pick; *hits* stays whole so the
@@ -932,14 +975,20 @@ def _confirm_by_values(
         # a share for the chance check, or reject a key for the value search.
         trim = is_padded(fk_values) or is_padded(key_values)
         counts = _full_counts(
-            keys, col, attribute_id, trim=trim, capped=attribute_id == selected
+            keys,
+            col,
+            attribute_id,
+            trim=trim,
+            capped=attribute_id == selected,
+            trace=trace,
         )
         full = counts.matched / counts.total if counts else None
         if full is None or full < MIN_CONTAINMENT:
             if (
                 attribute_id == selected
                 and counts
-                and counts.complete
+                # A capped count cannot be judged, only reported on the trace.
+                and (counts.complete or trace is not None)
                 and _beats_chance(
                     keys,
                     col,
@@ -948,6 +997,8 @@ def _confirm_by_values(
                     counts.matched,
                     counts.total,
                     trim=trim,
+                    complete=counts.complete,
+                    trace=trace,
                 )
             ):
                 if trace is not None:
@@ -1329,6 +1380,8 @@ def _beats_chance(
     total: int,
     *,
     trim: bool = False,
+    complete: bool = True,
+    trace: _Trace | None = None,
 ) -> bool:
     """Whether the pick's low containment is still far more than chance.
 
@@ -1342,7 +1395,9 @@ def _beats_chance(
     Every comparison is counted over all of the FK's values, like the pick's
     share: one that times out is left out rather than counted over a capped
     subset, whose rate would not be comparable. Without a comparison the pick
-    is not taken.
+    is not taken, and *trace* is marked unchecked when one could not run. For
+    the same reason a pick whose own count was capped (*complete* false) is not
+    taken but marked unchecked, when there is something to compare it with.
     """
     target = keys.target(attribute_id)
     if target is None or matched < _MIN_MATCHED_VALUES:
@@ -1354,11 +1409,12 @@ def _beats_chance(
     ):
         return False
     share = matched / total
+    attempts = _Trace()
     if not trim and _all_integers(fk_values):
         kind = "shifted values"
         comparisons = [
             lambda shift=shift: _full_counts(
-                keys, col, attribute_id, offset=shift, capped=False
+                keys, col, attribute_id, offset=shift, capped=False, trace=attempts
             )
             for shift in _VALUE_SHIFTS
         ]
@@ -1371,9 +1427,14 @@ def _beats_chance(
                 decoy,
                 trim=trim or is_padded(keys.values(decoy)),
                 capped=False,
+                trace=attempts,
             )
             for decoy in _decoys(keys, col, attribute_id, fk_values)
         ]
+    if not complete:
+        if comparisons and trace is not None:
+            trace.unchecked = True
+        return False
     best: float | None = None
     for compare in comparisons:
         counts = compare()
@@ -1382,6 +1443,8 @@ def _beats_chance(
         best = max(best or 0.0, counts[0] / counts[1])
         if share < _CHANCE_FACTOR * best:
             break
+    if best is None and attempts.unchecked and trace is not None:
+        trace.unchecked = True
     beats = best is not None and share >= _CHANCE_FACTOR * best
     logger.info(
         "resolve_semantic_fks [chance]: %s.%s -> %s.%s holds %d/%d of its values "
@@ -1471,6 +1534,7 @@ def _full_counts(
     trim: bool = False,
     offset: int = 0,
     capped: bool = True,
+    trace: _Trace | None = None,
 ) -> _Counts | None:
     """*col*'s distinct non-null values held by the attribute's column, and all of them.
 
@@ -1482,7 +1546,8 @@ def _full_counts(
     unless *capped* is false, and never as text, which would cost as much
     again; when that retry fails too, for any reason, there is no count. A
     capped count that reached the cap is not ``complete``. ``None`` when the
-    target is unknown, the query cannot run, or *col* holds no values.
+    target is unknown, the query cannot run, or *col* holds no values; only a
+    count given up after a timeout or lost connection marks *trace* unchecked.
     """
     target = keys.target(attribute_id)
     if target is None:
@@ -1513,11 +1578,12 @@ def _full_counts(
                     f" over {limit} values" if limit else "",
                     type(exc).__name__,
                 )
-                if limit:
-                    return None
-                if not _timed_out(exc, sql):
+                # The capped retry only ever follows a timeout.
+                if not limit and not _timed_out(exc, sql):
                     break
-                if not capped:
+                if limit or not capped:
+                    if trace is not None:
+                        trace.unchecked = True
                     return None
                 continue
             if df is None or len(df) == 0:
@@ -1539,12 +1605,10 @@ def _timed_out(exc: BaseException, statement: str | None = None) -> bool:
     Pass the *statement* that was executed: drivers echo it in their errors, and
     a marker phrase inside the SQL is not a diagnosis.
     """
-    text = str(exc).lower()
     return (
         isinstance(exc, TimeoutError)
         or is_infrastructure_error(exc, statement)
-        or "timeout" in text
-        or "timed out" in text
+        or is_timeout_error(exc, statement)
     )
 
 

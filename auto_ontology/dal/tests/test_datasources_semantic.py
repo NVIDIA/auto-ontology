@@ -17,11 +17,14 @@ you nothing about whether it works. Hence the hand-built bridge fixture below.
 
 from __future__ import annotations
 
+import json
 import os
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
+from unittest.mock import MagicMock
 
+import pandas as pd
 import pytest
 
 pytest.importorskip("sqlalchemy")
@@ -515,6 +518,148 @@ def test_fk_stages_wait_for_a_declared_target_that_rolled_back(
     assert {
         (row["column_id"], row["attribute_id"]) for row in store().query_read(edges)
     } == expected_edges
+
+
+def test_columns_whose_count_could_not_run_are_linked_by_a_later_compile(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every compile stage after the tables, over a source that is down, then up.
+
+    ``transfers`` is a junction: with both of its columns deferred it has no
+    Term, and the stages after FK resolution have to pass over it.
+    """
+    from auto_ontology.dal.attributes import (
+        find_column_attribute_by_column_id,
+        find_unlinked_fk_columns,
+        merge_column_attribute,
+    )
+    from auto_ontology.dal.terms import upsert_table_term
+    from auto_ontology.semantic import attribute_descriptions, bridge_tables
+    from auto_ontology.semantic import compile as compile_mod
+    from auto_ontology.semantic import semantic_fk, unmatched_fks
+
+    def build(name: str) -> World:
+        w = World(f"{world.prefix}-{name}")
+        # Stored values that cannot be compared: only a count over the full
+        # columns can confirm the link.
+        w.table("accounts")
+        w.column(
+            "accounts",
+            "account_id",
+            is_unique=True,
+            distinct_values=json.dumps(list(range(1, 21))),
+        )
+        w.table("payments")
+        w.column("payments", "amount")
+        w.table("transfers")
+        for column in (
+            "payments.account_id",
+            "transfers.from_account_id",
+            "transfers.to_account_id",
+        ):
+            w.column(*column.split("."), 2, distinct_values="[1000, 1003]")
+        for table, column in (("accounts", "account_id"), ("payments", "amount")):
+            term = f"{w.prefix}-{table}"
+            assert upsert_table_term(term, "", w.tables[table]) is not None
+            assert merge_column_attribute(
+                term_name=term,
+                table_id=w.tables[table],
+                source_column=column,
+                attr_name=f"{w.prefix}-{column}",
+                datatype="integer",
+            )
+        return w
+
+    def unlinked(w: World) -> set[str]:
+        return {row["id"] for row in find_unlinked_fk_columns(w.prefix)}
+
+    down, other = build("down"), build("other")
+    keys = {
+        w.prefix: find_column_attribute_by_column_id(w.columns["accounts.account_id"])
+        for w in (down, other)
+    }
+    source = MagicMock(dialect="postgres", supports_statement_timeout=False)
+
+    monkeypatch.setattr(compile_mod, "compile_semantic_layer", lambda *_a, **_k: 0)
+    monkeypatch.setattr(compile_mod, "load_domain_summary", lambda _db: None)
+    monkeypatch.setattr(compile_mod, "build_semantic_embedder", lambda _db: None)
+    monkeypatch.setattr(compile_mod, "resolve_extension_tables", lambda *_a: 0)
+    monkeypatch.setattr(
+        compile_mod, "is_flag_enabled", lambda key: key != "term_families_enabled"
+    )
+    monkeypatch.setattr(
+        semantic_fk,
+        "is_flag_enabled",
+        lambda key: key == "semantic_fk_validation_enabled",
+    )
+    monkeypatch.setattr(semantic_fk, "_build_retriever", lambda _db: object())
+    monkeypatch.setattr(semantic_fk, "_resolve_connector", lambda _db: source)
+    monkeypatch.setattr(
+        semantic_fk,
+        "_vector_hits",
+        lambda _col, _retriever, db: [
+            {"metadata": {"id": keys[db], "table_id": "accounts"}}
+        ],
+    )
+    monkeypatch.setattr(
+        semantic_fk, "_llm_pick_hit", lambda _col, hits, **_k: hits[0]["metadata"]["id"]
+    )
+    no_model = MagicMock(side_effect=EnvironmentError("no model configured"))
+    monkeypatch.setattr(semantic_fk, "get_llm_client", no_model)
+    monkeypatch.setattr(unmatched_fks, "is_flag_enabled", lambda _key: False)
+    extract_term = MagicMock()
+    monkeypatch.setattr(unmatched_fks, "extract_term", extract_term)
+    monkeypatch.setattr(
+        attribute_descriptions, "describe_columns", lambda *_a, **_k: {}
+    )
+    bridge = MagicMock(return_value=None)
+    monkeypatch.setattr(bridge_tables, "_generate_bridge_sql_attribute", bridge)
+
+    pending = {
+        down.columns[name]
+        for name in (
+            "payments.account_id",
+            "transfers.from_account_id",
+            "transfers.to_account_id",
+        )
+    }
+    untouched = unlinked(other)
+    try:
+        # A source that is always too slow defers its columns every time.
+        source.execute.side_effect = TimeoutError("statement timeout")
+        for _ in range(2):
+            compile_mod.run_semantic_compilation(down.prefix)
+            assert unlinked(down) == pending
+        extract_term.assert_not_called()
+        bridge.assert_not_called()
+        assert "transfers" in _by_name(d.fetch_all_tables_without_term(down.prefix))
+        assert unlinked(other) == untouched
+
+        source.execute.side_effect = lambda sql: (
+            pd.DataFrame({"total": [100], "matched": [100]})
+            if "COUNT(*)" in sql
+            else pd.DataFrame({"hit": [1]})
+        )
+        compile_mod.run_semantic_compilation(down.prefix)
+
+        assert unlinked(down) == set()
+        edges = select(
+            s.column__semantic_fk.c.column_id, s.column__semantic_fk.c.attribute_id
+        ).where(s.column__semantic_fk.c.column_id.in_(pending))
+        assert {
+            (row["column_id"], row["attribute_id"]) for row in store().query_read(edges)
+        } == {(column, keys[down.prefix]) for column in pending}
+        # With its keys linked, the junction is found as a bridge table.
+        assert [call.args[0]["table_name"] for call in bridge.call_args_list] == [
+            "transfers"
+        ]
+        assert unlinked(other) == untouched
+    finally:
+        store().query_write(
+            s.catalog_database.delete().where(
+                s.catalog_database.c.name.in_([down.prefix, other.prefix])
+            )
+        )
 
 
 def test_tables_without_term_scopes_to_one_database(world) -> None:

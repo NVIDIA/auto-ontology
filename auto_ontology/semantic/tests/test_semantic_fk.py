@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager
 from decimal import Decimal
@@ -16,8 +17,11 @@ from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pandas as pd
+import psycopg
 import pytest
+from psycopg_pool import PoolTimeout
 
+from auto_ontology.connectors.base import StatementTimeout
 from auto_ontology.dal.attributes import SemanticFkEvidence
 from auto_ontology.semantic import semantic_fk
 from auto_ontology.semantic.embed import _build_rows
@@ -2145,3 +2149,393 @@ def test_a_marker_phrase_echoed_from_the_sql_is_not_a_timeout() -> None:
     assert semantic_fk._timed_out(exc, sql) is False
     assert semantic_fk._timed_out(exc) is True  # without the statement it misfires
     assert semantic_fk._timed_out(ValueError("the connection is closed"), "SELECT 1")
+
+
+# --------------------------------------------------------------------------
+# A value count that could not run leaves the column for the next compile
+# --------------------------------------------------------------------------
+
+_LOST = psycopg.OperationalError("server closed the connection unexpectedly")
+_SLOW = TimeoutError("statement timeout")
+_MISMATCH = psycopg.errors.UndefinedFunction("operator does not exist: integer = text")
+_DENIED = psycopg.errors.InsufficientPrivilege("permission denied for table customers")
+
+
+def _held(matched: int, total: int = 100) -> pd.DataFrame:
+    return pd.DataFrame({"total": [total], "matched": [matched]})
+
+
+def _source(count: Callable[[str], pd.DataFrame], *, joins: bool = True) -> MagicMock:
+    """A connector that answers value counts with *count* and every join with a row."""
+    connector = MagicMock()
+    connector.dialect = "postgres"
+    connector.supports_statement_timeout = False
+    connector.qualify.side_effect = lambda _schema, table: f'"{table}"'
+    joined = pd.DataFrame({"hit": [1] if joins else []})
+    connector.execute.side_effect = lambda sql: (
+        count(sql) if "COUNT(*)" in sql else joined
+    )
+    return connector
+
+
+def _failing(error: Exception) -> Callable[[str], pd.DataFrame]:
+    return MagicMock(side_effect=error)
+
+
+def _customer_key(name: str = "customers", first: int = 1) -> dict:
+    """A key whose 20 stored values end below the FK's, so only a count decides."""
+    return _key_row(
+        f"{name}-id", f"{name}-table", list(range(first, first + 20)), table_name=name
+    )
+
+
+def _compile_fks(
+    connector: MagicMock | None,
+    *,
+    columns: list[dict] | None = None,
+    keys: list[dict] | None = None,
+    hits: list[dict] | None = None,
+    pick: Callable[..., str | None] = lambda *_args, **_kwargs: "customers-id",
+    validate: bool = True,
+) -> tuple[set[tuple[str, str]], set[str]]:
+    """Resolve ``orders.customer_id``; return the links stored and columns deferred."""
+    rows = keys or [_customer_key()]
+    links: set[tuple[str, str]] = set()
+    deferred: set[str] = set()
+
+    def merge(column_id: str, attribute_id: str, _evidence: object) -> bool:
+        links.add((column_id, attribute_id))
+        return True
+
+    module = "auto_ontology.semantic.semantic_fk"
+    with (
+        patch(
+            f"{module}.find_unlinked_fk_columns",
+            return_value=columns or [_fk_column([1000, 1003], name="customer_id")],
+        ),
+        patch(f"{module}._build_retriever", return_value=MagicMock()),
+        patch(f"{module}.fetch_table_families", return_value=[]),
+        patch(
+            f"{module}.is_flag_enabled",
+            side_effect=lambda key: (
+                validate and key == "semantic_fk_validation_enabled"
+            ),
+        ),
+        patch(f"{module}._resolve_connector", return_value=connector),
+        patch(f"{module}.fetch_value_key_candidates", return_value=rows),
+        patch(
+            f"{module}._vector_hits",
+            return_value=hits
+            or [_hit(row["attribute_id"], row["table_id"]) for row in rows],
+        ),
+        patch(f"{module}._llm_pick_hit", side_effect=pick),
+        patch(
+            f"{module}.find_column_attribute_by_column_id",
+            side_effect={"declared-key": "declared-id"}.get,
+        ),
+        patch(f"{module}.merge_semantic_fk", side_effect=merge),
+        patch(f"{module}.select_semantic_fk_join_defaults"),
+    ):
+        created = semantic_fk.resolve_semantic_fks(
+            "database", deferred_column_ids=deferred
+        )
+    assert created == len(links)
+    return links, deferred
+
+
+@pytest.mark.parametrize(
+    ("answers", "outcome"),
+    [
+        pytest.param([_held(100)], "linked", id="healthy"),
+        pytest.param([_SLOW, _SLOW], "deferred", id="timeout"),
+        pytest.param([_LOST, _LOST], "deferred", id="connection-lost"),
+        pytest.param([_SLOW, _MISMATCH], "deferred", id="capped-retry-fails"),
+        pytest.param([_SLOW, _held(1000, 1000)], "linked", id="capped-retry-holds"),
+        pytest.param([_SLOW, _held(10, 1000)], "deferred", id="capped-share-is-low"),
+        pytest.param([_SLOW, _held(2, 1000)], "rejected", id="capped-retry-rejects"),
+        pytest.param([_held(2)], "rejected", id="too-few-matches"),
+        pytest.param([_MISMATCH, _held(100)], "linked", id="holds-as-text"),
+        pytest.param([_MISMATCH, _held(2)], "rejected", id="too-few-as-text"),
+        pytest.param([_MISMATCH, _LOST, _LOST], "deferred", id="lost-as-text"),
+        pytest.param([_MISMATCH, _MISMATCH], "rejected", id="sql-error"),
+        pytest.param([_DENIED, _DENIED], "rejected", id="permission-denied"),
+        pytest.param([_held(0, 0)], "rejected", id="column-has-no-values"),
+        pytest.param([pd.DataFrame()], "rejected", id="count-returns-no-row"),
+    ],
+)
+def test_only_a_count_that_could_not_run_defers_the_column(
+    answers: list[Exception | pd.DataFrame], outcome: str
+) -> None:
+    count = MagicMock(side_effect=answers)
+
+    links, deferred = _compile_fks(_source(count))
+
+    assert links == (
+        {("source-column", "customers-id")} if outcome == "linked" else set()
+    )
+    assert deferred == ({"source-column"} if outcome == "deferred" else set())
+    assert count.call_count == len(answers)
+
+
+@pytest.mark.parametrize(
+    ("error", "is_outage"),
+    [
+        (psycopg.OperationalError("connection refused"), True),
+        (
+            psycopg.errors.AdminShutdown(
+                "terminating connection due to administrator command"
+            ),
+            True,
+        ),
+        (PoolTimeout("no free connection"), True),
+        (TimeoutError(), True),
+        (StatementTimeout(120), True),
+        (_MISMATCH, False),
+        (_DENIED, False),
+    ],
+    ids=lambda value: type(value).__name__ if isinstance(value, Exception) else "",
+)
+def test_an_outage_defers_and_a_wrong_statement_does_not(
+    error: Exception, is_outage: bool
+) -> None:
+    links, deferred = _compile_fks(_source(_failing(error)))
+
+    assert links == set()
+    assert deferred == ({"source-column"} if is_outage else set())
+
+
+@pytest.mark.parametrize(
+    ("name", "values", "decoys", "outcome"),
+    [
+        pytest.param("customer_id", [1000, 1003], [], "deferred", id="integers"),
+        pytest.param("customer_id", ["z01", "z02"], ["p01"], "deferred", id="text"),
+        pytest.param(
+            "customer_id", ["z01", "z02"], [], "rejected", id="nothing-to-compare"
+        ),
+        pytest.param("owner_id", [1000, 1003], [], "rejected", id="unrelated-names"),
+    ],
+)
+def test_a_low_capped_share_defers_only_a_pick_the_chance_check_could_take(
+    name: str, values: list, decoys: list[str], outcome: str
+) -> None:
+    """The key holds 40% of the values counted, but a timeout cut them to 1,000."""
+    count = MagicMock(side_effect=[_SLOW, _held(400, 1000)])
+
+    links, deferred = _compile_fks(
+        _source(count),
+        columns=[_fk_column(values, name=name)],
+        keys=[
+            _customer_key(),
+            *(_text_key_row("sku", "products", "sku", [sku]) for sku in decoys),
+        ],
+        hits=[_hit("customers-id", "customers-table")],
+    )
+
+    assert links == set()
+    assert deferred == ({"source-column"} if outcome == "deferred" else set())
+    assert count.call_count == 2
+
+
+def test_an_unknown_target_is_not_an_outage() -> None:
+    count = _failing(_LOST)
+
+    links, deferred = _compile_fks(
+        _source(count),
+        hits=[_hit("gone-id", "gone-table")],
+        pick=lambda *_args, **_kwargs: "gone-id",
+    )
+
+    assert (links, deferred) == (set(), set())
+    count.assert_not_called()
+
+
+def _customers_unreachable(others: pd.DataFrame) -> Callable[[str], pd.DataFrame]:
+    def count(sql: str) -> pd.DataFrame:
+        if '"customers"' in sql:
+            raise _LOST
+        return others
+
+    return count
+
+
+@pytest.mark.parametrize(
+    ("others_hold", "others_join", "others_fit", "outcome"),
+    [
+        pytest.param(100, True, True, "linked", id="second-choice-confirmed"),
+        pytest.param(2, True, True, "deferred", id="second-choice-rejected"),
+        pytest.param(100, False, True, "deferred", id="second-choice-joins-nothing"),
+        pytest.param(100, True, False, "deferred", id="second-choice-a-coincidence"),
+    ],
+)
+def test_an_unchecked_pick_defers_only_when_no_other_hit_is_linked(
+    others_hold: int, others_join: bool, others_fit: bool, outcome: str
+) -> None:
+    with patch(
+        "auto_ontology.semantic.semantic_fk._passes_coincidence_guard",
+        return_value=others_fit,
+    ):
+        links, deferred = _compile_fks(
+            _source(_customers_unreachable(_held(others_hold)), joins=others_join),
+            keys=[_customer_key(), _customer_key("old_customers")],
+        )
+
+    assert links == (
+        {("source-column", "old_customers-id")} if outcome == "linked" else set()
+    )
+    assert deferred == ({"source-column"} if outcome == "deferred" else set())
+
+
+def test_a_rejected_pick_defers_when_another_hit_was_not_checked() -> None:
+    links, deferred = _compile_fks(
+        _source(_customers_unreachable(_held(2))),
+        keys=[_customer_key(), _customer_key("old_customers")],
+        pick=lambda *_args, **_kwargs: "old_customers-id",
+    )
+
+    assert (links, deferred) == (set(), {"source-column"})
+
+
+@pytest.mark.parametrize("model_fails", [False, True])
+def test_the_value_search_runs_after_a_failed_count(model_fails: bool) -> None:
+    def pick(*_args: Any, source: str = "", **_kwargs: Any) -> str:
+        if source != "matched by values":
+            return "customers-id"
+        if model_fails:
+            raise RuntimeError("model unavailable")
+        return "old_customers-id"
+
+    links, deferred = _compile_fks(
+        _source(_failing(_LOST)),
+        keys=[_customer_key(), _customer_key("old_customers", first=1000)],
+        hits=[_hit("customers-id", "customers-table")],
+        pick=pick,
+    )
+
+    if model_fails:
+        assert (links, deferred) == (set(), {"source-column"})
+    else:
+        assert (links, deferred) == ({("source-column", "old_customers-id")}, set())
+
+
+@pytest.mark.parametrize(
+    ("comparisons", "outcome"),
+    [
+        pytest.param([_LOST] * 10, "deferred", id="none-ran"),
+        pytest.param([_LOST, _held(40)], "rejected", id="one-rejects"),
+        pytest.param([_LOST] * 9 + [_held(1)], "linked", id="one-supports"),
+        pytest.param([_DENIED] * 20, "rejected", id="none-allowed"),
+    ],
+)
+def test_the_chance_check_defers_only_when_an_outage_left_nothing_measured(
+    comparisons: list[Exception | pd.DataFrame], outcome: str
+) -> None:
+    """40 of 100 values match: a link only if shifted values match far less often."""
+    shifted = MagicMock(side_effect=comparisons)
+
+    links, deferred = _compile_fks(
+        _source(lambda sql: shifted() if re.search(r"f\.v [+-] \d", sql) else _held(40))
+    )
+
+    assert links == (
+        {("source-column", "customers-id")} if outcome == "linked" else set()
+    )
+    assert deferred == ({"source-column"} if outcome == "deferred" else set())
+    assert shifted.call_count == len(comparisons)
+
+
+@pytest.mark.parametrize(
+    ("message", "is_outage"),
+    [
+        (
+            "operator does not exist: integer = text\n"
+            'LINE 1: ...SELECT DISTINCT "customer_timeout_ms" AS v FROM "ord...',
+            False,
+        ),
+        (
+            "operator does not exist: integer = text\n"
+            'LINE 1: ... held FROM (SELECT DISTINCT "customer_timeout_...',
+            False,
+        ),
+        ("canceling statement due to statement timeout", True),
+    ],
+    ids=["echoed-name", "echoed-name-cut-short", "real-timeout"],
+)
+def test_a_column_named_timeout_is_deferred_only_by_a_real_timeout(
+    message: str, is_outage: bool
+) -> None:
+    column = _fk_column([1000, 1003], name="customer_timeout_ms")
+    count = _failing(psycopg.DatabaseError(message))
+
+    _, deferred = _compile_fks(_source(count), columns=[column])
+
+    assert deferred == ({"source-column"} if is_outage else set())
+    # A mismatch is tried again as text, a timeout over fewer values.
+    retry = count.call_args.args[0]
+    assert ("LIMIT 1000" in retry) is is_outage
+    assert ("CAST" in retry) is not is_outage
+
+
+def test_every_unchecked_column_is_reported_once(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    columns = [
+        {
+            **_fk_column([1000, 1003], name="customer_id"),
+            "id": f"column-{i}",
+            "table_name": f"orders_{i}",
+        }
+        for i in range(30)
+    ]
+    unreachable = {f"column-{i}" for i in range(0, 30, 2)}
+
+    def count(sql: str) -> pd.DataFrame:
+        if int(re.search(r'"orders_(\d+)"', sql)[1]) % 2 == 0:
+            raise psycopg.OperationalError(
+                "connection refused: postgresql://etl:hunter2@db/sales (1000)"
+            )
+        return _held(100)
+
+    with caplog.at_level(logging.INFO, logger=semantic_fk.__name__):
+        links, deferred = _compile_fks(_source(count), columns=columns)
+
+    assert deferred == unreachable
+    assert {column for column, _ in links} == {c["id"] for c in columns} - unreachable
+    (warning,) = [r for r in caplog.records if r.levelno >= logging.WARNING]
+    assert "15 column(s) left for the next compile" in warning.getMessage()
+    assert "'orders_0.customer_id'" in warning.getMessage()
+    assert "orders_1.customer_id" not in warning.getMessage()
+    assert "hunter2" not in caplog.text and "1000" not in warning.getMessage()
+
+
+@pytest.mark.parametrize("pick", ["customers-id", None])
+@pytest.mark.parametrize("has_connector", [True, False])
+def test_nothing_is_deferred_when_no_check_runs(
+    pick: str | None, has_connector: bool
+) -> None:
+    connector = _source(_failing(_LOST)) if has_connector else None
+
+    links, deferred = _compile_fks(
+        connector, validate=not has_connector, pick=lambda *_args, **_kwargs: pick
+    )
+
+    assert links == ({("source-column", pick)} if pick else set())
+    assert deferred == set()
+    if connector is not None:
+        connector.execute.assert_not_called()
+
+
+def test_a_column_linked_by_a_declared_fk_is_not_deferred(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Its other declared target has no attribute yet, so that one is inferred."""
+    column = _fk_column([1000, 1003], name="customer_id")
+    columns = [
+        {**column, "fk_target_col_id": "declared-key"},
+        {**column, "fk_target_col_id": "key-without-attribute"},
+    ]
+
+    with caplog.at_level(logging.WARNING, logger=semantic_fk.__name__):
+        links, deferred = _compile_fks(_source(_failing(_LOST)), columns=columns)
+
+    assert (links, deferred) == ({("source-column", "declared-id")}, set())
+    assert not caplog.records

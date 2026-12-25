@@ -11,7 +11,9 @@ key that is also a foreign key, a reference to a table that
 was never ingested, an inferred match the values or the join refuted) would
 otherwise belong to nothing. After resolution it is attached like any other
 column: to its table's Term, or to a new Term when the table has none — a
-junction table, whose columns were all keys, is the usual case.
+junction table, whose columns were all keys, is the usual case. A column
+resolution could not check, because the source timed out or was lost, is left
+alone for a later compile to resolve.
 """
 
 from __future__ import annotations
@@ -56,19 +58,22 @@ def attach_unmatched_fk_columns(
     *,
     domain_summary: DomainSummary | None = None,
     excluded_table_ids: frozenset[str] = frozenset(),
+    deferred_column_ids: frozenset[str] = frozenset(),
 ) -> int:
     """Attach every unlinked suspected FK column of *database_name*.
 
     The term step assigns every column it is given, so once all tables went
     through ``process_table`` a column with no ColumnAttribute is a suspected
-    FK that resolution did not link. Returns the number of ColumnAttributes
-    written.
+    FK that resolution did not link. Those in *deferred_column_ids* could not
+    be checked and stay unlinked, so a later compile can retry them. Returns
+    the number of ColumnAttributes written.
     """
     by_table: dict[str, set[str]] = defaultdict(set)
     for row in find_unlinked_fk_columns(
         database_name, excluded_table_ids=excluded_table_ids
     ):
-        by_table[row["table_id"]].add(row["name"])
+        if str(row.get("id")) not in deferred_column_ids:
+            by_table[row["table_id"]].add(row["name"])
     if not by_table:
         logger.info("attach_unmatched_fk_columns: no unmatched FK columns to attach")
         return 0
