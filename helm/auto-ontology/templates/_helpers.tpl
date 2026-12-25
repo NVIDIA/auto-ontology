@@ -150,17 +150,20 @@ Runs after auto-ontology.waitForDeps, so Postgres is reachable.
 {{- end -}}
 
 {{/*
-Init container that blocks until the Prisma columns the backend writes to in the
+Init container that blocks until the Prisma columns the backend reads or writes in the
 `frontend` schema exist. The backend's chat persistence (server/chat/conversation_dal.py)
-inserts into and updates Prisma-owned tables, and the frontend migrate Job runs in
+inserts into and updates Prisma-owned tables, its settings reads
+(server/chat/settings_dal.py) select from them, and the frontend migrate Job runs in
 parallel with the backend rollout. Gating on a table's existence is satisfied before
 `prisma db push` adds a new column, so this checks information_schema.columns for
-every column the backend's writes name that was added after the table itself.
-Add a pair to `$columns` whenever such a write starts naming a new Prisma column.
+every column the backend's queries name that was added after the table itself. A
+settings read missing its column does not fail: it logs and answers as if nothing were
+stored, so chat would run without the custom prompts.
+Add a pair to `$columns` whenever a backend query starts naming a new Prisma column.
 Runs after auto-ontology.waitForDeps, so Postgres is reachable.
 */}}
 {{- define "auto-ontology.waitForFrontendColumns" -}}
-{{- $columns := list "messages.target_db" "conversation_analytics.target_db" -}}
+{{- $columns := list "messages.target_db" "conversation_analytics.target_db" "prompts.created_at" -}}
 {{- $pairs := list -}}
 {{- range $columns -}}
 {{- $parts := splitList "." . -}}

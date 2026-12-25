@@ -43,7 +43,7 @@ def fetch_acronyms() -> list[dict[str, str]]:
 
 
 def fetch_custom_prompts() -> str:
-    """Return all stored prompts joined into one string (blank if none).
+    """Return all stored prompts, oldest first, joined into one string (blank if none).
 
     The agent embeds this verbatim into the system prompt
     (see ``auto_ontology.retrieval.text_to_sql.main._build_state``).
@@ -53,7 +53,11 @@ def fetch_custom_prompts() -> str:
             get_postgres_connection_string(), connect_timeout=3
         ) as conn:
             with conn.cursor() as cur:
-                cur.execute(f"SELECT content FROM {FRONTEND_SCHEMA}.prompts")
+                # The order GET /api/custom-prompts lists them in. Prompts older
+                # than the created_at column all share one value, so id decides.
+                cur.execute(
+                    f"SELECT content FROM {FRONTEND_SCHEMA}.prompts ORDER BY created_at, id"
+                )
                 rows = cur.fetchall()
     except Exception:
         logger.exception("Failed to fetch custom prompts; continuing with empty string")

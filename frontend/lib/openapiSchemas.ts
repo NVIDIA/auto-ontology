@@ -50,6 +50,7 @@ export const messageSchema = z.object({
 export const promptSchema = z.object({
 	id: uuid(),
 	content: z.string(),
+	created_at: timestamp(),
 });
 
 export const acronymSchema = z.object({

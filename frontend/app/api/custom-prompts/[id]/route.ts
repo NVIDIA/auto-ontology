@@ -5,6 +5,7 @@
 import { NextResponse } from 'next/server';
 import { getPrisma } from '@/lib/prisma';
 import { withPermission } from '@/auth/with-auth';
+import { promptSelect } from '@/lib/apiSelects';
 
 type Ctx = { params: Promise<{ id: string }> };
 
@@ -12,7 +13,7 @@ type Ctx = { params: Promise<{ id: string }> };
 export const GET = withPermission<Ctx>({ prompt: ['read'] })(async (_req, { params }) => {
 	const prisma = getPrisma();
 	const { id } = await params;
-	const prompt = await prisma.prompt.findUnique({ where: { id } });
+	const prompt = await prisma.prompt.findUnique({ where: { id }, select: promptSelect });
 
 	if (!prompt) {
 		return NextResponse.json({ error: 'Custom prompt not found' }, { status: 404 });
@@ -34,6 +35,7 @@ export const PATCH = withPermission<Ctx>({ prompt: ['update'] })(async (req, { p
 	const prompt = await prisma.prompt.update({
 		where: { id },
 		data,
+		select: promptSelect,
 	});
 	return NextResponse.json(prompt);
 });

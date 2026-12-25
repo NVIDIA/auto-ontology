@@ -50,8 +50,9 @@ model Message {
 }
 
 model Prompt {
-  id      String @id @default(uuid()) @db.Uuid
-  content String @default("")
+  id         String   @id @default(uuid()) @db.Uuid
+  content    String   @default("")
+  created_at DateTime @default(now()) @map("created_at") @db.Timestamptz
 
   @@map("prompts")
   @@schema("frontend")
