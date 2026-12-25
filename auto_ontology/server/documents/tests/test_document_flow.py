@@ -12,6 +12,8 @@ Needs a migrated database and skips without one.
 
 from __future__ import annotations
 
+import io
+import json
 import logging
 import os
 import threading
@@ -20,14 +22,18 @@ import uuid
 from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import asynccontextmanager
 from datetime import timedelta
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
+import docx
+import pptx
 import psycopg
 import pytest
 import uvicorn
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from PIL import Image, ImageDraw
 
 pytest.importorskip("sqlalchemy")
 
@@ -36,7 +42,7 @@ from auto_ontology.dal import documents as dal  # noqa: E402
 from auto_ontology.dal import schema as s  # noqa: E402
 from auto_ontology.dal.scope_lock import hold_scope  # noqa: E402
 from auto_ontology.dal.session import store  # noqa: E402
-from auto_ontology.documents import ingest  # noqa: E402
+from auto_ontology.documents import ingest, search  # noqa: E402
 from auto_ontology.infra.postgres import get_postgres_connection_string  # noqa: E402
 from auto_ontology.ingestion_service import document_files  # noqa: E402
 from auto_ontology.ingestion_service.document_scheduler import (  # noqa: E402
@@ -90,6 +96,7 @@ def collection(monkeypatch: pytest.MonkeyPatch) -> Iterator[str]:
     name = f"flow_{uuid.uuid4().hex[:8]}"
     monkeypatch.setenv("EMBED_DIMENSIONS", "3")
     monkeypatch.setattr(vdb, "DOCUMENT_VDB_COLLECTION", name)
+    monkeypatch.setattr(search, "DOCUMENT_VDB_COLLECTION", name)
     yield name
     with psycopg.connect(get_postgres_connection_string()) as conn:
         conn.execute(f"DROP TABLE IF EXISTS {vdb.VDB_SCHEMA}.{name}")
@@ -375,3 +382,137 @@ def test_names_that_differ_only_by_a_space_character_are_kept_apart(
 
     names = {file["name"] for file in _listed(client, scope)}
     assert names == {"Report 12.md", "Report 1 2.md"}
+
+
+#: What the stand-in page reader answers for every image.
+_READ = (
+    "<x_0.05><y_0.1>Read by the page reader.<x_0.9><y_0.2><class_Text>\n\n"
+    "<x_0.05><y_0.3>\\begin{tabular}{cc}\nRegion & Growth\\\\\nEMEA & 5\\\\\n"
+    "\\end{tabular}<x_0.9><y_0.5><class_Table>"
+)
+
+
+@pytest.fixture
+def page_reader(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[str]]:
+    """The hosted Parse API on a local port, as the parser runs in a process of
+    its own; the content type of each request it gets."""
+    requests: list[str] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            requests.append(self.headers["Content-Type"])
+            self.rfile.read(int(self.headers["Content-Length"]))
+            body = json.dumps({"content": _READ, "finish_reason": "stop"}).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *_args: Any) -> None:
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    monkeypatch.setenv("PARSE_ENDPOINT", f"http://127.0.0.1:{server.server_port}/parse")
+    monkeypatch.setenv("PARSE_MODEL", "stand-in")
+    monkeypatch.setenv("PARSE_API_KEY", "test")
+    yield requests
+    server.shutdown()
+    server.server_close()
+
+
+def _picture() -> io.BytesIO:
+    image = Image.new("RGB", (400, 400), "white")
+    ImageDraw.Draw(image).rectangle((50, 50, 300, 300), fill="black")
+    stream = io.BytesIO()
+    image.save(stream, "PNG")
+    stream.seek(0)
+    return stream
+
+
+def _docx() -> bytes:
+    document = docx.Document()
+    document.add_heading("Plan", 1)
+    document.add_paragraph("Text of the docx.")
+    document.add_picture(_picture())
+    stream = io.BytesIO()
+    document.save(stream)
+    return stream.getvalue()
+
+
+def _pptx() -> bytes:
+    deck = pptx.Presentation()
+    slide = deck.slides.add_slide(deck.slide_layouts[1])
+    slide.shapes.title.text = "Plan"
+    slide.placeholders[1].text = "Text of the pptx."
+    slide.notes_slide.notes_text_frame.text = "Notes of the pptx."
+    stream = io.BytesIO()
+    deck.save(stream)
+    return stream.getvalue()
+
+
+def _pdf() -> bytes:
+    stream = io.BytesIO()
+    Image.open(_picture()).save(stream, "PDF")
+    return stream.getvalue()
+
+
+@pytest.mark.parametrize(
+    ("name", "make", "expected", "locator"),
+    [
+        ("a.docx", _docx, "Text of the docx.", {"section_path": ["Plan"]}),
+        ("a.docx", _docx, "Read by the page reader.", {"section_path": ["Plan"]}),
+        ("a.pptx", _pptx, "Text of the pptx.", {"slide": 1}),
+        ("a.pptx", _pptx, "Notes of the pptx.", {"slide": 1}),
+        ("a.pdf", _pdf, "| EMEA | 5 |", {"page": 1}),
+        (
+            "a.html",
+            lambda: b"<html><body><h1>Plan</h1><p>Text of the html.</p></body></html>",
+            "Text of the html.",
+            {"section_path": ["Plan"]},
+        ),
+        ("a.txt", lambda: b"Text of the txt.", "Text of the txt.", {}),
+        (
+            "a.md",
+            lambda: b"# Plan\n\nText of the md.",
+            "Text of the md.",
+            {"section_path": ["Plan"]},
+        ),
+        (
+            "a.json",
+            lambda: b'{"policy": {"days": 90}}',
+            "days: 90",
+            {"json_path": "$.policy"},
+        ),
+    ],
+)
+def test_every_type_is_read_and_found(
+    client: TestClient,
+    scope: str,
+    page_reader: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+    name: str,
+    make: Callable[[], bytes],
+    expected: str,
+    locator: dict[str, Any],
+) -> None:
+    monkeypatch.setattr(search, "embed_query", lambda _text: [1.0, 0.0, 0.0])
+    response = client.post(
+        "/api/documents",
+        files={"file": (name, make(), "application/octet-stream")},
+        data={"database_name": scope},
+    )
+    assert response.status_code == 202, response.text
+
+    document = _ended(client, response.json()["data"]["id"])
+
+    assert (document["status"], document["error"]) == ("ready", None)
+    [chunk] = [c for c in _chunks(client, document["id"]) if expected in c["content"]]
+    assert chunk["locator"] == locator
+    found = client.get(
+        "/api/documents/search", params={"database_name": scope, "query": "plan"}
+    )
+    assert found.status_code == 200, found.text
+    assert expected in "\n".join(hit["content"] for hit in found.json()["data"])
+    reads_images = name in ("a.docx", "a.pdf")
+    assert len(page_reader) == int(reads_images)
