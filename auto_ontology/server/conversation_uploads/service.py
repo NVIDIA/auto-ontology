@@ -48,6 +48,7 @@ from auto_ontology.conversations import (
     turns_from_messages,
     turns_from_sessions,
 )
+from auto_ontology.conversations.transcript import has_transcript_shape
 from auto_ontology.dal import conversation_uploads as uploads_dal
 from auto_ontology.dal.conversation_uploads import (
     DeletedUpload,
@@ -221,43 +222,27 @@ def parse_transcript(raw: bytes) -> list[Turn]:
             "a number too long to parse."
         ) from exc
 
-    if isinstance(payload, Mapping) and "chat" in payload:
-        sessions = payload["chat"]
-        if not isinstance(sessions, list) or not all(
-            _is_message_list(session) for session in sessions
-        ):
-            raise InvalidUploadError(
-                "'chat' must be a list of sessions, each a list of messages "
-                "with 'role' and 'content'."
-            )
-        turns = turns_from_sessions(sessions)
+    has_sessions = isinstance(payload, Mapping) and "chat" in payload
+    if not has_transcript_shape(payload):
+        raise InvalidUploadError(
+            "'chat' must be a list of sessions, each a list of messages "
+            "with 'role' and 'content'."
+            if has_sessions
+            else "Expected a 'chat' list of sessions, a 'messages' list, or a list "
+            "of messages, each with 'role' and 'content'."
+        )
+    if has_sessions:
+        turns = turns_from_sessions(payload["chat"])
     else:
-        messages = payload.get("messages") if isinstance(payload, Mapping) else payload
-        if not _is_message_list(messages):
-            raise InvalidUploadError(
-                "Expected a 'chat' list of sessions, a 'messages' list, or a list "
-                "of messages, each with 'role' and 'content'."
-            )
-        turns = turns_from_messages(messages)
+        turns = turns_from_messages(
+            payload["messages"] if isinstance(payload, Mapping) else payload
+        )
 
     if not turns:
         raise InvalidUploadError("The file has no user or assistant messages.")
     if not any(_has_text(turn) for turn in turns):
         raise InvalidUploadError("Every user and assistant message is empty.")
     return turns
-
-
-def _is_message_list(value: Any) -> bool:
-    # ``content`` must be present, and may be empty: a message that said
-    # nothing is still a message, a message without the field is a broken one.
-    return (
-        isinstance(value, Sequence)
-        and not isinstance(value, (str, bytes))
-        and all(
-            isinstance(message, Mapping) and "role" in message and "content" in message
-            for message in value
-        )
-    )
 
 
 def _has_text(turn: Turn) -> bool:
