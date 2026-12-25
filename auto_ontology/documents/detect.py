@@ -47,6 +47,11 @@ _MAX_ZIP_ENTRIES = 10_000
 
 _CONTENT_TYPES = "[Content_Types].xml"
 _MAX_CONTENT_TYPES_BYTES = 4 * 1024 * 1024
+#: What a part is packed with, by the Office file format. Python unpacks others
+#: without a bound on the output.
+_ZIP_METHODS = {zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED}
+#: Media types, compared in lower case.
+_MACRO_TYPES = (b"macroenabled.main+xml", b"vnd.ms-office.vbaproject")
 _OFFICE_MAIN_TYPES = {
     b"openxmlformats-officedocument.wordprocessingml.document.main+xml": FileType.DOCX,
     b"openxmlformats-officedocument.presentationml.presentation.main+xml": (
@@ -98,14 +103,19 @@ def _office_type(path: Path, raw: bytes) -> FileType:
                 raise UnsupportedFileError(f"Zip files are not supported. {_SUPPORTED}")
             if archive.getinfo(_CONTENT_TYPES).file_size > _MAX_CONTENT_TYPES_BYTES:
                 raise InvalidFileError("The file is not a valid Office document.")
-            content_types = archive.read(_CONTENT_TYPES)
+            if any(entry.compress_type not in _ZIP_METHODS for entry in entries):
+                raise InvalidFileError("The file is not a valid Office document.")
+            # The size above is only what the file claims. Without a limit of
+            # its own, a read unpacks everything before it compares the two.
+            with archive.open(_CONTENT_TYPES) as part:
+                content_types = part.read(_MAX_CONTENT_TYPES_BYTES).lower()
     except DocumentError:
         raise
     except Exception as exc:
         # Beyond BadZipFile, a bad part raises whatever its decompressor does.
         raise InvalidFileError("The file is damaged and cannot be opened.") from exc
 
-    has_macros = b"macroEnabled.main+xml" in content_types or any(
+    has_macros = any(kind in content_types for kind in _MACRO_TYPES) or any(
         PurePosixPath(entry.filename).name.lower() == "vbaproject.bin"
         for entry in entries
     )

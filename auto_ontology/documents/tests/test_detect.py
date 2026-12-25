@@ -3,6 +3,8 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import io
+import struct
+import tracemalloc
 import zipfile
 from pathlib import Path
 
@@ -31,9 +33,9 @@ def upload(tmp_path: Path):
     return write
 
 
-def _zip(parts: dict[str, str]) -> bytes:
+def _zip(parts: dict[str, str], method: int = zipfile.ZIP_DEFLATED) -> bytes:
     stream = io.BytesIO()
-    with zipfile.ZipFile(stream, "w", zipfile.ZIP_DEFLATED) as archive:
+    with zipfile.ZipFile(stream, "w", method) as archive:
         for name, content in parts.items():
             archive.writestr(name, content)
     return stream.getvalue()
@@ -88,6 +90,10 @@ def test_what_is_not_text_is_refused(upload, raw: bytes) -> None:
             ".macroEnabled.main+xml"
         },
         {"[Content_Types].xml": WORD_MAIN, "word/vbaProject.bin": "x"},
+        {
+            "[Content_Types].xml": WORD_MAIN + " application/vnd.ms-office.vbaProject",
+            "word/code.bin": "x",
+        },
     ],
 )
 def test_macros_are_refused(upload, parts: dict[str, str]) -> None:
@@ -135,4 +141,26 @@ def test_a_zip_of_too_many_parts_is_refused(upload, monkeypatch) -> None:
     raw = _zip({"[Content_Types].xml": WORD_MAIN, "a": "", "b": ""})
     monkeypatch.setattr(detect, "_MAX_ZIP_ENTRIES", 2)
     with pytest.raises(InvalidFileError, match="too many"):
+        detect_file_type(upload(raw), "a.docx")
+
+
+def test_a_part_larger_than_it_claims_is_not_unpacked_whole(upload) -> None:
+    raw = bytearray(_zip({"[Content_Types].xml": " " * (64 * 1024 * 1024)}))
+    # The size the central directory gives for the part.
+    struct.pack_into("<L", raw, raw.index(b"PK\x01\x02") + 24, 1000)
+    path = upload(bytes(raw))
+    tracemalloc.start()
+    try:
+        with pytest.raises(InvalidFileError, match="damaged"):
+            detect_file_type(path, "a.docx")
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert peak < 16 * 1024 * 1024
+
+
+@pytest.mark.parametrize("method", [zipfile.ZIP_BZIP2, zipfile.ZIP_LZMA])
+def test_a_zip_packed_in_a_way_office_does_not_use_is_refused(upload, method) -> None:
+    raw = _zip({"[Content_Types].xml": WORD_MAIN}, method)
+    with pytest.raises(InvalidFileError, match="valid Office"):
         detect_file_type(upload(raw), "a.docx")

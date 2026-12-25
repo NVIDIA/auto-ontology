@@ -87,6 +87,22 @@ def test_a_bare_value_is_read(read, payload: Any, text: str) -> None:
     assert _outline(read(payload)) == [("$", text)]
 
 
+def test_numbers_are_kept_as_written(tmp_path: Path) -> None:
+    path = tmp_path / "upload"
+    path.write_text(
+        '{"a": 12345678901234567890.123456789, "b": [{"c": {"d": [1.50, "x"]}}, '
+        '{"c": 2.0}]}'
+    )
+    elements = create_parser(FileType.JSON).parse(path).elements
+    assert _outline(elements) == [
+        ("$", "a: 12345678901234567890.123456789"),
+        ("$.b", '| c |\n| --- |\n| {"d":[1.50,"x"]} |\n| 2.0 |'),
+    ]
+    path.write_text("[1e999]")
+    with pytest.raises(InvalidFileError, match="number"):
+        create_parser(FileType.JSON).parse(path)
+
+
 def test_text_that_cannot_be_stored_is_cleaned(read) -> None:
     (element,) = read({"a\0": "b\0\ud800"})
     assert element.text == "a: b?"
@@ -101,6 +117,8 @@ def test_text_that_cannot_be_stored_is_cleaned(read) -> None:
         (b'"caf\xe9"', "UTF-8"),
         (b"[" * 200_000, "deep"),
         (b"9" * 5000, "number"),
+        (b"[1e999]", "number"),
+        (b"[-1e999]", "number"),
         (b"", "line 1"),
     ],
 )

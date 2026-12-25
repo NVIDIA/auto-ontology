@@ -12,7 +12,9 @@ like objects is a table.
 from __future__ import annotations
 
 import json
+import math
 import re
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -41,10 +43,22 @@ class _NotANumber(ValueError):
     pass
 
 
+class _Literal(str):
+    """A number as the file spells it, which a float would round."""
+
+
 def load_json(raw: bytes) -> Any:
     """*raw* parsed, or :class:`InvalidFileError` saying what is wrong with it."""
+    return _load(raw, _finite)
+
+
+def _load(raw: bytes, parse_float: Callable[[str], Any]) -> Any:
     try:
-        return json.loads(raw.decode("utf-8-sig"), parse_constant=_refuse_constant)
+        return json.loads(
+            raw.decode("utf-8-sig"),
+            parse_float=parse_float,
+            parse_constant=_refuse_constant,
+        )
     except UnicodeDecodeError as exc:
         raise InvalidFileError("The file is not UTF-8 text.") from exc
     except json.JSONDecodeError as exc:
@@ -57,8 +71,20 @@ def load_json(raw: bytes) -> Any:
     except RecursionError as exc:
         raise InvalidFileError(_TOO_DEEP) from exc
     except ValueError as exc:
-        # Python refuses to convert an integer of thousands of digits.
-        raise InvalidFileError("The JSON holds a number too long to read.") from exc
+        # Also raised by Python, for an integer of thousands of digits.
+        raise InvalidFileError("The JSON holds a number too large to read.") from exc
+
+
+def _finite(literal: str) -> float:
+    number = float(literal)
+    if math.isinf(number):
+        raise ValueError("out of range")
+    return number
+
+
+def _literal(literal: str) -> _Literal:
+    _finite(literal)
+    return _Literal(literal)
 
 
 def _refuse_constant(name: str) -> Any:
@@ -72,7 +98,7 @@ class JsonParser:
         self._file_type = file_type
 
     def parse(self, path: Path) -> ParsedDocument:
-        payload = load_json(path.read_bytes())
+        payload = _load(path.read_bytes(), _literal)
         _check_size(payload)
         elements: list[Element] = []
         _read(payload, "$", (), elements)
@@ -192,8 +218,20 @@ def _record_table(records: list[dict[str, Any]]) -> str:
 
 def _cell(value: Any) -> str:
     if isinstance(value, (dict, list)):
-        return _clean(json.dumps(value, ensure_ascii=False, separators=(",", ":")))
+        return _clean(_compact(value))
     return _scalar(value)
+
+
+def _compact(value: Any) -> str:
+    """*value* as JSON on one line, its numbers as the file spells them."""
+    if isinstance(value, dict):
+        members = (f"{_compact(key)}:{_compact(v)}" for key, v in value.items())
+        return f"{{{','.join(members)}}}"
+    if isinstance(value, list):
+        return f"[{','.join(map(_compact, value))}]"
+    if isinstance(value, _Literal):
+        return value
+    return json.dumps(value, ensure_ascii=False)
 
 
 def _member_path(path: str, key: str) -> str:

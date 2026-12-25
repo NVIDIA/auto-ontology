@@ -11,9 +11,12 @@ import docx
 import pptx
 import pytest
 from docx.opc.constants import RELATIONSHIP_TYPE
+from docx.opc.packuri import PackURI
+from docx.opc.part import Part
 from docx.oxml.ns import qn
+from lxml import etree
 from PIL import Image
-from pptx.chart.data import CategoryChartData
+from pptx.chart.data import BubbleChartData, CategoryChartData, XyChartData
 from pptx.enum.chart import XL_CHART_TYPE
 from pptx.util import Inches
 
@@ -26,6 +29,7 @@ ATTACHED_TEMPLATE = (
     "http://schemas.openxmlformats.org/officeDocument/2006/relationships/"
     "attachedTemplate"
 )
+CHART_URI = "http://schemas.openxmlformats.org/drawingml/2006/chart"
 URL = "http://169.254.169.254/latest/picture.png"
 
 
@@ -181,6 +185,87 @@ def test_a_deck_keeps_slides_notes_and_chart_data(tmp_path: Path) -> None:
     assert document.picture_count == 1
 
 
+def _points(data: XyChartData, name: str, *points: tuple[float, ...]) -> None:
+    series = data.add_series(name)
+    for point in points:
+        series.add_data_point(*point)
+
+
+def _chart_deck(kind: XL_CHART_TYPE, data: XyChartData) -> pptx.Presentation:
+    deck = pptx.Presentation()
+    slide = deck.slides.add_slide(deck.slide_layouts[6])
+    slide.shapes.add_chart(kind, 0, 0, Inches(4), Inches(3), data)
+    return deck
+
+
+def _word_with_chart(deck: pptx.Presentation) -> docx.Document:
+    """A Word file with the deck's chart, as python-docx cannot make one."""
+    (shape,) = deck.slides[0].shapes
+    word = docx.Document()
+    part = Part(
+        PackURI("/word/charts/chart1.xml"),
+        shape.chart.part.content_type,
+        shape.chart.part.blob,
+        word.part.package,
+    )
+    word.add_picture(png(300, 200))
+    (data,) = word.element.body.iter(qn("a:graphicData"))
+    data.clear()
+    data.set("uri", CHART_URI)
+    chart = etree.SubElement(data, f"{{{CHART_URI}}}chart")
+    chart.set(qn("r:id"), word.part.relate_to(part, RELATIONSHIP_TYPE.CHART))
+    return word
+
+
+def _both_ways(tmp_path: Path, deck: pptx.Presentation) -> list[list[tuple[str, str]]]:
+    word_path = save(_word_with_chart(deck), tmp_path / "word")
+    deck_path = save(deck, tmp_path / "deck")
+    return [
+        _outline(_parse(deck_path, FileType.PPTX)),
+        _outline(_parse(word_path, FileType.DOCX)),
+    ]
+
+
+def test_a_scatter_chart_keeps_the_x_of_every_series(tmp_path: Path) -> None:
+    data = XyChartData()
+    _points(data, "A", (1, 2), (3, 4))
+    _points(data, "B", (1, 5), (3, 6))
+    _points(data, "C", (7.5, 8))
+    table = (
+        "| x | A | B | x | C |\n| --- | --- | --- | --- | --- |\n"
+        "| 1 | 2 | 5 | 7.5 | 8 |\n| 3 | 4 | 6 |  |  |"
+    )
+    for outline in _both_ways(tmp_path, _chart_deck(XL_CHART_TYPE.XY_SCATTER, data)):
+        assert ("table", table) in outline
+
+
+def test_a_bubble_chart_keeps_its_sizes(tmp_path: Path) -> None:
+    data = BubbleChartData()
+    _points(data, "A", (1, 2, 10), (3, 4, 20))
+    table = "| x | A | A size |\n| --- | --- | --- |\n| 1 | 2 | 10 |\n| 3 | 4 | 20 |"
+    for outline in _both_ways(tmp_path, _chart_deck(XL_CHART_TYPE.BUBBLE, data)):
+        assert ("table", table) in outline
+
+
+def test_points_drawn_over_columns_keep_both(tmp_path: Path) -> None:
+    columns = CategoryChartData()
+    columns.categories = ["AMER", "EMEA"]
+    columns.add_series("Revenue", (12.5, 7.25))
+    deck = _chart_deck(XL_CHART_TYPE.COLUMN_CLUSTERED, columns)
+    points = XyChartData()
+    _points(points, "A", (1, 2), (3, 4))
+    other = _chart_deck(XL_CHART_TYPE.XY_SCATTER, points)
+    (scatter,) = other.slides[0].shapes[0].chart.element.chart.plotArea.xCharts
+    (bars,) = deck.slides[0].shapes[0].chart.element.chart.plotArea.xCharts
+    bars.addnext(scatter)
+    table = (
+        "|  | Revenue | x | A |\n| --- | --- | --- | --- |\n"
+        "| AMER | 12.5 | 1 | 2 |\n| EMEA | 7.25 | 3 | 4 |"
+    )
+    for outline in _both_ways(tmp_path, deck):
+        assert ("table", table) in outline
+
+
 def test_a_hidden_slide_is_left_out_with_its_notes(tmp_path: Path) -> None:
     deck = pptx.Presentation()
     for title in ("Shown", "Hidden", "Last"):
@@ -244,6 +329,30 @@ def test_a_page_keeps_its_text_and_describes_its_pictures(tmp_path: Path) -> Non
     )
     assert not any("steal" in e.text for e in document.elements)
     assert (document.picture_count, document.pictures_skipped) == (3, 3)
+
+
+def test_a_captioned_image_keeps_its_alt_text(tmp_path: Path) -> None:
+    figure = "<figure>{}<figcaption>Figure <b>{}</b></figcaption></figure>"
+    document = _html(
+        tmp_path,
+        "<h1>Report</h1>"
+        + figure.format("<img src=a alt='Revenue  grew\n12%'>", 1)
+        + figure.format("<a href='/b'><img src=b alt='Linked'></a>", 2)
+        + figure.format("<img src=c alt='Figure 3'>", 3)
+        + figure.format("<img src=d alt='Left'><img src=e alt='Right'>", 4)
+        + f"<table><tr><td>{figure.format('<img src=f alt=Cell>', 5)}</td></tr></table>",
+    )
+    figures = [e for e in document.elements if e.kind is ElementKind.FIGURE]
+    assert [e.text for e in figures] == [
+        "Figure 1\nRevenue grew 12%",
+        "Figure 2\nLinked",
+        "Figure 3",
+        "Figure 4\nLeft",
+        "Right",
+        "Figure 5\nCell",
+    ]
+    assert all(e.locator.section_path == ("Report",) for e in figures)
+    assert document.picture_count == 6
 
 
 def test_html_that_is_not_utf8_is_refused(tmp_path: Path) -> None:

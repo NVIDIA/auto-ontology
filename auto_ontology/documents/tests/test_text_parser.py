@@ -78,6 +78,36 @@ def test_front_matter_is_not_a_heading(read) -> None:
     ]
 
 
+@pytest.mark.parametrize(
+    "matter",
+    [
+        "# about\ntitle: Plan\n\ntags:\n- a\n- b\nnote: >\n  long\n\n  text",
+        '"a b": [\n  1,\n]\n# next\nlast_edit:',
+    ],
+)
+def test_front_matter_of_any_shape_is_one_element(read, matter: str) -> None:
+    elements = read(f"---\n{matter}\n---\n# Plan")
+    assert _outline(elements) == [
+        ("paragraph", f"---\n{matter}\n---", ()),
+        ("heading", "Plan", ("Plan",)),
+    ]
+
+
+@pytest.mark.parametrize("gap", ["\n", ""])
+def test_a_divider_at_the_top_is_not_front_matter(read, gap: str) -> None:
+    elements = read(
+        f"---\n{gap}# Overview\n\nintro: x\n\n## Setup\n\nsteps\n\n---\n\n## Usage\n\nrun"
+    )
+    assert _outline(elements) == [
+        ("heading", "Overview", ("Overview",)),
+        ("paragraph", "intro: x", ("Overview",)),
+        ("heading", "Setup", ("Overview", "Setup")),
+        ("paragraph", "steps", ("Overview", "Setup")),
+        ("heading", "Usage", ("Overview", "Usage")),
+        ("paragraph", "run", ("Overview", "Usage")),
+    ]
+
+
 def test_a_code_block_stays_whole(read) -> None:
     code = "```sh\n# not a heading\n\n~~~\na | b\n--- | ---\n```"
     elements = read(f"Run:\n{code}\nafter\n```inline``` text\n# Next")

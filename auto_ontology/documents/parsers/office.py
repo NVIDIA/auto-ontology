@@ -13,13 +13,22 @@ from __future__ import annotations
 
 import base64
 import logging
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
+from copy import deepcopy
 from importlib.metadata import version
 from io import BytesIO
 from pathlib import Path
 from typing import Any
 
+from bs4 import Tag
+from docling.backend.html_backend import HTMLDocumentBackend
 from docling.backend.mspowerpoint_backend import MsPowerpointDocumentBackend
+from docling.backend.msword_backend import MsWordDocumentBackend
+from docling.backend.utils.charts import (
+    build_chart_grid,
+    chart_points_to_list,
+    max_chart_data_rows,
+)
 from docling.datamodel.backend_options import (
     HTMLBackendOptions,
     MsPowerpointBackendOptions,
@@ -43,6 +52,7 @@ from docling_core.types.doc.document import (
     ListItem,
     NodeItem,
     PictureItem,
+    RefItem,
     RichTableCell,
     SectionHeaderItem,
     TableData,
@@ -68,8 +78,91 @@ __all__ = ["DoclingParser"]
 logger = logging.getLogger(__name__)
 
 
+_CHART = "{http://schemas.openxmlformats.org/drawingml/2006/chart}"
+_XY_PLOTS = (f"{_CHART}scatterChart", f"{_CHART}bubbleChart")
+
+
+def _with_points(table: TableData | None, plots: Sequence[Any]) -> TableData | None:
+    """*table*, of a chart's other plots, beside the points of its XY *plots*.
+
+    Docling leaves out the X values in a deck, and in a Word file gives every
+    series those of the first. Here an ``x`` column holds for the series after
+    it, up to the next one.
+    """
+    columns = []
+    if table is not None:
+        texts = [[cell.text for cell in row] for row in table.grid]
+        columns = [(head, list(rest)) for head, *rest in zip(*texts, strict=True)]
+    series = [ser for plot in plots for ser in plot.iterfind(f"{_CHART}ser")]
+    max_rows = max_chart_data_rows(len(columns) + 3 * len(series))
+    shared: list[str] | None = None
+    for ser in series:
+        name = ser.findtext(f"{_CHART}tx//{_CHART}v") or ""
+        x = _chart_values(ser, "xVal", max_rows)
+        if x != shared:
+            columns.append(("x", x))
+            shared = x
+        columns.append((name, _chart_values(ser, "yVal", max_rows)))
+        if sizes := _chart_values(ser, "bubbleSize", max_rows):
+            columns.append((f"{name} size".strip(), sizes))
+    return build_chart_grid([], columns)
+
+
+def _chart_values(series: Any, source: str, max_rows: int) -> list[str]:
+    points: dict[int, str] = {}
+    for point in series.iterfind(f"{_CHART}{source}//{_CHART}pt"):
+        index = point.get("idx", "")
+        if index.isdecimal():
+            text = point.findtext(f"{_CHART}v") or ""
+            points[int(index)] = MsWordDocumentBackend._chart_cell_text(text)
+    return chart_points_to_list(points, max_rows)
+
+
+class _WordBackend(MsWordDocumentBackend):
+    """Keeps the X values of every series in a scatter or bubble chart."""
+
+    def _chart_to_table_data(self, chart_root: Any) -> TableData | None:
+        plots = list(chart_root.iter(*_XY_PLOTS))
+        if not plots:
+            return super()._chart_to_table_data(chart_root)
+        others = deepcopy(chart_root)
+        for plot in list(others.iter(*_XY_PLOTS)):
+            plot.getparent().remove(plot)
+        return _with_points(super()._chart_to_table_data(others), plots)
+
+
+class _PageBackend(HTMLDocumentBackend):
+    """Keeps an image's alt text also when it has a caption, which replaces it."""
+
+    def _emit_image(self, img_tag: Tag, doc: DoclingDocument) -> RefItem | None:
+        ref = super()._emit_image(img_tag, doc)
+        alt = self._clean_unicode(" ".join(str(img_tag.get("alt") or "").split()))
+        if ref is None or not alt:
+            return ref
+        picture = ref.resolve(doc)
+        if alt not in " ".join(picture.caption_text(doc).split()):
+            text = doc.add_text(
+                label=DocItemLabel.CAPTION,
+                text=alt,
+                content_layer=self.content_layer,
+                parent=picture,
+            )
+            picture.captions.append(text.get_ref())
+        return ref
+
+
 class _DeckBackend(MsPowerpointDocumentBackend):
-    """Skips a picture over Pillow's pixel limit, which fails the whole deck."""
+    """Keeps a scatter chart's X values, and a deck with an oversized picture.
+
+    A picture over Pillow's pixel limit fails the whole deck, so it is skipped.
+    """
+
+    def _chart_to_table_data(self, chart: Any, plots: list[Any]) -> TableData | None:
+        points = [plot for plot in plots if plot.tag in _XY_PLOTS]
+        if not points:
+            return super()._chart_to_table_data(chart, plots)
+        others = [plot for plot in plots if plot.tag not in _XY_PLOTS]
+        return _with_points(super()._chart_to_table_data(chart, others), points)
 
     def _handle_pictures(
         self,
@@ -97,7 +190,9 @@ _NO_FETCH = {"enable_remote_fetch": False, "enable_local_fetch": False}
 _FORMATS = {
     FileType.DOCX: (
         InputFormat.DOCX,
-        WordFormatOption(backend_options=MsWordBackendOptions(**_NO_FETCH)),
+        WordFormatOption(
+            backend=_WordBackend, backend_options=MsWordBackendOptions(**_NO_FETCH)
+        ),
     ),
     FileType.PPTX: (
         InputFormat.PPTX,
@@ -109,12 +204,13 @@ _FORMATS = {
     FileType.HTML: (
         InputFormat.HTML,
         HTMLFormatOption(
+            backend=_PageBackend,
             backend_options=HTMLBackendOptions(
                 **_NO_FETCH,
                 fetch_images=False,
                 # On, everything above the first heading counts as page chrome.
                 infer_furniture=False,
-            )
+            ),
         ),
     ),
 }
@@ -300,7 +396,8 @@ class _Reader:
             yield from self._read(child)
 
     def _picture(self, picture: PictureItem) -> Iterator[Element]:
-        caption = picture.caption_text(self._document).strip()
+        captions = (ref.resolve(self._document).text for ref in picture.captions)
+        caption = "\n".join(text.strip() for text in captions if text.strip())
         chart = picture.meta and picture.meta.tabular_chart
         if chart:
             # A native chart carries its numbers, which say more than a drawing.

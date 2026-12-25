@@ -29,6 +29,8 @@ _TABLE_RULE_CELL = re.compile(r":?-+:?")
 #: A line that opens a list item, a quote or a table row: a rule under it is a
 #: divider, not a heading's underline.
 _BLOCK_START = re.compile(r" {0,3}(?:[-*+>|]|\d+[.)])(?:\s|$)| {4}|\t")
+#: A line that starts a value in YAML front matter.
+_YAML_KEY = re.compile(r"""["']?\w[\w .-]*["']?:(?:\s|$)""")
 
 
 class SectionStack:
@@ -162,12 +164,25 @@ def _read_markdown(lines: list[str]) -> list[Element]:
 
 
 def _front_matter_end(lines: list[str]) -> int:
-    """Lines of YAML front matter, whose closing ``---`` underlines no heading."""
-    if lines[0].rstrip() != "---":
+    """Lines of YAML front matter, whose closing ``---`` underlines no heading.
+
+    0 when there is none: a file can also open with a divider, and then what
+    follows, up to the next divider, is its text.
+    """
+    if lines[0].rstrip() != "---" or not "".join(lines[1:2]).strip():
         return 0
+    has_key = False
     for at, line in enumerate(lines[1:], start=1):
         if line.rstrip() == "---":
-            return at + 1
+            return at + 1 if has_key else 0
+        if _YAML_KEY.match(line):
+            has_key = True
+        elif line.startswith("#"):
+            # A comment sits on what it describes; a heading has a line to itself.
+            if not "".join(lines[at + 1 : at + 2]).strip():
+                return 0
+        elif line.strip() and not line.startswith((" ", "\t", "- ", "]", "}")):
+            return 0
     return 0
 
 
