@@ -19,13 +19,14 @@ Two shapes recur and are easy to break:
 from __future__ import annotations
 
 import logging
-from typing import Any, Sequence
+from typing import Any, Collection, Sequence
 
 import pandas as pd
 from sqlalchemy import (
     ColumnElement,
     Text,
     and_,
+    any_,
     case,
     column,
     distinct,
@@ -36,6 +37,7 @@ from sqlalchemy import (
     update,
 )
 from sqlalchemy import values as sa_values
+from sqlalchemy.dialects.postgresql import ARRAY
 
 from auto_ontology.dal import schema as s
 from auto_ontology.dal.session import store, write_transaction
@@ -776,6 +778,37 @@ def set_not_useful_columns(table_id: str, names: set[str]) -> None:
         update(s.catalog_column)
         .where(s.catalog_column.c.table_id == table_id)
         .values(is_not_useful=s.catalog_column.c.name.in_(sorted(names)))
+    )
+
+
+def set_pending_fk_checks(
+    database_name: str,
+    column_ids: Collection[str],
+    *,
+    excluded_table_ids: Collection[str] = (),
+) -> None:
+    """Flag exactly *column_ids* among the database's columns as ``fk_check_pending``.
+
+    Columns of *excluded_table_ids*, which FK resolution did not look at, keep
+    the flag they have.
+    """
+
+    def one_of(ids: Collection[str]) -> ColumnElement:
+        return any_(literal(sorted(ids), ARRAY(Text)))
+
+    pending = s.catalog_column.c.id == one_of(column_ids)
+    store().query_write(
+        update(s.catalog_column)
+        .where(
+            s.catalog_column.c.table_id.in_(
+                select(s.catalog_table.c.id)
+                .select_from(_table_join())
+                .where(s.catalog_database.c.name == database_name)
+            ),
+            ~(s.catalog_column.c.table_id == one_of(excluded_table_ids)),
+            s.catalog_column.c.fk_check_pending != pending,
+        )
+        .values(fk_check_pending=pending)
     )
 
 
@@ -1568,13 +1601,19 @@ def fetch_table_context(table_id: str) -> dict[str, Any]:
     at; ``auto_ontology.semantic.fk_suggester`` drops those from the columns it offers the
     LLM, so it cannot propose an FK that inverts one the catalog already knows.
 
-    ``is_suspected_key`` marks a column that has stored ``distinct_values``: an
-    earlier compile took it for a primary or foreign key.
+    ``is_suspected_foreign_key`` marks a column FK resolution already linked, or
+    still has to check (``fk_check_pending``).
     """
     is_fk_target = (
         select(literal(1))
         .select_from(s.column__foreign_key)
         .where(s.column__foreign_key.c.target_column_id == s.catalog_column.c.id)
+        .exists()
+    )
+    is_linked = (
+        select(literal(1))
+        .select_from(s.column__semantic_fk)
+        .where(s.column__semantic_fk.c.column_id == s.catalog_column.c.id)
         .exists()
     )
     columns = [
@@ -1588,7 +1627,7 @@ def fetch_table_context(table_id: str) -> dict[str, Any]:
             "sample_values": r["sample_values"],
             "format": r["format"],
             "is_foreign_key_target": bool(r["is_foreign_key_target"]),
-            "is_suspected_key": r["is_suspected_key"],
+            "is_suspected_foreign_key": r["is_suspected_foreign_key"],
         }
         for r in store().query_read(
             select(
@@ -1601,8 +1640,8 @@ def fetch_table_context(table_id: str) -> dict[str, Any]:
                 s.catalog_column.c.sample_values,
                 s.catalog_column.c.format,
                 is_fk_target.label("is_foreign_key_target"),
-                s.catalog_column.c.distinct_values.isnot(None).label(
-                    "is_suspected_key"
+                or_(s.catalog_column.c.fk_check_pending, is_linked).label(
+                    "is_suspected_foreign_key"
                 ),
             )
             .where(s.catalog_column.c.table_id == table_id)

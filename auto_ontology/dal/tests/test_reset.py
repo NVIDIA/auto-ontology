@@ -43,6 +43,7 @@ from sqlalchemy import select  # noqa: E402
 
 from auto_ontology.dal import reset as r  # noqa: E402
 from auto_ontology.dal import schema as s  # noqa: E402
+from auto_ontology.dal.datasources import set_pending_fk_checks  # noqa: E402
 from auto_ontology.dal.session import store, write_transaction  # noqa: E402
 
 
@@ -372,6 +373,31 @@ def test_the_semantic_reset_leaves_the_catalog_standing(world) -> None:
     assert _exists(s.catalog_database, shop.id)
     assert _exists(s.catalog_table, shop.table)
     assert _exists(s.catalog_column, shop.column)
+
+
+def test_a_semantic_reset_drops_the_foreign_key_checks_it_covers(world) -> None:
+    """The next compile starts over, so nothing is left waiting from the last one."""
+    _, make = world
+    shop, other = make("shop"), make("other")
+    for database in (shop, other):
+        set_pending_fk_checks(database.name, {database.column})
+
+    def pending() -> list[bool]:
+        return [
+            store().query_read(
+                select(s.catalog_column.c.fk_check_pending).where(
+                    s.catalog_column.c.id == database.column
+                )
+            )[0]["fk_check_pending"]
+            for database in (shop, other)
+        ]
+
+    assert pending() == [True, True]
+    r.delete_semantic_layer(shop.name)
+    assert pending() == [False, True]
+    with _rolled_back():
+        r.delete_semantic_layer(None)
+        assert pending() == [False, False]
 
 
 def test_delete_all_data_removes_the_semantic_rows_too(world) -> None:

@@ -27,6 +27,7 @@ _STAGES = (
     "resolve_term_families",
     "resolve_extension_tables",
     "resolve_semantic_fks",
+    "set_pending_fk_checks",
     "attach_unmatched_fk_columns",
     "build_bridge_tables_sql_attributes",
     "describe_column_attributes",
@@ -76,10 +77,15 @@ def test_later_stages_still_run_then_the_failure_is_raised(
     assert "finished with 1 failed table(s)" in caplog.text
 
 
-def test_columns_fk_resolution_deferred_are_not_attached(
+def test_columns_fk_resolution_deferred_are_remembered_and_not_attached(
     monkeypatch: pytest.MonkeyPatch, stages: dict[str, MagicMock]
 ) -> None:
-    monkeypatch.setattr(compile_mod, "compile_semantic_layer", lambda *_a, **_k: 1)
+    def fail(*_a: Any, **_k: Any) -> int:
+        raise TableCompilationError(
+            ["sales.orders"], 1, 2, failed_table_ids=frozenset({"orders"})
+        )
+
+    monkeypatch.setattr(compile_mod, "compile_semantic_layer", fail)
 
     def defer(_database: str, *, deferred_column_ids: set[str], **_kwargs: Any) -> int:
         deferred_column_ids.add("unchecked")
@@ -87,8 +93,12 @@ def test_columns_fk_resolution_deferred_are_not_attached(
 
     stages["resolve_semantic_fks"].side_effect = defer
 
-    assert compile_mod.run_semantic_compilation("wwi") == 1
+    with pytest.raises(TableCompilationError):
+        compile_mod.run_semantic_compilation("wwi")
 
+    stages["set_pending_fk_checks"].assert_called_once_with(
+        "wwi", {"unchecked"}, excluded_table_ids=frozenset({"orders"})
+    )
     attach = stages["attach_unmatched_fk_columns"]
     assert attach.call_args.kwargs["deferred_column_ids"] == frozenset({"unchecked"})
 

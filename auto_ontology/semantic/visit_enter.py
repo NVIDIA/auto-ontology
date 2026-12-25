@@ -1875,19 +1875,22 @@ def process_table(
             sorted(not_useful_names),
         )
 
-    waiting_fk_names = _waiting_fk_names(
-        table,
-        [c for c in ctx.get("columns", []) if c.get("name") not in not_useful_names],
-        all_fk_names,
-        set(fk_suggestions.pk_column_names),
-    )
-    if waiting_fk_names:
+    # A table whose columns are all foreign keys has no Term, so every compile
+    # reads it again. Those already linked, or still to be checked, stay foreign
+    # keys even if the model does not name them this time: an ordinary attribute
+    # is never checked, and keeps the table from being found as a bridge.
+    kept_fk_names = {
+        col["name"]
+        for col in ctx.get("columns", [])
+        if col.get("is_suspected_foreign_key") and not col.get("is_foreign_key_target")
+    } - (all_fk_names | not_useful_names)
+    if kept_fk_names:
         logger.info(
-            "[%s] still suspected foreign key(s) from an earlier compile: %s",
+            "[%s] foreign key(s) kept from an earlier compile: %s",
             table_name,
-            sorted(waiting_fk_names),
+            sorted(kept_fk_names),
         )
-        all_fk_names |= waiting_fk_names
+        all_fk_names |= kept_fk_names
 
     column_names = {col.get("name") for col in ctx.get("columns", [])}
     key_names = (
@@ -2055,39 +2058,6 @@ def process_table(
         sql_attr_names=result_sql_attr_names,
         sql_attr_failed_terms=sql_attr_failed_terms,
     )
-
-
-def _waiting_fk_names(
-    table: dict[str, Any],
-    columns: list[dict[str, Any]],
-    fk_names: set[str],
-    pk_names: set[str],
-) -> set[str]:
-    """Suspected foreign keys of an earlier compile that *fk_names* leaves out.
-
-    A table that compiled comes back only when it got no Term, because all of
-    its *columns* were suspected foreign keys. FK resolution may not have been
-    able to check them yet, so they stay suspected when the model does not name
-    them again; as ordinary attributes they would never be checked.
-
-    A table that failed comes back too, and there the mark may be on its own
-    key. So nothing is returned when any column is an ordinary one, and a
-    column that identifies the table's rows by itself always is.
-    """
-    own_keys = {
-        name
-        for names in (declared_pk_column_names(table), pk_names)
-        if len(names) == 1
-        for name in names
-    }
-    waiting = {
-        col["name"]
-        for col in columns
-        if col.get("is_suspected_key") and not col.get("is_foreign_key_target")
-    } - (fk_names | own_keys)
-    if all(col.get("name") in fk_names | waiting for col in columns):
-        return waiting
-    return set()
 
 
 def commit_terms(

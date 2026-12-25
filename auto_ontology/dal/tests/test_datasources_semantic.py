@@ -528,7 +528,8 @@ def test_columns_whose_count_could_not_run_are_linked_by_a_later_compile(
     ``transfers`` is a junction: with both of its columns deferred it has no
     Term, so the stages after FK resolution have to pass over it, and the next
     compile runs its table step again. The model names its keys only the first
-    time; they must not become ordinary attributes for that.
+    time, and later calls one the table's own key; they must not become ordinary
+    attributes for that.
     """
     from auto_ontology.dal.attributes import (
         find_column_attribute_by_column_id,
@@ -625,7 +626,7 @@ def test_columns_whose_count_could_not_run_are_linked_by_a_later_compile(
                 ]
             ),
             FkAndPkResult(),
-            FkAndPkResult(),
+            FkAndPkResult(pk_column_names=["from_account_id"]),
         ]
     )
     monkeypatch.setattr(fk_suggester, "get_llm_client", MagicMock())
@@ -708,6 +709,83 @@ def test_columns_whose_count_could_not_run_are_linked_by_a_later_compile(
             s.catalog_database.delete().where(
                 s.catalog_database.c.name.in_([down.prefix, other.prefix])
             )
+        )
+
+
+@pytest.mark.parametrize("lost_to", ["failure", "reset"])
+def test_a_table_of_only_its_own_key_columns_gets_its_term_back(
+    world: World, monkeypatch: pytest.MonkeyPatch, lost_to: str
+) -> None:
+    """Stored key values do not make a column a suspected foreign key.
+
+    ``calendar`` holds nothing but its composite key, whose values are stored
+    before its Term is written. A compile that fails in between, or a semantic
+    reset later, leaves the values without the Term.
+    """
+    from auto_ontology.dal import reset
+    from auto_ontology.dal.attributes import find_column_attribute_by_column_id
+    from auto_ontology.semantic import fk_suggester, pipeline, visit_enter
+    from auto_ontology.semantic.models import (
+        FkAndPkResult,
+        TableTermsResult,
+        TermAttributeAssignment,
+        TermProposal,
+    )
+
+    w = World(f"{world.prefix}-keys")
+    w.table("calendar", pk=["year", "month"])
+    columns = [w.column("calendar", "year"), w.column("calendar", "month", 2)]
+    source = MagicMock(dialect="postgres", supports_statement_timeout=False)
+    source.qualify.side_effect = lambda _schema, table: f'"{table}"'
+    source.execute.return_value = pd.DataFrame({"v": [1, 2, 3]})
+    terms = TableTermsResult(
+        terms=[
+            TermProposal(
+                name=f"{w.prefix}-Month",
+                attributes=[
+                    TermAttributeAssignment(
+                        source_column=name, display_name=f"{w.prefix}-{name}"
+                    )
+                    for name in ("year", "month")
+                ],
+            )
+        ]
+    )
+    first = RuntimeError("model unavailable") if lost_to == "failure" else terms
+    monkeypatch.setattr(pipeline, "load_domain_summary", lambda _db: None)
+    monkeypatch.setattr(
+        pipeline, "is_flag_enabled", lambda key: key == "semantic_fk_validation_enabled"
+    )
+    monkeypatch.setattr(visit_enter, "_resolve_connector", lambda _db: source)
+    monkeypatch.setattr(
+        visit_enter, "extract_term", MagicMock(side_effect=[first, terms])
+    )
+    monkeypatch.setattr(fk_suggester, "get_llm_client", MagicMock())
+    monkeypatch.setattr(
+        fk_suggester, "invoke_with_structured_output", lambda *_a, **_k: FkAndPkResult()
+    )
+    monkeypatch.setattr(reset, "_delete_semantic_vectors", lambda _db: 0)
+
+    try:
+        if lost_to == "failure":
+            with pytest.raises(pipeline.TableCompilationError):
+                pipeline.compile_semantic_layer(w.prefix)
+        else:
+            pipeline.compile_semantic_layer(w.prefix)
+            reset.delete_semantic_layer(w.prefix)
+        stored = select(s.catalog_column.c.distinct_values).where(
+            s.catalog_column.c.id.in_(columns)
+        )
+        assert all(row["distinct_values"] for row in store().query_read(stored))
+        assert "calendar" in _by_name(d.fetch_all_tables_without_term(w.prefix))
+
+        pipeline.compile_semantic_layer(w.prefix)
+
+        assert d.fetch_all_tables_without_term(w.prefix) == []
+        assert all(find_column_attribute_by_column_id(column) for column in columns)
+    finally:
+        store().query_write(
+            s.catalog_database.delete().where(s.catalog_database.c.id == w.db)
         )
 
 
@@ -975,16 +1053,62 @@ def test_tables_by_ids_reads_an_empty_list_only_for_the_empty_column_mark(
 # --------------------------------------------------------------------------
 
 
-def test_table_context_marks_the_columns_a_compile_took_for_keys(world: World) -> None:
-    d.store_column_distinct_values(world.tables["orders"], {"customer_id": [1, 2]})
+def test_table_context_marks_linked_and_unchecked_foreign_keys(world: World) -> None:
+    """Not a column that merely has stored key values, as a table's own key does."""
+    d.store_column_distinct_values(world.tables["orders"], {"order_id": [1, 2]})
+    d.set_pending_fk_checks(world.prefix, {world.columns["orders.customer_id"]})
+    _link(
+        s.column__semantic_fk,
+        column_id=world.columns["orders.total"],
+        attribute_id=world.attribute("total"),
+    )
 
     columns = d.fetch_table_context(world.tables["orders"])["columns"]
 
-    assert {c["name"]: c["is_suspected_key"] for c in columns} == {
+    assert {c["name"]: c["is_suspected_foreign_key"] for c in columns} == {
         "order_id": False,
         "customer_id": True,
-        "total": False,
+        "total": True,
     }
+
+
+def test_pending_fk_checks_are_replaced_except_on_tables_left_out(
+    world: World,
+) -> None:
+    def pending() -> set[str]:
+        rows = store().query_read(
+            select(s.catalog_column.c.id).where(
+                s.catalog_column.c.id.in_(columns.values()),
+                s.catalog_column.c.fk_check_pending,
+            )
+        )
+        return {name for name, cid in columns.items() for r in rows if cid == r["id"]}
+
+    other = World(f"{world.prefix}-other")
+    other.table("orders")
+    elsewhere = other.column("orders", "customer_id")
+    columns = {**world.columns, "elsewhere": elsewhere}
+    try:
+        d.set_pending_fk_checks(other.prefix, {elsewhere})
+        d.set_pending_fk_checks(
+            world.prefix,
+            {columns["orders.customer_id"], columns["order_tag.tag_id"], elsewhere},
+        )
+        assert pending() == {"orders.customer_id", "order_tag.tag_id", "elsewhere"}
+
+        d.set_pending_fk_checks(
+            world.prefix,
+            {columns["order_tag.order_id"]},
+            excluded_table_ids={world.tables["orders"]},
+        )
+        assert pending() == {"orders.customer_id", "order_tag.order_id", "elsewhere"}
+
+        d.set_pending_fk_checks(world.prefix, set())
+        assert pending() == {"elsewhere"}
+    finally:
+        store().query_write(
+            s.catalog_database.delete().where(s.catalog_database.c.id == other.db)
+        )
 
 
 def test_table_context_returns_columns_and_outgoing_fks(world) -> None:

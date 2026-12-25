@@ -1097,47 +1097,47 @@ def test_process_table_skips_fk_columns(
     mock_upsert_term.assert_not_called()
 
 
-def _key(name: str, **marks: Any) -> dict[str, Any]:
-    return {"name": name, "data_type": "integer", "is_suspected_key": True, **marks}
+def _suspect(name: str, **marks: Any) -> dict[str, Any]:
+    return {
+        "name": name,
+        "data_type": "integer",
+        "is_suspected_foreign_key": True,
+        **marks,
+    }
 
 
 @pytest.mark.parametrize(
-    ("columns", "named", "named_pk", "declared_pk", "ordinary"),
+    ("columns", "named", "named_pk", "ordinary"),
     [
-        pytest.param([_key("a"), _key("b")], [], [], None, [], id="named-before"),
-        pytest.param([_key("a"), _key("b")], ["a"], [], None, [], id="one-named-again"),
+        pytest.param([_suspect("a"), _suspect("b")], [], [], [], id="named-before"),
+        pytest.param([_suspect("a"), _suspect("b")], ["a"], [], [], id="one-again"),
         pytest.param(
-            [_key("a"), _key("b")], [], ["a", "b"], ["a", "b"], [], id="composite-key"
-        ),
-        pytest.param(
-            [_key("a"), _key("b", is_suspected_key=False)],
-            [],
-            [],
-            None,
-            ["a", "b"],
-            id="has-an-ordinary-column",
-        ),
-        pytest.param(
-            [_key("a"), _key("b")], ["b"], ["a"], None, ["a"], id="named-as-own-key"
-        ),
-        pytest.param(
-            [_key("a"), _key("b")], ["b"], [], ["a"], ["a"], id="declared-as-own-key"
-        ),
-        pytest.param(
-            [_key("a", is_foreign_key_target=True), _key("b")],
+            [_suspect("a"), _suspect("b")],
             ["b"],
+            ["a"],
             [],
-            None,
+            id="now-the-tables-own-key",
+        ),
+        pytest.param(
+            [_suspect("a"), _suspect("b", is_suspected_foreign_key=False)],
+            [],
+            [],
+            ["b"],
+            id="beside-an-ordinary-column",
+        ),
+        pytest.param(
+            [_suspect("a", is_foreign_key_target=True), _suspect("b")],
+            [],
+            [],
             ["a"],
             id="referenced-by-another-table",
         ),
     ],
 )
-def test_process_table_keeps_the_foreign_keys_an_earlier_compile_suspected(
+def test_process_table_keeps_the_foreign_keys_of_an_earlier_compile(
     columns: list[dict[str, Any]],
     named: list[str],
     named_pk: list[str],
-    declared_pk: list[str] | None,
     ordinary: list[str],
 ) -> None:
     from auto_ontology.semantic.models import (
@@ -1163,7 +1163,7 @@ def test_process_table_keeps_the_foreign_keys_an_earlier_compile_suspected(
         ) as extract,
     ):
         process_table(
-            {"id": "t1", "name": "pairs", "schema_name": "", "pk": declared_pk},
+            {"id": "t1", "name": "pairs", "schema_name": ""},
             {"columns": columns, "fks": []},
             domain_summary=None,
             generate_descriptions=False,
