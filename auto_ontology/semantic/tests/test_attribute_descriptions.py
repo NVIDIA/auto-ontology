@@ -150,6 +150,77 @@ def test_a_scale_must_come_from_its_own_column(
     assert stored == ({"attr:measurements.value": expected} if expected else {})
 
 
+@pytest.mark.parametrize(
+    ("source", "summary", "expected"),
+    [
+        pytest.param(
+            "Higher scores mean greater risk.",
+            "Higher scores mean less risk.",
+            "Higher scores mean greater risk.",
+            id="recognized-direction-control",
+        ),
+        pytest.param(
+            None,
+            "High risk above 90 points.",
+            None,
+            id="recognized-missing-evidence-control",
+        ),
+        pytest.param(
+            "Risk rises as the score increases.",
+            "Risk falls as the score increases.",
+            "Risk rises as the score increases.",
+            id="direction-paraphrase-contradiction",
+        ),
+        pytest.param(
+            None,
+            "Risk rises as the score increases.",
+            None,
+            id="direction-paraphrase-missing-evidence",
+        ),
+        pytest.param(
+            "High risk means 90 or more points.",
+            "Low risk means 90 or more points.",
+            "High risk means 90 or more points.",
+            id="numeric-comparison-paraphrase-contradiction",
+        ),
+        pytest.param(
+            None,
+            "High risk means 90 or more points.",
+            None,
+            id="numeric-comparison-paraphrase-missing-evidence",
+        ),
+        pytest.param(
+            None,
+            "Recorded at two or more locations.",
+            "Recorded at two or more locations.",
+            id="ordinary-quantity",
+        ),
+        pytest.param(
+            None,
+            "The score increases after an update.",
+            "The score increases after an update.",
+            id="ordinary-update",
+        ),
+    ],
+)
+def test_review_scale_guard_paraphrases(
+    dal: dict[str, MagicMock],
+    source: str | None,
+    summary: str,
+    expected: str | None,
+) -> None:
+    """Synthetic fixed replies: equivalent scale claims need the same guard."""
+    dal["rows"].return_value = [
+        _row("measurements", "value", column_description=source)
+    ]
+    dal["describe"].return_value = {"value": summary}
+
+    stage.describe_column_attributes("synthetic_review")
+
+    stored = dal["store"].call_args.args[0]
+    assert stored == ({"attr:measurements.value": expected} if expected else {})
+
+
 @pytest.mark.parametrize("included", [True, False])
 def test_a_documented_cutoff_keeps_the_value_format_once(
     dal: dict[str, MagicMock], included: bool

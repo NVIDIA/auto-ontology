@@ -51,6 +51,9 @@ _SCALE_RULE = re.compile(
     r"(?:[<>]=?|[≤≥]|\b(?:above|below|at least|at most|less than|greater than|"
     r"starts? at|between)\b)\s*[-+]?\d"
     r"|\b(?:higher|lower) (?:scores?|values?) (?:means?|indicates?|represents?)\b"
+    r"|\b(?:rises?|falls?|increases?|decreases?)\s+as\s+(?:the\s+)?"
+    r"(?:score|value)\s+(?:rises?|falls?|increases?|decreases?)\b"
+    r"|\b\d+(?:\.\d+)?\s+or\s+(?:more|less|fewer)\s+points?\b"
     r"|\b(?:same|opposite|inverse) (?:directions?|scales?|cutoffs?|thresholds?)\b",
     re.IGNORECASE,
 )
