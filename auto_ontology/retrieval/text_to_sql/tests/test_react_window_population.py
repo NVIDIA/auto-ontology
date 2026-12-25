@@ -541,6 +541,283 @@ def test_unknown_contract_never_holds(ctx: ToolContext) -> None:
     assert loop.submit(ctx, W1, "x")[1] is not None
 
 
+# -- scope is per measure, not first match (cafzal, #1012) -------------------
+
+_SCALAR_AVG_WINDOW_MIN = """
+SELECT units, (SELECT AVG(units) FROM courses) AS avg_units,
+       MIN(units) OVER () AS min_units
+FROM courses WHERE units > 5
+"""
+_WINDOW_AVG_SCALAR_MIN = """
+SELECT units, AVG(units) OVER () AS avg_units,
+       (SELECT MIN(units) FROM courses) AS min_units
+FROM courses WHERE units > 5
+"""
+_BOTH_WINDOWS = """
+SELECT units, AVG(units) OVER () AS avg_units,
+       MIN(units) OVER () AS min_units
+FROM courses WHERE units > 5
+"""
+_OUTER_FILTER = """
+SELECT units, avg_units, min_units FROM (
+    SELECT units, AVG(units) OVER () AS avg_units,
+           MIN(units) OVER () AS min_units
+    FROM courses
+) measured WHERE units > 5
+"""
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Show only courses above 5 units. Report average units across "
+        "all courses. Report minimum units across all courses.",
+        "Show only courses above 5 units. Report minimum units across "
+        "all courses. Report average units across all courses.",
+    ],
+)
+def test_two_wider_measures_hold_in_either_order(
+    ctx: ToolContext, db: sqlite3.Connection, question: str
+) -> None:
+    """The second explicit population requirement reaches the verdict
+    for its measure: whichever measure the window computes after the
+    display filter is wrong, and the outer-filter shape is right."""
+    _ctx_for(ctx, question)
+    contract = window_scope.contract(ctx)
+    assert {(s.scope, s.measure) for s in contract.scoped_measures} == {
+        ("all", "avg"),
+        ("all", "min"),
+    }
+    for sql in (_SCALAR_AVG_WINDOW_MIN, _WINDOW_AVG_SCALAR_MIN, _BOTH_WINDOWS):
+        assert _rows(db, sql) != _rows(db, _OUTER_FILTER), sql
+        assert loop.submit(ctx, sql, "x")[1] is None, sql
+    assert loop.submit(ctx, _OUTER_FILTER, "x")[1] is not None
+
+
+@pytest.mark.parametrize(
+    ("question", "correct", "wrong"),
+    [
+        # Average over all, minimum over the shown rows, both orders.
+        (
+            "Show only courses above 5 units. Report average units "
+            "across all courses. Report minimum units among those courses.",
+            _SCALAR_AVG_WINDOW_MIN,
+            _WINDOW_AVG_SCALAR_MIN,
+        ),
+        (
+            "Show only courses above 5 units. Report minimum units "
+            "among those courses. Report average units across all courses.",
+            _SCALAR_AVG_WINDOW_MIN,
+            _WINDOW_AVG_SCALAR_MIN,
+        ),
+        # Minimum over all, average over the shown rows.
+        (
+            "Show only courses above 5 units. Report minimum units "
+            "across all courses. Report average units among those courses.",
+            _WINDOW_AVG_SCALAR_MIN,
+            _SCALAR_AVG_WINDOW_MIN,
+        ),
+        # The same opposing pair in one sentence.
+        (
+            "Show only courses above 5 units, with average units across "
+            "all courses and minimum units among those courses.",
+            _SCALAR_AVG_WINDOW_MIN,
+            _WINDOW_AVG_SCALAR_MIN,
+        ),
+    ],
+)
+def test_opposing_scopes_are_kept_per_measure(
+    ctx: ToolContext, question: str, correct: str, wrong: str
+) -> None:
+    """Only one measure is broad and the other intentionally uses the
+    displayed rows: the displayed measure's filtered window passes,
+    the broad measure's filtered window holds."""
+    _ctx_for(ctx, question)
+    assert {s.scope for s in window_scope.contract(ctx).scoped_measures} == {
+        "all",
+        "displayed",
+    }
+    assert loop.submit(ctx, correct, "x")[1] is not None
+    assert loop.submit(ctx, wrong, "x")[1] is None
+    assert loop.submit(ctx, _BOTH_WINDOWS, "x")[1] is None
+
+
+def test_both_contracts_for_the_same_measure_stay_unknown(
+    ctx: ToolContext,
+) -> None:
+    _ctx_for(
+        ctx,
+        "Show only courses above 5 units. Report minimum units across "
+        "all courses. Report minimum units among those courses.",
+    )
+    assert window_scope.contract(ctx).scope == "unknown"
+    assert loop.submit(ctx, _SCALAR_AVG_WINDOW_MIN, "x")[1] is not None
+
+
+def test_appositive_restatement_is_not_another_measure(ctx: ToolContext) -> None:
+    """ "the average units for every department, the average taken
+    among those courses" restates one average over the shown rows;
+    filler verbs carry no identity and the among-veto still reads it."""
+    sql = """
+    SELECT department, units, AVG(units) OVER (PARTITION BY department) AS a
+    FROM courses WHERE units > 5
+    """
+    for wording in (
+        "taken among those courses",
+        "computed over the shown courses",
+        "department units among online courses",
+    ):
+        _ctx_for(
+            ctx,
+            "Show only courses above 5 units, with the average units "
+            f"for every department, the average {wording}.",
+        )
+        assert loop.submit(ctx, sql, "x")[1] is not None, wording
+
+
+def test_same_kind_shared_token_is_another_measure(ctx: ToolContext) -> None:
+    """Average lab fee over all beside average materials fee among
+    online courses share the token "fee" but are different measures:
+    the wider lab-fee window still holds when narrowed."""
+    _ctx_for(
+        ctx,
+        "Show only courses above 5 units, with the average lab fee "
+        "across all courses and the average materials fee among "
+        "online courses.",
+    )
+    sql = """
+    SELECT units, AVG(price) OVER () AS lab_fee
+    FROM courses WHERE units > 5
+    """
+    assert loop.submit(ctx, sql, "x")[1] is None
+
+
+def test_display_clause_naming_other_column_is_not_restatement(
+    ctx: ToolContext,
+) -> None:
+    """The display filter names price, but the average price among
+    those courses is still a different measure from the wider
+    average units, which holds when narrowed."""
+    _ctx_for(
+        ctx,
+        "Show the average units across all courses, only courses "
+        "with price above 100, and the average price among those courses.",
+    )
+    broad = """
+    SELECT units, AVG(units) OVER () AS a FROM courses WHERE units > 5
+    """
+    displayed = """
+    SELECT units, AVG(price) OVER () AS a FROM courses WHERE units > 5
+    """
+    assert loop.submit(ctx, broad, "x")[1] is None
+    assert loop.submit(ctx, displayed, "x")[1] is not None
+
+
+def test_shared_clause_head_does_not_swallow_later_measure(
+    ctx: ToolContext,
+) -> None:
+    """ "minimum price and average units across all courses" scopes
+    both; a later average price among those courses is a third
+    measure, not a restatement that vetoes the shared clause."""
+    _ctx_for(
+        ctx,
+        "Show only courses above 5 units, with the minimum price and "
+        "average units across all courses, only courses with price "
+        "above 100, and the average price among those courses.",
+    )
+    assert {
+        (s.scope, s.measure) for s in window_scope.contract(ctx).scoped_measures
+    } == {("all", "min"), ("all", "avg"), ("displayed", "avg")}
+    sql = """
+    SELECT units, MIN(price) OVER () AS m FROM courses WHERE units > 5
+    """
+    assert loop.submit(ctx, sql, "x")[1] is None
+
+
+def test_grouping_segment_does_not_swallow_later_measure(
+    ctx: ToolContext,
+) -> None:
+    """ "average units across all courses for each price tier, and
+    the average price among those" keeps both measures."""
+    _ctx_for(
+        ctx,
+        "List courses with price above 100 with the average units "
+        "across all courses for each price tier, and the average "
+        "price among those courses.",
+    )
+    sql = """
+    SELECT units, AVG(units) OVER () AS a FROM courses WHERE units > 5
+    """
+    assert loop.submit(ctx, sql, "x")[1] is None
+
+
+def test_opposing_scopes_same_kind_average_price(ctx: ToolContext) -> None:
+    """Average units over all, average price over the shown rows: kind
+    alone does not merge them, identity keeps them apart."""
+    _ctx_for(
+        ctx,
+        "Show only courses above 5 units. Report average units across "
+        "all courses. Report average price among those courses.",
+    )
+    displayed = """
+    SELECT units, AVG(price) OVER () AS avg_price
+    FROM courses WHERE units > 5
+    """
+    broad = """
+    SELECT units, AVG(units) OVER () AS avg_units
+    FROM courses WHERE units > 5
+    """
+    assert loop.submit(ctx, displayed, "x")[1] is not None
+    assert loop.submit(ctx, broad, "x")[1] is None
+
+
+def test_shared_clause_scopes_every_measure_it_names(ctx: ToolContext) -> None:
+    """ "average and minimum units among those" scopes both: the
+    average's contradiction with a wider average is not lost, and a
+    shared wider clause keeps the uncontradicted measure."""
+    _ctx_for(
+        ctx,
+        "Show only courses above 5 units. Report average units across "
+        "all courses. Report average and minimum units among those courses.",
+    )
+    avg_window = """
+    SELECT units, AVG(units) OVER () AS a FROM courses WHERE units > 5
+    """
+    assert loop.submit(ctx, avg_window, "x")[1] is not None
+    _ctx_for(
+        ctx,
+        "Show only courses above 5 units. Report average and minimum "
+        "units across all courses. Report average units among those courses.",
+    )
+    min_window = """
+    SELECT units, MIN(units) OVER () AS m FROM courses WHERE units > 5
+    """
+    assert loop.submit(ctx, avg_window, "x")[1] is not None
+    assert loop.submit(ctx, min_window, "x")[1] is None
+
+
+def test_comma_does_not_end_the_among_veto(ctx: ToolContext) -> None:
+    """A comma before the population phrase does not turn a grouped
+    average among active courses, or a retained-only minimum, into a
+    wider contract."""
+    _ctx_for(
+        ctx,
+        "Show only courses above 5 units, with the average units for "
+        "every department, among active courses.",
+    )
+    sql = """
+    SELECT department, units, AVG(units) OVER (PARTITION BY department) AS a
+    FROM courses WHERE status = 'active' AND units > 5
+    """
+    assert loop.submit(ctx, sql, "x")[1] is not None
+    _ctx_for(
+        ctx,
+        "Show only courses above 5 units, with minimum units across "
+        "all courses, counting retained courses only.",
+    )
+    assert loop.submit(ctx, _SCALAR_AVG_WINDOW_MIN, "x")[1] is not None
+
+
 def test_no_question_never_holds(ctx: ToolContext) -> None:
     _ctx_for(ctx, "")
     assert loop.submit(ctx, W1, "x")[1] is not None
@@ -894,6 +1171,40 @@ def test_measure_is_selected_before_the_broad_cue(ctx: ToolContext) -> None:
     assert contract.measure == "min"
     assert "average" not in contract.measure_phrase
     assert loop.submit(ctx, W1, "x")[1] is None
+
+
+_AVG_WINDOW = _WINDOW_AVG_SCALAR_MIN
+
+
+def test_opposing_scopes_same_kind_different_column(ctx: ToolContext) -> None:
+    _ctx_for(
+        ctx,
+        "Show only courses above 5 units. Report minimum price across "
+        "all courses. Report minimum units among those courses.",
+    )
+    units_window = """
+    SELECT units, MIN(units) OVER () AS m FROM courses WHERE units > 5
+    """
+    assert loop.submit(ctx, units_window, "x")[1] is not None
+    price_window = """
+    SELECT units, MIN(price) OVER () AS m FROM courses WHERE units > 5
+    """
+    assert loop.submit(ctx, price_window, "x")[1] is None
+
+
+def test_explicit_measures_do_not_call_the_extractor(
+    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def _boom(*_a: object, **_k: object) -> None:
+        raise AssertionError("extractor called for explicit contracts")
+
+    monkeypatch.setattr(window_scope, "invoke_with_structured_output", _boom)
+    _ctx_for(
+        ctx,
+        "Show only courses above 5 units. Report average units across "
+        "all courses. Report minimum units among those courses.",
+    )
+    assert loop.submit(ctx, _AVG_WINDOW, "x")[1] is None
 
 
 def test_top_n_paid_eligibility_on_payment_column_is_not_held(

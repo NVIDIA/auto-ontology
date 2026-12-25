@@ -16,8 +16,11 @@ measure's input. So the hold needs the question's contract, read two ways:
 
 Anything else is ``unknown`` and never holds. A negated or attached broad
 phrase ("minimum over all courses above average") is not evidence for the
-wider population, and a question stating both contracts is unknown. The
-display restriction must also name a set narrower than the measure's
+wider population. Scope is kept per measure: a question may measure one
+column over all rows and another over the shown rows, in either order,
+and each verdict reads its own measure's contract. Only a question
+stating both contracts for the same measure is unknown for that measure.
+The display restriction must also name a set narrower than the measure's
 population: "list paid courses with the department minimum across all
 paid courses" names one population twice, so filtering for paid courses
 before the minimum is correct there and never holds.
@@ -145,10 +148,19 @@ _IDENTITY_STOP_WORDS = frozenset(
         "and",
         "or",
         "each",
+        "taken",
+        "computed",
+        "calculated",
     }
 )
 _BROAD_CUE_PHRASE = re.compile(
     r"\b(?:across|over|among|for|of)\s+(?:the\s+)?" + _BROAD + r"\b",
+    re.IGNORECASE,
+)
+_FILTERED_CUE_PHRASE = re.compile(
+    r"\b(?:among|within|over|of|across)\s+(?:the\s+|those\s+|these\s+)?"
+    r"(?:retained|remaining|shown|listed|displayed|selected|filtered|"
+    r"those|these|them)\b",
     re.IGNORECASE,
 )
 
@@ -178,14 +190,12 @@ def identity_terms(text: str) -> frozenset[str]:
 
 
 @dataclass(frozen=True)
-class WindowContract:
-    """The population the question names, with the phrases that state it."""
+class MeasureScope:
+    """One measure's population contract, with the phrase that states it."""
 
-    scope: Scope = "unknown"
+    scope: Literal["all", "displayed"]
     measure: Measure = "other"
     measure_phrase: str = ""
-    display_phrase: str = ""
-    display_kind: Literal["condition", "top_n", "none"] = "none"
 
     @property
     def measures(self) -> frozenset[str]:
@@ -200,21 +210,71 @@ class WindowContract:
 
     @property
     def measure_terms(self) -> frozenset[str]:
-        """Identity tokens of the measure itself, before the broad cue.
+        """Identity tokens of the measure itself, before the scope cue.
 
         "department minimum tuition across all remote courses" gives
         ``{department, tuition}``: population words after the cue
         ("remote") belong to the population, not the measure, and must
-        not pick out a differently filtered window.
+        not pick out a differently filtered window. The filtered cue
+        cuts the same way: "minimum watts among those" is ``{watt}``.
         """
         phrase = self.measure_phrase.lower()
-        cue = _BROAD_CUE_PHRASE.search(phrase)
+        cue = _BROAD_CUE_PHRASE.search(phrase) or _FILTERED_CUE_PHRASE.search(phrase)
         if cue:
             head = phrase[: cue.start()]
         else:
             broad = re.search(r"\b" + _BROAD + r"\b", phrase)
             head = phrase[: broad.start()] if broad else phrase
         return identity_terms(head)
+
+
+@dataclass(frozen=True)
+class WindowContract:
+    """The populations the question names, with the phrases that state them.
+
+    ``scope``/``measure``/``measure_phrase`` carry the primary contract
+    (the first wider-population measure, else the first displayed one)
+    for callers that read one; ``measure_scopes`` keeps every measure's
+    contract, because one question can scope two measures differently.
+    """
+
+    scope: Scope = "unknown"
+    measure: Measure = "other"
+    measure_phrase: str = ""
+    display_phrase: str = ""
+    display_kind: Literal["condition", "top_n", "none"] = "none"
+    measure_scopes: tuple[MeasureScope, ...] = ()
+
+    @property
+    def scoped_measures(self) -> tuple[MeasureScope, ...]:
+        """Every measure contract, synthesising one for a bare contract."""
+        if self.measure_scopes:
+            return self.measure_scopes
+        if self.scope in ("all", "displayed"):
+            return (
+                MeasureScope(
+                    scope=self.scope,
+                    measure=self.measure,
+                    measure_phrase=self.measure_phrase,
+                ),
+            )
+        return ()
+
+    @property
+    def measures(self) -> frozenset[str]:
+        return MeasureScope(
+            scope="all" if self.scope == "all" else "displayed",
+            measure=self.measure,
+            measure_phrase=self.measure_phrase,
+        ).measures
+
+    @property
+    def measure_terms(self) -> frozenset[str]:
+        return MeasureScope(
+            scope="all" if self.scope == "all" else "displayed",
+            measure=self.measure,
+            measure_phrase=self.measure_phrase,
+        ).measure_terms
 
 
 class WindowScope(StrictLLMOutputModel):
@@ -265,12 +325,124 @@ def _deterministic(text: str) -> WindowContract | None:
     if not text.strip():
         return WindowContract()
     normalized = " ".join(text.lower().split())
-    filtered = _FILTERED_MEASURE.search(normalized)
-    broad = _broad_measure(normalized)
-    if broad and filtered:
-        return WindowContract()  # both contracts stated; do not guess
-    if filtered:
-        phrase = filtered.group(0)
+    filtered = _filtered_measures(normalized)
+    broad = [
+        MeasureScope(scope="all", measure=measure, measure_phrase=phrase)
+        for measure, phrase in _broad_measures(normalized)
+    ]
+    if not broad and not filtered:
+        return None
+    # A wider contract needs a display set narrower than its own
+    # population, judged per measure: one measure naming its own
+    # population twice does not silence another measure's contract.
+    broad = [
+        scope
+        for scope in broad
+        if _narrower_display(normalized, scope.measure_phrase, None)
+    ]
+    # Both contracts for the same measure is a contradiction; drop
+    # that measure only. Different measures keep their own scope, in
+    # whichever order the question states them.
+    conflicted = {
+        id(scope)
+        for scope in broad
+        for other in filtered
+        if _same_measure(scope, other)
+    } | {
+        id(scope)
+        for scope in filtered
+        for other in broad
+        if _same_measure(scope, other)
+    }
+    scopes = tuple(
+        scope for scope in (*broad, *filtered) if id(scope) not in conflicted
+    )
+    if not scopes:
+        # Every stated contract was contradicted or named its own
+        # population. Unknown, and not None: the extractor would only
+        # repeat the same reading at LLM cost.
+        return WindowContract()
+    primary = next((s for s in scopes if s.scope == "all"), scopes[0])
+    return WindowContract(
+        scope=primary.scope,
+        measure=primary.measure,
+        measure_phrase=primary.measure_phrase,
+        display_phrase=(_display_phrase(normalized) if primary.scope == "all" else ""),
+        display_kind="top_n" if _TOP_N.search(normalized) else "condition",
+        measure_scopes=scopes,
+    )
+
+
+def _same_measure(one: MeasureScope, other: MeasureScope) -> bool:
+    """Whether two contracts could name the same measure.
+
+    Kinds must overlap, and identity terms must overlap or be absent
+    on a side: "average watts across all" and "average temperature
+    among those" are different measures, but a bare "average among
+    those" could be either, so it contradicts a wider average.
+    """
+    if not one.measures & other.measures:
+        return False
+    one_terms, other_terms = one.measure_terms, other.measure_terms
+    return not one_terms or not other_terms or bool(one_terms & other_terms)
+
+
+def _shared_measures(clause: str, tail: str) -> list[tuple[Measure, str]]:
+    """Measures sharing one scope clause, joined by "and".
+
+    "average and minimum units among those" scopes both measures;
+    keeping only the last would lose the average's contract and let
+    a wider average beside it hold a correct shown-rows average.
+    Nested measures ("smallest department total") have no "and" and
+    stay one measure. Each phrase keeps its own identity words:
+    "average units and average price" is two averages.
+    """
+    measures = list(
+        re.finditer(
+            r"\b(minimum|min|smallest|lowest|maximum|max|largest|highest|"
+            r"average|mean|total|sum|count)\b",
+            clause,
+        )
+    )
+    # Adjacent measures must be joined by a bare conjunction, with no
+    # scope cue between them: "average units across all courses and
+    # minimum units among those" is two clauses, not a shared one.
+    gaps = [
+        clause[one.end() : other.start()] for one, other in zip(measures, measures[1:])
+    ]
+    if len(measures) < 2 or not all(
+        re.search(r"\b(?:and|or)\b", gap)
+        and not re.search(
+            r"\b(?:across|among|over|within|all|every|those|these|shown|"
+            r"retained|remaining|displayed|filtered)\b",
+            gap,
+        )
+        for gap in gaps
+    ):
+        return []
+    entries: list[tuple[Measure, str]] = []
+    for index, measure in enumerate(measures):
+        end = measures[index + 1].start() if index + 1 < len(measures) else len(clause)
+        segment = clause[measure.start() : end].strip(" ,")
+        segment = re.sub(r"\b(?:and|or)$", "", segment).strip(" ,")
+        entry = (_measure_of(measure.group(1)), f"{segment} {tail}".strip())
+        if entry not in entries:
+            entries.append(entry)
+    return entries
+
+
+def _filtered_measures(text: str) -> list[MeasureScope]:
+    """Every measure the question scopes to the shown rows."""
+    scopes: list[MeasureScope] = []
+    seen_ends: set[int] = set()
+    for match in _overlapping(_FILTERED_MEASURE, text):
+        # Overlapping matches ending at the same cue are one clause
+        # ("average watts and minimum watts among those"): the first
+        # match carries the clause and every measure it scopes.
+        if match.end() in seen_ends:
+            continue
+        seen_ends.add(match.end())
+        phrase = match.group(0)
         measures = list(
             re.finditer(
                 r"\b(minimum|min|smallest|lowest|maximum|max|largest|highest|"
@@ -279,35 +451,41 @@ def _deterministic(text: str) -> WindowContract | None:
             )
         )
         last = measures[-1] if measures else None
-        return WindowContract(
-            scope="displayed",
-            measure=_measure_of(last.group(1)) if last else "other",
-            measure_phrase=phrase[last.start() :] if last else phrase,
-            display_kind="top_n" if _TOP_N.search(normalized) else "condition",
+        if last is None:
+            scope = MeasureScope(scope="displayed", measure_phrase=phrase)
+            if scope not in scopes:
+                scopes.append(scope)
+            continue
+        clause_start = max(
+            phrase.rfind(",", 0, last.start()),
+            phrase.rfind(";", 0, last.start()),
+            phrase.rfind(" with ", 0, last.start()),
         )
-    if broad:
-        measure, phrase = broad
-        if not _narrower_display(normalized, phrase, None):
-            # The display names the measure's own population, not a
-            # narrower set. Unknown, and not None: the extractor
-            # would only repeat the same reading at LLM cost.
-            return WindowContract()
-        return WindowContract(
-            scope="all",
-            measure=measure,
-            measure_phrase=phrase,
-            display_phrase=_display_phrase(normalized),
-            display_kind="top_n" if _TOP_N.search(normalized) else "condition",
+        first = next(m for m in measures if m.start() > clause_start)
+        clause = phrase[first.start() :]
+        cue = _FILTERED_CUE_PHRASE.search(clause)
+        shared = _shared_measures(
+            clause[: cue.start()] if cue else clause,
+            clause[cue.start() :] if cue else "",
         )
-    return None
+        entries = shared or [(_measure_of(last.group(1)), phrase[last.start() :])]
+        for measure, measure_phrase in entries:
+            scope = MeasureScope(
+                scope="displayed", measure=measure, measure_phrase=measure_phrase
+            )
+            if scope not in scopes:
+                scopes.append(scope)
+    return scopes
 
 
-def _broad_measure(text: str) -> tuple[Measure, str] | None:
-    """A measure over a broad population, with a display restriction beside it."""
+def _broad_measures(text: str) -> list[tuple[Measure, str]]:
+    """Every measure over a broad population, beside a display restriction."""
     if _NEGATED_BROAD.search(text) and not _NOT_LIMITED.search(text):
-        return None
+        return []
     if not _DISPLAY.search(text):
-        return None
+        return []
+    found: list[tuple[Measure, str]] = []
+    seen_cues: set[int] = set()
     for match in _overlapping(_BROAD_MEASURE, text):
         rest = match.group("rest") or ""
         # "all courses above average": the broad set is the filtered set.
@@ -320,12 +498,6 @@ def _broad_measure(text: str) -> tuple[Measure, str] | None:
         ):
             continue
         if re.match(r"\s+\d", rest):
-            continue
-        # "average for every department among full-time staff": the
-        # broad word names the grouping, the among-phrase the input.
-        if re.search(r"\b(?:among|within)\b", rest):
-            continue
-        if _FILTERED_CUE.search(match.group(0)):
             continue
         phrase = match.group(0).strip()
         # The scoped measure is named before the broad cue: in
@@ -340,7 +512,75 @@ def _broad_measure(text: str) -> tuple[Measure, str] | None:
             r"\b(?:across|over|among|for|of)\s+(?:the\s+)?" + _BROAD + r"\b",
             phrase,
         )
+        # Overlapping matches reaching the same broad cue are one
+        # clause, however many measure words precede it; the earliest
+        # match keeps the whole clause. A later sentence's cue is a
+        # second measure's contract and must not be dropped for order.
+        cue_at = match.start() + (cue.start() if cue else 0)
+        if cue_at in seen_cues:
+            continue
         head = phrase[: cue.start()] if cue else phrase
+        # Vetoes read this measure's clause only: in "average across
+        # all sensors and minimum among those" the among-phrase scopes
+        # the minimum, not the average. The clause ends where another
+        # measure's clause begins.
+        # A bare comma does not end the clause: "average for every
+        # department, among active courses" still scopes the average
+        # to the active courses, and "across all courses, counting
+        # retained courses only" is still contradicted after it.
+        boundary = None
+        head_measures = list(
+            re.finditer(
+                r"\b(minimum|min|smallest|lowest|maximum|max|largest|highest|"
+                r"average|mean|total|sum|count)\b",
+                head,
+            )
+        )
+        for candidate in re.finditer(
+            r"(?:[,;]\s*|\b(?:and|but|with|plus)\s+)(?:the\s+)?"
+            r"(minimum|min|smallest|lowest|maximum|max|largest|highest|"
+            r"average|mean|total|sum|count)\b",
+            rest,
+        ):
+            # A same-kind restatement ("the average units for every
+            # department, the average taken among those courses") is
+            # this measure's clause continuing, not another measure:
+            # the among-veto must still read it. A same-kind clause
+            # naming a different column ("average price among those"
+            # beside a wider average units, "average materials fee"
+            # beside a wider average lab fee) is another measure:
+            # only identity terms already in the head restate it.
+            if head_measures and _measure_of(candidate.group(1)) == _measure_of(
+                head_measures[-1].group(1)
+            ):
+                following = re.split(
+                    r"\b(?:among|across|over|within)\b|[,;]",
+                    rest[candidate.end() :],
+                )[0]
+                following_terms = identity_terms(following)
+                # Reference terms are the measure clause and its broad
+                # noun phrase only: a display clause naming the other
+                # column ("only courses with price above 100, and the
+                # average price among those") must not make that
+                # measure a restatement of this one.
+                broad_noun = re.split(
+                    r"[,;]|\b(?:and|but|only|with|plus|for|per|by|in|grouped)\b",
+                    rest,
+                    maxsplit=1,
+                )[0]
+                if following_terms <= identity_terms(
+                    head[head_measures[-1].start() :] + broad_noun
+                ):
+                    continue
+            boundary = candidate
+            break
+        clause_rest = rest[: boundary.start()] if boundary else rest
+        # "average for every department among full-time staff": the
+        # broad word names the grouping, the among-phrase the input.
+        if re.search(r"\b(?:among|within)\b", clause_rest):
+            continue
+        if _FILTERED_CUE.search(head + clause_rest):
+            continue
         measures = list(
             re.finditer(
                 r"\b(minimum|min|smallest|lowest|maximum|max|largest|highest|"
@@ -361,7 +601,12 @@ def _broad_measure(text: str) -> tuple[Measure, str] | None:
         )
         first = next(m for m in measures if m.start() > clause_start)
         tail = phrase[cue.start() :] if cue else ""
-        tail = re.split(r"[,;]|\bbut\b|\bonly\b", tail)[0].strip()
+        tail = re.split(
+            r"[,;]|\bbut\b|\bonly\b|\b(?:and|with|plus)\s+(?:the\s+)?"
+            r"(?:minimum|min|smallest|lowest|maximum|max|largest|highest|"
+            r"average|mean|total|sum|count)\b",
+            tail,
+        )[0].strip()
         # A restrictive display segment after the broad noun is not
         # part of the measure clause ("across all courses for each
         # course above 5 units"). Trim only a segment carrying a
@@ -374,16 +619,23 @@ def _broad_measure(text: str) -> tuple[Measure, str] | None:
         )
         if trim:
             tail = tail[: trim.start()].strip()
-        return _measure_of(
-            last.group(1)
-        ), f"{head[first.start() :].strip()} {tail}".strip()
-    if _NOT_LIMITED.search(text):
+        seen_cues.add(cue_at)
+        entries = _shared_measures(head[first.start() :].strip(), tail) or [
+            (
+                _measure_of(last.group(1)),
+                f"{head[first.start() :].strip()} {tail}".strip(),
+            )
+        ]
+        for entry in entries:
+            if entry not in found:
+                found.append(entry)
+    if not found and _NOT_LIMITED.search(text):
         measure = re.search(
             r"\b(minimum|min|maximum|max|average|mean|total|sum|count)\b", text
         )
         if measure:
-            return _measure_of(measure.group(1)), measure.group(0)
-    return None
+            found.append((_measure_of(measure.group(1)), measure.group(0)))
+    return found
 
 
 def _overlapping(pattern: re.Pattern[str], text: str) -> list[re.Match[str]]:

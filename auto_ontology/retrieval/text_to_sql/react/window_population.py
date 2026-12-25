@@ -2446,7 +2446,9 @@ def _established(predicate: PopulationPredicate, qualifiers: frozenset[str]) -> 
     return False
 
 
-def _top_n_state(contract: window_scope.WindowContract, finding: ShrunkWindow) -> str:
+def _top_n_state(
+    scope: window_scope.MeasureScope, display_kind: str, finding: ShrunkWindow
+) -> str:
     """Top-N exemption state: ``skip``, ``advise``, or ``no``.
 
     A top-N LIMIT restricts after the window, so a filter before it
@@ -2461,9 +2463,9 @@ def _top_n_state(contract: window_scope.WindowContract, finding: ShrunkWindow) -
     evidence beside established proved filters only advises: the
     grouped lookup may be one row per key, but nothing proves it.
     """
-    if not (finding.post_limit and contract.display_kind == "top_n"):
+    if not (finding.post_limit and display_kind == "top_n"):
         return "no"
-    qualifiers = _qualifiers(contract.measure_phrase)
+    qualifiers = _qualifiers(scope.measure_phrase)
     if not all(_established(predicate, qualifiers) for predicate in finding.predicates):
         return "no"
     # Pairing never defines a named population: FULL keeps the rows
@@ -2484,96 +2486,178 @@ def _top_n_state(contract: window_scope.WindowContract, finding: ShrunkWindow) -
     return "advise"
 
 
-def _top_n_exempt(contract: window_scope.WindowContract, finding: ShrunkWindow) -> bool:
-    return _top_n_state(contract, finding) == "skip"
+def _top_n_exempt(
+    scope: window_scope.MeasureScope, display_kind: str, finding: ShrunkWindow
+) -> bool:
+    return _top_n_state(scope, display_kind, finding) == "skip"
 
 
 def _verdicts(
     contract: window_scope.WindowContract, findings: list[ShrunkWindow]
 ) -> list[tuple[ShrunkWindow, str]]:
-    """Hold / advise / skip per finding under the wider contract.
+    """Hold / advise / skip per finding, under each measure's own scope.
 
     Pure and mode-independent, so ``submit`` and ``run_sql`` decide
-    in one place. A finding holds only when every measure the
-    phrase could name is narrowed: candidates are the finding and
-    the other measures reaching the answer with a compatible kind,
-    scored by identity tokens shared with the phrase. A specific
-    match elsewhere makes this finding a different measure (skip);
-    a tie with a measure computed correctly, or with an exempt one,
-    is ambiguous (advise); no token match at all falls back to kind
-    alone, as before. A plain aggregate rival blocks the hold only
-    when its own population is not proved narrowed, or its narrowing
-    defines the named population (``price > 0`` under "all paid"):
-    a rival narrowed by the display filter is wrong the same way.
+    in one place. Scope is per measure: a question measuring the
+    average over all rows and the minimum over the shown rows holds
+    a narrowed average and leaves a narrowed minimum alone, in
+    whichever order it states them. A finding that specifically
+    matches a displayed measure (kind and identity tokens) is that
+    measure, never a wider one beside it; a finding matching no
+    measure specifically falls back to kind alone, unless a displayed
+    measure of that kind could be it, which only advises.
     """
+    broad = [s for s in contract.scoped_measures if s.scope == "all"]
+    displayed = [s for s in contract.scoped_measures if s.scope == "displayed"]
     by_fingerprint = {f.fingerprint: f for f in findings}
     verdicts = []
     for finding in findings:
-        if _top_n_state(contract, finding) == "skip":
-            verdicts.append((finding, "skip"))
-            continue
-        # (kind, names, is_self, blocks_hold)
-        candidates: list[tuple[str, frozenset[str], bool, bool]] = [
-            (finding.measure, finding.names, True, False)
+        per_scope = [
+            (
+                scope,
+                _verdict_for_scope(
+                    scope, contract.display_kind, finding, by_fingerprint
+                ),
+                bool(scope.measure_terms & finding.names),
+            )
+            for scope in broad
         ]
-        qualifiers = _qualifiers(contract.measure_phrase)
-        for kind, names, fingerprint, population in finding.others:
-            other = by_fingerprint.get(fingerprint) if fingerprint else None
-            if other is not None:
-                # A multiplicity-only rival is not proved narrowed
-                # either, so it cannot unlock a hold on this window.
-                # A rival in the top-N advise state may likewise be
-                # the correct measure, so it blocks too.
-                blocks = other.advise_only or _top_n_state(contract, other) in (
-                    "skip",
-                    "advise",
-                )
-            elif population is None:
-                blocks = True
-            else:
-                blocks = all(
-                    _established(predicate, qualifiers) for predicate in population
-                )
-            candidates.append((kind, names, False, blocks))
-        compatible = [
-            candidate
-            for position, candidate in enumerate(candidates)
-            if contract.measure == "other"
-            or candidate[0] in contract.measures
-            # An unknown-kind finding may be the named measure; an
-            # unknown-kind rival (STRING_AGG and kin) may not.
-            or (position == 0 and candidate[0] == "other")
-        ]
-        if not compatible or not compatible[0][2]:
-            verdicts.append((finding, "skip"))
-            continue
-        terms = contract.measure_terms
-        scores = [len(terms & candidate[1]) for candidate in compatible]
-        if max(scores) > 0:
-            best = [
-                candidate
-                for candidate, score in zip(compatible, scores)
-                if score == max(scores)
-            ]
-        elif terms & finding.statement_terms:
-            # The phrase names a column or alias present in the
-            # statement, but no enumerated measure matches it: the
-            # named measure may be computed by a shape the gate does
-            # not enumerate (FIRST_VALUE, a summary column), so this
-            # finding is ambiguous, not proved to be the measure.
-            verdicts.append((finding, "advise"))
-            continue
+        displayed_specific = any(
+            _scope_could_name(scope, finding) and scope.measure_terms & finding.names
+            for scope in displayed
+        )
+        displayed_possible = any(
+            _scope_could_name(scope, finding)
+            and not (scope.measure_terms & finding.statement_terms)
+            for scope in displayed
+        )
+        specific = [verdict for _, verdict, is_specific in per_scope if is_specific]
+        if displayed_specific:
+            # The shown-rows measure itself: never a hold, and no hint
+            # either, unless a wider contract specifically names this
+            # same finding too, which is genuinely ambiguous.
+            verdict = (
+                "advise" if any(v in ("hold", "advise") for v in specific) else "skip"
+            )
+        elif specific:
+            # This finding is a named wider measure; other measures'
+            # contracts do not speak for it.
+            verdict = (
+                "hold"
+                if "hold" in specific
+                else "advise"
+                if "advise" in specific
+                else "skip"
+            )
+        elif any(v == "hold" for _, v, _ in per_scope):
+            verdict = "advise" if displayed_possible else "hold"
+        elif any(v == "advise" for _, v, _ in per_scope):
+            verdict = "advise"
         else:
-            best = compatible
-        if all(not candidate[2] for candidate in best):
-            verdicts.append((finding, "skip"))
-        elif finding.advise_only or _top_n_state(contract, finding) == "advise":
-            verdicts.append((finding, "advise"))
-        elif all(not candidate[3] for candidate in best):
-            verdicts.append((finding, "hold"))
-        else:
-            verdicts.append((finding, "advise"))
+            verdict = "skip"
+        verdicts.append((finding, verdict))
     return verdicts
+
+
+def _scope_could_name(scope: window_scope.MeasureScope, finding: ShrunkWindow) -> bool:
+    """Whether *finding*'s kind is one *scope*'s phrase could name."""
+    return (
+        scope.measure == "other"
+        or finding.measure in scope.measures
+        or finding.measure == "other"
+    )
+
+
+def _verdict_for_scope(
+    scope: window_scope.MeasureScope,
+    display_kind: str,
+    finding: ShrunkWindow,
+    by_fingerprint: dict[str, ShrunkWindow],
+) -> str:
+    """Hold / advise / skip for one finding under one wider contract.
+
+    A finding holds only when every measure the phrase could name is
+    narrowed: candidates are the finding and the other measures
+    reaching the answer with a compatible kind, scored by identity
+    tokens shared with the phrase. A specific match elsewhere makes
+    this finding a different measure (skip); a tie with a measure
+    computed correctly, or with an exempt one, is ambiguous
+    (advise); no token match at all falls back to kind alone, as
+    before. A plain aggregate rival blocks the hold only when its
+    own population is not proved narrowed, or its narrowing defines
+    the named population (``price > 0`` under "all paid"): a rival
+    narrowed by the display filter is wrong the same way.
+    """
+    if _top_n_state(scope, display_kind, finding) == "skip":
+        return "skip"
+    # (kind, names, is_self, blocks_hold)
+    candidates: list[tuple[str, frozenset[str], bool, bool]] = [
+        (finding.measure, finding.names, True, False)
+    ]
+    qualifiers = _qualifiers(scope.measure_phrase)
+    for kind, names, fingerprint, population in finding.others:
+        other = by_fingerprint.get(fingerprint) if fingerprint else None
+        if other is not None:
+            # A multiplicity-only rival is not proved narrowed
+            # either, so it cannot unlock a hold on this window.
+            # A rival in the top-N advise state may likewise be
+            # the correct measure, so it blocks too.
+            blocks = other.advise_only or _top_n_state(scope, display_kind, other) in (
+                "skip",
+                "advise",
+            )
+        elif population is None:
+            blocks = True
+        else:
+            blocks = all(
+                _established(predicate, qualifiers) for predicate in population
+            )
+        candidates.append((kind, names, False, blocks))
+    compatible = [
+        candidate
+        for position, candidate in enumerate(candidates)
+        if scope.measure == "other"
+        or candidate[0] in scope.measures
+        # An unknown-kind finding may be the named measure; an
+        # unknown-kind rival (STRING_AGG and kin) may not.
+        or (position == 0 and candidate[0] == "other")
+    ]
+    if not compatible or not compatible[0][2]:
+        return "skip"
+    terms = scope.measure_terms
+    scores = [len(terms & candidate[1]) for candidate in compatible]
+    if max(scores) > 0:
+        best = [
+            candidate
+            for candidate, score in zip(compatible, scores)
+            if score == max(scores)
+        ]
+    elif terms & finding.statement_terms:
+        # The phrase names a column or alias present in the
+        # statement, but no enumerated measure matches it: the
+        # named measure may be computed by a shape the gate does
+        # not enumerate (FIRST_VALUE, a summary column), so this
+        # finding is ambiguous, not proved to be the measure.
+        return "advise"
+    else:
+        best = compatible
+    if all(not candidate[2] for candidate in best):
+        return "skip"
+    if finding.advise_only or _top_n_state(scope, display_kind, finding) == "advise":
+        return "advise"
+    if all(not candidate[3] for candidate in best):
+        return "hold"
+    return "advise"
+
+
+def _broad_phrases(contract: window_scope.WindowContract) -> str:
+    """The wider-population phrases, for refusal and hint wording."""
+    phrases = [
+        scope.measure_phrase
+        for scope in contract.scoped_measures
+        if scope.scope == "all" and scope.measure_phrase
+    ]
+    return '", "'.join(dict.fromkeys(phrases)) or contract.measure_phrase
 
 
 def _held(ctx: ToolContext, findings: list[ShrunkWindow]) -> list[ShrunkWindow]:
@@ -2581,7 +2665,7 @@ def _held(ctx: ToolContext, findings: list[ShrunkWindow]) -> list[ShrunkWindow]:
     if config.window_population_mode() != "hold" or not findings:
         return []
     contract = window_scope.contract(ctx)
-    if contract.scope != "all":
+    if not any(scope.scope == "all" for scope in contract.scoped_measures):
         return []
     return [f for f, verdict in _verdicts(contract, findings) if verdict == "hold"]
 
@@ -2612,7 +2696,7 @@ def submit_refusal(
     contract = window_scope.contract(ctx)
     head = (
         "Not accepted. The question measures over the wider population "
-        f'("{contract.measure_phrase}") and only restricts which rows are '
+        f'("{_broad_phrases(contract)}") and only restricts which rows are '
         "shown, but this query filters before the window:\n- "
     )
     tail = (
@@ -2649,9 +2733,10 @@ def run_sql_hint(ctx: ToolContext, findings: list[ShrunkWindow], limit: int) -> 
     if config.window_population_mode() == "off" or not findings or limit < 2:
         return ""
     contract = window_scope.contract(ctx)
-    if contract.scope == "displayed":
+    broad = [s for s in contract.scoped_measures if s.scope == "all"]
+    if contract.scoped_measures and not broad:
         return ""
-    if contract.scope == "all":
+    if broad:
         verdicts = _verdicts(contract, findings)
         held = [f for f, verdict in verdicts if verdict == "hold"]
         advised = [
@@ -2659,7 +2744,10 @@ def run_sql_hint(ctx: ToolContext, findings: list[ShrunkWindow], limit: int) -> 
             for f, verdict in verdicts
             if verdict == "advise"
             and not f.advise_only
-            and _top_n_state(contract, f) != "advise"
+            and not any(
+                _top_n_state(scope, contract.display_kind, f) == "advise"
+                for scope in broad
+            )
         ]
         multiplicity = [
             f
@@ -2673,14 +2761,14 @@ def run_sql_hint(ctx: ToolContext, findings: list[ShrunkWindow], limit: int) -> 
         if held:
             parts.append(
                 "\n\nNote: the question measures over the wider population "
-                f'("{contract.measure_phrase}"), but a filter narrows this '
+                f'("{_broad_phrases(contract)}"), but a filter narrows this '
                 f"window before it reads:\n- {_listed(held)}"
             )
         if advised:
             parts.append(
                 "\n\nNote: a filter narrows this window before it reads; "
                 "check whether it is the measure named in "
-                f'"{contract.measure_phrase}", computed over the wider '
+                f'"{_broad_phrases(contract)}", computed over the wider '
                 "population, before submitting:\n- "
                 + "\n- ".join(
                     f"{f.window} is computed after a filter that narrows "
