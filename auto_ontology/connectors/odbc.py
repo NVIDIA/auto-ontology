@@ -292,6 +292,7 @@ _FK_COLUMNS = [
     "referenced_schema",
     "referenced_table",
     "referenced_column",
+    "constraint_name",
 ]
 
 
@@ -1611,7 +1612,8 @@ class ODBCDatabase(SQLDatabase):
                 foreignSchema=physical,
                 **({"foreignCatalog": self._catalog} if self._catalog else {}),
             ):
-                # 0-3 pk cat/schem/table/column, 4-7 fk cat/schem/table/column.
+                # 0-3 pk cat/schem/table/column, 4-7 fk cat/schem/table/column,
+                # 11 the foreign key's name (NULL where the driver has none).
                 # Both ends must be in the covered catalog: a key into another
                 # catalog names a table this connection does not ingest, and
                 # matched by schema and table alone it could attach to a
@@ -1626,6 +1628,7 @@ class ODBCDatabase(SQLDatabase):
                         _text(row[1]) or _text(row[0]) or "",
                         _text(row[2]),
                         _text(row[3]),
+                        _text(row[11]) if len(row) > 11 else None,
                     )
                 )
         return pd.DataFrame(out, columns=_FK_COLUMNS)

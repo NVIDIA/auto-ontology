@@ -33,7 +33,9 @@ _SYSTEM = """\
 You review relational table metadata and produce four outputs:
 
 1. fk_suggestions — columns that are likely foreign keys but are not already declared as
-   FOREIGN_KEY or primary-key columns.
+   FOREIGN_KEY columns or as the table's single-column primary key. A column that is one part
+   of a composite primary key can still be a foreign key (e.g. race_id in
+   lap_times(race_id, driver_id, lap)).
 
    A likely foreign key typically:
    - ends with _id or Id and has a meaningful prefix naming a different entity (e.g. customer_id,
@@ -254,12 +256,15 @@ def suggest_potential_foreign_keys(
     extract_description_values: bool = False,
     key_tables: KeyTableIndex | None = None,
 ) -> PotentialFkResult:
-    """Ask the LLM which non-PK, non-declared-FK columns may be foreign keys.
+    """Ask the LLM which undeclared columns may be foreign keys.
 
     *columns_profiling_samples* maps each column to its profiling data
     (``{"sample_values": [...], "is_unique": bool}``) when a live sample was
     available. Columns referenced by declared foreign keys are not candidates:
     they identify rows in this table rather than referencing another table.
+    Neither is a single-column primary key, but the parts of a composite one
+    are: in ``lap_times(race_id, driver_id, lap)`` two of them reference
+    other tables.
 
     *extract_description_values* also asks, in the same call, which columns'
     descriptions list the values they hold (``Possible values: …``,
@@ -269,7 +274,10 @@ def suggest_potential_foreign_keys(
     fks = ctx.get("fks", [])
     pk_names = declared_pk_column_names(table)
     known_fk_names = fk_source_columns(fks)
-    excluded = pk_names | known_fk_names
+    # Only a one-column key identifies this table's rows by itself; each part
+    # of a composite key may reference another table (#1114).
+    own_key = pk_names if len(pk_names) == 1 else set()
+    excluded = own_key | known_fk_names
     candidates = _candidate_columns(columns, excluded=excluded)
 
     # A payload-bearing junction can have no FK-suggestion candidates because
@@ -281,7 +289,15 @@ def suggest_potential_foreign_keys(
     schema_name = table.get("schema_name") or ""
     table_header = f"{schema_name}.{table['name']}" if schema_name else table["name"]
     known_fk_block = ", ".join(sorted(known_fk_names)) if known_fk_names else "(none)"
-    pk_block = ", ".join(sorted(pk_names)) if pk_names else "(none)"
+    if len(pk_names) > 1:
+        pk_line = (
+            "Primary key columns (composite; a part may still be a foreign key): "
+            + ", ".join(sorted(pk_names))
+        )
+    else:
+        pk_line = "Primary key columns (exclude from suggestions): " + (
+            ", ".join(sorted(pk_names)) if pk_names else "(none)"
+        )
     profiling = columns_profiling_samples or {}
     all_column_lines = "\n".join(
         _format_column_line(col, (profiling.get(col["name"]) or {}).get("is_unique"))
@@ -312,7 +328,7 @@ def suggest_potential_foreign_keys(
     prompt = (
         f"Table: {table_header}\n"
         f"Description: {table.get('description') or ''}\n"
-        f"Primary key columns (exclude from suggestions): {pk_block}\n"
+        f"{pk_line}\n"
         f"Known foreign key columns (exclude from suggestions): {known_fk_block}\n"
         f"Known foreign key roles:\n{known_fk_lines}\n"
         f"All table columns:\n{all_column_lines}\n"
@@ -380,6 +396,9 @@ def suggest_potential_foreign_keys(
         is_unique = (profiling.get(name) or {}).get("is_unique")
         if (
             (col.get("data_type") or "").lower() == "uuid"
+            # Composite parts remain eligible for explicit LLM nomination,
+            # but repetition alone is not evidence that a declared key is an FK.
+            and name not in pk_names
             and name not in llm_pk_names
             and is_unique is False
         ):

@@ -131,6 +131,7 @@ _FK_SCHEMA = [
     "referenced_schema",
     "referenced_table",
     "referenced_column",
+    "constraint_name",
 ]
 _QUERY_SCHEMA = ["end_time", "query_text"]
 
@@ -818,7 +819,8 @@ class FabricDatabase(SQLDatabase):
                 pc.name AS column_name,
                 rs.name AS referenced_schema,
                 rt.name AS referenced_table,
-                rc.name AS referenced_column
+                rc.name AS referenced_column,
+                fk.name AS constraint_name
             FROM sys.foreign_keys AS fk
             JOIN sys.foreign_key_columns AS fkc
               ON fkc.constraint_object_id = fk.object_id
