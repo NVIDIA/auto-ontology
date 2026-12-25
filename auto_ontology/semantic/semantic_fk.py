@@ -230,6 +230,7 @@ def resolve_semantic_fks(
                         probe=not is_flag_enabled("description_sample_values_enabled"),
                     ),
                     excluded_table_ids,
+                    deferred_column_ids=deferred_column_ids,
                 )
             except Exception:
                 logger.exception("resolve_semantic_fks [same name]: pass failed")
@@ -439,6 +440,8 @@ def link_same_named_text_keys(
     database_name: str,
     keys: _KeyIndex,
     excluded_table_ids: frozenset[str] = frozenset(),
+    *,
+    deferred_column_ids: set[str] | None = None,
 ) -> int:
     """Link text columns that share their name with another table's text key.
 
@@ -508,7 +511,10 @@ def link_same_named_text_keys(
         if counts is None or counts.matched != counts.total:
             logger.info("resolve_semantic_fks [same name]: %s values not held", label)
             continue
-        if _join_returns_rows(keys, col, attribute_id) is not True:
+        verified = _join_returns_rows(keys, col, attribute_id)
+        if verified is not True:
+            if verified is None and deferred_column_ids is not None:
+                deferred_column_ids.add(str(col["id"]))
             continue
         accepted, rationale = _judge_by_meaning(col, attribute_id, target)
         if not accepted:
@@ -541,10 +547,10 @@ def _master_key(keys: _KeyIndex, rows: list[dict[str, Any]]) -> dict[str, Any] |
 
     ``None`` when no key does: two keys with the same values, overlapping
     ones, or unrelated ones say nothing about which a column refers to. A
-    count that cannot run counts against the key.
+    count that cannot run is unknown, not evidence of strict containment.
     """
 
-    def holds(outer: dict[str, Any], inner: dict[str, Any]) -> bool:
+    def holds(outer: dict[str, Any], inner: dict[str, Any]) -> bool | None:
         counts = _full_counts(
             keys,
             {
@@ -555,12 +561,13 @@ def _master_key(keys: _KeyIndex, rows: list[dict[str, Any]]) -> dict[str, Any] |
             outer["attribute_id"],
             capped=False,
         )
-        return counts is not None and counts.matched == counts.total
+        return None if counts is None else counts.matched == counts.total
 
     for candidate in rows:
         others = [row for row in rows if row is not candidate]
         if all(
-            holds(candidate, other) and not holds(other, candidate) for other in others
+            holds(candidate, other) is True and holds(other, candidate) is False
+            for other in others
         ):
             return candidate
     return None
