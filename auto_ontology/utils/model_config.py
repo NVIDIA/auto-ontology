@@ -4,13 +4,14 @@
 
 """Shared resolution of model-endpoint env var triplets.
 
-Every triplet (``REASONING``, ``NON_REASONING``, ``EMBED``, ``RERANK``) exposes
-three fields — ``ENDPOINT`` (URL), ``API_KEY``, and ``MODEL`` — as
+Every triplet (``REASONING``, ``NON_REASONING``, ``EMBED``, ``RERANK``, ``PARSE``)
+exposes three fields — ``ENDPOINT`` (URL), ``API_KEY``, and ``MODEL`` — as
 ``<PREFIX>_<FIELD>`` env vars. Any field left unset falls back to the
 corresponding ``DEFAULT_MODELS_<FIELD>``, so a single ``DEFAULT_MODELS_*`` triplet
 can supply the shared endpoint/key/model for all of them. Each field also falls
 back to its legacy pre-triplet env var name (``NVIDIA_API_KEY`` / ``BASE_URL`` /
-``MODEL_NAME``) for backward compatibility.
+``MODEL_NAME``) for backward compatibility. ``PARSE`` shares only the API key:
+see ``_KEY_ONLY_PREFIXES``.
 
 When even ``DEFAULT_MODELS_<FIELD>`` is unset, a built-in default is used. There
 are two sets — one for ``sk-`` inference-api keys and one for ``nvapi-``
@@ -51,12 +52,22 @@ _DEFAULTS_BY_KEY_PREFIX: dict[str, dict[str, str]] = {
             "nemotron-3.5-rerank-8b/reranking"
         ),
         "RERANK_MODEL": "nvidia/nemotron-3.5-rerank-8b",
+        # No sk- counterpart: inference-api is not documented to serve this
+        # model, so with an sk- key PARSE stays unset until it is configured.
+        "PARSE_ENDPOINT": (
+            "https://ai.api.nvidia.com/v1/retrieval/nvidia/nemotron-3.5-parse/parse"
+        ),
+        "PARSE_MODEL": "nvidia/nemotron-3.5-parse",
     },
 }
 
 # Default set to use when the API key matches no known prefix (or is unset).
 _FALLBACK_KEY_PREFIX = "sk-"
 
+# Triplets that take only the API key from ``DEFAULT_MODELS_*``. The shared
+# endpoint and model are a chat model's, which cannot read a page image:
+# inheriting them would send every page to a model that makes the text up.
+_KEY_ONLY_PREFIXES = frozenset({"PARSE"})
 
 # Legacy (pre-triplet) env var names, still honored so existing deployments and
 # --set nvidiaApiKey / BASE_URL / MODEL_NAME configs keep working.
@@ -89,12 +100,21 @@ def _builtin_default(prefix: str, key: str) -> str:
     return _DEFAULTS_BY_KEY_PREFIX[_FALLBACK_KEY_PREFIX].get(key, "")
 
 
+def _takes_only_key(prefix: str, field: str) -> bool:
+    return prefix in _KEY_ONLY_PREFIXES and field != "API_KEY"
+
+
 def resolve(prefix: str, field: str) -> str:
     """Resolve one triplet field.
 
     Order of precedence: the ``<prefix>_<field>`` env var, then the shared
     ``DEFAULT_MODELS_<field>``, then a built-in default chosen by whether the
-    triplet's API key is an ``sk-`` or ``nvapi-`` key.
+    triplet's API key is an ``sk-`` or ``nvapi-`` key. The shared default is
+    skipped for the endpoint and model of ``_KEY_ONLY_PREFIXES``.
     """
     key = f"{prefix}_{field}"
-    return os.environ.get(key, "") or _default(field) or _builtin_default(prefix, key)
+    own = os.environ.get(key, "")
+    if own:
+        return own
+    shared = "" if _takes_only_key(prefix, field) else _default(field)
+    return shared or _builtin_default(prefix, key)

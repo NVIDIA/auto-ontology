@@ -60,6 +60,13 @@ embedModel: ""
 # Output size of embedModel (the pgvector column width). Empty means 2048, the
 # NVIDIA models' size; set it before the first ingest, e.g. 1024 for bge-m3.
 embedDimensions: ""
+# Page reader for uploaded pdf files and the pictures inside Office files. Only
+# the key inherits from the default triplet. Leave endpoint/model empty for the
+# hosted model with an nvapi- key; with an sk- key they must be set, or pdf
+# uploads are rejected. See .env.example for the two kinds of endpoint.
+parseApiKey: ""
+parseEndpoint: ""
+parseModel: ""
 # Ingestion targets - comma-separated list of PG URLs the worker reads from.
 connectionStrings: ""
 # HashiCorp Vault (AppRole) credentials for pulling secrets at runtime.
