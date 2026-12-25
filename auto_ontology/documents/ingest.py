@@ -25,7 +25,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from auto_ontology.documents.chunking import chunk_document
+from auto_ontology.dal.session import write_transaction
 from auto_ontology.documents.embedding_rows import DocumentEmbeddingRowsOp
 from auto_ontology.documents.errors import DocumentError, ParseFailedError
 from auto_ontology.documents.model import Chunk, FileType
@@ -101,8 +101,9 @@ def _ingest(
 
     if not path.exists():
         raise DocumentError(UPLOAD_LOST)
-    parsed = parse_file(path, FileType(document["file_type"]))
-    chunks = chunk_document(parsed, title=document["name"])
+    parsed, chunks = parse_file(
+        path, FileType(document["file_type"]), title=document["name"]
+    )
     if not chunks:
         raise ParseFailedError("No text was found in the file.")
     if not dal.set_embedding(
@@ -208,9 +209,14 @@ def _embed_and_write(
         missing = sum(not metadata.get("embedding") for metadata in part["metadata"])
         if missing:
             raise _not_embedded(missing, len(rows))
-        if not dal.holds_document(document):
-            raise _AttemptLost
-        written += vdb.run(to_vdb_records(part), upsert=True)
+        records = to_vdb_records(part)
+        # The answer holds only while the transaction keeps the row locked, so
+        # the write is inside it. The embedding is not: it can take minutes, and
+        # the lock would block the heartbeat.
+        with write_transaction():
+            if not dal.holds_document(document):
+                raise _AttemptLost
+            written += vdb.run(records, upsert=True)
     if written != len(rows):
         # An embed that returned nothing at all yields no part to check.
         raise _not_embedded(len(rows) - written, len(rows))

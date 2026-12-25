@@ -14,6 +14,7 @@ from __future__ import annotations
 import sys
 import types
 from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -25,6 +26,7 @@ import auto_ontology.dal
 from auto_ontology import vdb as vdb_module
 from auto_ontology.catalog.constants import Labels
 from auto_ontology.documents import ingest
+from auto_ontology.documents.chunking import chunk_document
 from auto_ontology.documents.errors import InvalidFileError
 from auto_ontology.documents.ingest import run_document_ingest
 from auto_ontology.documents.model import (
@@ -60,6 +62,15 @@ class FakeDal:
         self.chunks: dict[str, list[dict[str, Any]]] = {}
         self.held = True
         self.lose_at: str | None = None
+        self.in_transaction = False
+
+    @contextmanager
+    def _transaction(self) -> Iterator[None]:
+        self.in_transaction = True
+        try:
+            yield
+        finally:
+            self.in_transaction = False
 
     def add(self, document_id: str, **values: Any) -> dict[str, Any]:
         row = {
@@ -94,6 +105,9 @@ class FakeDal:
         ]
 
     def holds_document(self, document: dict[str, Any]) -> bool:
+        # As the real one does: outside one, nothing keeps the answer true.
+        if not self.in_transaction:
+            raise RuntimeError("holds_document answers only inside write_transaction()")
         return self._holds("holds_document")
 
     def set_embedding(
@@ -140,13 +154,15 @@ class FakeDal:
 class FakeVdb:
     """Vectors by chunk id, each with the text it was made from."""
 
-    def __init__(self) -> None:
+    def __init__(self, dal: FakeDal) -> None:
+        self.dal = dal
         self.rows: dict[str, dict[str, Any]] = {}
         self.copied_metadata: dict[str, dict[str, Any]] = {}
         self.fail_writes = False
 
     def run(self, records: list[Any], *, upsert: bool = False) -> int:
         assert upsert
+        assert self.dal.in_transaction, "the row is not locked during the write"
         if self.fail_writes:
             raise ConnectionError("vdb is down")
         for record in records[0]:
@@ -170,7 +186,7 @@ class FakeVdb:
 class World:
     def __init__(self, tmp_path: Path) -> None:
         self.dal = FakeDal()
-        self.vdb = FakeVdb()
+        self.vdb = FakeVdb(self.dal)
         self.model = MODEL
         self.slides: list[str] = ["One", "Two", "Three"]
         self.embedded: list[str] = []
@@ -180,8 +196,10 @@ class World:
         self.path = tmp_path / "doc.pptx"
         self.path.write_bytes(b"pptx")
 
-    def parse(self, path: Path, file_type: FileType) -> ParsedDocument:
-        return ParsedDocument(
+    def parse(
+        self, path: Path, file_type: FileType, *, title: str
+    ) -> tuple[ParsedDocument, list[Chunk]]:
+        document = ParsedDocument(
             file_type=file_type,
             elements=tuple(
                 Element(ElementKind.PARAGRAPH, text, Locator(slide=n))
@@ -194,6 +212,7 @@ class World:
             pictures_read=2,
             pictures_skipped=1,
         )
+        return document, chunk_document(document, title=title)
 
     def embed(
         self, rows: list[dict[str, Any]], params: EmbedParams, *, label: str
@@ -201,6 +220,7 @@ class World:
         for start in range(0, len(rows), self.part_size):
             if self.silent:
                 continue
+            assert not self.dal.in_transaction, "the row is locked while embedding"
             part = []
             for row in rows[start : start + self.part_size]:
                 content = row["text"].split("\n\n", 1)[1]
@@ -233,6 +253,7 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> World:
         vdb_module, "get_document_vdb", lambda: world.vdb, raising=False
     )
     monkeypatch.setattr(Labels, "DOCUMENT", "Document", raising=False)
+    monkeypatch.setattr(ingest, "write_transaction", world.dal._transaction)
     monkeypatch.setattr(ingest, "parse_file", world.parse)
     monkeypatch.setattr(ingest, "batch_embed_chunks", world.embed)
     monkeypatch.setattr(
@@ -400,7 +421,7 @@ def test_vectors_in_use_survive_a_swap_whose_answer_was_lost(
 def test_a_file_error_is_shown_as_it_is(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    def refuse(path: Path, file_type: FileType) -> ParsedDocument:
+    def refuse(path: Path, file_type: FileType, *, title: str) -> None:
         raise InvalidFileError("Line 3, column 7: broken")
 
     monkeypatch.setattr(ingest, "parse_file", refuse)
