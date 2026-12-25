@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import difflib
 import logging
+from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Any, Protocol
 
@@ -191,24 +192,66 @@ def scope_tables(select: exp.Select | None) -> list[exp.Expression]:
     return sources + [join.this for join in select.args.get("joins") or []]
 
 
+def _joined(source: exp.Expression, column: exp.Column) -> Iterator[exp.Expression]:
+    """*source* and the sources joined to it, as far as *column* can name them.
+
+    SQLGlot parses ``(a JOIN b)`` as a Subquery, but its tables can be named
+    outside it, unlike those of a SELECT. ``(a JOIN b) AS x`` hides them from all
+    but the columns inside it. ClickHouse's ``a FINAL`` is wrapped too.
+    """
+    if isinstance(source, exp.Final) or (
+        isinstance(source, exp.Subquery)
+        and not isinstance(source.this, (exp.Select, exp.SetOperation))
+        and (
+            not source.alias
+            or any(c is column for c in source.this.find_all(exp.Column))
+        )
+    ):
+        yield from _joined(source.this, column)
+    else:
+        yield source
+    for join in source.args.get("joins") or []:
+        yield from _joined(join.this, column)
+
+
+def _is_source(query: exp.Expression) -> bool:
+    """Whether *query* is a CTE or a subquery in FROM."""
+    while isinstance(query.parent, (exp.SetOperation, exp.Subquery)):
+        query = query.parent
+    return isinstance(query.parent, (exp.CTE, exp.From, exp.Join, exp.Lateral))
+
+
 def _sources_named(column: exp.Column) -> list[exp.Expression]:
     """The FROM and JOIN sources *column*'s qualifier can name.
 
     The nearest SELECT that has the name decides: ``o`` can be a table inside a
-    CTE and the CTE itself outside it. More than one source is returned for
-    same-named tables of two schemas, joined without aliases.
+    CTE and the CTE itself outside it. Whether a query in FROM can also name the
+    sources beside it depends on the database and on LATERAL, so from one of
+    those the search goes on. Same-named tables of two schemas, joined without
+    aliases, are both returned unless *column* says which schema it means.
     """
-    select = column.find_ancestor(exp.Select)
+    schema = column.db.lower()
+    sources: list[exp.Expression] = []
+    select, beside = column.find_ancestor(exp.Select), False
     while select is not None:
         named = [
             source
-            for source in scope_tables(select)
+            for top in scope_tables(select) + (select.args.get("laterals") or [])
+            for source in _joined(top, column)
             if source.alias_or_name.lower() == column.table.lower()
         ]
-        if named:
-            return named
+        if schema:
+            # An alias hides the table's own name, so it is not the one meant.
+            named = [s for s in named if not s.alias]
+            named = [s for s in named if s.text("db").lower() == schema] or [
+                s for s in named if not s.text("db")
+            ]
+        sources += named
+        if named and not beside:
+            break
+        beside = _is_source(select)
         select = select.find_ancestor(exp.Select)
-    return []
+    return sources
 
 
 def find_unknown_names(statement: exp.Expression, catalog: CatalogNames) -> list[str]:

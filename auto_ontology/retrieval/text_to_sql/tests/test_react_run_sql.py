@@ -103,7 +103,7 @@ def test_a_qualified_table_sharing_a_cte_or_subquery_name_is_checked(
         "SELECT c.status FROM sales.customers c WHERE EXISTS "
         "(SELECT 1 FROM {cte} WHERE {cte}.n = c.customer_id) AND EXISTS "
         "(SELECT 1 FROM sales.orders c WHERE c.amount > 0)",
-        # A join in parentheses is not one of the SELECT's own sources.
+        # The CTE is joined in parentheses.
         "WITH {cte} AS (SELECT o.order_id AS n FROM sales.orders o) "
         "SELECT {cte}.n FROM ({cte} CROSS JOIN sales.customers)",
     ],
@@ -112,9 +112,118 @@ def test_a_qualifier_is_looked_up_in_its_own_select(sql: str, cte: str) -> None:
     assert _problems(sql.format(cte=cte)) == []
 
 
-def test_a_join_in_parentheses_is_still_checked() -> None:
-    problems = _problems("SELECT o.ammount FROM (orders o CROSS JOIN customers)")
-    assert problems == ["Unknown column: o.ammount (did you mean: amount?)"]
+@pytest.mark.parametrize(
+    "dialect, source",
+    [
+        ("postgres", "(sales.customers c CROSS JOIN sales.orders o)"),
+        ("postgres", "(sales.orders o CROSS JOIN (SELECT 'active' AS status) c)"),
+        (
+            "postgres",
+            "sales.orders x JOIN sales.orders o JOIN sales.customers c "
+            "ON c.customer_id = o.cust_ref ON o.order_id = x.order_id",
+        ),
+        ("clickhouse", "sales.customers AS c FINAL"),
+        ("spark", "sales.orders o LATERAL VIEW explode(array('active')) c AS status"),
+    ],
+)
+def test_an_alias_hides_the_same_one_outside_its_select(
+    dialect: str, source: str
+) -> None:
+    sql = (
+        "SELECT 1 FROM sales.orders c WHERE EXISTS "
+        f"(SELECT 1 FROM {source} WHERE c.status = 'active')"
+    )
+    assert tool.check_sql(sql, dialect, CATALOG).problems == []
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "(sales.customers c CROSS JOIN sales.orders o) AS x",
+        "(SELECT o.amount FROM sales.orders o CROSS JOIN sales.customers c)",
+        # SQLGlot makes the last join a part of the aliased one.
+        "sales.orders o JOIN (sales.orders x CROSS JOIN sales.customers c) AS x "
+        "JOIN sales.customers y ON c.amount = x.amount ON true",
+    ],
+)
+def test_an_aliased_join_or_a_subquery_hides_its_tables(source: str) -> None:
+    sql = (
+        "SELECT 1 FROM sales.orders c WHERE EXISTS "
+        f"(SELECT 1 FROM {source} WHERE c.amount > 0)"
+    )
+    assert tool.check_sql(sql, "postgres", CATALOG).problems == []
+
+
+@pytest.mark.parametrize(
+    "join",
+    [
+        "sales.customers c JOIN sales.orders o ON o.cust_ref = c.customer_id",
+        "sales.customers c CROSS JOIN LATERAL (SELECT c.customer_id) o",
+    ],
+)
+def test_an_aliased_join_can_name_its_own_tables(join: str) -> None:
+    sql = f"SELECT 1 FROM ({join}) AS x CROSS JOIN sales.orders c"
+    assert tool.check_sql(sql, "postgres", CATALOG).problems == []
+
+
+@pytest.mark.parametrize(
+    "inner",
+    [
+        "WITH x AS (SELECT {column}) SELECT 1 FROM x CROSS JOIN sales.customers c",
+        "SELECT 1 FROM sales.customers c CROSS JOIN (SELECT {column}) x",
+        "SELECT 1 FROM sales.customers c CROSS JOIN (SELECT 1 UNION SELECT {column}) x",
+        "SELECT 1 FROM sales.customers c CROSS JOIN LATERAL (SELECT {column}) x",
+    ],
+)
+@pytest.mark.parametrize(
+    "column, problems",
+    [
+        ("c.amount", []),
+        ("c.status", []),
+        ("c.region", ["Unknown column: c.region"]),
+    ],
+)
+def test_a_query_in_from_may_name_the_sources_beside_it(
+    inner: str, column: str, problems: list[str]
+) -> None:
+    """Which ``c`` it means depends on the database and on LATERAL."""
+    sql = f"SELECT 1 FROM sales.orders c WHERE EXISTS ({inner.format(column=column)})"
+    assert _problems(sql) == problems
+
+
+@pytest.mark.parametrize(
+    "sql, problem",
+    [
+        (
+            "SELECT o.ammount FROM (orders o CROSS JOIN customers)",
+            "Unknown column: o.ammount (did you mean: amount?)",
+        ),
+        # The table's name, though the query gives it an alias.
+        (
+            "SELECT orders.ammount FROM orders o",
+            "Unknown column: orders.ammount (did you mean: amount?)",
+        ),
+        # The nearest ``c`` decides, though the one outside it has the column.
+        (
+            "SELECT 1 FROM orders c WHERE EXISTS "
+            "(SELECT 1 FROM customers c WHERE EXISTS (SELECT c.amount))",
+            "Unknown column: c.amount",
+        ),
+    ],
+)
+def test_an_unknown_qualified_column_is_found_in_its_source(
+    sql: str, problem: str
+) -> None:
+    assert _problems(sql) == [problem]
+
+
+def test_an_unnested_value_sharing_a_cte_name_is_not_checked() -> None:
+    """BigQuery's alias names the value, so it is not a source of the SELECT."""
+    sql = (
+        "WITH c AS (SELECT 1 AS n), d AS (SELECT c.status FROM sales.customers c) "
+        "SELECT c.tag FROM d CROSS JOIN UNNEST([STRUCT('a' AS tag)]) AS c"
+    )
+    assert tool.check_sql(sql, "bigquery", CATALOG).problems == []
 
 
 def test_a_database_qualified_table_sharing_a_cte_name_is_checked() -> None:
@@ -262,6 +371,16 @@ def test_schema_catalog_guesses_no_copy_for_an_unqualified_name() -> None:
     assert sorted(catalog.schemas_with("orders")) == ["archive", "sales"]
 
 
+_TWO_SCHEMAS = tool.SchemaCatalog(
+    {
+        "sales": _StubSchema(
+            {"orders": ["order_id", "amount"], "customers": ["customer_id"]}
+        ),
+        "archive": _StubSchema({"orders": ["order_id", "archived_at"]}),
+    }
+)
+
+
 @pytest.mark.parametrize(
     "column, problems",
     [
@@ -271,22 +390,45 @@ def test_schema_catalog_guesses_no_copy_for_an_unqualified_name() -> None:
             "sales.orders.ammount",
             ["Unknown column: orders.ammount (did you mean: amount?)"],
         ),
+        # Only the other schema's table has these.
+        ("archive.orders.amount", ["Unknown column: orders.amount"]),
+        ("sales.orders.archived_at", ["Unknown column: orders.archived_at"]),
     ],
 )
 def test_same_named_tables_joined_without_aliases(
     column: str, problems: list[str]
 ) -> None:
-    catalog = tool.SchemaCatalog(
-        {
-            "sales": _StubSchema({"orders": ["order_id", "amount"]}),
-            "archive": _StubSchema({"orders": ["order_id", "archived_at"]}),
-        }
-    )
     sql = (
         f"SELECT {column} FROM sales.orders JOIN archive.orders "
         "ON archive.orders.order_id = sales.orders.order_id"
     )
-    assert tool.check_sql(sql, "postgres", catalog).problems == problems
+    assert tool.check_sql(sql, "postgres", _TWO_SCHEMAS).problems == problems
+
+
+def test_a_schema_qualified_column_prefers_the_table_with_its_schema() -> None:
+    """``orders`` alone may be either schema's, so it has the columns of both."""
+    sql = "SELECT archive.orders.amount FROM orders CROSS JOIN archive.orders"
+    problems = tool.check_sql(sql, "postgres", _TWO_SCHEMAS).problems
+    assert problems == ["Unknown column: orders.amount"]
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        # The outer query's table, named where the other schema's is nearer.
+        "SELECT 1 FROM sales.orders WHERE EXISTS (SELECT 1 FROM archive.orders "
+        "WHERE archive.orders.order_id = sales.orders.order_id "
+        "AND sales.orders.amount > 0)",
+        # The same, where another table has its name as an alias.
+        "SELECT 1 FROM sales.orders WHERE EXISTS (SELECT 1 FROM sales.customers orders "
+        "WHERE orders.customer_id = sales.orders.order_id)",
+        # FROM leaves out the schema that the column names.
+        "WITH old AS (SELECT archived_at FROM archive.orders) "
+        "SELECT sales.orders.amount FROM orders CROSS JOIN old",
+    ],
+)
+def test_a_schema_qualified_column_reads_that_schemas_table(sql: str) -> None:
+    assert tool.check_sql(sql, "postgres", _TWO_SCHEMAS).problems == []
 
 
 class _ThreeLevelConnector(SQLiteConnector):
