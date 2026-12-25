@@ -6,6 +6,8 @@
 
 from __future__ import annotations
 
+from urllib.parse import urlsplit
+
 import pytest
 from pytest import MonkeyPatch
 
@@ -123,6 +125,23 @@ def test_public_url_follows_an_explicit_host(monkeypatch: MonkeyPatch) -> None:
     # Clients compare this against the address they dialled, and '127.0.0.1' is
     # not the string 'localhost' even though it is the same interface.
     assert load_settings().public_url == "http://127.0.0.1:3003"
+
+
+def test_public_url_brackets_a_raw_ipv6_host(monkeypatch: MonkeyPatch) -> None:
+    monkeypatch.setenv("AUTO_ONTOLOGY_MCP_HOST", "::1")
+
+    public_url = load_settings().public_url
+
+    assert public_url == "http://[::1]:3003"
+    assert urlsplit(public_url).port == 3003
+
+
+def test_public_url_preserves_an_already_bracketed_ipv6_host(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("AUTO_ONTOLOGY_MCP_HOST", "[::1]")
+
+    assert load_settings().public_url == "http://[::1]:3003"
 
 
 def test_public_url_can_be_set_explicitly(monkeypatch: MonkeyPatch) -> None:
