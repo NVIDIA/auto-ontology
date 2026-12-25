@@ -882,6 +882,13 @@ def run_episode(
 
     while True:
         last_turn = calls >= budget
+        # The last-attempt exception belongs to the final model turn,
+        # not to the call counter: earlier calls in one reply can
+        # exhaust the budget before a submission, but a refusal still
+        # earns the final turn, so the gates must not release early.
+        # Set at turn start so a draft submission's True cannot leak
+        # into a follow-up turn.
+        ctx.last_answer_attempt = last_turn
         if writes_sql and not out_of_queries and not _can_run_queries(ctx):
             out_of_queries = True
             no_queries_left = prompts.no_queries_left_for()
@@ -972,7 +979,6 @@ def run_episode(
             else:
                 if calls >= budget:
                     answered_over_budget = True
-                ctx.last_answer_attempt = calls >= budget
                 made.add(key)
                 calls += 1
                 follow_ups = ctx.follow_ups

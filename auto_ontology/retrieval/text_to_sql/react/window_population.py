@@ -2512,26 +2512,60 @@ def _verdicts(
     by_fingerprint = {f.fingerprint: f for f in findings}
     verdicts = []
     for finding in findings:
+        # Specificity is the best kind-compatible identity match, not
+        # any shared token: a wider average units does not speak for
+        # a narrowed minimum because the finding names units, and a
+        # displayed materials fee does not claim a lab-fee finding
+        # through the shared token "fee" when the wider lab-fee
+        # contract matches it in full. A tie is genuinely ambiguous.
+        def match(scope: window_scope.MeasureScope) -> tuple[int, int]:
+            if not _scope_could_name(scope, finding):
+                return (0, 0)
+            terms = scope.identity
+            overlap = len(terms & finding.names)
+            # Exact identity beats a full match, which beats a
+            # partial one sharing a token: average units across all
+            # beside average unit price among those still holds a
+            # narrowed AVG(units), though its names are included in
+            # the displayed identity. Full runs either way: the
+            # phrase may use more words than the column ("average
+            # unit price", AVG(price)).
+            if terms and terms == finding.names:
+                return (2, overlap)
+            full = bool(
+                terms
+                and (
+                    terms <= finding.names or (finding.names and finding.names <= terms)
+                )
+            )
+            return (1 if full else 0, overlap)
+
         per_scope = [
             (
                 scope,
                 _verdict_for_scope(
                     scope, contract.display_kind, finding, by_fingerprint
                 ),
-                bool(scope.measure_terms & finding.names),
+                match(scope),
             )
             for scope in broad
         ]
-        displayed_specific = any(
-            _scope_could_name(scope, finding) and scope.measure_terms & finding.names
-            for scope in displayed
+        displayed_match = max((match(scope) for scope in displayed), default=(0, 0))
+        best_match = max(
+            [displayed_match, *(matched for _, _, matched in per_scope)],
+            default=(0, 0),
         )
+        displayed_specific = best_match > (0, 0) and displayed_match == best_match
         displayed_possible = any(
             _scope_could_name(scope, finding)
             and not (scope.measure_terms & finding.statement_terms)
             for scope in displayed
         )
-        specific = [verdict for _, verdict, is_specific in per_scope if is_specific]
+        specific = [
+            verdict
+            for _, verdict, matched in per_scope
+            if best_match > (0, 0) and matched == best_match
+        ]
         if displayed_specific:
             # The shown-rows measure itself: never a hold, and no hint
             # either, unless a wider contract specifically names this
@@ -2624,14 +2658,27 @@ def _verdict_for_scope(
     ]
     if not compatible or not compatible[0][2]:
         return "skip"
-    terms = scope.measure_terms
+    # Identity after the measure word must match in full, in either
+    # direction: the phrase may use more words than the column
+    # ("average unit price" against AVG(price)) or fewer. A crossing
+    # match ("average lab fee" against AVG(materials_fee), sharing
+    # only "fee") is a different measure that happens to share a
+    # word, so it advises rather than holds. Group words before the
+    # measure ("department minimum tuition") are not identity and
+    # need not appear in the finding's names.
+    terms = scope.identity
     scores = [len(terms & candidate[1]) for candidate in compatible]
-    if max(scores) > 0:
-        best = [
-            candidate
-            for candidate, score in zip(compatible, scores)
-            if score == max(scores)
-        ]
+    full = [
+        candidate
+        for candidate in compatible
+        if terms and (terms <= candidate[1] or (candidate[1] and candidate[1] <= terms))
+    ]
+    if full:
+        best = full
+    elif max(scores) > 0:
+        # A rival matching in full would have been best above; a
+        # crossing match here, self or rival, proves neither.
+        return "advise"
     elif terms & finding.statement_terms:
         # The phrase names a column or alias present in the
         # statement, but no enumerated measure matches it: the

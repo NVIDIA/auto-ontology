@@ -151,6 +151,14 @@ _IDENTITY_STOP_WORDS = frozenset(
         "taken",
         "computed",
         "calculated",
+        "in",
+        "at",
+        "to",
+        "on",
+        "from",
+        "into",
+        "within",
+        "using",
     }
 )
 _BROAD_CUE_PHRASE = re.compile(
@@ -163,6 +171,18 @@ _FILTERED_CUE_PHRASE = re.compile(
     r"those|these|them)\b",
     re.IGNORECASE,
 )
+# A measure clause may open with its group: "and the department
+# minimum units among those" is another measure's clause, not this
+# measure's continuation. Group words exclude display and cue words,
+# so ", show courses above average" cannot pose as a measure clause.
+_GROUP_WORD = (
+    r"(?!(?:only|show|list|display|return|above|below|over|under|with|"
+    r"and|but|among|across|within|retained|remaining|shown|listed|"
+    r"selected|filtered|those|these|them|taken|computed|calculated|"
+    r"exceeding|greater|more|less|listing|showing|returning|using)\b)"
+    r"[a-z][a-z'-]*\s+"
+)
+_GROUPED_HEAD = r"(?P<head>(?:the\s+|their\s+|its\s+)?(?:" + _GROUP_WORD + r"){0,3}?)"
 
 
 def identity_terms(text: str) -> frozenset[str]:
@@ -218,14 +238,50 @@ class MeasureScope:
         not pick out a differently filtered window. The filtered cue
         cuts the same way: "minimum watts among those" is ``{watt}``.
         """
+        return identity_terms(self._head)
+
+    @property
+    def _head(self) -> str:
+        """The measure phrase before its scope cue."""
         phrase = self.measure_phrase.lower()
         cue = _BROAD_CUE_PHRASE.search(phrase) or _FILTERED_CUE_PHRASE.search(phrase)
         if cue:
-            head = phrase[: cue.start()]
-        else:
-            broad = re.search(r"\b" + _BROAD + r"\b", phrase)
-            head = phrase[: broad.start()] if broad else phrase
-        return identity_terms(head)
+            return phrase[: cue.start()]
+        broad = re.search(r"\b" + _BROAD + r"\b", phrase)
+        return phrase[: broad.start()] if broad else phrase
+
+    @property
+    def post_terms(self) -> frozenset[str]:
+        """Identity tokens after the last measure word.
+
+        Position distinguishes group from identity: "department
+        minimum tuition" and "minimum tuition" name one measure,
+        but "average units" and "average unit price" are distinct,
+        though each term set includes the other. Words before the
+        measure name the group; the identity run right after it
+        names the column, and a grouping segment after that
+        ("average units per department", "minimum units in each
+        department") is not column identity.
+        """
+        head = self._head
+        words = list(
+            re.finditer(
+                r"\b(?:minimum|min|smallest|lowest|maximum|max|largest|"
+                r"highest|average|mean|total|sum|count|number)\b",
+                head,
+            )
+        )
+        if not words:
+            return identity_terms(head)
+        return identity_terms(" ".join(_identity_run(head[words[-1].end() :])))
+
+    @property
+    def identity(self) -> frozenset[str]:
+        """The tokens that name this measure: column identity after
+        the measure word, else the group words before it ("the
+        school average among those" is the school's average, not
+        any average)."""
+        return self.post_terms or self.measure_terms
 
 
 @dataclass(frozen=True)
@@ -376,15 +432,51 @@ def _deterministic(text: str) -> WindowContract | None:
 def _same_measure(one: MeasureScope, other: MeasureScope) -> bool:
     """Whether two contracts could name the same measure.
 
-    Kinds must overlap, and identity terms must overlap or be absent
-    on a side: "average watts across all" and "average temperature
-    among those" are different measures, but a bare "average among
-    those" could be either, so it contradicts a wider average.
+    Kind sets must match, and the identity after the measure word
+    must match or be absent on a side: "average watts across all"
+    and "average temperature among those" are different measures,
+    and so are "average lab fee" and "average materials fee", which
+    share only the token "fee", and "average units" and "average
+    unit price". Group words before the measure do not distinguish:
+    "department minimum tuition" and "minimum tuition" name one
+    measure. A bare "average among those" could be any average, so
+    it contradicts a wider one. A nested phrase ("smallest
+    department total") is a different aggregation from its inner
+    kind alone, so kind sets compare whole, not by overlap.
+
+    A group-only phrase ("the department minimum among those")
+    names no column: it contradicts a wider measure only when that
+    measure's phrase names the same group ("minimum units for
+    every department"), not when the group is a different one
+    ("the school average among those" beside a wider average
+    units). Comparing group identity with column identity as
+    equals would miss the contradiction and hold a correct answer.
     """
-    if not one.measures & other.measures:
+    if one.measures != other.measures:
         return False
-    one_terms, other_terms = one.measure_terms, other.measure_terms
-    return not one_terms or not other_terms or bool(one_terms & other_terms)
+    if one.post_terms and other.post_terms:
+        return one.post_terms == other.post_terms
+    if not one.post_terms and not other.post_terms:
+        return not one.identity or not other.identity or one.identity == other.identity
+    column, group = (one, other) if one.post_terms else (other, one)
+    # The group may be named after the cue ("minimum units for
+    # every department"), outside measure_terms, so compare
+    # against the whole phrase's identity.
+    return not group.identity or group.identity <= identity_terms(column.measure_phrase)
+
+
+def _identity_run(text: str) -> list[str]:
+    """Contiguous identity words at the start of *text*.
+
+    Stops at the first word carrying no identity, so "units by
+    department" gives ["units"] and "by department" gives [].
+    """
+    words: list[str] = []
+    for word in re.findall(r"[a-z]+", text.lower()):
+        if not identity_terms(word):
+            break
+        words.append(word)
+    return words
 
 
 def _shared_measures(clause: str, tail: str) -> list[tuple[Measure, str]]:
@@ -404,14 +496,17 @@ def _shared_measures(clause: str, tail: str) -> list[tuple[Measure, str]]:
             clause,
         )
     )
-    # Adjacent measures must be joined by a bare conjunction, with no
-    # scope cue between them: "average units across all courses and
-    # minimum units among those" is two clauses, not a shared one.
+    # Adjacent measures must be joined by a conjunction or comma,
+    # with no scope cue between them: "average units across all
+    # courses and minimum units among those" is two clauses, not a
+    # shared one. An Oxford list ("average, minimum and maximum
+    # units") shares one clause; nested measures ("smallest
+    # department total") have no joiner and stay one measure.
     gaps = [
         clause[one.end() : other.start()] for one, other in zip(measures, measures[1:])
     ]
     if len(measures) < 2 or not all(
-        re.search(r"\b(?:and|or)\b", gap)
+        re.search(r",|\b(?:and|or)\b", gap)
         and not re.search(
             r"\b(?:across|among|over|within|all|every|those|these|shown|"
             r"retained|remaining|displayed|filtered)\b",
@@ -420,15 +515,127 @@ def _shared_measures(clause: str, tail: str) -> list[tuple[Measure, str]]:
         for gap in gaps
     ):
         return []
-    entries: list[tuple[Measure, str]] = []
+    segments: list[str] = []
     for index, measure in enumerate(measures):
         end = measures[index + 1].start() if index + 1 < len(measures) else len(clause)
         segment = clause[measure.start() : end].strip(" ,")
-        segment = re.sub(r"\b(?:and|or)$", "", segment).strip(" ,")
+        segments.append(re.sub(r"\b(?:and|or)$", "", segment).strip(" ,"))
+    # Identity stated once in the clause names every measure in it:
+    # "average and minimum units" is average units and minimum
+    # units, and "average units and minimum" reads the same way.
+    # Without it a bare entry is identity-free and a displayed
+    # measure of another column contradicts it. Two different
+    # identities stated ("average units and average price") keep
+    # their own; nothing distributes. The identity run stops at a
+    # grouping preposition: "average and minimum by department"
+    # states no column identity to share.
+    identities = {
+        tuple(_identity_run(segment[len(measure.group(1)) :]))
+        for measure, segment in zip(measures, segments)
+    } - {()}
+    shared_words = list(next(iter(identities))) if len(identities) == 1 else []
+    entries: list[tuple[Measure, str]] = []
+    for measure, segment in zip(measures, segments):
+        if shared_words and not _identity_run(segment[len(measure.group(1)) :]):
+            segment = f"{segment} {' '.join(shared_words)}"
         entry = (_measure_of(measure.group(1)), f"{segment} {tail}".strip())
         if entry not in entries:
             entries.append(entry)
     return entries
+
+
+_GROUP_PREFIX_STOP = frozenset(
+    {
+        "the",
+        "their",
+        "its",
+        "and",
+        "but",
+        "with",
+        "plus",
+        "report",
+        "show",
+        "list",
+        "display",
+        "return",
+        "only",
+        "above",
+        "below",
+        "over",
+        "under",
+        "among",
+        "across",
+        "within",
+        "for",
+        "per",
+        "by",
+        "each",
+        "every",
+        "using",
+        "all",
+        "those",
+        "these",
+        "that",
+        "this",
+    }
+)
+
+
+def _group_prefix(text: str, start: int) -> str:
+    """Group words immediately before a measure at *start*.
+
+    The measure regexes start at the measure word, leaving "the
+    school average among those" as a bare average that contradicts
+    any wider average. The trailing group words are its identity.
+    """
+    # Only the current clause segment: in "above 5 units, department
+    # minimum across all" the display's "units" is not group identity.
+    before = re.split(r"[,;.?!]", text[:start])[-1]
+    words = list(re.finditer(r"[a-z][a-z'-]*", before))
+    if not words or before[words[-1].end() :].strip():
+        return ""
+    kept: list[str] = []
+    for word in reversed(words[-3:]):
+        if word.group(0) in _GROUP_PREFIX_STOP or not identity_terms(word.group(0)):
+            break
+        kept.append(word.group(0))
+    return " ".join(reversed(kept)) + " " if kept else ""
+
+
+def _clause_first(clause: str, measures: list[re.Match[str]]) -> re.Match[str]:
+    """First measure of the scoped clause ending at the last measure.
+
+    A comma or "with" before the last measure usually starts its
+    clause ("above their department average, with the department
+    minimum over all"), but a three-measure list ("average, minimum
+    and maximum units") is one clause however it is punctuated.
+    """
+    last = measures[-1]
+    clause_start = max(
+        clause.rfind(",", 0, last.start()),
+        clause.rfind(";", 0, last.start()),
+        clause.rfind(" with ", 0, last.start()),
+    )
+    first = next(m for m in measures if m.start() > clause_start)
+    if len(measures) >= 3:
+        # Walk back over bare joiners: a list measure is joined to
+        # the next by comma/conjunction with at most its identity
+        # between, never by a display clause.
+        index = len(measures) - 1
+        while index > 0:
+            gap = clause[measures[index - 1].end() : measures[index].start()]
+            # A list gap is identity words plus a joiner, nothing
+            # else: ", the " before "the minimum and maximum" is a
+            # display clause ending, not a list joiner.
+            words = re.findall(r"[a-z]+", gap)
+            joiner = "," in gap or any(w in ("and", "or") for w in words)
+            bare = all(identity_terms(w) or w in ("and", "or") for w in words)
+            if not joiner or not bare:
+                break
+            index -= 1
+        if len(measures) - index >= 3:
+            return measures[index]
+    return first
 
 
 def _filtered_measures(text: str) -> list[MeasureScope]:
@@ -456,19 +663,20 @@ def _filtered_measures(text: str) -> list[MeasureScope]:
             if scope not in scopes:
                 scopes.append(scope)
             continue
-        clause_start = max(
-            phrase.rfind(",", 0, last.start()),
-            phrase.rfind(";", 0, last.start()),
-            phrase.rfind(" with ", 0, last.start()),
-        )
-        first = next(m for m in measures if m.start() > clause_start)
+        first = _clause_first(phrase, measures)
         clause = phrase[first.start() :]
         cue = _FILTERED_CUE_PHRASE.search(clause)
         shared = _shared_measures(
             clause[: cue.start()] if cue else clause,
             clause[cue.start() :] if cue else "",
         )
-        entries = shared or [(_measure_of(last.group(1)), phrase[last.start() :])]
+        entries = shared or [
+            (
+                _measure_of(last.group(1)),
+                _group_prefix(text, match.start() + last.start())
+                + phrase[last.start() :],
+            )
+        ]
         for measure, measure_phrase in entries:
             scope = MeasureScope(
                 scope="displayed", measure=measure, measure_phrase=measure_phrase
@@ -537,8 +745,9 @@ def _broad_measures(text: str) -> list[tuple[Measure, str]]:
             )
         )
         for candidate in re.finditer(
-            r"(?:[,;]\s*|\b(?:and|but|with|plus)\s+)(?:the\s+)?"
-            r"(minimum|min|smallest|lowest|maximum|max|largest|highest|"
+            r"(?:[,;]\s*|\b(?:and|but|with|plus)\s+)"
+            + _GROUPED_HEAD
+            + r"(minimum|min|smallest|lowest|maximum|max|largest|highest|"
             r"average|mean|total|sum|count)\b",
             rest,
         ):
@@ -550,26 +759,40 @@ def _broad_measures(text: str) -> list[tuple[Measure, str]]:
             # beside a wider average units, "average materials fee"
             # beside a wider average lab fee) is another measure:
             # only identity terms already in the head restate it.
-            if head_measures and _measure_of(candidate.group(1)) == _measure_of(
+            if head_measures and _measure_of(candidate.group(2)) == _measure_of(
                 head_measures[-1].group(1)
             ):
                 following = re.split(
                     r"\b(?:among|across|over|within)\b|[,;]",
                     rest[candidate.end() :],
                 )[0]
-                following_terms = identity_terms(following)
-                # Reference terms are the measure clause and its broad
-                # noun phrase only: a display clause naming the other
-                # column ("only courses with price above 100, and the
-                # average price among those") must not make that
-                # measure a restatement of this one.
+                # The candidate's group words are identity too: "the
+                # school average among those" beside a wider average
+                # is another measure, not a restatement, while "the
+                # department average taken among those" after "for
+                # every department" restates this one.
+                following_terms = identity_terms(candidate.group("head") + following)
+                # Restatement must state the head's whole identity:
+                # "average units among those" beside a wider "average
+                # unit price" is a different measure, though its
+                # identity is included in the head's. Extra terms may
+                # only be group words the head clause already names
+                # ("the average department units among online" after
+                # "for every department"). A bare same-kind appositive
+                # ("the average taken among those") states no
+                # identity and restates this measure.
+                head_identity = identity_terms(
+                    " ".join(_identity_run(head[head_measures[-1].end() :]))
+                )
                 broad_noun = re.split(
                     r"[,;]|\b(?:and|but|only|with|plus|for|per|by|in|grouped)\b",
                     rest,
                     maxsplit=1,
                 )[0]
-                if following_terms <= identity_terms(
-                    head[head_measures[-1].start() :] + broad_noun
+                named = identity_terms(head + broad_noun)
+                if not following_terms or (
+                    head_identity <= following_terms
+                    and following_terms - head_identity <= named
                 ):
                     continue
             boundary = candidate
@@ -594,16 +817,12 @@ def _broad_measures(text: str) -> list[tuple[Measure, str]]:
         # The measure phrase runs from the first measure in the scoped
         # measure's clause to the broad noun, without the display clause
         # that may follow it.
-        clause_start = max(
-            head.rfind(",", 0, last.start()),
-            head.rfind(";", 0, last.start()),
-            head.rfind(" with ", 0, last.start()),
-        )
-        first = next(m for m in measures if m.start() > clause_start)
+        first = _clause_first(head, measures)
         tail = phrase[cue.start() :] if cue else ""
         tail = re.split(
-            r"[,;]|\bbut\b|\bonly\b|\b(?:and|with|plus)\s+(?:the\s+)?"
-            r"(?:minimum|min|smallest|lowest|maximum|max|largest|highest|"
+            r"[,;]|\bbut\b|\bonly\b|\b(?:and|with|plus)\s+"
+            + _GROUPED_HEAD
+            + r"(?:minimum|min|smallest|lowest|maximum|max|largest|highest|"
             r"average|mean|total|sum|count)\b",
             tail,
         )[0].strip()
@@ -623,7 +842,8 @@ def _broad_measures(text: str) -> list[tuple[Measure, str]]:
         entries = _shared_measures(head[first.start() :].strip(), tail) or [
             (
                 _measure_of(last.group(1)),
-                f"{head[first.start() :].strip()} {tail}".strip(),
+                _group_prefix(text, match.start() + first.start())
+                + f"{head[first.start() :].strip()} {tail}".strip(),
             )
         ]
         for entry in entries:

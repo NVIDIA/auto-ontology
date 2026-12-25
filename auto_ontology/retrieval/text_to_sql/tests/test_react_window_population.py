@@ -19,6 +19,7 @@ import sqlite3
 
 import pytest
 import sqlglot
+from langchain_core.messages import AIMessage
 
 from auto_ontology.retrieval.text_to_sql.react import (
     config,
@@ -30,7 +31,9 @@ from auto_ontology.retrieval.text_to_sql.react import run_sql as run_sql_module
 from auto_ontology.retrieval.text_to_sql.react.context import ToolContext
 from auto_ontology.retrieval.text_to_sql.tests.react_fakes import (
     FakeCatalog,
+    ScriptedModel,
     SQLiteConnector,
+    call,
 )
 
 ROWS = [
@@ -690,6 +693,318 @@ def test_same_kind_shared_token_is_another_measure(ctx: ToolContext) -> None:
     FROM courses WHERE units > 5
     """
     assert loop.submit(ctx, sql, "x")[1] is None
+
+
+def test_distinct_measures_sharing_a_token_keep_their_scopes(
+    ctx: ToolContext,
+) -> None:
+    """Average lab fee across all beside average materials fee among
+    those: the shared token "fee" does not make them one measure, so
+    neither contract is dropped as a contradiction."""
+    _ctx_for(
+        ctx,
+        "Show only courses above 5 units. Report average lab fee across "
+        "all courses. Report average materials fee among those courses.",
+    )
+    assert {
+        (s.scope, s.measure) for s in window_scope.contract(ctx).scoped_measures
+    } == {("all", "avg"), ("displayed", "avg")}
+    broad = """
+    SELECT units, AVG(price) OVER () AS lab_fee
+    FROM courses WHERE units > 5
+    """
+    displayed = """
+    SELECT units, AVG(price) OVER () AS materials_fee
+    FROM courses WHERE units > 5
+    """
+    assert loop.submit(ctx, broad, "x")[1] is None
+    assert loop.submit(ctx, displayed, "x")[1] is not None
+
+
+def test_grouped_measure_heads_bound_the_clause(ctx: ToolContext) -> None:
+    """ "the department average units across all courses and the
+    department minimum units among those courses": the grouped head
+    starts the minimum's clause, so its among-phrase does not veto
+    the wider average."""
+    _ctx_for(
+        ctx,
+        "Show only courses above 5 units, with the department average "
+        "units across all courses and the department minimum units "
+        "among those courses.",
+    )
+    assert {
+        (s.scope, s.measure) for s in window_scope.contract(ctx).scoped_measures
+    } == {("all", "avg"), ("displayed", "min")}
+    broad = """
+    SELECT units, AVG(units) OVER () AS a FROM courses WHERE units > 5
+    """
+    displayed = """
+    SELECT units, MIN(units) OVER () AS m FROM courses WHERE units > 5
+    """
+    assert loop.submit(ctx, broad, "x")[1] is None
+    assert loop.submit(ctx, displayed, "x")[1] is not None
+
+
+def test_shared_trailing_identity_names_each_measure(ctx: ToolContext) -> None:
+    """ "average and minimum units across all" names units for both;
+    a displayed average price is a different measure and does not
+    contradict the wider average units."""
+    _ctx_for(
+        ctx,
+        "Show only courses above 5 units. Report average and minimum "
+        "units across all courses. Report average price among those "
+        "courses.",
+    )
+    assert {
+        (s.scope, s.measure) for s in window_scope.contract(ctx).scoped_measures
+    } == {("all", "avg"), ("all", "min"), ("displayed", "avg")}
+    avg_window = """
+    SELECT units, AVG(units) OVER () AS a FROM courses WHERE units > 5
+    """
+    min_window = """
+    SELECT units, MIN(units) OVER () AS m FROM courses WHERE units > 5
+    """
+    displayed = """
+    SELECT units, AVG(price) OVER () AS a FROM courses WHERE units > 5
+    """
+    assert loop.submit(ctx, avg_window, "x")[1] is None
+    assert loop.submit(ctx, min_window, "x")[1] is None
+    assert loop.submit(ctx, displayed, "x")[1] is not None
+
+
+def test_kind_mismatched_scope_does_not_suppress_the_hold(
+    ctx: ToolContext,
+) -> None:
+    """A wider average units does not speak for a narrowed minimum
+    just because the finding names units: specificity needs the
+    scope's kind to be able to name the finding."""
+    _ctx_for(
+        ctx,
+        "Show only courses above 5 units. Report the minimum across "
+        "all courses. Report average units across all courses.",
+    )
+    min_window = """
+    SELECT units, MIN(units) OVER () AS m FROM courses WHERE units > 5
+    """
+    avg_window = """
+    SELECT units, AVG(units) OVER () AS a FROM courses WHERE units > 5
+    """
+    assert loop.submit(ctx, min_window, "x")[1] is None
+    assert loop.submit(ctx, avg_window, "x")[1] is None
+
+
+def test_identity_position_distinguishes_measures(ctx: ToolContext) -> None:
+    """Identity after the measure word distinguishes ("average units"
+    vs "average unit price", "average lab fee" vs a materials-fee
+    window sharing only "fee"); group words before it do not
+    ("department minimum tuition" is "minimum tuition")."""
+    avg_units = """
+    SELECT units, AVG(units) OVER () AS a FROM courses WHERE units > 5
+    """
+    _ctx_for(
+        ctx,
+        "Show only courses above 5 units. Report average units across "
+        "all courses. Report average unit price among those courses.",
+    )
+    assert loop.submit(ctx, avg_units, "x")[1] is None
+    _ctx_for(
+        ctx,
+        "Show only courses above 5 units with the average lab fee across all courses.",
+    )
+    materials = """
+    SELECT units, AVG(price) OVER () AS materials_fee
+    FROM courses WHERE units > 5
+    """
+    assert loop.submit(ctx, materials, "x")[1] is not None
+    _ctx_for(
+        ctx,
+        "Show only courses above 5 units. Report department minimum "
+        "tuition across all courses. Report minimum tuition among "
+        "those courses.",
+    )
+    assert window_scope.contract(ctx).scope == "unknown"
+
+
+def test_shared_clause_lists_and_group_heads(ctx: ToolContext) -> None:
+    """An Oxford list shares one clause, identity stated once names
+    every measure in it either way round, and a grouped displayed
+    head ("the school average among those") is its own measure."""
+    avg_units = """
+    SELECT units, AVG(units) OVER () AS a FROM courses WHERE units > 5
+    """
+    _ctx_for(
+        ctx,
+        "Show only courses above 5 units. Report average, minimum and "
+        "maximum units across all courses.",
+    )
+    assert loop.submit(ctx, avg_units, "x")[1] is None
+    _ctx_for(
+        ctx,
+        "Show only courses above 5 units. Report average units and "
+        "minimum across all courses. Report minimum price among "
+        "those courses.",
+    )
+    min_units = """
+    SELECT units, MIN(units) OVER () AS m FROM courses WHERE units > 5
+    """
+    assert loop.submit(ctx, min_units, "x")[1] is None
+    _ctx_for(
+        ctx,
+        "Show only courses above 5 units with the average units "
+        "across all courses and the school average among those "
+        "courses.",
+    )
+    assert loop.submit(ctx, avg_units, "x")[1] is None
+
+
+def test_group_only_phrase_contradicts_its_own_group(ctx: ToolContext) -> None:
+    """ "the department minimum among those" names no column, but it
+    contradicts a wider minimum for every department; grouping words
+    before the cue ("average units per department across all") are
+    not column identity either."""
+    dept_min = """
+    SELECT department, units,
+           MIN(units) OVER (PARTITION BY department) AS dept_min
+    FROM courses WHERE units > 5
+    """
+    for question in (
+        "Show only courses above 5 units with the minimum units for "
+        "every department. Take the department minimum among those "
+        "courses.",
+        "Show only courses above 5 units with the minimum units for "
+        "every department, using the department minimum among those "
+        "courses.",
+    ):
+        _ctx_for(ctx, question)
+        assert loop.submit(ctx, dept_min, "x")[1] is not None, question
+    avg_units = """
+    SELECT department, units,
+           AVG(units) OVER (PARTITION BY department) AS a
+    FROM courses WHERE units > 5
+    """
+    _ctx_for(
+        ctx,
+        "Show only courses above 5 units with the average units per "
+        "department across all courses.",
+    )
+    assert loop.submit(ctx, avg_units, "x")[1] is None
+    _ctx_for(
+        ctx,
+        "Show only courses above 5 units with the minimum units in "
+        "each department across all courses.",
+    )
+    assert loop.submit(ctx, dept_min, "x")[1] is None
+
+
+def test_subset_identity_is_not_a_restatement(ctx: ToolContext) -> None:
+    """ "average units among those" beside a wider "average unit
+    price" is a different measure, though its identity is a subset
+    of the head's; the wider contract must survive in both orders."""
+    narrowed_price = """
+    SELECT units, AVG(price) OVER () AS unit_price
+    FROM courses WHERE units > 5
+    """
+    _ctx_for(
+        ctx,
+        "Show only courses above 5 units, report average unit price "
+        "across all courses and average units among those courses.",
+    )
+    assert loop.submit(ctx, narrowed_price, "x")[1] is None
+    _ctx_for(
+        ctx,
+        "Show only courses above 5 units, report average units among "
+        "those courses and average unit price across all courses.",
+    )
+    assert loop.submit(ctx, narrowed_price, "x")[1] is None
+
+
+def test_phrase_with_more_words_than_column_still_holds(
+    ctx: ToolContext,
+) -> None:
+    """ "average unit price" against AVG(price) is a full match even
+    though the phrase uses more words than the column name."""
+    _ctx_for(
+        ctx,
+        "Show only courses above 5 units with the average unit price "
+        "across all courses.",
+    )
+    narrowed = """
+    SELECT units, AVG(price) OVER () AS a FROM courses WHERE units > 5
+    """
+    assert loop.submit(ctx, narrowed, "x")[1] is None
+
+
+def test_last_attempt_exception_waits_for_the_final_turn(
+    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Earlier calls in one reply can exhaust the tool-call budget
+    before a submission, but the loop still offers a final model
+    turn after it: the held shape is refused there, not accepted
+    unresolved a turn early."""
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_MAX_TOOL_CALLS", "2")
+    question = (
+        "Show only courses above 5 units. Report minimum units across all courses."
+    )
+    held = """
+    SELECT units, MIN(units) OVER () AS m FROM courses WHERE units > 5
+    """
+    correct = """
+    SELECT units, m FROM (
+        SELECT units, MIN(units) OVER () AS m FROM courses
+    ) measured WHERE units > 5
+    """
+    model = ScriptedModel(
+        [
+            AIMessage(
+                content="",
+                tool_calls=[
+                    call("run_sql", "1", sql="SELECT units FROM courses"),
+                    call("run_sql", "2", sql="SELECT price FROM courses"),
+                    call("submit", "3", sql=held, response="x"),
+                ],
+            ),
+            AIMessage(
+                content="",
+                tool_calls=[call("submit", "4", sql=correct, response="x")],
+            ),
+        ]
+    )
+    result = loop.run_episode(model, ctx, question)
+    assert result.reason == "submitted"
+    assert result.submission is not None
+    assert "WHERE units > 5" in result.submission.sql
+    assert not result.window_population_unresolved
+    observations = [t["content"] for t in result.trajectory if t["role"] == "tool"]
+    assert any(o.startswith("Not accepted.") for o in observations)
+
+
+def test_final_turn_still_accepts_unresolved(
+    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On the final model turn itself there is no correction turn
+    left, so the held shape is accepted and marked unresolved."""
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_MAX_TOOL_CALLS", "1")
+    question = (
+        "Show only courses above 5 units. Report minimum units across all courses."
+    )
+    held = """
+    SELECT units, MIN(units) OVER () AS m FROM courses WHERE units > 5
+    """
+    model = ScriptedModel(
+        [
+            AIMessage(
+                content="",
+                tool_calls=[call("run_sql", "1", sql="SELECT units FROM courses")],
+            ),
+            AIMessage(
+                content="",
+                tool_calls=[call("submit", "2", sql=held, response="x")],
+            ),
+        ]
+    )
+    result = loop.run_episode(model, ctx, question)
+    assert result.reason == "submitted"
+    assert result.window_population_unresolved
 
 
 def test_display_clause_naming_other_column_is_not_restatement(
