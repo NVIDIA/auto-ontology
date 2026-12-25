@@ -27,6 +27,7 @@ from typing import Any, Protocol
 
 import sqlglot
 from sqlglot import exp
+from sqlglot.optimizer.normalize_identifiers import normalize_identifiers
 
 from auto_ontology.connectors.base import SQLDatabase
 from auto_ontology.dal.datasources import (
@@ -41,7 +42,6 @@ from auto_ontology.retrieval.text_to_sql.agents.sql_execution import (
 from auto_ontology.retrieval.text_to_sql.chat_sql import execute_chat_sql
 from auto_ontology.retrieval.text_to_sql.connector_routing import (
     databases_for_sql,
-    is_real_table,
     resolve_connector_for_sql,
     wildcard_for,
 )
@@ -181,6 +181,102 @@ def catalog_table(name: str, schema: str | None, catalog: CatalogNames) -> str:
     if wildcard and catalog.columns(wildcard, schema) is not None:
         return wildcard
     return name
+
+
+# A CTE can read the ones before it, and itself with RECURSIVE. Some databases let
+# it read itself without RECURSIVE, or later ones, always or only with RECURSIVE.
+# MySQL lets it read no later ones, but MariaDB, which shares its dialect, does.
+_READS_ITSELF = frozenset({"fabric", "oracle", "snowflake", "sqlite", "tsql"})
+_READS_LATER = frozenset({"clickhouse", "hive", "sqlite", "teradata"})
+_READS_LATER_IF_RECURSIVE = frozenset({"bigquery", "mysql", "postgres"})
+# Names that differ only in case are the same in Dremio and Teradata, even in quotes.
+# In the others, a setting of the server decides, so they can be the same. Snowflake
+# has one for quoted names, but it is off by default, and its docs advise against it.
+_IGNORES_CASE = frozenset(
+    {"doris", "dremio", "fabric", "mysql", "singlestore", "starrocks", "teradata"}
+)
+
+
+def is_real_table(table: exp.Table, dialect: str | None) -> bool:
+    """Whether *table* is a table of the database, not a CTE's name or an alias.
+
+    Databases differ in when a name means a CTE, so this goes by *dialect*.
+
+    SQL never qualifies a CTE's name, except for DuckDB's ``recurring.t``: inside
+    the recursive CTE ``t``, all its rows so far. A name in a hint, like
+    ``/*+ BROADCAST(o) */``, is an alias, and SQLGlot also makes a Table of the
+    name of a function declared in WITH.
+    """
+    if not table.name or table.find_ancestor(exp.Hint, exp.UserDefinedFunction):
+        return False
+    ctes = _known_ctes(table, dialect)
+    if table.args.get("db") or table.args.get("catalog"):
+        if dialect != "duckdb" or table.db.lower() != "recurring":
+            return True
+        ctes = (cte for cte in ctes if _contains(cte, table))
+    name = _folded(table.this, dialect)
+    return not any(
+        _folded(cte.args["alias"].this, dialect) == name
+        for cte in ctes
+        if not cte.args.get("scalar")  # a value, which ClickHouse can name in WITH
+    )
+
+
+def _folded(name: exp.Expression, dialect: str | None) -> str:
+    """*name* as *dialect* compares it: in some, quotes keep its case."""
+    if dialect in _IGNORES_CASE:
+        return name.name.lower()
+    return normalize_identifiers(name.copy(), dialect=dialect).name
+
+
+def _known_ctes(table: exp.Table, dialect: str | None) -> Iterator[exp.CTE]:
+    """The CTEs that can be read where *table* stands.
+
+    Those of a WITH are known in its query, and to the CTEs after them.
+    """
+    node: exp.Expression = table
+    while node.parent is not None:
+        inner, node = node, node.parent
+        if not isinstance(node, exp.With):
+            clause = node.args.get("with_") or node.args.get("with")
+            if clause is not None and clause is not inner:
+                yield from clause.expressions
+            continue
+        if not isinstance(inner, exp.CTE):
+            continue  # a function, which Trino can declare in WITH
+        recursive = bool(node.args.get("recursive"))
+        yield from node.expressions[: inner.index]
+        if dialect in _READS_LATER or (
+            recursive and dialect in _READS_LATER_IF_RECURSIVE
+        ):
+            yield from node.expressions[inner.index + 1 :]
+        if (recursive or dialect in _READS_ITSELF) and _recurses(inner, table, dialect):
+            yield inner
+
+
+def _recurses(cte: exp.CTE, table: exp.Table, dialect: str | None) -> bool:
+    """Whether *table* stands where *cte* can read itself.
+
+    That is any branch of a UNION but the first, which starts the recursion. In
+    DuckDB, it is only the last one, and none in a UNION BY NAME. In MariaDB, which
+    shares MySQL's dialect, it can be any.
+    """
+    if dialect == "mysql":
+        return True
+    body = cte.this.unnest()
+    if dialect == "duckdb":
+        return (
+            isinstance(body, exp.Union)
+            and not body.args.get("by_name")
+            and _contains(body.expression, table)
+        )
+    while isinstance(body, exp.SetOperation):
+        body = body.this
+    return not _contains(body, table)
+
+
+def _contains(part: exp.Expression, table: exp.Table) -> bool:
+    return any(t is table for t in part.find_all(exp.Table))
 
 
 def scope_tables(select: exp.Select | None) -> list[exp.Expression]:

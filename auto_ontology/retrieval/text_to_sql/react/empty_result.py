@@ -51,7 +51,6 @@ from sqlglot import exp
 from auto_ontology.connectors.base import SQLDatabase
 from auto_ontology.infra.feature_flags import get_sql_query_timeout_seconds
 from auto_ontology.retrieval.text_to_sql.agents.sql_execution import QueryResponse
-from auto_ontology.retrieval.text_to_sql.connector_routing import is_real_table
 from auto_ontology.retrieval.text_to_sql.db_probe import ProbeExecutor
 from auto_ontology.retrieval.text_to_sql.react import config
 from auto_ontology.retrieval.text_to_sql.react.context import ToolContext
@@ -59,6 +58,7 @@ from auto_ontology.retrieval.text_to_sql.react.run_sql import (
     CatalogNames,
     catalog_for,
     catalog_table,
+    is_real_table,
     scope_tables,
 )
 

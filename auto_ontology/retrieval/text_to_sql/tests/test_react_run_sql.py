@@ -191,6 +191,12 @@ def test_run_sql_refuses_an_unseen_table_despite_its_namesake(
             "WITH FUNCTION twice(x integer) RETURNS integer RETURN x * 2 "
             "WITH a AS (SELECT 1 AS n) SELECT twice(n) FROM a",
         ),
+        # Trino refuses this one, but a model can write it.
+        (
+            "trino",
+            "WITH RECURSIVE FUNCTION f() RETURNS integer RETURN "
+            "(SELECT 1 FROM orders) SELECT order_id FROM orders",
+        ),
         (
             "clickhouse",
             "WITH (SELECT MIN(amount), MAX(amount) FROM orders) AS (low, high) "
@@ -247,6 +253,12 @@ def _unseen(sql: str, dialect: str) -> list[str]:
 @pytest.mark.parametrize(
     ("sql", "reads_the_cte"),
     [
+        # A CTE built from the table that has its name.
+        (
+            "WITH customers AS (SELECT status FROM customers) "
+            "SELECT status FROM customers",
+            set(),
+        ),
         # A CTE that reads itself, without RECURSIVE.
         (
             "WITH customers AS (SELECT 'x' AS status UNION ALL "
@@ -262,7 +274,21 @@ def _unseen(sql: str, dialect: str) -> list[str]:
         (
             "WITH RECURSIVE a AS (SELECT status FROM customers), "
             "customers AS (SELECT 'x' AS status) SELECT status FROM a",
-            {"bigquery", "clickhouse", "hive", "postgres", "sqlite", "teradata"},
+            {
+                "bigquery",
+                "clickhouse",
+                "hive",
+                "mysql",
+                "postgres",
+                "sqlite",
+                "teradata",
+            },
+        ),
+        # In MariaDB, the branch that reads the CTE can come first.
+        (
+            "WITH RECURSIVE customers AS (SELECT status FROM customers UNION ALL "
+            "SELECT 'x' AS status) SELECT status FROM customers",
+            {"mysql"},
         ),
         # In DuckDB, only the last branch of a UNION can read its CTE.
         (
@@ -319,7 +345,13 @@ def test_quotes_keep_the_case_of_a_name_in_some_databases(
     sql = 'WITH "Customers" AS (SELECT 1 AS n) SELECT c.status FROM customers c'
 
     assert (_unseen(sql, dialect) == []) is same
-    assert _unseen(sql.replace('"', ""), dialect) == []
+
+
+@pytest.mark.parametrize("dialect", sorted(_DIALECTS))
+def test_only_clickhouse_always_tells_names_apart_by_case(dialect: str) -> None:
+    sql = "WITH Customers AS (SELECT 1 AS n) SELECT c.status FROM customers c"
+
+    assert (_unseen(sql, dialect) == []) is (dialect != "clickhouse")
 
 
 @pytest.mark.parametrize("cte", ["orders", "spend"])
@@ -641,6 +673,21 @@ def test_run_sql_checks_before_touching_the_database(
     assert text.startswith("Not run.")
     assert connector.executed == []
     assert ctx.sql_runs == 0
+
+
+def test_run_sql_goes_by_the_rules_of_its_database(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """In SQLite, a CTE can read a later one, so this does not read the table."""
+    monkeypatch.setattr(tool, "catalog_for", lambda *_: CATALOG)
+    ctx = ToolContext(connectors=[SQLiteConnector(SHOP_SCRIPT)])
+
+    text = tool.run_sql(
+        ctx,
+        "WITH a AS (SELECT status FROM customers), "
+        "customers AS (SELECT 'x' AS status) SELECT status FROM a",
+    )
+    assert text.splitlines() == ["1 rows", "status", "x"]
 
 
 def test_run_sql_refuses_a_table_retrieve_never_named(
