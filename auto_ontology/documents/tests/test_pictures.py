@@ -168,6 +168,35 @@ def test_a_failed_picture_does_not_fail_the_document(reader: Install) -> None:
     assert _counts(document) == (2, 1, 1)
 
 
+def test_an_answer_that_cannot_be_decoded_does_not_fail_the_document(
+    reader: Install,
+) -> None:
+    reader(
+        lambda _: httpx.Response(
+            200,
+            headers={"Content-Encoding": "gzip"},
+            stream=httpx.ByteStream(b"not gzip"),
+        )
+    )
+
+    document = read_pictures(_deck(_picture()))
+
+    assert document.elements[0].text == "Intro"
+    assert _counts(document) == (1, 0, 1)
+
+
+def test_an_invalid_address_does_not_fail_the_document(
+    reader: Install, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PARSE_ENDPOINT", "http://host:port/v1")
+    reader(lambda _: pytest.fail("the picture was sent"))
+
+    document = read_pictures(_deck(_picture()))
+
+    assert document.elements[0].text == "Intro"
+    assert _counts(document) == (1, 0, 1)
+
+
 def test_a_dead_endpoint_is_not_asked_for_every_picture(reader: Install) -> None:
     calls = 0
 

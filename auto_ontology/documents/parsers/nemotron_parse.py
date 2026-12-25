@@ -20,13 +20,15 @@ The text is the same either way, a run of regions in reading order::
 
     <x_0.1><y_0.2>text<x_0.9><y_0.3><class_Text>
 
-with boxes as fractions of the image and tables as LaTeX ``tabular``.
+with boxes as fractions of the image. The API reference shows tables as LaTeX
+``tabular``; the model also writes them as HTML or markdown, so all are read.
 """
 
 from __future__ import annotations
 
 import base64
 import io
+import itertools
 import logging
 import random
 import re
@@ -35,6 +37,7 @@ from collections import deque
 from collections.abc import Iterable, Iterator
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
+from html.parser import HTMLParser
 from types import TracebackType
 from typing import Any, Self
 from urllib.parse import urlsplit
@@ -55,6 +58,9 @@ PARSER_NAME = "nemotron-parse"
 MAX_IMAGE_SIZE = (1664, 2048)
 
 _ATTEMPTS = 4
+# Being over a quota passes with time, and a quota is often counted per minute:
+# these attempts wait longer than one.
+_RATE_LIMITED_ATTEMPTS = 7
 _BACKOFF_SECONDS = 2.0
 _BACKOFF_MAX_SECONDS = 30.0
 
@@ -68,7 +74,9 @@ _CHAT_MAX_TOKENS = 8744
 # A page this uniform has nothing to read. About 340 pixels of a full-size
 # page, less than half of a lone page number at body size.
 _BLANK_INK_FRACTION = 0.0001
-_INK_CONTRAST = 32
+# Above the grain of a scanned empty page and below pale grey text on white. Text
+# taken for noise is lost without a trace, so this errs towards sending.
+_INK_CONTRAST = 24
 
 
 class PageReaderDownError(ParseFailedError):
@@ -96,17 +104,26 @@ def parse_model() -> str:
 def parsing_available() -> bool:
     """Whether an endpoint is configured to read pages and pictures.
 
-    A self-hosted server may need no key; NVIDIA's hosted ones always do.
+    A self-hosted server may need no key; NVIDIA's hosted ones always do. The
+    model has no default for every key, and is stored with each document.
     """
     endpoint = resolve("PARSE", "ENDPOINT")
-    if not endpoint:
+    if not endpoint or not parse_model():
         return False
-    host = urlsplit(endpoint).hostname or ""
+    try:
+        host = urlsplit(endpoint).hostname or ""
+    except ValueError:
+        return False
     return not host.endswith(".nvidia.com") or bool(resolve("PARSE", "API_KEY"))
 
 
 def fit_image(image: Image.Image) -> Image.Image:
     """*image* as RGB on white, shrunk if needed to the size the model reads."""
+    if image.mode.startswith("I;16"):
+        # Pillow would clip 16-bit grey at 255, which turns most of it white.
+        image = image.convert("I").point(lambda level: level * (1 / 257)).convert("L")
+        # Still a 16-bit level, which means nothing in the 8-bit image.
+        image.info.pop("transparency", None)
     if image.has_transparency_data:
         rgba = image.convert("RGBA")
         image = Image.new("RGB", rgba.size, "white")
@@ -122,14 +139,20 @@ def is_blank(image: Image.Image) -> bool:
 
     Such an image is not sent: the model makes up text for it.
     """
-    histogram = image.convert("L").histogram()
+    # Each channel by itself: colours can differ and still be equally bright.
+    return not any(
+        _has_ink(channel.histogram()) for channel in image.convert("RGB").split()
+    )
+
+
+def _has_ink(histogram: list[int]) -> bool:
     background = histogram.index(max(histogram))
     ink = sum(
         count
         for level, count in enumerate(histogram)
         if abs(level - background) > _INK_CONTRAST
     )
-    return ink <= sum(histogram) * _BLANK_INK_FRACTION
+    return ink > sum(histogram) * _BLANK_INK_FRACTION
 
 
 class ParseClient:
@@ -144,7 +167,7 @@ class ParseClient:
         if not parsing_available():
             raise ParserUnavailableError(
                 "Reading pdf files and pictures needs a page reader, and none is "
-                "configured. Set PARSE_ENDPOINT and PARSE_API_KEY."
+                "configured. Set PARSE_ENDPOINT, PARSE_MODEL and PARSE_API_KEY."
             )
         endpoint = resolve("PARSE", "ENDPOINT").rstrip("/")
         self._hosted = endpoint.endswith("/parse")
@@ -222,11 +245,17 @@ class ParseClient:
     def _request(self, png: bytes) -> Any:
         """The decoded answer, retrying what may pass on its own."""
         delay = _BACKOFF_SECONDS
-        for attempt in range(1, _ATTEMPTS + 1):
+        for attempt in itertools.count(1):
+            attempts = _ATTEMPTS
             wait = delay * random.uniform(0.75, 1.25)
             try:
                 response = self._post(png)
-            except httpx.TransportError as exc:
+            except (httpx.InvalidURL, httpx.UnsupportedProtocol) as exc:
+                raise PageReaderDownError(
+                    "The page reader's address is not valid. An administrator "
+                    "should check PARSE_ENDPOINT."
+                ) from exc
+            except httpx.RequestError as exc:
                 problem = type(exc).__name__
             else:
                 if response.is_success:
@@ -242,11 +271,13 @@ class ParseClient:
                 ):
                     logger.warning("Parse %s: %s", problem, response.text[:500])
                     raise _refusal(response.status_code)
+                if response.status_code == 429:
+                    attempts = _RATE_LIMITED_ATTEMPTS
                 asked = response.headers.get("Retry-After", "")
                 if asked.isdecimal():
                     wait = max(wait, min(int(asked), _BACKOFF_MAX_SECONDS))
-            logger.warning("Parse attempt %d/%d: %s", attempt, _ATTEMPTS, problem)
-            if attempt == _ATTEMPTS or self._closing.wait(wait):
+            logger.warning("Parse attempt %d/%d: %s", attempt, attempts, problem)
+            if attempt >= attempts or self._closing.wait(wait):
                 break
             delay = min(delay * 2, _BACKOFF_MAX_SECONDS)
         raise PageReaderDownError(
@@ -379,10 +410,26 @@ def to_markdown(regions: Iterable[Region]) -> str:
 # Tables
 # ---------------------------------------------------------------------------
 
-_TABULAR = re.compile(r"\\begin\{tabular\}(.*?)\\end\{tabular\}", re.DOTALL)
-_RULE = re.compile(
-    r"\\(?:hline|toprule|midrule|bottomrule|cline\s*\{[^}]*\})(?![a-zA-Z])"
+_TABULAR_EDGE = re.compile(r"\\(begin|end)\{tabular\}")
+_INNERMOST_TABULAR = re.compile(
+    r"\\begin\{tabular\}((?:(?!\\begin\{tabular\}).)*?)\\end\{tabular\}", re.DOTALL
 )
+_HTML_EDGE = re.compile(r"<(?:(table)\b[^>]*|/table\s*)>", re.IGNORECASE)
+# A header row, the row of dashes that makes it a table, and the rows after it.
+_PIPE_TABLE = re.compile(
+    r"^[ \t]*\|.*\n"
+    r"[ \t]*\|[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*$"
+    r"(?:\n[ \t]*\|.*)*",
+    re.MULTILINE,
+)
+_POSITION = re.compile(r"\s*\[[^\]]*\]")
+_RULE = re.compile(
+    r"\\(?:hline|toprule|midrule|bottomrule)(?![a-zA-Z])"
+    r"|\\(?:cline|cmidrule\s*(?:\([^)]*\))?)\s*\{[^}]*\}"
+)
+# The extra space a row break may ask for. Only a length: a row can begin with
+# other text in brackets.
+_ROW_GAP = re.compile(r"\*?\[\s*-?[\d.]+\s*(?:pt|em|ex|mm|cm|in|pc|bp|sp)\s*\]")
 _STYLE = re.compile(r"\\(?:textbf|textit|emph|underline|thead)\s*\{([^{}]*)\}")
 _ESCAPED = re.compile(r"\\([&%$#_{}*])")
 _BREAK = re.compile(r"\\newline\b|<br\s*/?>|\s+", re.IGNORECASE)
@@ -390,55 +437,117 @@ _BREAK = re.compile(r"\\newline\b|<br\s*/?>|\s+", re.IGNORECASE)
 # The model writes the spans, so a page can ask for any number: a wider table
 # than this is a misreading, not a table.
 _MAX_COLUMNS = 512
+# The same for HTML, where a row can be repeated without being written out.
+_MAX_TABLE_CHARS = 4_000_000
+
+#: A piece of a region: whether it is a table, and its text or markdown.
+Piece = tuple[bool, str]
 
 
-def _split_tables(text: str) -> Iterator[tuple[bool, str]]:
-    """*text* cut at its tables: (is a table, markdown).
+def _split_tables(text: str) -> Iterator[Piece]:
+    """*text* cut at its tables, each converted to markdown.
 
     A table that cannot be converted keeps its source as plain text. Its words
     stay searchable, and nothing downstream takes it for a grid.
     """
-    if text.startswith("|"):
-        yield True, text
-        return
     end = 0
-    for match in _TABULAR.finditer(text):
-        if before := text[end : match.start()].strip():
+    for start, stop, pieces in sorted(_tables(text), key=lambda table: table[0]):
+        if start < end:
+            continue
+        if before := text[end:start].strip():
             yield False, before
-        end = match.end()
-        table = _tabular_to_markdown(match[1])
-        if table is None:
-            yield False, match[0]
-        elif table:
-            yield True, table
+        yield from pieces
+        end = stop
     if after := text[end:].strip():
         yield False, after
 
 
-def _tabular_to_markdown(source: str) -> str | None:
-    """A ``tabular`` body, column spec first, as a markdown table.
+def _tables(text: str) -> Iterator[tuple[int, int, list[Piece]]]:
+    """Where each convertible table of *text* is, and what replaces it."""
+    for match in _PIPE_TABLE.finditer(text):
+        yield match.start(), match.end(), [(True, match[0].strip())]
+    for edge, convert in (
+        (_TABULAR_EDGE, _convert_tabular),
+        (_HTML_EDGE, _convert_html),
+    ):
+        for start, stop in _outermost(edge, text):
+            try:
+                yield start, stop, convert(text[start:stop])
+            except ValueError:
+                continue
 
-    A merged cell's text is repeated in every cell it covers, so each row still
-    says what it is about when a long table is split. ``None`` if malformed.
-    """
-    try:
-        _, start = _argument(source, 0)
-        rows = _rows(source[start:])
-    except ValueError:
-        return None
+
+def _outermost(edge: re.Pattern[str], text: str) -> Iterator[tuple[int, int]]:
+    """The spans between matching edges; group 1 is set on an opening one."""
+    depth = start = 0
+    for match in edge.finditer(text):
+        if match[1] and match[1] != "end":
+            if depth == 0:
+                start = match.start()
+            depth += 1
+        elif depth:
+            depth -= 1
+            if depth == 0:
+                yield start, match.end()
+
+
+def _markdown(rows: list[list[str]]) -> list[Piece]:
     if not rows:
-        return ""
+        return []
     width = max(len(row) for row in rows)
     lines = ["| " + " | ".join(row + [""] * (width - len(row))) + " |" for row in rows]
     lines.insert(1, "|" + " --- |" * width)
-    return "\n".join(lines)
+    return [(True, "\n".join(lines))]
+
+
+def _convert_tabular(source: str) -> list[Piece]:
+    """A ``tabular`` as a markdown table. ``ValueError`` if it is malformed.
+
+    A merged cell's text is repeated in every cell it covers, so each row still
+    says what it is about when a long table is split.
+    """
+    while (match := _INNERMOST_TABULAR.fullmatch(source)) is None:
+        # A table inside a cell, often only a way to break its lines, becomes
+        # the cell's text.
+        flat = _INNERMOST_TABULAR.sub(lambda inner: _flat_text(inner[1]), source)
+        if flat == source:
+            raise ValueError("unbalanced tables")
+        source = flat
+    return _markdown(_rows(_tabular_body(match[1])))
+
+
+def _tabular_body(source: str) -> str:
+    """What follows the optional position and the column spec, without rules."""
+    position = _POSITION.match(source)
+    _, start = _argument(source, position.end() if position else 0)
+    return _RULE.sub("", source[start:])
+
+
+def _flat_text(source: str) -> str:
+    """The cells of a ``tabular`` in reading order, still as LaTeX."""
+    cells = (
+        _unspanned(cell)[0]
+        for row in _split_rows(_tabular_body(source))
+        for cell in _split_top(row, "&")
+    )
+    return " ".join(filter(None, cells))
+
+
+def _strip_gap(row: str) -> str:
+    gap = _ROW_GAP.match(row)
+    return row[gap.end() :] if gap else row
+
+
+def _split_rows(body: str) -> list[str]:
+    first, *others = _split_top(body, r"\\")
+    return [first, *(_strip_gap(row) for row in others)]
 
 
 def _rows(body: str) -> list[list[str]]:
     rows: list[list[str]] = []
     # Column -> (rows still covered, text) for merged cells above.
     covered: dict[int, tuple[int, str]] = {}
-    for source in _split_top(_RULE.sub("", body), r"\\"):
+    for source in _split_rows(body):
         if not source.strip():
             continue
         row: list[str] = []
@@ -465,6 +574,15 @@ def _rows(body: str) -> list[list[str]]:
 
 def _cell(source: str) -> tuple[str, int, int]:
     """One cell's text, row span and column span."""
+    text, row_span, column_span = _unspanned(source)
+    while (plain := _STYLE.sub(r"\1", text)) != text:
+        text = plain
+    text = _ESCAPED.sub(r"\1", _BREAK.sub(" ", text)).strip()
+    return text.replace("|", r"\|"), row_span, column_span
+
+
+def _unspanned(source: str) -> tuple[str, int, int]:
+    """A cell without its span commands, still as LaTeX, and its two spans."""
     text = source.strip()
     spans = {"multirow": 1, "multicolumn": 1}
     while command := re.match(r"\\(multirow|multicolumn)\s*(?=\{)", text):
@@ -475,10 +593,7 @@ def _cell(source: str) -> tuple[str, int, int]:
             raise ValueError("bad span")
         spans[command[1]] = int(count)
         text = f"{inner}{text[end:]}".strip()
-    while (plain := _STYLE.sub(r"\1", text)) != text:
-        text = plain
-    text = _ESCAPED.sub(r"\1", _BREAK.sub(" ", text)).strip()
-    return text.replace("|", r"\|"), spans["multirow"], spans["multicolumn"]
+    return text, spans["multirow"], spans["multicolumn"]
 
 
 def _argument(text: str, start: int) -> tuple[str, int]:
@@ -527,3 +642,106 @@ def _split_top(text: str, separator: str) -> list[str]:
         raise ValueError("unbalanced braces")
     parts.append(text[start:])
     return parts
+
+
+@dataclass
+class _HtmlCell:
+    row_span: int
+    column_span: int
+    parts: list[str]
+
+    @property
+    def text(self) -> str:
+        return " ".join("".join(self.parts).split()).replace("|", r"\|")
+
+
+class _HtmlTable(HTMLParser):
+    """Collects the cells of one table; a table inside a cell is its text."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.rows: list[list[_HtmlCell]] = []
+        #: A caption, or text the model left between the cells.
+        self.outside: list[str] = []
+        self._cell: _HtmlCell | None = None
+        self._depth = 0
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag == "table":
+            self._depth += 1
+        elif self._depth == 1 and tag == "tr":
+            self._cell = None
+            self.rows.append([])
+        elif self._depth == 1 and tag in ("td", "th"):
+            if not self.rows:
+                self.rows.append([])
+            spans = dict(attrs)
+            self._cell = _HtmlCell(
+                _span(spans.get("rowspan")), _span(spans.get("colspan")), []
+            )
+            self.rows[-1].append(self._cell)
+        elif tag in ("br", "p", "li", "div", "tr", "td", "th"):
+            self.handle_data(" ")
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag == "table":
+            self._depth -= 1
+        elif self._depth == 1 and tag in ("td", "th", "tr"):
+            self._cell = None
+
+    def handle_data(self, data: str) -> None:
+        (self.outside if self._cell is None else self._cell.parts).append(data)
+
+
+def _span(value: str | None) -> int:
+    value = (value or "").strip()
+    return max(int(value), 1) if value.isdecimal() else 1
+
+
+def _convert_html(source: str) -> list[Piece]:
+    """An HTML table as markdown, merged cells repeated as for LaTeX.
+
+    ``ValueError`` if it has no cells or its spans make it far too large.
+    """
+    table = _HtmlTable()
+    table.feed(source)
+    table.close()
+    if not any(table.rows):
+        raise ValueError("no cells")
+    outside = " ".join("".join(table.outside).split())
+    return [(False, outside)] * bool(outside) + _markdown(_html_rows(table.rows))
+
+
+def _html_rows(source: list[list[_HtmlCell]]) -> list[list[str]]:
+    rows: list[list[str]] = []
+    # Column -> (rows still covered, text) for merged cells above, which HTML,
+    # unlike LaTeX, leaves out of the rows they cover.
+    covered: dict[int, tuple[int, str]] = {}
+    size = 0
+    for cells in source:
+        row: list[str] = []
+        below: dict[int, tuple[int, str]] = {}
+        waiting = deque(cells)
+        while waiting or covered:
+            if len(row) in covered:
+                left, text = covered[len(row)]
+                columns = 1
+            elif waiting:
+                cell = waiting.popleft()
+                left, text, columns = cell.row_span, cell.text, cell.column_span
+            else:
+                left, text, columns = 1, "", 1
+            if len(row) + columns > _MAX_COLUMNS:
+                raise ValueError("too many columns")
+            size += columns * (len(text) + 1)
+            if size > _MAX_TABLE_CHARS:
+                raise ValueError("too large")
+            for _ in range(columns):
+                covered.pop(len(row), None)
+                if left > 1:
+                    below[len(row)] = (left - 1, text)
+                row.append(text)
+        covered = below
+        if any(row):
+            rows.append(row)
+    return rows

@@ -12,7 +12,9 @@ None was captured from the service.
 from __future__ import annotations
 
 import base64
+import io
 import json
+import struct
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -152,6 +154,50 @@ def test_a_dropped_connection_is_retried_then_reported() -> None:
     assert calls == nemotron_parse._ATTEMPTS
 
 
+def test_an_undecodable_answer_is_retried_then_reported() -> None:
+    calls = 0
+
+    def handler(_: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        return httpx.Response(
+            200,
+            headers={"Content-Encoding": "gzip"},
+            stream=httpx.ByteStream(b"not gzip"),
+        )
+
+    with _client(handler) as client, pytest.raises(PageReaderDownError):
+        client.read(_image())
+    assert calls == nemotron_parse._ATTEMPTS
+
+
+def test_an_invalid_address_is_reported(parse_env: pytest.MonkeyPatch) -> None:
+    parse_env.setenv("PARSE_ENDPOINT", "http://host:port/v1")
+    with (
+        _client(lambda _: pytest.fail("a request was sent")) as client,
+        pytest.raises(PageReaderDownError, match="PARSE_ENDPOINT"),
+    ):
+        client.read(_image())
+
+
+def test_a_rate_limit_is_waited_out_for_over_a_minute(
+    parse_env: pytest.MonkeyPatch,
+) -> None:
+    parse_env.setattr(nemotron_parse, "_BACKOFF_SECONDS", 2.0)
+    waits: list[float] = []
+
+    def wait(seconds: float) -> bool:
+        waits.append(seconds)
+        return False
+
+    def handler(_: httpx.Request) -> httpx.Response:
+        return _hosted("text") if sum(waits) > 60 else httpx.Response(429)
+
+    with _client(handler) as client:
+        parse_env.setattr(client._closing, "wait", wait)
+        assert client.read(_image())[0].text == "text"
+
+
 @pytest.mark.parametrize(("status", "down"), [(401, True), (404, True), (422, False)])
 def test_a_refusal_is_not_retried(status: int, down: bool) -> None:
     calls = 0
@@ -247,6 +293,22 @@ def test_nothing_configured_is_unavailable(parse_env: pytest.MonkeyPatch) -> Non
     assert not parsing_available()
 
 
+def test_a_reader_without_a_model_is_unavailable(
+    parse_env: pytest.MonkeyPatch,
+) -> None:
+    parse_env.setenv("PARSE_ENDPOINT", "http://parse.internal:8000/v1")
+    parse_env.setenv("PARSE_API_KEY", "sk-test")
+    parse_env.delenv("PARSE_MODEL")
+    assert not parsing_available()
+    with pytest.raises(ParserUnavailableError, match="PARSE_MODEL"):
+        ParseClient()
+
+
+def test_a_malformed_address_is_unavailable(parse_env: pytest.MonkeyPatch) -> None:
+    parse_env.setenv("PARSE_ENDPOINT", "http://[parse/v1")
+    assert not parsing_available()
+
+
 # --- output -----------------------------------------------------------------
 
 
@@ -330,6 +392,83 @@ def test_a_chart_is_a_table_beside_its_caption() -> None:
     ]
 
 
+def _grid(source: str) -> list[list[str]]:
+    """The cells of a region that must become exactly one table."""
+    table = _only("Table", source)
+    assert table.kind is ElementKind.TABLE
+    lines = table.text.split("\n")
+    del lines[1]
+    return [line[2:-2].split(" | ") for line in lines]
+
+
+@pytest.mark.parametrize(
+    ("body", "rows"),
+    [
+        ("A & B\\\\\\cline{1-2}C & D", [["A", "B"], ["C", "D"]]),
+        ("A & B\\\\\\cmidrule(lr){1-2}C & D", [["A", "B"], ["C", "D"]]),
+        ("A & B \\\\[2pt] C & D", [["A", "B"], ["C", "D"]]),
+        ("A & B \\\\\n[1] & D", [["A", "B"], ["[1]", "D"]]),
+        (
+            "A & \\begin{tabular}[c]{@{}c@{}}R\\&D\\\\ \\textbf{x}\\end{tabular}\\\\C & D",
+            [["A", "R&D x"], ["C", "D"]],
+        ),
+    ],
+    ids=["cline", "cmidrule", "row gap", "bracketed text", "nested"],
+)
+def test_latex_layout_commands_leave_no_trace(body: str, rows: list[list[str]]) -> None:
+    assert _grid(f"\\begin{{tabular}}{{cc}}{body}\\end{{tabular}}") == rows
+
+
+def test_an_html_table_repeats_merged_cells() -> None:
+    assert _grid(
+        "<table><thead><tr><th colspan='2'>Site</th><th>Count</th></tr></thead>"
+        "<tr><td rowspan=2>North</td><td>a | b<br>R&amp;D</td><td>1</td></tr>"
+        "<tr><td><table><tr><td>c</td><td>d</td></tr></table></td><td>2</td></tr>"
+        "</table>"
+    ) == [
+        ["Site", "Site", "Count"],
+        ["North", "a \\| b R&D", "1"],
+        ["North", "c d", "2"],
+    ]
+
+
+def test_an_html_caption_is_kept_beside_the_table() -> None:
+    source = "<table><caption>Sales</caption><tr><td>Q1</td></tr></table>"
+    elements = to_elements([Region("Table", source)], Locator())
+    assert [(element.kind, element.text) for element in elements] == [
+        (ElementKind.PARAGRAPH, "Sales"),
+        (ElementKind.TABLE, "| Q1 |\n| --- |"),
+    ]
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "<table><tr><td colspan=999999999>x</td></tr></table>",
+        "<table><tr><td colspan=500 rowspan=9999>"
+        + "x" * 1000
+        + "</td></tr>"
+        + "<tr></tr>" * 1000
+        + "</table>",
+        "<table>no cells</table>",
+    ],
+    ids=["wide", "huge", "empty"],
+)
+def test_an_unusable_html_table_keeps_its_source_as_text(source: str) -> None:
+    element = _only("Table", source)
+    assert (element.kind, element.text) == (ElementKind.PARAGRAPH, source)
+
+
+def test_a_markdown_table_is_found_below_its_caption() -> None:
+    grid = "| a | b |\n|---|---|\n| 1 | 2 |"
+    elements = to_elements([Region("Chart", f"T\n{grid}\nnote")], Locator())
+    assert [(element.kind, element.text) for element in elements] == [
+        (ElementKind.PARAGRAPH, "T"),
+        (ElementKind.TABLE, grid),
+        (ElementKind.PARAGRAPH, "note"),
+    ]
+
+
 # --- images -----------------------------------------------------------------
 
 
@@ -348,4 +487,36 @@ def test_a_page_of_one_colour_is_blank(colour: str) -> None:
     image = Image.new("RGB", (1000, 1000), colour)
     assert is_blank(image)
     image.paste("orange", (0, 0, 20, 20))
+    assert not is_blank(image)
+
+
+@pytest.mark.parametrize(
+    ("paper", "ink"),
+    [((255, 255, 255), (224, 224, 224)), ((255, 80, 80), (0, 214, 60))],
+    ids=["pale", "equally bright"],
+)
+def test_faint_text_is_not_blank(
+    paper: tuple[int, int, int], ink: tuple[int, int, int]
+) -> None:
+    image = Image.new("RGB", (600, 400), paper)
+    image.paste(ink, (50, 50, 90, 60))
+    assert not is_blank(image)
+
+
+def test_the_noise_of_a_scanned_empty_page_is_blank() -> None:
+    noise = Image.effect_noise((600, 400), 4).convert("RGB")
+    assert is_blank(noise)
+
+
+@pytest.mark.parametrize("transparency", [None, 20000])
+def test_16_bit_grey_keeps_its_levels(transparency: int | None) -> None:
+    levels = [3000] * 50 + [20000] * 350
+    source = Image.frombytes("I;16", (20, 20), struct.pack("<400H", *levels))
+    buffer = io.BytesIO()
+    options = {} if transparency is None else {"transparency": transparency}
+    source.save(buffer, format="PNG", **options)
+
+    image = fit_image(Image.open(buffer))
+
+    assert image.mode == "RGB"
     assert not is_blank(image)

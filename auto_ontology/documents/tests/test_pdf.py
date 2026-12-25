@@ -208,6 +208,21 @@ def test_a_page_that_fails_fails_the_document_by_name(
     assert calls == 2
 
 
+def test_an_answer_that_cannot_be_decoded_names_the_page(
+    tmp_path: Path, reader: Callable[[Handler], None]
+) -> None:
+    reader(
+        lambda _: httpx.Response(
+            200,
+            headers={"Content-Encoding": "gzip"},
+            stream=httpx.ByteStream(b"not gzip"),
+        )
+    )
+
+    with pytest.raises(ParseFailedError, match="Page 1 could not be read"):
+        PdfParser(FileType.PDF).parse(_pdf(tmp_path / "a.pdf", ["one"]))
+
+
 def test_too_many_pages_are_refused_before_any_is_sent(
     tmp_path: Path,
     reader: Callable[[Handler], None],
