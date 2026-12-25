@@ -32,7 +32,8 @@ DEFAULT_INGESTION_SERVICE_URL = "http://localhost:3002"
 _REQUEST_TIMEOUT = 10.0
 
 # Handing over a file is not immediate: its bytes are sent, and its row may wait
-# for another upload of the same document. Per read or write, not in total.
+# for another upload of the same document or for a reset, which the service bounds
+# below this (``document_files.RESET_WAIT``). Per read or write, not in total.
 _UPLOAD_TIMEOUT = httpx.Timeout(60.0, connect=10.0)
 
 #: The header a file is described in. The body is then the file alone, so the
@@ -64,7 +65,7 @@ class QueuedDocument:
 
 
 class IngestionUnavailableError(Exception):
-    """The ingestion service could not be reached, or could not take the file."""
+    """The ingestion service could not be reached, or did not say it took the file."""
 
 
 class DocumentRefusedError(Exception):
@@ -183,6 +184,13 @@ def send_document(path: Path, upload: DocumentUpload) -> QueuedDocument:
             )
         response.raise_for_status()
         return QueuedDocument(answer["data"], answer["created"])
+    except (httpx.ReadTimeout, httpx.ReadError, httpx.RemoteProtocolError) as exc:
+        # The file was sent and the answer never came, so it may be queued.
+        logger.exception("No answer about a document sent to %s", url)
+        raise IngestionUnavailableError(
+            "The ingestion service did not confirm the file. It may still be "
+            "queued: look for it in the list before uploading it again."
+        ) from exc
     except (httpx.HTTPError, ValueError, KeyError) as exc:
         logger.exception("Failed to send a document to %s", url)
         raise IngestionUnavailableError(

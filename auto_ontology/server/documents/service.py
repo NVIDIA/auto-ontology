@@ -16,6 +16,7 @@ from __future__ import annotations
 import logging
 import tempfile
 import threading
+import unicodedata
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -138,9 +139,19 @@ def upload_file(
 
 
 def _bare_name(file_name: str) -> str:
-    """*file_name* without a path, which some clients send, or control characters."""
+    """*file_name* without a path, which some clients send, or control characters.
+
+    The name is the document's identity, so as little as possible is dropped:
+    two files whose names became one would replace each other. Any space is
+    written as a plain one, as no one can tell them apart.
+    """
     name = PurePosixPath(file_name.replace("\\", "/")).name
-    name = "".join(char for char in name if char.isprintable()).strip()
+    name = "".join(
+        " " if char.isspace() else char
+        for char in name
+        # Control characters, and surrogates, which cannot be stored.
+        if unicodedata.category(char) not in ("Cc", "Cs")
+    ).strip()
     if not name:
         raise InvalidFileError("The file has no name.")
     if len(name) > ingestion.MAX_FILE_NAME_CHARS:

@@ -254,6 +254,9 @@
               }
             },
             "description": "Validation Error"
+          },
+          "503": {
+            "description": "The scope is being reset; nothing was queued"
           }
         },
         "summary": "Receive Upload"

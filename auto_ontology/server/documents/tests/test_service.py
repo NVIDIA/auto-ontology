@@ -28,6 +28,7 @@ from auto_ontology.documents.errors import (
     UnsupportedFileError,
 )
 from auto_ontology.documents.model import FileType
+from auto_ontology.ingestion_service import document_files
 from auto_ontology.server.conversation_uploads import service as conversations
 from auto_ontology.server.documents import service
 from auto_ontology.server.ingestion import proxy
@@ -192,6 +193,11 @@ def test_a_conversation_id_is_refused_for_a_document(send: MagicMock) -> None:
         ("C:\\Users\\me\\plan.md", "plan.md"),
         ("a\x00b\n.md", "ab.md"),
         ("résumé 履歴.md", "résumé 履歴.md"),
+        ("Report 1\u00a02.md", "Report 1 2.md"),
+        ("Screenshot 3.01\u202fPM.md", "Screenshot 3.01 PM.md"),
+        ("履歴\u3000書.md", "履歴 書.md"),
+        ("👩\u200d💻.md", "👩\u200d💻.md"),
+        ("a\x85b\ud800.md", "ab.md"),
     ],
 )
 def test_a_document_is_named_by_its_file_without_a_path(
@@ -343,6 +349,31 @@ def test_a_service_that_is_down_is_told_apart(
 
     with pytest.raises(proxy.IngestionUnavailableError):
         proxy.send_document(sent_file, UPLOAD)
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        httpx.ReadTimeout("slow"),
+        httpx.ReadError("reset"),
+        httpx.RemoteProtocolError("closed"),
+    ],
+)
+def test_no_answer_is_not_told_as_a_file_not_taken(
+    monkeypatch: pytest.MonkeyPatch, sent_file: Path, error: Exception
+) -> None:
+    monkeypatch.setattr(proxy.httpx, "post", MagicMock(side_effect=error))
+
+    with pytest.raises(proxy.IngestionUnavailableError, match="may still be queued"):
+        proxy.send_document(sent_file, UPLOAD)
+
+
+def test_a_reset_is_waited_for_less_than_the_answer_is() -> None:
+    """Each of a reset's two locks can be waited for in turn."""
+    timeout = proxy._UPLOAD_TIMEOUT.read
+
+    assert timeout is not None
+    assert 2 * document_files.RESET_WAIT.total_seconds() < timeout
 
 
 # -- delete -------------------------------------------------------------------

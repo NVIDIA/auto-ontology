@@ -19,6 +19,7 @@ import time
 import uuid
 from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import asynccontextmanager
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
@@ -33,15 +34,18 @@ pytest.importorskip("sqlalchemy")
 from auto_ontology.dal import conversation_uploads as uploads  # noqa: E402
 from auto_ontology.dal import documents as dal  # noqa: E402
 from auto_ontology.dal import schema as s  # noqa: E402
+from auto_ontology.dal.scope_lock import hold_scope  # noqa: E402
 from auto_ontology.dal.session import store  # noqa: E402
 from auto_ontology.documents import ingest  # noqa: E402
 from auto_ontology.infra.postgres import get_postgres_connection_string  # noqa: E402
+from auto_ontology.ingestion_service import document_files  # noqa: E402
 from auto_ontology.ingestion_service.document_scheduler import (  # noqa: E402
     DocumentScheduler,
 )
 from auto_ontology.ingestion_service.router import router as ingestion_router  # noqa: E402
 from auto_ontology.server import owners  # noqa: E402
 from auto_ontology.server.documents.router import router  # noqa: E402
+from auto_ontology.server.ingestion import proxy  # noqa: E402
 from auto_ontology.utils import embedding  # noqa: E402
 from auto_ontology import vdb  # noqa: E402
 
@@ -330,3 +334,44 @@ def test_an_upload_with_the_service_down_records_nothing(
 
     assert _upload(client, scope, FIRST).status_code == 503
     assert _listed(client, scope) == []
+
+
+def test_an_upload_during_a_long_reset_is_refused_for_good(
+    client: TestClient,
+    scope: str,
+    directory: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """It does not turn up once the reset ends, after its uploader was told no."""
+    monkeypatch.setattr(document_files, "RESET_WAIT", timedelta(milliseconds=200))
+    # A service that waits on regardless fails the test instead of hanging it.
+    monkeypatch.setattr(proxy, "_UPLOAD_TIMEOUT", 5.0)
+
+    with hold_scope(scope):
+        response = _upload(client, scope, FIRST)
+        assert response.status_code == 503, response.text
+        assert "could not take the file" in response.json()["detail"]
+        assert not any(directory.iterdir())
+
+    assert _listed(client, scope) == []
+    assert _upload(client, scope, FIRST).status_code == 202
+
+
+def test_names_that_differ_only_by_a_space_character_are_kept_apart(
+    client: TestClient, scope: str
+) -> None:
+    def upload(name: str) -> dict[str, Any]:
+        response = client.post(
+            "/api/documents",
+            files={"file": (name, FIRST.encode(), "text/markdown")},
+            data={"database_name": scope},
+            params={"replace": True},
+        )
+        assert response.status_code == 202, response.text
+        return _ended(client, response.json()["data"]["id"])
+
+    upload("Report 12.md")
+    upload("Report 1\u00a02.md")
+
+    names = {file["name"] for file in _listed(client, scope)}
+    assert names == {"Report 12.md", "Report 1 2.md"}

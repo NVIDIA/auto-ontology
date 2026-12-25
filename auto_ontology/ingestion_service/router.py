@@ -15,6 +15,7 @@ from pydantic import ValidationError
 from auto_ontology.dal.documents import DocumentExistsError, DocumentInProgressError
 from auto_ontology.ingestion_service.document_files import (
     FileTooLargeError,
+    ScopeBusyError,
     receive_document,
     remove_stray_files,
 )
@@ -186,6 +187,7 @@ async def conversation_graph_build(request: Request) -> dict[str, str]:
             "description": "The document exists, or a version is being processed",
         },
         413: {"description": "The file is larger than the upload limit"},
+        503: {"description": "The scope is being reset; nothing was queued"},
     },
     openapi_extra={
         "requestBody": {
@@ -221,6 +223,8 @@ async def receive_upload(
         document, created = await receive_document(request.stream(), upload)
     except FileTooLargeError as exc:
         raise HTTPException(status_code=413, detail=str(exc)) from exc
+    except ScopeBusyError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
     except (DocumentExistsError, DocumentInProgressError) as exc:
         exists = isinstance(exc, DocumentExistsError)
         conflict = UploadConflict(

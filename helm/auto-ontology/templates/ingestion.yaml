@@ -26,7 +26,13 @@ metadata:
   labels:
     {{- include "auto-ontology.componentLabels" (dict "Chart" .Chart "Release" .Release "Values" .Values "component" "ingestion") | nindent 4 }}
 spec:
+  {{- if gt (int .Values.ingestion.replicas) 1 }}
+  {{- fail "ingestion.replicas can be at most 1: an uploaded document is on the disk of the pod that received it, and another pod would fail it as lost." }}
+  {{- end }}
   replicas: {{ .Values.ingestion.replicas }}
+  # The old pod goes before the new one starts, for the same reason.
+  strategy:
+    type: Recreate
   selector:
     matchLabels:
       {{- include "auto-ontology.componentSelectorLabels" (dict "root" . "component" "ingestion") | nindent 6 }}

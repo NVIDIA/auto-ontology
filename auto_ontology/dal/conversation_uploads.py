@@ -491,12 +491,14 @@ _ATTEMPT = (
 
 
 class LockWaitExceeded(Exception):
-    """Another transaction kept the row locked longer than :data:`LOCK_WAIT`."""
+    """Another transaction kept a lock for longer than this one would wait."""
 
 
 @contextmanager
-def bounded_lock_waits() -> Iterator[None]:
-    """Wait at most :data:`LOCK_WAIT` on any lock for the rest of the transaction.
+def bounded_lock_waits(wait: timedelta | None = None) -> Iterator[None]:
+    """Wait at most *wait* on any lock for the rest of the transaction.
+
+    :data:`LOCK_WAIT` unless given.
 
     A delete holds its row while it clears vectors in another store, then
     deletes it before committing; a request meeting it -- at the row's lock,
@@ -504,9 +506,8 @@ def bounded_lock_waits() -> Iterator[None]:
     busy rather than held for that long. A wait cut short ends the
     transaction, so nothing after it in the block runs.
     """
-    store().query_write(
-        select(func.set_config("lock_timeout", f"{_LOCK_WAIT_MS}ms", True))
-    )
+    wait_ms = _LOCK_WAIT_MS if wait is None else int(wait.total_seconds() * 1000)
+    store().query_write(select(func.set_config("lock_timeout", f"{wait_ms}ms", True)))
     try:
         yield
     except OperationalError as exc:

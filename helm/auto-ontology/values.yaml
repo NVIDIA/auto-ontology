@@ -186,6 +186,7 @@ ingestion:
     # digest: ""  # e.g. sha256:...; overrides tag when set (immutable pin)
   service:
     port: 3002
+  # At most 1: uploaded documents wait on the disk of the pod that received them.
   replicas: 1
   resources:
     requests:

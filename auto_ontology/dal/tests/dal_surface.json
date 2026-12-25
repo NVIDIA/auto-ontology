@@ -64,7 +64,7 @@
     "NotBuildableError": "class(Exception)",
     "StartedUpload": "class(object)",
     "UploadConflictError": "class(Exception)",
-    "bounded_lock_waits": "() -> 'Iterator[None]'",
+    "bounded_lock_waits": "(wait: 'timedelta | None' = None) -> 'Iterator[None]'",
     "claim_next_build": "() -> 'dict[str, Any] | None'",
     "delete_conversation_graph": "(database_name: 'str', conversation_id: 'str') -> 'int'",
     "delete_scope_if_empty": "(database_id: 'str') -> 'bool'",

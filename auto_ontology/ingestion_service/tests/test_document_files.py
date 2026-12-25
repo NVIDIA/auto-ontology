@@ -14,6 +14,7 @@ import hashlib
 import stat
 import uuid
 from collections.abc import AsyncIterator, Callable
+from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -23,6 +24,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from auto_ontology.dal.conversation_uploads import LockWaitExceeded
 from auto_ontology.dal.documents import DocumentExistsError, DocumentInProgressError
 from auto_ontology.documents.model import FileType
 from auto_ontology.ingestion_service import document_files as mod
@@ -65,6 +67,8 @@ class _Table:
 @pytest.fixture
 def table(monkeypatch: pytest.MonkeyPatch) -> _Table:
     fake = _Table()
+    monkeypatch.setattr(mod, "write_transaction", nullcontext)
+    monkeypatch.setattr(mod, "bounded_lock_waits", nullcontext)
     monkeypatch.setattr(mod.dal, "create_document", fake.create_document)
     monkeypatch.setattr(mod.dal, "processing_document_ids", lambda: fake.processing)
     return fake
@@ -299,6 +303,19 @@ def test_a_conflict_says_which(
 
     assert response.status_code == 409
     assert response.json() == {"detail": str(error), "code": code}
+
+
+def test_a_scope_being_reset_is_503_and_keeps_nothing(
+    client: TestClient, scheduler: SimpleNamespace, directory: Path, table: _Table
+) -> None:
+    table.create = _raise(LockWaitExceeded())
+
+    response = _post(client)
+
+    assert response.status_code == 503
+    assert "being reset" in response.json()["detail"]
+    assert list(directory.iterdir()) == []
+    scheduler.trigger.assert_not_called()
 
 
 def test_a_file_over_the_limit_is_413(
