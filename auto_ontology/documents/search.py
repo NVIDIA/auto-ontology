@@ -78,14 +78,17 @@ def search_documents(database_name: str, query: str, k: int = 10) -> list[Docume
             top_k=wanted,
         )
         hits = _read_hits(nearest, ready)
-        if len(hits) >= k or len(hits) == len(nearest) < wanted:
-            return hits[:k]
+        # Checked before any result is believed. An update that took over since
+        # *ready* was read, which embedding the query leaves seconds for, took
+        # the old version's chunks and vectors with it. Nothing in the hits
+        # shows that: they can be complete, or even k, without that document.
         latest = _ready_documents(database_name)
-        if len(nearest) < wanted and latest.keys() == ready.keys():
-            return hits
-        # Either there is more to look at, or an update took over during the
-        # search and the chunks it found went with the old version.
-        ready = latest
+        if not ready.keys() <= latest.keys():
+            ready = latest
+            continue
+        if len(hits) >= k or len(nearest) < wanted:
+            return hits[:k]
+        # Vectors with no chunk took some of the places.
         wanted *= _WIDEN
 
 

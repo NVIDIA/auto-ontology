@@ -32,6 +32,9 @@ DOCUMENT = "document"
 #: Ends the label of a citation whose text is no longer in the document.
 CHANGED = "changed since cited"
 
+#: The largest ordinal the integer column holds.
+_MAX_ORDINAL = 2**31 - 1
+
 
 def chunk_label(file_name: str, chunk: Mapping[str, Any]) -> str:
     """How a chunk is named to a reader: ``Q3 Review.pptx, slide 2``."""
@@ -48,6 +51,15 @@ def chunk_label(file_name: str, chunk: Mapping[str, Any]) -> str:
         # Plain text with no headings: its position is all there is.
         place = f"passage {chunk['ordinal'] + 1}"
     return f"{file_name}, {place}"
+
+
+def _storable(text: str) -> bool:
+    """Whether Postgres can hold *text*; it raises on being asked for the rest."""
+    try:
+        text.encode()
+    except UnicodeEncodeError:
+        return False
+    return "\0" not in text
 
 
 def _current(document_key: str, scope: str) -> dict[str, Any] | None:
@@ -74,13 +86,18 @@ def _stored_chunk(
     *owner* is not used, as a document belongs to its database and not to the
     user who uploaded it. That leaves *scope* as the only authorization, so
     with none nothing is read. A reference with no *revision* does not say
-    which text it cites, and is refused too.
+    which text it cites, and is refused too, as is one no chunk could have: an
+    answer writes these, and a query for such a value raises.
     """
     if scope is None or reference.revision is None:
         return None
     try:
         ordinal = int(reference.locator)
     except (TypeError, ValueError):
+        return None
+    if not 0 <= ordinal <= _MAX_ORDINAL:
+        return None
+    if not (_storable(reference.source_id) and _storable(reference.revision)):
         return None
 
     document = _current(reference.source_id, scope)

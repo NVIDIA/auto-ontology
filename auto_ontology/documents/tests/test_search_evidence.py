@@ -260,6 +260,75 @@ def test_an_update_that_takes_over_mid_search_is_searched(
     assert [hit.content for hit in search_documents(scope, "q")] == ["new"]
 
 
+@pytest.mark.parametrize(
+    ("k", "found"), [(1, ["new"]), (2, ["new", "other"]), (10, ["new", "other"])]
+)
+def test_an_update_that_takes_over_while_the_query_is_embedded_is_searched(
+    vdb: PostgresVDB,
+    scope: str,
+    monkeypatch: pytest.MonkeyPatch,
+    k: int,
+    found: list[str],
+) -> None:
+    attempt, chunks = _start(scope, "old")
+    _index(vdb, attempt, chunks, 0.0)
+    _finish(attempt)
+    # Further away, and enough to fill k=1 without the updated document.
+    other, other_chunks = _start(scope, "other", name="other")
+    _index(vdb, other, other_chunks, 0.5)
+    _finish(other)
+    update, update_chunks = _start(scope, "new", replace=True)
+    _index(vdb, update, update_chunks, 0.0)
+
+    def embed_slowly(_text: str) -> list[float]:
+        finished = dal.finish_document(
+            update, embedding_model="embedder", chunk_count=1, chunks_reused=0
+        )
+        assert finished is not None
+        # As the ingest does right after the commit.
+        assert vdb.delete_by_ids(finished.replaced_chunk_ids) == 1
+        return QUERY
+
+    monkeypatch.setattr(search, "embed_query", embed_slowly)
+
+    assert [hit.content for hit in search_documents(scope, "q", k=k)] == found
+
+
+def test_the_only_document_being_updated_mid_search_is_still_found(
+    vdb: PostgresVDB, scope: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    attempt, chunks = _start(scope, "old")
+    _index(vdb, attempt, chunks, 0.0)
+    _finish(attempt)
+    update, update_chunks = _start(scope, "new", replace=True)
+    _index(vdb, update, update_chunks, 0.0)
+
+    def embed_slowly(_text: str) -> list[float]:
+        _finish(update)
+        vdb.delete_by_ids([chunk_id for chunk_id, _ in chunks])
+        return QUERY
+
+    monkeypatch.setattr(search, "embed_query", embed_slowly)
+
+    assert [hit.content for hit in search_documents(scope, "q")] == ["new"]
+
+
+def test_a_document_deleted_mid_search_ends_it(
+    vdb: PostgresVDB, scope: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    attempt, chunks = _start(scope, "text")
+    _index(vdb, attempt, chunks, 0.0)
+    document = _finish(attempt)
+
+    def embed_slowly(_text: str) -> list[float]:
+        assert dal.hold_for_delete(document["id"]) is not None
+        return QUERY
+
+    monkeypatch.setattr(search, "embed_query", embed_slowly)
+
+    assert search_documents(scope, "q") == []
+
+
 def test_nothing_is_embedded_when_there_is_nothing_to_find(
     scope: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -369,6 +438,25 @@ def test_a_reference_that_does_not_say_what_it_cites_is_refused(
     key = str(_ready(scope, "costs")["document_key"])
 
     assert resolve(Reference(DOCUMENT, key, locator, revision), scope, None) is None
+
+
+@pytest.mark.parametrize("locator", ["99999999999", "2147483648", "-1"])
+def test_an_ordinal_no_chunk_can_have_is_unavailable(scope: str, locator: str) -> None:
+    key = str(_ready(scope, "costs")["document_key"])
+
+    cited = Reference(DOCUMENT, key, locator, "hash of costs")
+    assert resolve(cited, scope, None) is None
+
+
+@pytest.mark.parametrize("bad", ["\0", "\ud800"])
+def test_text_postgres_cannot_hold_is_unavailable(scope: str, bad: str) -> None:
+    key = str(_ready(scope, "costs")["document_key"])
+
+    for cited in (
+        Reference(DOCUMENT, key + bad, "0", "hash of costs"),
+        Reference(DOCUMENT, key, "0", "hash of costs" + bad),
+    ):
+        assert resolve(cited, scope, None) is None
 
 
 @pytest.mark.parametrize(
