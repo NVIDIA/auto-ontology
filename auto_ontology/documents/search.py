@@ -1,0 +1,132 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES.
+# All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""Vector search over the chunks of a database's uploaded documents.
+
+A vector is only a pointer to a chunk row. The two stores share no
+transaction, so there are vectors whose chunk is gone and vectors of an update
+that has not taken over yet. Which documents are ready, and what a chunk says,
+is therefore always read from the rows.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any
+
+from auto_ontology.catalog.constants import Labels
+from auto_ontology.dal import documents as dal
+from auto_ontology.dal.schema import DocumentStatus
+from auto_ontology.documents.evidence import chunk_label
+from auto_ontology.utils.retriever import embed_query
+from auto_ontology.vdb import DOCUMENT_VDB_COLLECTION, shared_vdb
+
+__all__ = ["DocumentHit", "search_documents"]
+
+#: How much further to look when dropped hits left the result short.
+_WIDEN = 4
+
+
+@dataclass(frozen=True)
+class DocumentHit:
+    """One chunk that matched.
+
+    ``document_key``, ``ordinal`` and ``content_hash`` are what an evidence
+    reference to it is made of. ``score`` is cosine similarity, higher is nearer.
+    """
+
+    document_id: str
+    document_key: str
+    name: str
+    file_name: str
+    ordinal: int
+    label: str
+    locator: dict[str, Any]
+    content: str
+    content_hash: str
+    score: float
+
+
+def search_documents(database_name: str, query: str, k: int = 10) -> list[DocumentHit]:
+    """The *k* chunks of *database_name*'s ready documents nearest *query*.
+
+    Nearest first, and fewer than *k* only when the documents hold fewer. A
+    blank query or a database with no ready document gives an empty list.
+    """
+    stripped = query.strip()
+    if not stripped or k <= 0:
+        return []
+    ready = _ready_documents(database_name)
+    if not ready:
+        return []
+    vector = embed_query(stripped)
+    if vector is None:
+        return []
+
+    store = shared_vdb(DOCUMENT_VDB_COLLECTION)
+    wanted = k
+    while True:
+        # Measured within the ready documents rather than filtered afterwards:
+        # the index would hand over only its nearest few candidates, and other
+        # databases' documents could take all of them.
+        nearest = store.retrieval_within(
+            vector,
+            {(database_name, document_id) for document_id in ready},
+            field="document_id",
+            label=Labels.DOCUMENT,
+            top_k=wanted,
+        )
+        hits = _read_hits(nearest, ready)
+        # Checked before any result is believed. An update that took over since
+        # *ready* was read, which embedding the query leaves seconds for, took
+        # the old version's chunks and vectors with it. Nothing in the hits
+        # shows that: they can be complete, or even k, without that document.
+        latest = _ready_documents(database_name)
+        if not ready.keys() <= latest.keys():
+            ready = latest
+            continue
+        if len(hits) >= k or len(nearest) < wanted:
+            return hits[:k]
+        # Vectors with no chunk took some of the places.
+        wanted *= _WIDEN
+
+
+def _ready_documents(database_name: str) -> dict[str, dict[str, Any]]:
+    return {
+        str(row["id"]): row
+        for row in dal.list_documents()
+        if row["database_name"] == database_name
+        and row["status"] == DocumentStatus.READY.value
+    }
+
+
+def _read_hits(
+    nearest: list[dict[str, Any]], ready: dict[str, dict[str, Any]]
+) -> list[DocumentHit]:
+    """The vector hits whose chunk still exists in a *ready* document, in order."""
+    distances: dict[str, float] = {}
+    for hit in nearest:
+        # Nearest first, so a chunk with two vectors keeps the closer one.
+        distances.setdefault(str(hit["metadata"].get("id")), float(hit["_distance"]))
+
+    hits = []
+    for chunk in dal.get_chunks_by_ids(list(distances)):
+        document = ready.get(str(chunk["document_id"]))
+        if document is None:
+            continue
+        hits.append(
+            DocumentHit(
+                document_id=str(document["id"]),
+                document_key=str(document["document_key"]),
+                name=document["name"],
+                file_name=document["file_name"],
+                ordinal=chunk["ordinal"],
+                label=chunk_label(document["file_name"], chunk),
+                locator=chunk["locator"],
+                content=chunk["content"],
+                content_hash=chunk["content_hash"],
+                score=1.0 - distances[str(chunk["id"])],
+            )
+        )
+    return hits
