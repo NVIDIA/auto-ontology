@@ -8,13 +8,15 @@ A chunk follows the document's own boundaries: a pdf page, a slide, a heading
 section, a JSON subtree. Only one that is too large for the embedder is split
 further. Neighbouring small sections are not merged, although that would make
 fewer chunks: an edit would then move every boundary after it, and the vectors
-of text nobody touched could not be reused.
+of text nobody touched could not be reused. Small JSON siblings are, as a file
+can hold thousands of them, but in runs whose ends an edit does not move.
 """
 
 from __future__ import annotations
 
 import hashlib
 import re
+import zlib
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, replace
 from itertools import groupby, islice
@@ -47,6 +49,10 @@ TOO_LARGE = (
 
 _HEADING_TOKENS = 40
 _JSON_PATH_TOKENS = 160
+#: A JSON child is small, and shares a chunk, below this part of one.
+_SMALL_PART = 4
+#: One key in this many ends a run of small children.
+_RUN_LENGTH = 32
 _SEPARATOR = "\n\n"
 _SEPARATOR_TOKENS = 1
 
@@ -191,7 +197,11 @@ def _json_path(steps: _Steps) -> str:
 
 
 def _by_json_path(chunks: _Chunks, items: list[tuple[_Steps, Element]]) -> None:
-    """One group per subtree that fits; a larger one is split at its children."""
+    """One group per subtree that fits; a larger one is split at its children.
+
+    Small children that follow each other share a chunk, which then has their
+    parent's path.
+    """
     if not items:
         return
     first, last = min(steps for steps, _ in items), max(steps for steps, _ in items)
@@ -200,21 +210,58 @@ def _by_json_path(chunks: _Chunks, items: list[tuple[_Steps, Element]]) -> None:
         depth += 1
     here = first[:depth]
     locator = Locator(json_path=cut(_json_path(here), _JSON_PATH_TOKENS))
-
-    def blocks() -> Iterator[_Block]:
-        for steps, element in items:
-            block = _block(element)
-            if steps != here:
-                # Deeper than the chunk's own path, so it has to name itself.
-                path = cut(_json_path(steps), _JSON_PATH_TOKENS)
-                block = replace(block, prefix=f"{path}\n{block.prefix}")
-            yield block
-
-    if first == last or chunks.fits_one(locator, blocks()):
-        chunks.add(locator, blocks())
+    if first == last or chunks.fits_one(locator, _json_blocks(items, here)):
+        chunks.add(locator, _json_blocks(items, here))
         return
-    for _, child in groupby(items, key=lambda item: item[0][depth : depth + 1]):
-        _by_json_path(chunks, list(child))
+    for run in _json_runs(items, here, chunks.room(locator)):
+        _by_json_path(chunks, run)
+
+
+def _json_blocks(items: list[tuple[_Steps, Element]], here: _Steps) -> Iterator[_Block]:
+    for steps, element in items:
+        block = _block(element)
+        if steps != here:
+            # Deeper than the chunk's own path, so it has to name itself.
+            path = cut(_json_path(steps), _JSON_PATH_TOKENS)
+            block = replace(block, prefix=f"{path}\n{block.prefix}")
+        yield block
+
+
+def _json_runs(
+    items: list[tuple[_Steps, Element]], here: _Steps, room: _Room
+) -> Iterator[list[tuple[_Steps, Element]]]:
+    """The children of *here*: a large one alone, small ones together.
+
+    A run also ends after a key picked by its own name. A key added or removed
+    then changes the runs only up to the next such key, not to the end.
+    """
+    small = _Room(room.tokens // _SMALL_PART, room.bytes // _SMALL_PART)
+    run: list[tuple[_Steps, Element]] = []
+    left = room
+    depth = len(here)
+    for step, group in groupby(items, key=lambda item: item[0][depth : depth + 1]):
+        child = list(group)
+        if _room_after(_json_blocks(child, here), small) is None:
+            if run:
+                yield run
+            yield child
+            run, left = [], room
+            continue
+        after = _room_after(
+            _json_blocks(child, here), left.after_separator() if run else left
+        )
+        if after is None:
+            yield run
+            run, after = [], _room_after(_json_blocks(child, here), room)
+            if after is None:
+                raise AssertionError("a small JSON child is larger than a chunk")
+        run += child
+        left = after
+        if zlib.crc32("".join(step).encode("utf-8")) % _RUN_LENGTH == 0:
+            yield run
+            run, left = [], room
+    if run:
+        yield run
 
 
 # ── Packing ──────────────────────────────────────────────────────────────────
@@ -299,6 +346,18 @@ def _pack(
         yield _SEPARATOR.join(parts), kinds
 
 
+def _room_after(blocks: Iterable[_Block], room: _Room) -> _Room | None:
+    """What *blocks* leave of *room*, counted as :func:`_pack` counts them."""
+    left: _Room | None = room
+    for index, block in enumerate(block for block in blocks if block.text):
+        if index:
+            left = left.after_separator()
+        left = left.without(block.prefix + block.text)
+        if left is None:
+            return None
+    return left
+
+
 def _split(block: _Block, room: _Room) -> Iterator[str]:
     """*block* in pieces that fit *room*, each starting with its prefix."""
     prefix, text = block.prefix, block.text
@@ -343,10 +402,10 @@ class _Chunks:
         self._limit = limits.max_chunks()
 
     def fits_one(self, locator: Locator, blocks: Iterable[_Block]) -> bool:
-        return len(list(islice(_pack(blocks, self._room(locator)), 2))) < 2
+        return len(list(islice(_pack(blocks, self.room(locator)), 2))) < 2
 
     def add(self, locator: Locator, blocks: Iterable[_Block]) -> None:
-        for content, kinds in _pack(blocks, self._room(locator)):
+        for content, kinds in _pack(blocks, self.room(locator)):
             if len(self.items) >= self._limit:
                 raise InvalidFileError(TOO_LARGE)
             text = build_chunk_text(title=self._title, locator=locator, content=content)
@@ -360,7 +419,7 @@ class _Chunks:
                 )
             )
 
-    def _room(self, locator: Locator) -> _Room:
+    def room(self, locator: Locator) -> _Room:
         header = build_chunk_text(title=self._title, locator=locator, content="")
         room = _Room(MAX_TOKENS, MAX_BYTES).without(header + _SEPARATOR)
         if room is None:

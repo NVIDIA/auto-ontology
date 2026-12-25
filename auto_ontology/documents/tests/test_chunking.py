@@ -214,6 +214,38 @@ def test_a_large_json_document_splits_at_its_children() -> None:
     _assert_fits(chunks)
 
 
+def _small_objects(names: list[str]) -> list[Element]:
+    return [_paragraph(f"label: text of {n}", json_path=f"$.{n}") for n in names]
+
+
+def test_small_json_siblings_share_chunks_under_their_parent() -> None:
+    names = [f"key{i}" for i in range(2500)]
+    chunks = _chunks(FileType.JSON, *_small_objects(names))
+    assert len(chunks) < 250
+    assert {c.locator.json_path for c in chunks if c.content.count("$.") > 1} == {"$"}
+    found = [line for c in chunks for line in c.content.split("\n") if line[:2] == "$."]
+    alone = [c.locator.json_path for c in chunks if c.locator.json_path != "$"]
+    assert sorted(found + alone) == sorted(f"$.{name}" for name in names)
+
+
+def test_a_new_json_key_leaves_the_chunks_after_it_alone() -> None:
+    names = [f"key{i}" for i in range(2500)]
+    before = {c.content_hash for c in _chunks(FileType.JSON, *_small_objects(names))}
+    names.insert(3, "added")
+    after = {c.content_hash for c in _chunks(FileType.JSON, *_small_objects(names))}
+    assert len(after - before) <= 2
+
+
+def test_a_large_json_child_between_small_ones_keeps_its_own_path() -> None:
+    names = [f"key{i}" for i in range(300)]
+    small = _small_objects(names)
+    big = _paragraph("word " * 900, json_path="$.big")
+    chunks = _chunks(FileType.JSON, *small[:150], big, *small[150:])
+    [own] = [c for c in chunks if "word word" in c.content]
+    assert own.locator.json_path == "$.big"
+    assert "key" not in own.content
+
+
 def test_an_unknown_path_spelling_is_kept_as_it_is() -> None:
     [chunk] = _chunks(FileType.JSON, _paragraph("a: 1", json_path="$/a/b"))
 
