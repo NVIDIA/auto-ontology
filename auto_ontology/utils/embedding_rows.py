@@ -220,12 +220,16 @@ def build_column_text(
     """Build the embedding text for a column.
 
     Sample values are rendered in sorted order, as whole values, encoded as
-    a JSON list: the sync compares texts exactly, so a source that returns
-    the same values in a different order must not change the text, while
-    distinct value sets must render distinctly -- joining with ", " could
-    not tell ["b", "a, b"] from ["a", "b, b"], and sorting the rendered
-    pieces after the fact could not tell ["Austin, TX", "Boston, MA"]
-    reordered from ["Austin, MA", "Boston, TX"]. Returns just the text
+    a JSON list under a versioned ``sample_values_json_v2`` label: the sync
+    compares texts exactly, so a source that returns the same values in a
+    different order must not change the text, while distinct value sets must
+    render distinctly -- joining with ", " could not tell ["b", "a, b"] from
+    ["a", "b, b"], and sorting the rendered pieces after the fact could not
+    tell ["Austin, TX", "Boston, MA"] reordered from ["Austin, MA",
+    "Boston, TX"]. The versioned label also keeps a row stored under the old
+    unversioned rendering from comparing equal by accident: a single old
+    sample whose literal text was ``["x"]`` rendered exactly like the JSON
+    list for a single new sample ``x``. Returns just the text
     string; the caller is responsible for wrapping it in an embed-row dict
     via :func:`build_embed_row`.
     """
@@ -243,7 +247,7 @@ def build_column_text(
             [str(x) for x in sorted(sample_values, key=str)],
             ensure_ascii=False,
         )
-        text += f", sample_values: {values}"
+        text += f", sample_values_json_v2: {values}"
     return text
 
 

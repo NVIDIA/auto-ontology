@@ -133,6 +133,23 @@ def test_sample_values_joined_by_the_delimiter_still_re_embed() -> None:
     assert diff.replaced == {"a": ["row-t"]}
 
 
+def test_legacy_unversioned_sample_rendering_still_re_embeds() -> None:
+    """A stored old-format row must not compare equal to a new-format one.
+
+    Under the old rendering a single sample whose literal text was ``["x"]``
+    produced ``sample_values: ["x"]`` -- exactly what an unversioned JSON
+    rendering would produce for a single sample ``x``. The versioned label
+    keeps the two apart, so the stored row re-embeds once under the new
+    format instead of being read as already migrated.
+    """
+    wanted = _column_text(["x"])
+    stored = _column_text([]) + ', sample_values: ["x"]'
+
+    diff = diff_rows([_row("a", wanted)], {"a": [(stored, MODEL, "row-t")]}, MODEL)
+
+    assert diff.replaced == {"a": ["row-t"]}
+
+
 def test_description_containing_the_sample_marker_is_compared_exactly() -> None:
     """A description holding ", sample_values: " is text, not the sample field."""
     wanted = _column_text([], column_description="see, sample_values: 2, 1")
