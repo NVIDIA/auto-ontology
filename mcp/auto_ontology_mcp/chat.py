@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import json
 import logging
-from typing import Any
+from typing import Annotated, Any
 
 import httpx
 from fastmcp import Context, FastMCP
@@ -38,6 +38,10 @@ logger = logging.getLogger(__name__)
 # of rows. Return a readable prefix and say how much was withheld, rather than
 # flooding the caller or silently truncating.
 MAX_ROWS = 100
+
+# How much longer than `deadline_s` this client waits, so that the backend's
+# own timeout event arrives before the client gives up.
+_DEADLINE_GRACE_S = 30.0
 
 _SSE_DATA_PREFIX = "data:"
 _SSE_DONE = "[DONE]"
@@ -166,6 +170,7 @@ def register(mcp: FastMCP, settings: Settings, client: httpx.AsyncClient) -> Non
         ctx: Context,
         conversation_id: str | None = None,
         evidence: str | None = None,
+        deadline_s: Annotated[float | None, Field(gt=0, le=3600)] = None,
     ) -> DataAnswer:
         """Run one text-to-SQL turn and return its structured result.
 
@@ -182,12 +187,20 @@ def register(mcp: FastMCP, settings: Settings, client: httpx.AsyncClient) -> Non
                 question while the first is still running.
             evidence: Optional authoritative evidence supplied separately
                 from the question.
+            deadline_s: Stop the run on the server after this many seconds,
+                at most 3600. The call then fails and returns no partial
+                answer. Omit it for no limit. An older server ignores it.
         """
         body: dict[str, Any] = {"question": question}
         if conversation_id:
             body["conversation_id"] = conversation_id
         if evidence:
             body["evidence"] = evidence
+
+        timeout_s = settings.chat_timeout_s
+        if deadline_s is not None:
+            body["deadline_s"] = deadline_s
+            timeout_s = max(timeout_s, deadline_s + _DEADLINE_GRACE_S)
 
         answer: DataAnswer | None = None
         steps = 0
@@ -198,7 +211,7 @@ def register(mcp: FastMCP, settings: Settings, client: httpx.AsyncClient) -> Non
                 "/api/chat/completions",
                 json=body,
                 headers={"Accept": "text/event-stream"},
-                timeout=settings.chat_timeout_s,
+                timeout=timeout_s,
             ) as response:
                 await _raise_for_status(response)
 
@@ -221,12 +234,19 @@ def register(mcp: FastMCP, settings: Settings, client: httpx.AsyncClient) -> Non
                     elif kind == "result":
                         answer = _build_answer(event.get("answer") or {})
                     elif kind == "error":
+                        if event.get("code") == "deadline_exceeded":
+                            raise ToolError(
+                                "Auto Ontology stopped the run at its "
+                                f"{event.get('deadline_s', deadline_s)}s deadline "
+                                "(deadline_exceeded). Raise deadline_s, or ask a "
+                                "narrower question."
+                            )
                         raise ToolError(
                             f"Auto Ontology agent failed: {event.get('message') or 'unknown'}"
                         )
         except httpx.TimeoutException as exc:
             raise ToolError(
-                f"Auto Ontology did not answer within {settings.chat_timeout_s:.0f}s. "
+                f"Auto Ontology did not answer within {timeout_s:.0f}s. "
                 "Raise AUTO_ONTOLOGY_MCP_CHAT_TIMEOUT_S, or ask a narrower question."
             ) from exc
         except httpx.HTTPError as exc:

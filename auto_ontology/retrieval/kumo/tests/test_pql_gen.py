@@ -5,7 +5,10 @@
 import pandas as pd
 import pytest
 
-from auto_ontology.retrieval.kumo import pql_gen
+from auto_ontology.infra import deadline
+from auto_ontology.retrieval.kumo import pql_gen, predictor
+from auto_ontology.retrieval.kumo.budget import Budget, Spend
+from auto_ontology.retrieval.kumo.kumo_model import KumoModel
 from auto_ontology.retrieval.kumo.pql_gen import (
     _NeighbourhoodMemo,
     _is_context_capacity_error,
@@ -343,3 +346,69 @@ def test_a_glossary_in_the_instructions_section_does_not_scope_the_filter() -> N
         )
         == _UNFILTERED_PQL
     )
+
+
+def _read_directly(connector: _ReadOnlyConnector) -> None:
+    """Every table read that does not go through ``execute_chat_sql``."""
+    pql = "PREDICT SUM(orders.amount, 0, 30, days) FOR EACH orders.order_id"
+    # A full page makes it count the population as well.
+    pql_gen._resolve_indices(pql, None, connector, 1)
+    pql_gen._resolve_single_index(pql, "1", connector)
+    pql_gen._forecast_anchor(pql, connector, {"orders": "order_id"})
+    pql_gen.aggregate_prediction_by(
+        pd.DataFrame({"ENTITY": [1], "TARGET_PRED": [2.0]}),
+        table="orders",
+        pk="order_id",
+        group_by="order_id",
+        connector=connector,
+    )
+    predictor._load_relevant_frames(
+        [connector], [{"name": "orders"}], Spend(Budget(9, 1 << 30, 60.0))
+    )
+
+
+def test_direct_table_reads_are_capped_at_the_time_left(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    uncapped, capped = _ReadOnlyConnector(), _ReadOnlyConnector()
+
+    _read_directly(uncapped)
+    monkeypatch.setattr(deadline, "remaining", lambda: 4.0)
+    _read_directly(capped)
+
+    assert [kwargs for _, kwargs in uncapped.calls] == [{}] * 6
+    assert [kwargs for _, kwargs in capped.calls] == [{"timeout_s": 4.0}] * 6
+
+
+def test_a_connector_that_cannot_cap_is_read_unchanged(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(deadline, "remaining", lambda: 4.0)
+    connector = _Connector()
+
+    assert pql_gen._resolve_indices(
+        "PREDICT jobs.status FOR EACH jobs.job_id", None, connector, 10
+    ) == (["job-1"], 1)
+
+
+def test_no_prediction_or_retry_starts_after_the_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    asked: list[str] = []
+
+    def rate_limited() -> None:
+        asked.append("predict")
+        raise RuntimeError("503 Service Unavailable")
+
+    monkeypatch.setattr(deadline, "remaining", lambda: 1.0)
+    with pytest.raises(RuntimeError, match="503"):
+        pql_gen._predict_with_retry(rate_limited, retries=3)
+    assert asked == ["predict"]
+
+    monkeypatch.undo()
+    deadline.start(0)
+    try:
+        with pytest.raises(deadline.DeadlineExceeded):
+            KumoModel(None, None).predict("PREDICT x FOR EACH y.z")
+    finally:
+        deadline.start(None)

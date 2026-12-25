@@ -8,6 +8,7 @@ import httpx
 import openai
 import pytest
 
+from auto_ontology.infra import deadline
 from auto_ontology.utils import retriever as retriever_mod
 from auto_ontology.utils.embedding import EmbedParams
 
@@ -96,3 +97,29 @@ def test_query_does_not_retry_a_client_error(
     with pytest.raises(openai.AuthenticationError):
         retriever.query("orders")
     assert slept == []
+
+
+def test_query_does_not_wait_past_the_deadline(
+    monkeypatch: pytest.MonkeyPatch, slept: list[float]
+) -> None:
+    outcomes = [openai.APITimeoutError(request=_REQUEST), [1.0, 0.0]]
+    retriever = _retriever(monkeypatch, outcomes)
+    monkeypatch.setattr(deadline, "remaining", lambda: 1.0)
+
+    with pytest.raises(openai.APITimeoutError):
+        retriever.query("orders")
+    assert slept == []
+
+
+def test_query_is_not_embedded_after_the_deadline(
+    monkeypatch: pytest.MonkeyPatch, slept: list[float]
+) -> None:
+    outcomes = [[1.0, 0.0]]
+    retriever = _retriever(monkeypatch, outcomes)
+    deadline.start(0)
+    try:
+        with pytest.raises(deadline.DeadlineExceeded):
+            retriever.query("orders")
+    finally:
+        deadline.start(None)
+    assert len(outcomes) == 1

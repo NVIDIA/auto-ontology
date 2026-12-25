@@ -30,6 +30,7 @@ from typing import Any
 
 import pandas as pd
 
+from auto_ontology.infra import deadline
 from auto_ontology.retrieval.kumo.budget import (
     Budget,
     RefusedForCapacity,
@@ -208,7 +209,8 @@ def _load_relevant_frames(
         t_start = time.perf_counter()
         try:
             df = connector.execute(
-                f"SELECT {_projection(t)} FROM {_quote(schema, table)}{limit}"
+                f"SELECT {_projection(t)} FROM {_quote(schema, table)}{limit}",
+                **deadline.statement_cap(connector),
             )
         except Exception as error:
             logger.exception("kumo: failed to load rows for %s.%s", schema, table)

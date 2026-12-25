@@ -7,10 +7,11 @@
 from __future__ import annotations
 
 import json
+import math
 from typing import Any
 from uuid import UUID
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 # Re-exported so the router (and any other server-side consumer) can keep
 # importing NODE_LABELS from here. The dict itself now lives next to the
@@ -63,6 +64,28 @@ class ChatRequest(BaseModel):
             "Catalog database UUID or database name used to scope retrieval and SQL."
         ),
     )
+    deadline_s: float | None = Field(
+        default=None,
+        gt=0,
+        le=3600,
+        strict=True,
+        description=(
+            "Seconds the server may spend on this question, counted from when it "
+            "receives the request and including any wait for a worker. When they "
+            "run out the run is stopped and the stream ends with one `error` "
+            "event whose `code` is `deadline_exceeded`, then `[DONE]`. Omitted or "
+            "null means no deadline."
+        ),
+    )
+
+    @field_validator("deadline_s", mode="before")
+    @classmethod
+    def _echo_non_finite_as_text(cls, value: Any) -> Any:
+        # The 422 body repeats the rejected value, and NaN and Infinity cannot be
+        # written as JSON: as floats they would turn the 422 into a 500.
+        if isinstance(value, float) and not math.isfinite(value):
+            return str(value)
+        return value
 
 
 # Message 2 (the chart, or the raw result table when there's nothing to plot)

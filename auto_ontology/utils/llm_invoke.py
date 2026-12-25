@@ -18,6 +18,7 @@ from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
 from pydantic import BaseModel, ConfigDict, ValidationError, model_validator
 
+from auto_ontology.infra import deadline
 from auto_ontology.utils.model_config import resolve
 
 logger = logging.getLogger(__name__)
@@ -575,6 +576,7 @@ def _invoke_guided_json(
 
 
 def _invoke_text_once(llm: BaseChatModel, prompt: str) -> str:
+    deadline.check()
     response = llm.invoke([HumanMessage(content=prompt)])
     content = getattr(response, "content", response)
     return content if isinstance(content, str) else str(content)
@@ -617,15 +619,23 @@ def invoke_with_retry(
     rate-limited endpoint needs; the shorter waits of the other helpers here
     do not outlast it. An error that is not transient is raised at once, and
     so is the last one once the attempts run out.
+
+    Raises :class:`~auto_ontology.infra.deadline.DeadlineExceeded` instead of
+    starting a call after the question's deadline, or a wait that would outlast it.
     """
     for attempt in range(max(max_attempts, 1)):
         try:
             with _inflight_guard():
+                deadline.check()
                 return llm.invoke(messages)
         except Exception as e:
             if not _is_retryable(e) or attempt >= max_attempts - 1:
                 raise
             wait = min(max_wait, base_wait * 2**attempt) + random.uniform(0, 1)
+            if not deadline.fits(wait):
+                raise deadline.DeadlineExceeded(
+                    "The model needs a retry that would outlast the question's deadline."
+                ) from e
             logger.warning(
                 "Retryable LLM error on attempt %d/%d — retrying in %.1fs: %s",
                 attempt + 1,
@@ -642,7 +652,12 @@ def safe_invoke_with_structured_output(
     messages: list[BaseMessage],
     schema: Type[T],
 ) -> T:
-    """LLM structured call with retry."""
+    """LLM structured call with retry.
+
+    A retry wait that would outlast the question's deadline is not started: the
+    call fails as if its attempts had run out, since most callers have an answer
+    to give without it.
+    """
     current_messages = _ensure_non_system_message(messages.copy())
     schema_name = getattr(schema, "__name__", str(schema))
     structured_kwargs = _structured_output_kwargs(llm)
@@ -653,10 +668,12 @@ def safe_invoke_with_structured_output(
             ordered = _system_messages_first(llm, current_messages)
             if guided_json:
                 with _inflight_guard():
+                    deadline.check()
                     result = _invoke_guided_json(llm, ordered, schema)
             else:
                 model_llm = llm.with_structured_output(schema, **structured_kwargs)
                 with _inflight_guard():
+                    deadline.check()
                     result = model_llm.invoke(ordered)
         except _requests.exceptions.ReadTimeout:
             logger.error(
@@ -666,8 +683,8 @@ def safe_invoke_with_structured_output(
                 RETRY_MAX_ATTEMPTS,
                 schema_name,
             )
-            if attempt < RETRY_MAX_ATTEMPTS - 1:
-                wait = 2 ** (attempt + 1) + random.uniform(0, 1)
+            wait = 2 ** (attempt + 1) + random.uniform(0, 1)
+            if attempt < RETRY_MAX_ATTEMPTS - 1 and deadline.fits(wait):
                 time.sleep(wait)
                 continue
             raise
@@ -704,8 +721,12 @@ def safe_invoke_with_structured_output(
                 raise
         except Exception as e:
             is_retryable = _is_retryable(e)
-            if is_retryable and attempt < RETRY_MAX_ATTEMPTS - 1:
-                wait = 2 ** (attempt + 1) + random.uniform(0, 1)
+            wait = 2 ** (attempt + 1) + random.uniform(0, 1)
+            if (
+                is_retryable
+                and attempt < RETRY_MAX_ATTEMPTS - 1
+                and deadline.fits(wait)
+            ):
                 logger.warning(
                     "Retryable LLM error (endpoint saturated/rate-limited) on attempt "
                     "%d/%d for %s — retrying in %.1fs",
@@ -732,6 +753,8 @@ def safe_invoke_with_structured_output(
             )
             if attempt < RETRY_MAX_ATTEMPTS - 1:
                 wait = 2 ** (attempt + 1) + random.uniform(0, 1)
+                if not deadline.fits(wait):
+                    break
                 time.sleep(wait)
             continue
         if isinstance(result, schema):

@@ -155,6 +155,26 @@ parsing prose. Results are capped at 100 rows, with `row_count` and `truncated`
 reporting what was withheld. It emits MCP progress notifications as the agent
 works, mirroring the reasoning trace the web UI shows.
 
+Pass `deadline_s` to limit how long the server spends on the question, in
+seconds: greater than 0 and at most 3600. When the deadline passes, Auto-Ontology
+stops the run, and the tool fails with an error that says `deadline_exceeded`. It
+returns no partial answer. [Deadlines](./conversation-api.md#deadlines) lists what
+is cancelled and what is not.
+
+Two other limits are separate:
+
+- The SQL query timeout, under **Settings → Management**, covers one SQL
+  statement, not the whole question.
+- `AUTO_ONTOLOGY_MCP_CHAT_TIMEOUT_S` covers how long the MCP server waits without
+  receiving anything from Auto-Ontology. A run that is streaming sends something
+  several times a second, so this does not limit how long the run takes, and it
+  does not stop the run. Its error names the variable. With `deadline_s`, the MCP
+  server allows at least 30 seconds more silence than the deadline, even if the
+  variable is lower, so that the server's own outcome arrives first.
+
+An older Auto-Ontology ignores `deadline_s` without an error. The call then has no
+overall limit on either side.
+
 ### About `check_readiness`
 
 Answering a question needs two independent things: a compiled semantic layer to
