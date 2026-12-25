@@ -23,8 +23,14 @@ import type {
 	analyticsSelect,
 	conversationSelect,
 	messageSelect,
+	promptSelect,
 } from './apiSelects';
-import type { acronymSchema, conversationSchema, messageSchema } from './openapiSchemas';
+import type {
+	acronymSchema,
+	conversationSchema,
+	messageSchema,
+	promptSchema,
+} from './openapiSchemas';
 
 /**
  * What a row looks like once `NextResponse.json` has been through it: Prisma
@@ -53,6 +59,11 @@ const messageMatches: Exact<
 	z.infer<typeof messageSchema>
 > = true;
 
+const promptMatches: Exact<
+	Serialized<Prisma.PromptGetPayload<{ select: typeof promptSelect }>>,
+	z.infer<typeof promptSchema>
+> = true;
+
 const acronymMatches: Exact<
 	Serialized<Prisma.AcronymGetPayload<{ select: typeof acronymSelect }>>,
 	z.infer<typeof acronymSchema>
@@ -75,4 +86,4 @@ type AnalyticsPublished = Omit<AnalyticsPayload, 'user'> & {
 const analyticsMatches: Exact<AnalyticsPublished, z.infer<typeof analyticsRow>> = true;
 
 export type { Exact, Serialized };
-export { acronymMatches, analyticsMatches, conversationMatches, messageMatches };
+export { acronymMatches, analyticsMatches, conversationMatches, messageMatches, promptMatches };

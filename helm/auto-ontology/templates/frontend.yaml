@@ -44,6 +44,7 @@ spec:
       initContainers:
         {{- include "auto-ontology.waitForDeps" . | nindent 8 }}
         {{- include "auto-ontology.waitForSchema" . | nindent 8 }}
+        {{- include "auto-ontology.waitForFrontendColumns" . | nindent 8 }}
       containers:
         - name: frontend
           image: "{{ include "auto-ontology.image" .Values.frontend.image }}"

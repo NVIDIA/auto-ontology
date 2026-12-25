@@ -9,6 +9,7 @@ import type { ResponseWithError } from './types';
 export type Prompt = {
 	id: string;
 	content: string;
+	created_at: string;
 };
 
 export type Acronym = {

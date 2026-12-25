@@ -34,6 +34,12 @@ export const messageSelect = {
 	created_at: true,
 } as const;
 
+export const promptSelect = {
+	id: true,
+	content: true,
+	created_at: true,
+} as const;
+
 export const acronymSelect = {
 	id: true,
 	name: true,
