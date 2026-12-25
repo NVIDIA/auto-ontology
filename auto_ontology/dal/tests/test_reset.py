@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import os
 import uuid
+from collections.abc import Callable
 from contextlib import contextmanager
 
 import pytest
@@ -375,7 +376,9 @@ def test_the_semantic_reset_leaves_the_catalog_standing(world) -> None:
     assert _exists(s.catalog_column, shop.column)
 
 
-def test_a_semantic_reset_drops_the_foreign_key_checks_it_covers(world) -> None:
+def test_a_semantic_reset_drops_the_foreign_key_checks_it_covers(
+    world: tuple[str, Callable[[str], Database]],
+) -> None:
     """The next compile starts over, so nothing is left waiting from the last one."""
     _, make = world
     shop, other = make("shop"), make("other")

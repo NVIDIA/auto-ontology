@@ -42,6 +42,7 @@ def _no_pii_tags() -> Iterator[None]:
             "auto_ontology.semantic.semantic_fk.not_useful_column_ids",
             return_value=set(),
         ),
+        patch("auto_ontology.semantic.semantic_fk.set_pending_fk_checks"),
     ):
         yield
 
@@ -1679,6 +1680,29 @@ def test_resolution_always_normalizes_join_defaults() -> None:
         assert semantic_fk.resolve_semantic_fks("database") == 3
 
     select_defaults.assert_called_once_with("database")
+
+
+def test_a_deferral_is_stored_even_if_choosing_join_defaults_fails() -> None:
+    def defer(_database: str, _excluded: frozenset[str], deferred: set[str]) -> int:
+        deferred.add("unchecked")
+        return 0
+
+    module = "auto_ontology.semantic.semantic_fk"
+    excluded = frozenset({"failed-table"})
+    with (
+        patch(f"{module}._resolve_semantic_fks", side_effect=defer),
+        patch(f"{module}.set_pending_fk_checks") as store_pending,
+        patch(
+            f"{module}.select_semantic_fk_join_defaults",
+            side_effect=RuntimeError("store unavailable"),
+        ),
+        pytest.raises(RuntimeError, match="store unavailable"),
+    ):
+        semantic_fk.resolve_semantic_fks("database", excluded_table_ids=excluded)
+
+    store_pending.assert_called_once_with(
+        "database", {"unchecked"}, excluded_table_ids=excluded
+    )
 
 
 def _run_inferred_resolution(

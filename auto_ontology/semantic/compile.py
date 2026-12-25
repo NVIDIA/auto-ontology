@@ -10,7 +10,6 @@ import logging
 import os
 import time
 
-from auto_ontology.dal.datasources import set_pending_fk_checks
 from auto_ontology.dal.terms import fetch_fallback_term_names_for_database
 from auto_ontology.infra.feature_flags import is_flag_enabled
 from auto_ontology.semantic.attribute_descriptions import describe_column_attributes
@@ -164,9 +163,6 @@ def _run_semantic_compilation(
             database_name,
             excluded_table_ids=failed_table_ids,
             deferred_column_ids=deferred_fk_columns,
-        )
-        set_pending_fk_checks(
-            database_name, deferred_fk_columns, excluded_table_ids=failed_table_ids
         )
         logger.info("Semantic FK edges created: %d", fk_count)
 

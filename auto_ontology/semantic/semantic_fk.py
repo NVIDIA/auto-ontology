@@ -80,7 +80,10 @@ from auto_ontology.dal.attributes import (
     not_useful_column_ids,
     set_semantic_fk_join_defaults,
 )
-from auto_ontology.dal.datasources import store_column_distinct_values
+from auto_ontology.dal.datasources import (
+    set_pending_fk_checks,
+    store_column_distinct_values,
+)
 from auto_ontology.dal.pii import pii_tagged_column_ids
 from auto_ontology.connectors.db_errors import (
     is_infrastructure_error,
@@ -213,13 +216,19 @@ def resolve_semantic_fks(
 
     Runs after the taxonomy while-loop in ``compile_semantic_layer``.
     Returns the total number of SEMANTIC_FK edges created. A column left
-    unlinked because a value count could not run is added to
-    *deferred_column_ids*, for the unmatched-attribute stage to skip so that a
-    later compile can retry it.
+    unlinked because a value count could not run is flagged
+    ``fk_check_pending``, so that a later compile retries it, and added to
+    *deferred_column_ids*, for the unmatched-attribute stage to skip.
     """
-    created = _resolve_semantic_fks(
-        database_name, excluded_table_ids, deferred_column_ids
+    deferred: set[str] = set()
+    created = _resolve_semantic_fks(database_name, excluded_table_ids, deferred)
+    # Stored before the join defaults are chosen: that can take a model call per
+    # pair of tables, and stopping there would lose the deferral.
+    set_pending_fk_checks(
+        database_name, deferred, excluded_table_ids=excluded_table_ids
     )
+    if deferred_column_ids is not None:
+        deferred_column_ids.update(deferred)
     select_semantic_fk_join_defaults(database_name)
     return created
 
@@ -227,7 +236,7 @@ def resolve_semantic_fks(
 def _resolve_semantic_fks(
     database_name: str,
     excluded_table_ids: frozenset[str],
-    deferred_column_ids: set[str] | None = None,
+    deferred_column_ids: set[str],
 ) -> int:
     """Create missing semantic FK edges before default selection."""
     candidates = find_unlinked_fk_columns(
@@ -409,8 +418,7 @@ def _resolve_semantic_fks(
     # A column with several declared FKs is queued once for each of them.
     for column_id in linked:
         deferred.pop(column_id, None)
-    if deferred_column_ids is not None:
-        deferred_column_ids.update(deferred)
+    deferred_column_ids.update(deferred)
     if deferred:
         logger.warning(
             "resolve_semantic_fks: %d column(s) left for the next compile — a "
