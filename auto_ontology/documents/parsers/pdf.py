@@ -37,8 +37,6 @@ from auto_ontology.documents.parsers.nemotron_parse import (
     to_elements,
 )
 
-_NO_SECURITY_HANDLER = -1
-
 
 @contextmanager
 def _open(path: Path) -> Iterator[pdfium.PdfDocument]:
@@ -51,12 +49,8 @@ def _open(path: Path) -> Iterator[pdfium.PdfDocument]:
             ) from exc
         raise InvalidFileError("This pdf is damaged and cannot be opened.") from exc
     try:
-        # Also set on a file that opens without a password but restricts what
-        # may be done with it, copying its text included.
-        if pdfium_c.FPDF_GetSecurityHandlerRevision(document) != _NO_SECURITY_HANDLER:
-            raise InvalidFileError(
-                "This pdf is encrypted. Upload a copy without protection."
-            )
+        # One that opens without a password but restricts printing or copying
+        # is read like any other: whoever uploads it can already read it.
         yield document
     finally:
         document.close()

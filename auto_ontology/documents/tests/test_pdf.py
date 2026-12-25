@@ -48,17 +48,18 @@ def _rc4(key: bytes, data: bytes) -> bytes:
     return bytes(out)
 
 
-def _encryption(user_password: bytes) -> bytes:
-    """The oldest standard scheme (RC4, 40 bits), enough to be encrypted."""
+def _encryption(user_password: bytes) -> tuple[bytes, bytes]:
+    """The oldest standard scheme (RC4, 40 bits): its dictionary and file key."""
     owner_key = hashlib.md5((b"owner" + _PADDING)[:32]).digest()[:5]
     user = (user_password + _PADDING)[:32]
     owner_entry = _rc4(owner_key, user)
     permissions = (-4).to_bytes(4, "little", signed=True)
     key = hashlib.md5(user + owner_entry + permissions + _FILE_ID).digest()[:5]
-    return b"<< /Filter /Standard /V 1 /R 2 /P -4 /O <%s> /U <%s> >>" % (
+    entries = b"<< /Filter /Standard /V 1 /R 2 /P -4 /O <%s> /U <%s> >>" % (
         owner_entry.hex().encode(),
         _rc4(key, _PADDING).hex().encode(),
     )
+    return entries, key
 
 
 def _pdf(
@@ -81,6 +82,10 @@ def _pdf(
     ]
     for index, text in enumerate(pages):
         stream = b"BT /F1 24 Tf 20 20 Td (%s) Tj ET" % text.encode() if text else b""
+        if user_password is not None:
+            _, key = _encryption(user_password)
+            number = (5 + 2 * index).to_bytes(3, "little") + b"\0\0"
+            stream = _rc4(hashlib.md5(key + number).digest()[:10], stream)
         objects += [
             b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %d %d] /Contents %d 0 R "
             b"/Resources << /Font << /F1 3 0 R >> >> >>" % (*size, 5 + 2 * index),
@@ -100,7 +105,7 @@ def _pdf(
         )
     trailer = b""
     if user_password is not None:
-        objects.append(_encryption(user_password))
+        objects.append(_encryption(user_password)[0])
         file_id = _FILE_ID.hex().encode()
         trailer = b"/Encrypt %d 0 R /ID [<%s> <%s>]" % (len(objects), file_id, file_id)
 
@@ -287,12 +292,18 @@ def test_pages_are_counted_without_a_page_reader(tmp_path: Path) -> None:
     assert count_pages(_pdf(tmp_path / "a.pdf", ["one", ""])) == 2
 
 
-@pytest.mark.parametrize("user_password", [b"secret", b""])
-def test_an_encrypted_pdf_is_refused(tmp_path: Path, user_password: bytes) -> None:
-    path = _pdf(tmp_path / "a.pdf", ["one"], user_password=user_password)
-    expected = "password" if user_password else "encrypted"
-    with pytest.raises(InvalidFileError, match=expected):
+def test_a_pdf_that_needs_a_password_is_refused(tmp_path: Path) -> None:
+    path = _pdf(tmp_path / "a.pdf", ["one"], user_password=b"secret")
+    with pytest.raises(InvalidFileError, match="password"):
         count_pages(path)
+
+
+def test_a_pdf_that_only_restricts_copying_is_read(tmp_path: Path) -> None:
+    path = _pdf(tmp_path / "a.pdf", ["one", ""], user_password=b"")
+    with pdf._open(path) as document:
+        assert pdf.pdfium_c.FPDF_GetSecurityHandlerRevision(document) == 2
+        assert [number for number, _ in pdf._page_images(document)] == [1]
+    assert count_pages(path) == 2
 
 
 @pytest.mark.parametrize("content", [b"", b"%PDF-1.7\nnothing else"])
