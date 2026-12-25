@@ -523,10 +523,12 @@ def test_fk_stages_wait_for_a_declared_target_that_rolled_back(
 def test_columns_whose_count_could_not_run_are_linked_by_a_later_compile(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Every compile stage after the tables, over a source that is down, then up.
+    """Whole compiles over a source too slow to count, then one that answers.
 
     ``transfers`` is a junction: with both of its columns deferred it has no
-    Term, and the stages after FK resolution have to pass over it.
+    Term, so the stages after FK resolution have to pass over it, and the next
+    compile runs its table step again. The model names its keys only the first
+    time; they must not become ordinary attributes for that.
     """
     from auto_ontology.dal.attributes import (
         find_column_attribute_by_column_id,
@@ -536,7 +538,20 @@ def test_columns_whose_count_could_not_run_are_linked_by_a_later_compile(
     from auto_ontology.dal.terms import upsert_table_term
     from auto_ontology.semantic import attribute_descriptions, bridge_tables
     from auto_ontology.semantic import compile as compile_mod
-    from auto_ontology.semantic import semantic_fk, unmatched_fks
+    from auto_ontology.semantic import (
+        fk_suggester,
+        pipeline,
+        semantic_fk,
+        unmatched_fks,
+        visit_enter,
+    )
+    from auto_ontology.semantic.models import (
+        FkAndPkResult,
+        PotentialFkSuggestion,
+        TableTermsResult,
+        TermAttributeAssignment,
+        TermProposal,
+    )
 
     def build(name: str) -> World:
         w = World(f"{world.prefix}-{name}")
@@ -551,13 +566,10 @@ def test_columns_whose_count_could_not_run_are_linked_by_a_later_compile(
         )
         w.table("payments")
         w.column("payments", "amount")
+        w.column("payments", "account_id", 2, distinct_values="[1000, 1003]")
         w.table("transfers")
-        for column in (
-            "payments.account_id",
-            "transfers.from_account_id",
-            "transfers.to_account_id",
-        ):
-            w.column(*column.split("."), 2, distinct_values="[1000, 1003]")
+        w.column("transfers", "from_account_id")
+        w.column("transfers", "to_account_id", 2)
         for table, column in (("accounts", "account_id"), ("payments", "amount")):
             term = f"{w.prefix}-{table}"
             assert upsert_table_term(term, "", w.tables[table]) is not None
@@ -579,21 +591,46 @@ def test_columns_whose_count_could_not_run_are_linked_by_a_later_compile(
         for w in (down, other)
     }
     source = MagicMock(dialect="postgres", supports_statement_timeout=False)
+    source.qualify.side_effect = lambda _schema, table: f'"{table}"'
+    count = MagicMock(side_effect=TimeoutError("statement timeout"))
 
-    monkeypatch.setattr(compile_mod, "compile_semantic_layer", lambda *_a, **_k: 0)
+    def execute(sql: str) -> pd.DataFrame:
+        if "COUNT(*)" in sql:
+            return count()
+        return pd.DataFrame({"v": [1000, 1003] if "DISTINCT" in sql else [1]})
+
+    source.execute.side_effect = execute
+
     monkeypatch.setattr(compile_mod, "load_domain_summary", lambda _db: None)
+    monkeypatch.setattr(pipeline, "load_domain_summary", lambda _db: None)
     monkeypatch.setattr(compile_mod, "build_semantic_embedder", lambda _db: None)
     monkeypatch.setattr(compile_mod, "resolve_extension_tables", lambda *_a: 0)
     monkeypatch.setattr(
         compile_mod, "is_flag_enabled", lambda key: key != "term_families_enabled"
     )
-    monkeypatch.setattr(
-        semantic_fk,
-        "is_flag_enabled",
-        lambda key: key == "semantic_fk_validation_enabled",
+    for module in (pipeline, semantic_fk):
+        monkeypatch.setattr(
+            module,
+            "is_flag_enabled",
+            lambda key: key == "semantic_fk_validation_enabled",
+        )
+    for module in (visit_enter, semantic_fk):
+        monkeypatch.setattr(module, "_resolve_connector", lambda _db: source)
+    nominate = MagicMock(
+        side_effect=[
+            FkAndPkResult(
+                fk_suggestions=[
+                    PotentialFkSuggestion(column_name=name, rationale="an account")
+                    for name in ("from_account_id", "to_account_id")
+                ]
+            ),
+            FkAndPkResult(),
+            FkAndPkResult(),
+        ]
     )
+    monkeypatch.setattr(fk_suggester, "get_llm_client", MagicMock())
+    monkeypatch.setattr(fk_suggester, "invoke_with_structured_output", nominate)
     monkeypatch.setattr(semantic_fk, "_build_retriever", lambda _db: object())
-    monkeypatch.setattr(semantic_fk, "_resolve_connector", lambda _db: source)
     monkeypatch.setattr(
         semantic_fk,
         "_vector_hits",
@@ -607,8 +644,23 @@ def test_columns_whose_count_could_not_run_are_linked_by_a_later_compile(
     no_model = MagicMock(side_effect=EnvironmentError("no model configured"))
     monkeypatch.setattr(semantic_fk, "get_llm_client", no_model)
     monkeypatch.setattr(unmatched_fks, "is_flag_enabled", lambda _key: False)
-    extract_term = MagicMock()
-    monkeypatch.setattr(unmatched_fks, "extract_term", extract_term)
+    extract_term = MagicMock(
+        side_effect=lambda _table, _ctx, specs, **_k: TableTermsResult(
+            terms=[
+                TermProposal(
+                    name=f"{world.prefix}-Transfer",
+                    attributes=[
+                        TermAttributeAssignment(
+                            source_column=spec.source_column, display_name=spec.name
+                        )
+                        for spec in specs
+                    ],
+                )
+            ]
+        )
+    )
+    for module in (visit_enter, unmatched_fks):
+        monkeypatch.setattr(module, "extract_term", extract_term)
     monkeypatch.setattr(
         attribute_descriptions, "describe_columns", lambda *_a, **_k: {}
     )
@@ -626,7 +678,6 @@ def test_columns_whose_count_could_not_run_are_linked_by_a_later_compile(
     untouched = unlinked(other)
     try:
         # A source that is always too slow defers its columns every time.
-        source.execute.side_effect = TimeoutError("statement timeout")
         for _ in range(2):
             compile_mod.run_semantic_compilation(down.prefix)
             assert unlinked(down) == pending
@@ -635,13 +686,11 @@ def test_columns_whose_count_could_not_run_are_linked_by_a_later_compile(
         assert "transfers" in _by_name(d.fetch_all_tables_without_term(down.prefix))
         assert unlinked(other) == untouched
 
-        source.execute.side_effect = lambda sql: (
-            pd.DataFrame({"total": [100], "matched": [100]})
-            if "COUNT(*)" in sql
-            else pd.DataFrame({"hit": [1]})
-        )
+        count.side_effect = None
+        count.return_value = pd.DataFrame({"total": [100], "matched": [100]})
         compile_mod.run_semantic_compilation(down.prefix)
 
+        assert nominate.call_count == 3
         assert unlinked(down) == set()
         edges = select(
             s.column__semantic_fk.c.column_id, s.column__semantic_fk.c.attribute_id
@@ -924,6 +973,18 @@ def test_tables_by_ids_reads_an_empty_list_only_for_the_empty_column_mark(
 # --------------------------------------------------------------------------
 # fetch_table_context
 # --------------------------------------------------------------------------
+
+
+def test_table_context_marks_the_columns_a_compile_took_for_keys(world: World) -> None:
+    d.store_column_distinct_values(world.tables["orders"], {"customer_id": [1, 2]})
+
+    columns = d.fetch_table_context(world.tables["orders"])["columns"]
+
+    assert {c["name"]: c["is_suspected_key"] for c in columns} == {
+        "order_id": False,
+        "customer_id": True,
+        "total": False,
+    }
 
 
 def test_table_context_returns_columns_and_outgoing_fks(world) -> None:

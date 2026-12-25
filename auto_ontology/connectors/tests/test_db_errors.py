@@ -218,10 +218,34 @@ def test_a_timeout_is_recognised_whatever_the_statement_names(message: str) -> N
         'operator does not exist\nLINE 1: ...(SELECT "request_timeout_...\n   ^',
         'operator does not exist\nLINE 1: ..._timeout_ms" FROM "public"."sess...\n   ^',
         'operator does not exist\nLINE 1: ...(SELECT "session"."timeout...\n   ^',
+        "You have an error in your SQL syntax near 'IN (SELECT `request_timeout_' "
+        "at line 1",
+        "You have an error in your SQL syntax near 'FROM public.session_timeout' at "
+        "line 1",
     ],
 )
 def test_a_name_containing_timeout_is_not_a_timeout(message: str) -> None:
     assert not is_timeout_error(message, _TIMEOUT_NAMES_SQL)
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "Code: 159. DB::Exception: (TIMEOUT_EXCEEDED)",
+        "[STATEMENT_TIMEOUT] The statement was cancelled",
+        "java.net.SocketTimeoutException: no response",
+    ],
+)
+def test_a_diagnosis_inside_a_longer_name_is_still_a_timeout(message: str) -> None:
+    statement = (
+        'SELECT "statement_timeout_id" FROM "timeout_exceeded_events" '
+        'WHERE "id" IN (SELECT "id" FROM "sockettimeoutexceptions")'
+    )
+
+    assert is_timeout_error(message, statement)
+    assert not is_timeout_error(
+        "permission denied for table timeout_exceeded_events", statement
+    )
 
 
 @pytest.mark.parametrize("statement", [None, 'SELECT "status_ref" FROM "orders"'])

@@ -81,10 +81,11 @@ _QUOTED_LITERAL = re.compile(r"""'([^']*)'|"([^"]*)"|`([^`]*)`""")
 
 # Unlike the markers above, a name can contain these (``request_timeout_ms``).
 # Matching only from a word's start keeps a very long word from costing a scan
-# per character.
+# per character. The groups around the word are a quote, or the dots of a cut.
 _TIMEOUT = re.compile(
-    r"""(["'`]?)(?<![\w$])([\w$]*(timeout|timed out)[\w$]*)(["'`]?)"""
+    r"""(\.{3}|["'`]|)(?<![\w$])([\w$]*(timeout|timed out)[\w$]*)(\.{3}|["'`]|)"""
 )
+_QUOTES = frozenset("\"'`")
 
 
 def _collapse(text: str) -> str:
@@ -168,20 +169,28 @@ def is_infrastructure_error(
 def is_timeout_error(error: BaseException | str, statement: str | None = None) -> bool:
     """Whether *error* says that something ran out of time.
 
-    A driver echoes the names in *statement*, which may contain ``timeout``,
-    and may cut the echo short, as Postgres does (``LINE 1: ... IN (SELECT
-    "request_timeout_...``), so removing whole names would miss some. Instead,
-    a word found in the statement is taken for an echo, except a plain
-    ``timeout`` without quotes, which is how servers report one. A word in
-    quotes is always a name or a value (``converting the varchar value
-    'TIMEOUT'``).
+    A driver echoes the names in *statement*, which may contain ``timeout``:
+    a word that is one of them says nothing. The echo may be cut short, as
+    Postgres does (``LINE 1: ... IN (SELECT "request_timeout_...``), so part of
+    a name is one too, but only next to the cut: dots, or a quote without its
+    pair. ``TIMEOUT_EXCEEDED`` elsewhere is a diagnosis even when a table is
+    called ``timeout_exceeded_events``. So is a plain ``timeout`` without
+    quotes, which is how servers report one, while a word in quotes is always
+    a name or a value (``converting the varchar value 'TIMEOUT'``).
     """
-    sent = _collapse(statement or "")
-    return any(
-        not (before and after)
-        and (word not in sent or (word == marker and not (before or after)))
-        for before, word, marker, after in _TIMEOUT.findall(_diagnosis(error))
-    )
+    names = {word for _, word, _, _ in _TIMEOUT.findall(_collapse(statement or ""))}
+
+    def is_echo(before: str, word: str, marker: str, after: str) -> bool:
+        quoted = (before in _QUOTES, after in _QUOTES)
+        if all(quoted):
+            return True
+        if word == marker and not any(quoted):
+            return False
+        return word in names or (
+            bool(before or after) and any(word in name for name in names)
+        )
+
+    return any(not is_echo(*match) for match in _TIMEOUT.findall(_diagnosis(error)))
 
 
 __all__ = ["is_infrastructure_error", "is_session_lost", "is_timeout_error"]

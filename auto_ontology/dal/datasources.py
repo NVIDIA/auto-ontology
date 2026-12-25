@@ -1567,6 +1567,9 @@ def fetch_table_context(table_id: str) -> dict[str, Any]:
     ``is_foreign_key_target`` marks a column some *other* column already points
     at; ``auto_ontology.semantic.fk_suggester`` drops those from the columns it offers the
     LLM, so it cannot propose an FK that inverts one the catalog already knows.
+
+    ``is_suspected_key`` marks a column that has stored ``distinct_values``: an
+    earlier compile took it for a primary or foreign key.
     """
     is_fk_target = (
         select(literal(1))
@@ -1585,6 +1588,7 @@ def fetch_table_context(table_id: str) -> dict[str, Any]:
             "sample_values": r["sample_values"],
             "format": r["format"],
             "is_foreign_key_target": bool(r["is_foreign_key_target"]),
+            "is_suspected_key": r["is_suspected_key"],
         }
         for r in store().query_read(
             select(
@@ -1597,6 +1601,9 @@ def fetch_table_context(table_id: str) -> dict[str, Any]:
                 s.catalog_column.c.sample_values,
                 s.catalog_column.c.format,
                 is_fk_target.label("is_foreign_key_target"),
+                s.catalog_column.c.distinct_values.isnot(None).label(
+                    "is_suspected_key"
+                ),
             )
             .where(s.catalog_column.c.table_id == table_id)
             .order_by(s.catalog_column.c.ordinal_position, s.catalog_column.c.id)
