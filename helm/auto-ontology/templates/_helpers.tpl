@@ -160,6 +160,8 @@ every column the backend's queries name that was added after the table itself. A
 settings read missing its column does not fail: it logs and answers as if nothing were
 stored, so chat would run without the custom prompts.
 Add a pair to `$columns` whenever a backend query starts naming a new Prisma column.
+The frontend waits as well: during an upgrade its new Prisma client would otherwise
+select columns the migrate Job has not added yet, and its routes would fail.
 Runs after auto-ontology.waitForDeps, so Postgres is reachable.
 */}}
 {{- define "auto-ontology.waitForFrontendColumns" -}}
