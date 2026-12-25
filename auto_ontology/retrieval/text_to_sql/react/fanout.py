@@ -17,7 +17,7 @@ value twice in the column's sample (``distinct_ratio`` below 1.0) and the
 column is not a declared single-column key. Everything else leaves the query
 alone: a join column with no measured ratio, a join on more than one column,
 a joined table that a condition provably narrows to one row per join key,
-derived tables, ``COUNT(DISTINCT ...)``, ``COUNT(*)``, window aggregates, and
+derived tables, ``COUNT(DISTINCT ...)``, unbound row counts, window aggregates, and
 a ``GROUP BY`` that holds a unique key of the joined table. An aggregate over
 a subquery or CTE that already aggregated the detail is not affected, because
 that inner SELECT is checked on its own and the outer one joins no detail
@@ -31,14 +31,16 @@ value, or a scalar subquery that reads the table only through its join column
 other condition, such as ``a.qty > 0``, ``a.status = 'OPEN'``, ``IN (1, 2)`` or
 a validity window, can keep several rows per key, so the report stands.
 
-A false report costs the model a turn, not the answer: ``submit`` refuses a
-given SQL text once, and accepts it unchanged the second time, for the
-questions that do want one value per detail row.
+Normally a repeat submission is accepted: the question may want one value
+per detail row. For an explicit parent count, either scalar or grouped by
+one direct parent column, counting the joined rows still counts matches on
+retry. Give the model a chance to repair that query while there are turns left.
 """
 
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Protocol
@@ -54,6 +56,14 @@ logger = logging.getLogger(__name__)
 
 _MEASURES = (exp.Sum, exp.Avg, exp.Count)
 _MAX_REPORTED = 5
+
+# Bind only a direct count request with a clear end to the noun phrase.
+# In particular, "count order lines" does not ask for orders.
+_COUNT_TARGET = re.compile(
+    r"^(?:how many|(?:what is the )?number of|count(?: the(?: number of)?)?) "
+    r"(?:(?:distinct|unique) )?([\w ]+?)"
+    r"(?=$| (?:with|that|which|who|where|having|have|had|are|were)\b)"
+)
 
 
 @dataclass(frozen=True)
@@ -105,10 +115,19 @@ class Fanout:
     detail: str
     detail_alias: str
     key: str
+    entity_count: bool = False
 
     def describe(self) -> str:
         read = ", ".join(self.measured)
         key = f"{self.detail_alias}.{self.key}"
+        if self.entity_count:
+            return (
+                f"The question counts {read}, but {self.aggregate} counts joined "
+                f"rows. Several {self.detail} rows can match one {read} row "
+                f"({key} has repeated values). Count the distinct {read} key, "
+                f"use EXISTS, or reduce {self.detail} to one row per {self.key} "
+                "before joining."
+            )
         return (
             f"{self.aggregate} reads {read} rows, but the join to {self.detail} on "
             f"{key} repeats each of them once per matching {self.detail} row "
@@ -129,7 +148,11 @@ class _Source:
 
 
 def find_fanouts(
-    statement: exp.Expression, catalog: _Columns, profile: ProfileLookup
+    statement: exp.Expression,
+    catalog: _Columns,
+    profile: ProfileLookup,
+    *,
+    question: str = "",
 ) -> list[Fanout]:
     """Every aggregate in *statement* that a join repeats; none when unsure."""
     try:
@@ -142,13 +165,21 @@ def find_fanouts(
     def cached(name: str, schema: str | None) -> KeyProfile | None:
         key = (name.lower(), (schema or "").lower() or None)
         if key not in cache:
-            cache[key] = profile(name, schema)
+            try:
+                cache[key] = profile(name, schema)
+            except Exception:  # noqa: BLE001 — advisory check; other tables may still have evidence
+                logger.warning(
+                    "fanout profile unavailable; skipping table", exc_info=True
+                )
+                cache[key] = None
         return cache[key]
 
     found: list[Fanout] = []
     for scope in scopes:
         if isinstance(scope.expression, exp.Select):
-            found += _ScopeCheck(scope, catalog, cached).fanouts()
+            found += _ScopeCheck(scope, catalog, cached).fanouts(
+                question if scope.expression is statement else ""
+            )
     return list(dict.fromkeys(found))
 
 
@@ -172,15 +203,40 @@ class _ScopeCheck:
         # Join columns per source: lowercased name -> the name as written.
         self.keys: dict[str, dict[str, str]] = {a: {} for a in self.sources}
         self.uncertain: set[str] = set()
+        self.anti_joined: set[str] = set()
         self.grouped: dict[str, set[str]] = {a: set() for a in self.sources}
         self.fixed: _Fixed = {a: {} for a in self.sources}
 
-    def fanouts(self) -> list[Fanout]:
+    def fanouts(self, question: str) -> list[Fanout]:
+        if len(self.sources) < 2:
+            return []
+        count = (
+            self._entity_count(question)
+            if question and config.entity_count_check_enabled()
+            else None
+        )
         aggregates = [a for a in self.scope.find_all(*_MEASURES) if _counts_rows(a)]
-        if not aggregates or len(self.sources) < 2:
+        if not aggregates and not count:
             return []
         self._read_joins()
         self._read_group_by()
+        if count:
+            aggregate, parent, detail = count
+            owner = self.sources[parent]
+            child = self.sources[detail]
+            key = self._repeating_key(detail, child)
+            if key and (profile := self.profile(owner.name, owner.schema)):
+                if len(profile.pk) == 1 and tuple(self.keys[parent]) == profile.pk:
+                    return [
+                        Fanout(
+                            aggregate.sql(),
+                            (owner.name,),
+                            child.name,
+                            child.alias,
+                            key,
+                            entity_count=True,
+                        )
+                    ]
         found = []
         for aggregate in aggregates:
             measured = self._measured(aggregate)
@@ -208,6 +264,70 @@ class _ScopeCheck:
                         )
                     )
         return found
+
+    def _entity_count(self, question: str) -> tuple[exp.Count, str, str] | None:
+        """The single requested count and parent/detail aliases, when explicit."""
+        if len(self.sources) != 2 or not all(s.physical for s in self.sources.values()):
+            return None
+        projections = [e.unalias() for e in self.select.expressions]
+        counts = [e for e in projections if isinstance(e, exp.Count)]
+        if len(counts) != 1:
+            return None
+        count = counts[0]
+        if not (
+            isinstance(count.this, (exp.Star, exp.Column))
+            or (isinstance(count.this, exp.Literal) and count.this.is_number)
+        ):
+            return None
+        # Multiple instructions or an explicit per-match request can make a
+        # repeated parent intentional. Fall back to the ordinary fanout check.
+        text = " ".join(question.lower().split()).rstrip("?.!")
+        if re.search(r"[.,;:?!]|\b(per|each|duplicates?|repeated|every)\b", text):
+            return None
+        group = self.select.args.get("group")
+        target_text, group_text = text, ""
+        if group is not None:
+            target_text, _, group_text = text.rpartition(" by ")
+        match = _COUNT_TARGET.match(target_text)
+        if not match:
+            return None
+        target = match[1].replace("_", " ")
+        parents = [
+            alias
+            for alias, source in self.sources.items()
+            if source.name.lower().replace("_", " ") == target
+        ]
+        if len(parents) != 1:
+            return None
+        parent = parents[0]
+        detail = next(a for a in self.sources if a != parent)
+        if group is not None:
+            # Require the same direct parent column in the projection,
+            # GROUP BY and question. Do not infer expressions or ordinals.
+            dimensions = [e for e in projections if e is not count]
+            if (
+                len(dimensions) != 1
+                or len(group.expressions) != 1
+                or any(v for k, v in group.args.items() if k != "expressions")
+            ):
+                return None
+            dimension = dimensions[0]
+            grouped = group.expressions[0]
+            if (
+                not isinstance(dimension, exp.Column)
+                or not isinstance(grouped, exp.Column)
+                or self._alias_of(dimension) != parent
+                or self._alias_of(grouped) != parent
+                or dimension.name.lower() != grouped.name.lower()
+            ):
+                return None
+            # A filter can precede or follow the named grouping column.
+            name = dimension.name.lower().replace("_", " ")
+            if group_text != name and not group_text.startswith(f"{name} with "):
+                return None
+        elif len(projections) != 1:
+            return None
+        return count, parent, detail
 
     # -- columns ---------------------------------------------------------
 
@@ -267,6 +387,52 @@ class _ScopeCheck:
         for condition in conditions:
             for conjunct in _conjuncts(condition):
                 self._read_conjunct(conjunct)
+        self._read_anti_joins()
+
+    def _read_anti_joins(self) -> None:
+        """A LEFT join cannot repeat rows when WHERE keeps only its nonmatches."""
+        where = self.select.args.get("where")
+        if where is None:
+            return
+        nulls: dict[str, set[str]] = {}
+        for conjunct in _conjuncts(where.this):
+            if not isinstance(conjunct, exp.Is) or not isinstance(
+                conjunct.expression, exp.Null
+            ):
+                continue
+            column = _unparen(conjunct.this)
+            if isinstance(column, exp.Column) and self._local(column):
+                if alias := self._alias_of(column):
+                    nulls.setdefault(alias, set()).add(column.name.lower())
+        for join in self.select.args.get("joins") or []:
+            alias = join.this.alias_or_name.lower()
+            if join.side != "LEFT" or alias not in nulls:
+                continue
+            source = self.sources.get(alias)
+            if source is None or not source.physical:
+                continue
+            # A sampled unique column can still be nullable. Only declared PK
+            # columns, or bare equality operands (NULL cannot match), prove it.
+            profile = self.profile(source.name, source.schema)
+            nonnull = set(profile.pk) if profile else set()
+            nonnull.update(c.name.lower() for c in join.args.get("using") or [])
+            on = join.args.get("on")
+            for conjunct in _conjuncts(on) if on is not None else []:
+                if not isinstance(conjunct, exp.EQ):
+                    continue
+                left, right = _unparen(conjunct.this), _unparen(conjunct.expression)
+                for column, other in ((left, right), (right, left)):
+                    if (
+                        isinstance(column, exp.Column)
+                        and self._local(column)
+                        and self._alias_of(column) == alias
+                        and isinstance(other, exp.Column)
+                        and self._local(other)
+                        and self._alias_of(other) not in (None, alias)
+                    ):
+                        nonnull.add(column.name.lower())
+            if nulls[alias] & nonnull:
+                self.anti_joined.add(alias)
 
     def _read_using(self, left: list[str], right: str, using: str) -> None:
         name = using.lower()
@@ -378,7 +544,12 @@ class _ScopeCheck:
         conditions of the whole SELECT.
         """
         keys = self.keys.get(alias) or {}
-        if not source.physical or alias in self.uncertain or len(keys) != 1:
+        if (
+            not source.physical
+            or alias in self.uncertain
+            or alias in self.anti_joined
+            or len(keys) != 1
+        ):
             return None
         profile = self.profile(source.name, source.schema)
         if profile is None:
@@ -480,7 +651,7 @@ def safe_find_fanouts(
     ctx: ToolContext,
     database_name: str | None,
 ) -> list[Fanout]:
-    """:func:`find_fanouts`, where a failing lookup finds nothing.
+    """:func:`find_fanouts`, where a failing lookup supplies no evidence for that table.
 
     The check only advises against a query that already passed the others, so
     an error in it must not keep the query from running.
@@ -488,7 +659,9 @@ def safe_find_fanouts(
     if not config.fanout_check_enabled():
         return []
     try:
-        return find_fanouts(statement, catalog, key_profiles(ctx, database_name))
+        return find_fanouts(
+            statement, catalog, key_profiles(ctx, database_name), question=ctx.question
+        )
     except Exception:  # noqa: BLE001
         logger.warning("fanout check failed; not applied", exc_info=True)
         return []
@@ -504,17 +677,16 @@ def submit_refusal(
     sql: str,
     resubmit: str = "submit this version",
 ) -> str | None:
-    """Why ``submit`` refuses *sql*, the first time only; ``None`` to accept it.
+    """Why ``submit`` refuses *sql*, or ``None`` to accept it.
 
     *resubmit* says how to send the same query again, as in ``submit``. On the
     last answer attempt there is no turn to send it again in, so it is accepted.
     """
-    if (
-        not config.fanout_check_enabled()
-        or not fanouts
-        or ctx.last_answer_attempt
-        or sql in ctx.fanout_refused
-    ):
+    if not config.fanout_check_enabled() or not fanouts or ctx.last_answer_attempt:
+        return None
+    if any(f.entity_count for f in fanouts):
+        return f"Not accepted. {_listed(fanouts)}"
+    if sql in ctx.fanout_refused:
         return None
     ctx.fanout_refused.add(sql)
     return (
