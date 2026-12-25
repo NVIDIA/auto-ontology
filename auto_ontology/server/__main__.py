@@ -36,10 +36,8 @@ from auto_ontology.infra.gateway_auth import (  # noqa: E402
 from auto_ontology.server.chat.router import router as chat_router  # noqa: E402
 from auto_ontology.server.chat.worker import get_pool, shutdown_pool  # noqa: E402
 from auto_ontology.server.connections.router import router as connections_router  # noqa: E402
-from auto_ontology.server.conversation_uploads.router import (  # noqa: E402
-    router as conversation_uploads_router,
-)
 from auto_ontology.server.datasources.router import router as datasources_router  # noqa: E402
+from auto_ontology.server.documents.router import router as documents_router  # noqa: E402
 from auto_ontology.server.exploration.router import router as exploration_router  # noqa: E402
 from auto_ontology.server.health.router import router as health_router  # noqa: E402
 from auto_ontology.server.rules.router import router as rules_router  # noqa: E402
@@ -130,9 +128,7 @@ def create_app() -> FastAPI:
         model_interchange_router, prefix="/api", tags=["model-interchange"]
     )
     app.include_router(search_router, prefix="/api", tags=["search"])
-    app.include_router(
-        conversation_uploads_router, prefix="/api", tags=["conversation-uploads"]
-    )
+    app.include_router(documents_router, prefix="/api", tags=["documents"])
 
     return app
 

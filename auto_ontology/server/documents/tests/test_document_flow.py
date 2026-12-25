@@ -1,0 +1,332 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES.
+# All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""A document's whole life through the real services: upload, worker, search, delete.
+
+The API app talks to the ingestion service over HTTP, which hands the file to
+the real worker, parser, database and vector store. Only the embedder is a fake.
+
+Needs a migrated database and skips without one.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import threading
+import time
+import uuid
+from collections.abc import AsyncIterator, Callable, Iterator
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any
+
+import psycopg
+import pytest
+import uvicorn
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+pytest.importorskip("sqlalchemy")
+
+from auto_ontology.dal import conversation_uploads as uploads  # noqa: E402
+from auto_ontology.dal import documents as dal  # noqa: E402
+from auto_ontology.dal import schema as s  # noqa: E402
+from auto_ontology.dal.session import store  # noqa: E402
+from auto_ontology.documents import ingest  # noqa: E402
+from auto_ontology.infra.postgres import get_postgres_connection_string  # noqa: E402
+from auto_ontology.ingestion_service.document_scheduler import (  # noqa: E402
+    DocumentScheduler,
+)
+from auto_ontology.ingestion_service.router import router as ingestion_router  # noqa: E402
+from auto_ontology.server import owners  # noqa: E402
+from auto_ontology.server.documents.router import router  # noqa: E402
+from auto_ontology.utils import embedding  # noqa: E402
+from auto_ontology import vdb  # noqa: E402
+
+logger = logging.getLogger(__name__)
+
+FIRST = """# Travel policy
+
+Book flights two weeks ahead.
+
+# Expenses
+
+Send receipts within a month.
+"""
+#: One of the two sections is changed.
+SECOND = FIRST.replace("within a month", "within a week")
+
+
+@pytest.fixture(scope="module", autouse=True)
+def require_schema() -> None:
+    if not os.environ.get("POSTGRES_USER"):
+        pytest.skip("POSTGRES_* not set")
+    try:
+        store().query_read("SELECT 1 FROM document LIMIT 1")
+    except Exception as exc:  # noqa: BLE001
+        logger.exception("The document schema probe failed")
+        pytest.skip(f"auto_ontology schema unavailable (alembic upgrade head): {exc}")
+
+
+@pytest.fixture
+def scope(monkeypatch: pytest.MonkeyPatch) -> Iterator[str]:
+    monkeypatch.setattr(uploads, "has_secret", lambda _name: False)
+    value = f"flow_{uuid.uuid4().hex[:8]}"
+    yield value
+    store().query_write(
+        s.catalog_database.delete().where(s.catalog_database.c.name == value)
+    )
+
+
+@pytest.fixture
+def collection(monkeypatch: pytest.MonkeyPatch) -> Iterator[str]:
+    """A vector table of this test's own, as wide as the fake embedder's vectors."""
+    name = f"flow_{uuid.uuid4().hex[:8]}"
+    monkeypatch.setenv("EMBED_DIMENSIONS", "3")
+    monkeypatch.setattr(vdb, "DOCUMENT_VDB_COLLECTION", name)
+    yield name
+    with psycopg.connect(get_postgres_connection_string()) as conn:
+        conn.execute(f"DROP TABLE IF EXISTS {vdb.VDB_SCHEMA}.{name}")
+
+
+@pytest.fixture
+def embedded(collection: str, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """The texts sent to the embedder, which answers each with a vector."""
+    monkeypatch.setenv("EMBED_MODEL", "fake-embedder")
+    texts_seen: list[str] = []
+
+    def embed(texts: list[str], *_args: Any, **_kw: Any) -> list[list[float]]:
+        texts_seen.extend(texts)
+        return [[1.0, 0.0, 0.0] for _ in texts]
+
+    monkeypatch.setattr(embedding, "embed_texts", embed)
+    return texts_seen
+
+
+@pytest.fixture
+def directory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    path = tmp_path / "uploads"
+    monkeypatch.setenv("DOCUMENTS_TMP_DIR", str(path))
+    return path
+
+
+@pytest.fixture
+def ingestion(
+    directory: Path, embedded: list[str], monkeypatch: pytest.MonkeyPatch
+) -> Iterator[None]:
+    """The ingestion service's document half, on a port of its own."""
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        app.state.document_scheduler = DocumentScheduler()
+        app.state.document_scheduler.start()
+        yield
+        await app.state.document_scheduler.stop()
+
+    app = FastAPI(lifespan=lifespan)
+    app.include_router(ingestion_router)
+    server = uvicorn.Server(
+        uvicorn.Config(app, host="127.0.0.1", port=0, log_config=None)
+    )
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    _until(lambda: server.started, "the ingestion service to start")
+    port = server.servers[0].sockets[0].getsockname()[1]
+    monkeypatch.setenv("INGESTION_SERVICE_URL", f"http://127.0.0.1:{port}")
+    yield
+    server.should_exit = True
+    thread.join(30)
+
+
+@pytest.fixture
+def client(ingestion: None, monkeypatch: pytest.MonkeyPatch) -> TestClient:
+    monkeypatch.setattr(owners.postgres_dal, "get_user_role", lambda _user: "admin")
+    app = FastAPI()
+    app.include_router(router, prefix="/api")
+    return TestClient(app, headers={"x-auto-ontology-user-id": "admin-1"})
+
+
+def _until(done: Callable[[], Any], what: str, seconds: float = 60) -> Any:
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if result := done():
+            return result
+        time.sleep(0.05)
+    pytest.fail(f"Timed out waiting for {what}")
+
+
+def _upload(client: TestClient, scope: str, text: str, **params: Any) -> Any:
+    return client.post(
+        "/api/documents",
+        files={"file": ("policy.md", text.encode(), "text/markdown")},
+        data={"database_name": scope},
+        params=params,
+    )
+
+
+def _ended(client: TestClient, file_id: str) -> dict[str, Any]:
+    def ended() -> dict[str, Any] | None:
+        file = client.get(f"/api/documents/{file_id}").json()["data"]
+        return file if file["status"] in ("ready", "failed") else None
+
+    return _until(ended, f"document {file_id}")
+
+
+def _listed(client: TestClient, scope: str) -> list[dict[str, Any]]:
+    files = client.get("/api/documents", params={"kinds": "document"}).json()["data"]
+    return [file for file in files if file["database_name"] == scope]
+
+
+def _vectors(scope: str) -> set[str]:
+    """The chunk ids that have a vector in *scope*."""
+    with psycopg.connect(get_postgres_connection_string()) as conn:
+        rows = conn.execute(
+            f"SELECT langchain_metadata ->> 'id' FROM {vdb.VDB_SCHEMA}."
+            f"{vdb.DOCUMENT_VDB_COLLECTION} WHERE database_name = %s",
+            (scope,),
+        ).fetchall()
+    return {row[0] for row in rows}
+
+
+def _chunks(client: TestClient, file_id: str) -> list[dict[str, Any]]:
+    return client.get(f"/api/documents/{file_id}/chunks").json()["data"]
+
+
+def test_a_document_is_uploaded_read_replaced_and_deleted(
+    client: TestClient, scope: str, directory: Path, embedded: list[str]
+) -> None:
+    # Upload.
+    response = _upload(client, scope, FIRST)
+    assert response.status_code == 202, response.text
+    queued = response.json()["data"]
+    assert (queued["kind"], queued["name"]) == ("document", "policy.md")
+
+    # The worker reads and embeds it, and deletes the file.
+    first = _ended(client, queued["id"])
+    assert (first["status"], first["error"]) == ("ready", None)
+    chunks = _chunks(client, first["id"])
+    assert any("two weeks ahead" in chunk["content"] for chunk in chunks)
+    assert {chunk["id"] for chunk in chunks} == _vectors(scope)
+    assert len(embedded) == len(chunks) == first["document"]["chunk_count"]
+    _until(lambda: not any(directory.iterdir()), "the file to be deleted")
+
+    # The same file again is the same document; another needs replace.
+    again = _upload(client, scope, FIRST)
+    assert (again.status_code, again.json()["data"]["id"]) == (200, first["id"])
+    refused = _upload(client, scope, SECOND)
+    assert (refused.status_code, refused.json()["code"]) == (409, "exists")
+    assert not any(directory.iterdir())
+
+    # Replace: only what changed is embedded, and the old version goes.
+    embedded.clear()
+    replacement = _upload(client, scope, SECOND, replace=True)
+    assert replacement.status_code == 202
+    second = _ended(client, replacement.json()["data"]["id"])
+    assert (second["status"], second["error"]) == ("ready", None)
+    assert second["document"]["document_key"] == first["document"]["document_key"]
+    assert second["document"]["chunks_reused"] == len(chunks) - 1
+    assert len(embedded) == 1 and "within a week" in embedded[0]
+    assert [file["id"] for file in _listed(client, scope)] == [second["id"]]
+    assert client.get(f"/api/documents/{first['id']}").status_code == 404
+    current = {chunk["id"] for chunk in _chunks(client, second["id"])}
+    _until(lambda: _vectors(scope) == current, "the old vectors to be deleted")
+
+    # Delete: nothing of it is left, its scope included.
+    deleted = client.delete(f"/api/documents/{second['id']}")
+    assert deleted.status_code == 200, deleted.text
+    assert deleted.json()["data"] == {
+        "id": second["id"],
+        "kind": "document",
+        "database_name": scope,
+        "scope_removed": True,
+    }
+    assert _listed(client, scope) == []
+    assert _vectors(scope) == set()
+
+
+def test_a_failed_replacement_leaves_the_current_version(
+    client: TestClient,
+    scope: str,
+    directory: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    current = _ended(client, _upload(client, scope, FIRST).json()["data"]["id"])
+    vectors = _vectors(scope)
+    monkeypatch.setenv("DOCUMENTS_MAX_CHUNKS", "1")
+
+    update = _upload(client, scope, SECOND, replace=True).json()["data"]
+    failed = _ended(client, update["id"])
+
+    assert failed["status"] == "failed"
+    assert "Too large to index" in failed["error"]
+    assert failed["document"]["replaces_id"] == current["id"]
+    assert _ended(client, current["id"]) == current
+    assert _vectors(scope) == vectors
+    _until(lambda: not any(directory.iterdir()), "the file to be deleted")
+
+
+def test_a_document_can_be_deleted_while_it_is_read(
+    client: TestClient,
+    scope: str,
+    directory: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    reading, deleted = threading.Event(), threading.Event()
+    parse = ingest.parse_file
+
+    def slow_parse(*args: Any, **kw: Any) -> Any:
+        result = parse(*args, **kw)
+        reading.set()
+        deleted.wait(30)
+        return result
+
+    monkeypatch.setattr(ingest, "parse_file", slow_parse)
+    document = _upload(client, scope, FIRST).json()["data"]
+    assert reading.wait(30)
+
+    response = client.delete(f"/api/documents/{document['id']}")
+
+    assert response.status_code == 200, response.text
+    _until(lambda: not any(directory.iterdir()), "the file to be deleted")
+    # The worker carries on, finds the document gone and writes nothing.
+    deleted.set()
+    monkeypatch.setattr(ingest, "parse_file", parse)
+    other = _upload(client, scope, SECOND).json()["data"]
+    assert _ended(client, other["id"])["status"] == "ready"
+    assert _vectors(scope) == {chunk["id"] for chunk in _chunks(client, other["id"])}
+
+
+def test_a_document_whose_file_is_lost_asks_for_it_again(
+    client: TestClient, scope: str
+) -> None:
+    """As after a restart that took the directory with it."""
+    document = dal.create_document(
+        document_id=str(uuid.uuid4()),
+        database_name=scope,
+        name="lost.md",
+        file_name="lost.md",
+        file_type="md",
+        size_bytes=1,
+        sha256="a",
+        uploaded_by="admin-1",
+        replace=False,
+    )
+
+    # Any upload wakes the worker, which takes the oldest first.
+    other = _upload(client, scope, FIRST).json()["data"]
+
+    lost = _ended(client, document["id"])
+    assert _ended(client, other["id"])["status"] == "ready"
+    assert lost["status"] == "failed"
+    assert lost["error"].lower().startswith("upload lost, please upload again")
+
+
+def test_an_upload_with_the_service_down_records_nothing(
+    client: TestClient, scope: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("INGESTION_SERVICE_URL", "http://127.0.0.1:1")
+
+    assert _upload(client, scope, FIRST).status_code == 503
+    assert _listed(client, scope) == []

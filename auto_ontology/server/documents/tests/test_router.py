@@ -2,13 +2,17 @@
 # All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""The conversation-upload routes: who may write, and how outcomes map to HTTP.
+"""The uploaded-file routes: who may do what, and how outcomes map to HTTP.
 
-The service is replaced; its decisions are pinned in ``test_service.py``.
+The conversation service and the hand-over to the ingestion service are
+replaced. What is decided about a file is pinned in ``test_service.py``.
 """
 
 from __future__ import annotations
 
+import sys
+import types
+from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from typing import Any
 from unittest.mock import MagicMock
@@ -18,9 +22,12 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from auto_ontology.dal.conversation_uploads import DeletedUpload
+from auto_ontology.dal.documents import DeletedDocument, DocumentInProgressError
 from auto_ontology.server import owners
-from auto_ontology.server.conversation_uploads import router as uploads_router
 from auto_ontology.server.conversation_uploads import service
+from auto_ontology.server.documents import router as files_router
+from auto_ontology.server.documents import service as files_service
+from auto_ontology.server.ingestion import proxy
 
 _USER_HEADER = "x-auto-ontology-user-id"
 
@@ -49,19 +56,101 @@ CHAT = {
     "origin": "app",
 }
 
+DOCUMENT = {
+    "id": "d1",
+    "database_id": "db1",
+    "database_name": "sales",
+    "document_key": "k1",
+    "replaces_id": None,
+    "name": "Q3.pdf",
+    "file_name": "Q3.pdf",
+    "file_type": "pdf",
+    "size_bytes": 99,
+    "sha256": "abc",
+    "status": "ready",
+    "error": None,
+    "parser": "nemotron",
+    "parser_version": "3.5",
+    "embedding_model": "embedder",
+    "page_count": 3,
+    "chunk_count": 3,
+    "chunks_reused": 0,
+    "picture_count": 0,
+    "pictures_read": 0,
+    "pictures_skipped": 0,
+    "uploaded_by": "admin-2",
+    "uploaded_at": datetime(2026, 12, 8, tzinfo=timezone.utc),
+    "claimed_at": None,
+    "heartbeat_at": None,
+}
+
+PUBLIC_UPLOAD = {
+    "id": "u1",
+    "kind": "conversation",
+    "database_name": "launch_plan",
+    "name": "launch_plan",
+    "file_name": "Launch Plan.json",
+    "file_type": "JSON",
+    "size_bytes": 12,
+    "status": "ingested",
+    "error": None,
+    "uploaded_by": "admin-1",
+    "uploaded_at": "2026-12-07T00:00:00Z",
+    "conversation": {
+        "conversation_id": "launch_plan",
+        "turns": 2,
+        "graph_built_at": None,
+        "origin": "upload",
+    },
+    "document": None,
+}
+
+PUBLIC_DOCUMENT = {
+    "id": "d1",
+    "kind": "document",
+    "database_name": "sales",
+    "name": "Q3.pdf",
+    "file_name": "Q3.pdf",
+    "file_type": "PDF",
+    "size_bytes": 99,
+    "status": "ready",
+    "error": None,
+    "uploaded_by": "admin-2",
+    "uploaded_at": "2026-12-08T00:00:00Z",
+    "conversation": None,
+    "document": {
+        "document_key": "k1",
+        "replaces_id": None,
+        "page_count": 3,
+        "chunk_count": 3,
+        "chunks_reused": 0,
+        "picture_count": 0,
+        "pictures_read": 0,
+        "pictures_skipped": 0,
+        "parser": "nemotron",
+        "parser_version": "3.5",
+        "embedding_model": "embedder",
+    },
+}
+
+TRANSCRIPT = b'{"messages": [{"role": "user", "content": "hi"}]}'
+
 
 @pytest.fixture(autouse=True)
 def stored(monkeypatch: pytest.MonkeyPatch) -> dict[str, dict[str, Any]]:
     """The upload rows the routes look up by id; tests add or remove rows."""
     rows = {UPLOAD["id"]: UPLOAD, CHAT["id"]: CHAT}
-    monkeypatch.setattr(uploads_router.uploads_dal, "get_upload", rows.get)
+    monkeypatch.setattr(files_router.uploads_dal, "get_upload", rows.get)
+    monkeypatch.setattr(
+        files_router.documents_dal, "get_document", {DOCUMENT["id"]: DOCUMENT}.get
+    )
     return rows
 
 
 @pytest.fixture
 def client() -> TestClient:
     app = FastAPI()
-    app.include_router(uploads_router.router, prefix="/api")
+    app.include_router(files_router.router, prefix="/api")
     return TestClient(app, headers={_USER_HEADER: "admin-1"})
 
 
@@ -77,8 +166,8 @@ def role(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 
 def _post(client: TestClient, *, data: dict[str, str] | None = None, **kw: Any):
     return client.post(
-        "/api/conversation-uploads",
-        files={"file": ("Launch Plan.json", b'{"chat": []}', "application/json")},
+        "/api/documents",
+        files={"file": ("Launch Plan.json", TRANSCRIPT, "application/json")},
         data=data or {},
         headers={_USER_HEADER: "admin-1"},
         **kw,
@@ -96,7 +185,7 @@ def test_an_admin_upload_is_ingested_and_returned(
     assert response.status_code == 201
     assert response.json()["data"]["status"] == "ingested"
     upload.assert_called_once_with(
-        raw=b'{"chat": []}',
+        raw=TRANSCRIPT,
         file_name="Launch Plan.json",
         database_name="Sales",
         conversation_id=None,
@@ -122,11 +211,11 @@ def test_an_upload_with_no_user_is_refused(
     """The uploader owns the transcript, so an upload must say who that is."""
     upload = MagicMock()
     monkeypatch.setattr(service, "upload_conversation", upload)
-    monkeypatch.setattr(uploads_router, "enforce_edit", lambda *_: None)
+    monkeypatch.setattr(files_router, "enforce_edit", lambda *_: None)
 
     response = client.post(
-        "/api/conversation-uploads",
-        files={"file": ("Launch Plan.json", b'{"chat": []}', "application/json")},
+        "/api/documents",
+        files={"file": ("Launch Plan.json", TRANSCRIPT, "application/json")},
         headers={_USER_HEADER: ""},
     )
 
@@ -137,7 +226,7 @@ def test_an_upload_with_no_user_is_refused(
 def test_a_file_over_the_limit_is_refused_before_parsing(
     client: TestClient, role: list[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(service, "MAX_UPLOAD_BYTES", 4)
+    monkeypatch.setenv("DOCUMENTS_MAX_UPLOAD_BYTES", "4")
     upload = MagicMock()
     monkeypatch.setattr(service, "upload_conversation", upload)
 
@@ -176,6 +265,7 @@ def test_service_outcomes_map_to_statuses(
         (service.UploadInProgressError("scope", "c1"), "in_progress"),
         (service.UploadLostError("scope", "c1"), "lost"),
         (service.ConversationOwnedError("scope", "c1"), "owned"),
+        (service.AmbiguousScopeError("plan.json", ["a", "b"]), "ambiguous"),
     ],
 )
 def test_a_conflict_says_whether_replacing_would_get_past_it(
@@ -215,22 +305,28 @@ SUMMARY = {"file_types": ["JSON"], "states": ["ingested"], "processing": 1}
 def listing(monkeypatch: pytest.MonkeyPatch) -> dict[str, MagicMock]:
     """The DAL reads the list route makes, answering with one upload."""
     calls = {
-        "page_uploads": MagicMock(return_value=[UPLOAD]),
-        "count_uploads": MagicMock(return_value=7),
-        "upload_summary": MagicMock(return_value=SUMMARY),
+        "page_files": MagicMock(return_value=[{**UPLOAD, "kind": "conversation"}]),
+        "count_files": MagicMock(return_value=7),
+        "files_summary": MagicMock(return_value=SUMMARY),
     }
     for name, mock in calls.items():
-        monkeypatch.setattr(uploads_router.uploads_dal, name, mock)
+        monkeypatch.setattr(files_router.files_dal, name, mock)
+    monkeypatch.setattr(files_service, "unavailable_types", lambda: ["PDF"])
     return calls
 
 
 def test_scheduling_fields_stay_out_of_the_response(
     client: TestClient, listing: dict[str, MagicMock]
 ) -> None:
-    row = {**UPLOAD, "build_heartbeat_at": None, "build_claimed_at": None}
-    listing["page_uploads"].return_value = [row]
+    row = {
+        **UPLOAD,
+        "kind": "conversation",
+        "build_heartbeat_at": None,
+        "build_claimed_at": None,
+    }
+    listing["page_files"].return_value = [row]
 
-    listed = client.get("/api/conversation-uploads").json()["data"][0]
+    listed = client.get("/api/documents").json()["data"][0]
 
     assert "build_heartbeat_at" not in listed
     assert "build_claimed_at" not in listed
@@ -239,24 +335,26 @@ def test_scheduling_fields_stay_out_of_the_response(
 def test_an_unpaged_list_is_its_own_total(
     client: TestClient, listing: dict[str, MagicMock]
 ) -> None:
-    body = client.get("/api/conversation-uploads").json()
+    body = client.get("/api/documents").json()
 
     assert body == {
-        "data": [{**UPLOAD, "uploaded_at": "2026-12-07T00:00:00Z"}],
+        "data": [PUBLIC_UPLOAD],
         "count": 1,
         "total": 1,
         **SUMMARY,
+        "unavailable_types": ["PDF"],
     }
-    listing["count_uploads"].assert_not_called()
+    listing["count_files"].assert_not_called()
 
 
 def test_a_page_is_read_with_its_filters_and_counted(
     client: TestClient, listing: dict[str, MagicMock]
 ) -> None:
     body = client.get(
-        "/api/conversation-uploads",
+        "/api/documents",
         params={
             "query": "plan",
+            "kinds": "document,conversation",
             "file_types": "JSON, none,",
             "states": "ready,ingest_failed",
             "sort_by": "uploaded_by",
@@ -268,43 +366,42 @@ def test_a_page_is_read_with_its_filters_and_counted(
 
     filters = {
         "search": "plan",
+        "kinds": ["document", "conversation"],
         "file_types": ["JSON", "none"],
         "states": ["ready", "ingest_failed"],
     }
-    listing["page_uploads"].assert_called_once_with(
+    listing["page_files"].assert_called_once_with(
         **filters, sort_by="uploaded_by", descending=False, skip=10, limit=10
     )
-    listing["count_uploads"].assert_called_once_with(**filters)
+    listing["count_files"].assert_called_once_with(**filters)
     assert (body["count"], body["total"]) == (1, 7)
 
 
 def test_an_unknown_sort_is_refused(
     client: TestClient, listing: dict[str, MagicMock]
 ) -> None:
-    response = client.get("/api/conversation-uploads", params={"sort_by": "turns"})
+    response = client.get("/api/documents", params={"sort_by": "turns"})
 
     assert response.status_code == 422
-    listing["page_uploads"].assert_not_called()
+    listing["page_files"].assert_not_called()
 
 
 def test_an_unknown_state_is_refused(
     client: TestClient, listing: dict[str, MagicMock]
 ) -> None:
-    response = client.get(
-        "/api/conversation-uploads", params={"states": "ready,readyy"}
-    )
+    response = client.get("/api/documents", params={"states": "ready,readyy"})
 
     assert response.status_code == 422
     assert "readyy" in response.json()["detail"]
-    listing["page_uploads"].assert_not_called()
+    listing["page_files"].assert_not_called()
 
 
 def test_file_types_are_read_in_upper_case(
     client: TestClient, listing: dict[str, MagicMock]
 ) -> None:
-    client.get("/api/conversation-uploads", params={"file_types": "csv,none,Json"})
+    client.get("/api/documents", params={"file_types": "csv,none,Json"})
 
-    assert listing["page_uploads"].call_args.kwargs["file_types"] == [
+    assert listing["page_files"].call_args.kwargs["file_types"] == [
         "CSV",
         "none",
         "JSON",
@@ -314,9 +411,9 @@ def test_file_types_are_read_in_upper_case(
 @pytest.mark.parametrize(
     ("method", "path"),
     [
-        ("get", "/api/conversation-uploads/chat-1"),
-        ("post", "/api/conversation-uploads/chat-1/rebuild"),
-        ("delete", "/api/conversation-uploads/chat-1"),
+        ("get", "/api/documents/chat-1"),
+        ("post", "/api/documents/chat-1/rebuild"),
+        ("delete", "/api/documents/chat-1"),
     ],
 )
 def test_another_users_app_chat_memory_is_not_found(
@@ -343,20 +440,18 @@ def test_the_owner_may_delete_their_app_chat_memory(
     )
     monkeypatch.setattr(service, "delete_conversation_upload", lambda _id: deleted)
 
-    response = client.delete(
-        "/api/conversation-uploads/chat-1", headers={_USER_HEADER: "user-7"}
-    )
+    response = client.delete("/api/documents/chat-1", headers={_USER_HEADER: "user-7"})
 
     assert response.status_code == 200
-    assert response.json()["data"]["conversation_id"] == "app:7f0c"
+    assert response.json()["data"]["id"] == "chat-1"
 
 
 def test_reading_a_missing_upload_is_404(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(uploads_router.uploads_dal, "get_upload", lambda _id: None)
+    monkeypatch.setattr(files_router.uploads_dal, "get_upload", lambda _id: None)
 
-    assert client.get("/api/conversation-uploads/nope").status_code == 404
+    assert client.get("/api/documents/nope").status_code == 404
 
 
 def test_deleting_reports_whether_the_scope_went_too(
@@ -370,14 +465,13 @@ def test_deleting_reports_whether_the_scope_went_too(
         ),
     )
 
-    response = client.delete(
-        "/api/conversation-uploads/u1", headers={_USER_HEADER: "admin-1"}
-    )
+    response = client.delete("/api/documents/u1", headers={_USER_HEADER: "admin-1"})
 
     assert response.status_code == 200
     assert response.json()["data"] == {
+        "id": "u1",
+        "kind": "conversation",
         "database_name": "launch_plan",
-        "conversation_id": "c1",
         "scope_removed": True,
     }
 
@@ -389,9 +483,7 @@ def test_a_viewer_cannot_delete(
     delete = MagicMock()
     monkeypatch.setattr(service, "delete_conversation_upload", delete)
 
-    response = client.delete(
-        "/api/conversation-uploads/u1", headers={_USER_HEADER: "viewer-1"}
-    )
+    response = client.delete("/api/documents/u1", headers={_USER_HEADER: "viewer-1"})
 
     assert response.status_code == 403
     delete.assert_not_called()
@@ -415,18 +507,14 @@ def test_a_delete_that_cannot_happen_yet_says_why(
         service, "delete_conversation_upload", MagicMock(side_effect=error)
     )
 
-    response = client.delete(
-        "/api/conversation-uploads/u1", headers={_USER_HEADER: "admin-1"}
-    )
+    response = client.delete("/api/documents/u1", headers={_USER_HEADER: "admin-1"})
 
     assert response.status_code == status
     assert response.json()["detail"] == str(error)
 
 
 def _rebuild(client: TestClient, user: str = "admin-1"):
-    return client.post(
-        "/api/conversation-uploads/u1/rebuild", headers={_USER_HEADER: user}
-    )
+    return client.post("/api/documents/u1/rebuild", headers={_USER_HEADER: user})
 
 
 def test_a_rebuild_is_accepted_and_returns_the_queued_upload(
@@ -481,8 +569,248 @@ def test_deleting_a_missing_upload_is_404(
 ) -> None:
     monkeypatch.setattr(service, "delete_conversation_upload", lambda _id: None)
 
-    response = client.delete(
-        "/api/conversation-uploads/nope", headers={_USER_HEADER: "admin-1"}
-    )
+    response = client.delete("/api/documents/nope", headers={_USER_HEADER: "admin-1"})
 
     assert response.status_code == 404
+
+
+@pytest.mark.parametrize("path", ["u1", "d1"])
+def test_reading_a_file_needs_the_permission(
+    client: TestClient, role: list[str], path: str
+) -> None:
+    role[0] = "viewer"
+
+    for url in (
+        f"/api/documents/{path}",
+        "/api/documents",
+        f"/api/documents/{path}/chunks",
+    ):
+        assert client.get(url).status_code == 403
+    search = client.get(
+        "/api/documents/search", params={"database_name": "d", "query": "q"}
+    )
+    assert search.status_code == 403
+
+
+def test_either_kind_is_read_by_its_id(client: TestClient) -> None:
+    assert client.get("/api/documents/u1").json() == {"data": PUBLIC_UPLOAD}
+    assert client.get("/api/documents/d1").json() == {"data": PUBLIC_DOCUMENT}
+
+
+@pytest.mark.parametrize("user", ["admin-1", "user-7"])
+def test_a_transcript_of_any_other_origin_is_hidden(
+    client: TestClient, stored: dict[str, dict[str, Any]], user: str
+) -> None:
+    """Even from the user it names: an origin is shown only once it is allowed."""
+    stored["s1"] = {**CHAT, "id": "s1", "origin": "slack"}
+    headers = {_USER_HEADER: user}
+
+    assert client.get("/api/documents/s1", headers=headers).status_code == 404
+    assert client.delete("/api/documents/s1", headers=headers).status_code == 404
+    rebuild = client.post("/api/documents/s1/rebuild", headers=headers)
+    assert rebuild.status_code == 404
+
+
+def test_an_unknown_kind_is_refused(
+    client: TestClient, listing: dict[str, MagicMock]
+) -> None:
+    response = client.get("/api/documents", params={"kinds": "document,video"})
+
+    assert response.status_code == 422
+    assert "video" in response.json()["detail"]
+    listing["page_files"].assert_not_called()
+
+
+def _post_document(client: TestClient, **kw: Any):
+    return client.post(
+        "/api/documents",
+        files={"file": ("notes.txt", b"some notes", "text/plain")},
+        data={"database_name": "sales"},
+        **kw,
+    )
+
+
+@pytest.fixture
+def handed_over(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
+    send = MagicMock(return_value=proxy.QueuedDocument(DOCUMENT, created=True))
+    monkeypatch.setattr(proxy, "send_document", send)
+    monkeypatch.setattr(service.uploads_dal, "find_database_name", lambda name: name)
+    return send
+
+
+@pytest.mark.parametrize(("created", "status"), [(True, 202), (False, 200)])
+def test_a_document_is_accepted_or_was_there_already(
+    client: TestClient, handed_over: MagicMock, created: bool, status: int
+) -> None:
+    handed_over.return_value = proxy.QueuedDocument(DOCUMENT, created=created)
+
+    response = _post_document(client, params={"replace": True})
+
+    assert response.status_code == status
+    assert response.json() == {"data": PUBLIC_DOCUMENT}
+    sent = handed_over.call_args.args[1]
+    assert (sent.name, sent.database_name) == ("notes.txt", "sales")
+    assert (sent.uploaded_by, sent.replace) == ("admin-1", True)
+
+
+@pytest.mark.parametrize("code", ["exists", "in_progress"])
+def test_a_document_conflict_keeps_its_code(
+    client: TestClient, handed_over: MagicMock, code: str
+) -> None:
+    handed_over.side_effect = proxy.DocumentRefusedError(409, "It is there.", code)
+
+    response = _post_document(client)
+
+    assert response.status_code == 409
+    assert response.json() == {"detail": "It is there.", "code": code}
+
+
+@pytest.mark.parametrize(
+    ("error", "status"),
+    [
+        (proxy.DocumentRefusedError(413, "Too large.", None), 413),
+        (proxy.IngestionUnavailableError("It is down."), 503),
+    ],
+)
+def test_a_failed_hand_over_is_told(
+    client: TestClient, handed_over: MagicMock, error: Exception, status: int
+) -> None:
+    handed_over.side_effect = error
+
+    response = _post_document(client)
+
+    assert response.status_code == status
+    assert response.json()["detail"] == str(error)
+
+
+def test_a_file_that_is_not_read_is_refused(
+    client: TestClient, handed_over: MagicMock
+) -> None:
+    response = client.post(
+        "/api/documents", files={"file": ("a.exe", b"MZ\x00", "application/pdf")}
+    )
+
+    assert response.status_code == 422
+    handed_over.assert_not_called()
+
+
+def test_a_document_has_no_graph_to_rebuild(client: TestClient) -> None:
+    assert client.post("/api/documents/d1/rebuild").status_code == 422
+
+
+def test_a_documents_chunks_are_paged(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    chunks = [
+        {
+            "id": f"c{i}",
+            "document_id": "d1",
+            "ordinal": i,
+            "kind": "text",
+            "content": f"part {i}",
+            "locator": {"page": i + 1},
+            "content_hash": "h",
+        }
+        for i in range(3)
+    ]
+    monkeypatch.setattr(files_router.documents_dal, "get_chunks", lambda _id: chunks)
+
+    body = client.get("/api/documents/d1/chunks", params={"skip": 1, "limit": 1}).json()
+
+    assert body == {
+        "data": [
+            {
+                "id": "c1",
+                "ordinal": 1,
+                "kind": "text",
+                "content": "part 1",
+                "locator": {"page": 2},
+            }
+        ],
+        "count": 1,
+        "total": 3,
+    }
+    assert client.get("/api/documents/d1/chunks").json()["count"] == 3
+
+
+def test_a_transcript_has_no_chunks(client: TestClient) -> None:
+    assert client.get("/api/documents/u1/chunks").status_code == 422
+    assert client.get("/api/documents/chat-1/chunks").status_code == 404
+
+
+def test_deleting_a_document_says_what_went(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        files_service,
+        "delete_document",
+        lambda _id: DeletedDocument("sales", ["d1"], ["c1"], scope_removed=True),
+    )
+
+    assert client.delete("/api/documents/d1").json() == {
+        "data": {
+            "id": "d1",
+            "kind": "document",
+            "database_name": "sales",
+            "scope_removed": True,
+        }
+    }
+
+
+@pytest.mark.parametrize(
+    ("outcome", "status"),
+    [
+        (DocumentInProgressError("sales", "Q3.pdf"), 409),
+        (service.VectorCleanupError("pgvector down"), 502),
+        (None, 404),
+    ],
+)
+def test_a_document_that_cannot_be_deleted_says_why(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    outcome: Exception | None,
+    status: int,
+) -> None:
+    delete = MagicMock(side_effect=outcome) if outcome else lambda _id: None
+    monkeypatch.setattr(files_service, "delete_document", delete)
+
+    assert client.delete("/api/documents/d1").status_code == status
+
+
+def test_search_answers_with_every_field_of_a_hit(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    @dataclass(frozen=True)
+    class Hit:
+        document_id: str = "d1"
+        document_key: str = "k1"
+        name: str = "Q3.pdf"
+        file_name: str = "Q3.pdf"
+        ordinal: int = 1
+        label: str = "Q3.pdf, page 2"
+        locator: dict[str, Any] = field(default_factory=lambda: {"page": 2})
+        content: str = "Revenue rose."
+        content_hash: str = "h"
+        score: float = 0.5
+
+    search = MagicMock(return_value=[Hit()])
+    module = types.ModuleType("auto_ontology.documents.search")
+    module.search_documents = search  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, module.__name__, module)
+
+    response = client.get(
+        "/api/documents/search",
+        params={"database_name": "sales", "query": "revenue", "k": 3},
+    )
+
+    assert response.json() == {"data": [asdict(Hit())]}
+    search.assert_called_once_with("sales", "revenue", 3)
+
+
+def test_the_old_routes_are_gone() -> None:
+    from auto_ontology.server.__main__ import create_app
+
+    paths = create_app().openapi()["paths"]
+
+    assert "/api/documents" in paths
+    assert not [path for path in paths if "conversation-uploads" in path]
