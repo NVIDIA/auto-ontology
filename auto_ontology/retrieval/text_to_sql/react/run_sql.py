@@ -192,6 +192,17 @@ def scope_tables(select: exp.Select | None) -> list[exp.Expression]:
     return sources + [join.this for join in select.args.get("joins") or []]
 
 
+def _in_input(column: exp.Column, source: exp.Expression) -> bool:
+    """Whether *column* is in what *source* reads, where its alias is unknown.
+
+    SQLGlot hangs joins and pivots on a source too, but those can use the alias.
+    """
+    node: exp.Expression | None = column
+    while node is not None and node.parent is not source:
+        node = node.parent
+    return node is not None and node.arg_key in ("this", "expressions")
+
+
 def _joined(source: exp.Expression, column: exp.Column) -> Iterator[exp.Expression]:
     """*source* and the sources joined to it, as far as *column* can name them.
 
@@ -199,16 +210,14 @@ def _joined(source: exp.Expression, column: exp.Column) -> Iterator[exp.Expressi
     outside it, unlike those of a SELECT. ``(a JOIN b) AS x`` hides them from all
     but the columns inside it. ClickHouse's ``a FINAL`` is wrapped too.
     """
+    inside = _in_input(column, source)
     if isinstance(source, exp.Final) or (
         isinstance(source, exp.Subquery)
         and not isinstance(source.this, (exp.Select, exp.SetOperation))
-        and (
-            not source.alias
-            or any(c is column for c in source.this.find_all(exp.Column))
-        )
+        and (not source.alias or inside)
     ):
         yield from _joined(source.this, column)
-    else:
+    elif not inside:
         yield source
     for join in source.args.get("joins") or []:
         yield from _joined(join.this, column)

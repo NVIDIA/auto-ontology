@@ -230,6 +230,32 @@ def test_an_unnested_value_hides_a_table_with_its_alias(sql: str) -> None:
     assert tool.check_sql(sql, "bigquery", CATALOG).problems == []
 
 
+@pytest.mark.parametrize(
+    ("dialect", "source"),
+    [
+        ("bigquery", "UNNEST(SPLIT({})) AS c"),
+        ("postgres", "LATERAL (SELECT {} AS tag) AS c"),
+        ("snowflake", "LATERAL FLATTEN(input => {}) AS c"),
+        ("databricks", "sales.orders LATERAL VIEW explode({}) c AS tag"),
+    ],
+)
+def test_an_alias_is_unknown_in_what_it_names(dialect: str, source: str) -> None:
+    """There, ``c`` is still the table outside."""
+    sql = f"SELECT 1 FROM sales.customers c WHERE EXISTS (SELECT 1 FROM {source})"
+    assert tool.check_sql(sql.format("c.status"), dialect, CATALOG).problems == []
+    assert tool.check_sql(sql.format("c.email"), dialect, CATALOG).problems == [
+        "Unknown column: c.email"
+    ]
+
+
+def test_a_pivot_can_use_the_alias_of_its_table() -> None:
+    sql = (
+        "SELECT 1 FROM sales.customers c WHERE EXISTS (SELECT 1 FROM "
+        "sales.orders c PIVOT(SUM(c.amount) FOR c.cust_ref IN (1)))"
+    )
+    assert tool.check_sql(sql, "databricks", CATALOG).problems == []
+
+
 def test_a_pivot_sharing_a_cte_name_is_not_checked() -> None:
     """SQLGlot keeps ``c`` on the pivot, so no source of the SELECT has the name."""
     sql = (
