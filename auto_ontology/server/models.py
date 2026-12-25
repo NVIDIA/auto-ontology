@@ -36,12 +36,15 @@ __all__ = [
     "ColumnAttribute",
     "ColumnRef",
     "ColumnSummary",
-    "ConversationUpload",
+    "ConversationDetails",
     "CustomAnalysis",
     "DataExplorationGraph",
     "DataGraphNode",
     "DatabaseSummary",
-    "DeletedConversationUpload",
+    "DeletedFile",
+    "DocumentChunk",
+    "DocumentDetails",
+    "DocumentSearchHit",
     "ExplorationEdge",
     "ExplorationRelatedNode",
     "ExplorationRelatedNodes",
@@ -81,6 +84,8 @@ __all__ = [
     "TermListItem",
     "TermSummary",
     "TermTable",
+    "UploadConflict",
+    "UploadedFile",
     "Group",
     "GroupRole",
     "GroupUser",
@@ -570,59 +575,130 @@ class Rule(ApiModel):
 # ---------------------------------------------------------------------------
 
 
-class ConversationUpload(ApiModel):
-    """A transcript uploaded through the app, and how far it has got.
+class ConversationDetails(ApiModel):
+    """What only an uploaded transcript has.
 
-    ``database_name`` is the memory scope the turns were written under: the
-    database chat searches them from. ``status`` is one of ``ingesting``,
-    ``ingested``, ``building``, ``ready`` or ``failed``; ``ingested`` already
-    means turn search answers from it, and ``error`` says why a ``failed`` one
-    stopped. ``uploaded_by`` is the uploader's user id from the gateway header,
-    null when the request carried none. ``origin`` is ``upload`` for a file, or
-    ``app`` for a chat from the app remembered by the ingestion service.
+    ``origin`` is ``upload`` for a file, or ``app`` for a chat from the app
+    remembered by the ingestion service.
+    """
+
+    conversation_id: str
+    turns: int
+    graph_built_at: datetime | None = None
+    origin: str
+
+
+class DocumentDetails(ApiModel):
+    """What only an uploaded document has.
+
+    ``document_key`` is the same for every version of a document. A row with
+    ``replaces_id`` is an update still on its way to replacing that version, or
+    one that failed to. The counts are null until the step that sets them.
+    ``pictures_skipped`` counts the pictures in an Office file that were not
+    read, so their text is not searchable.
+    """
+
+    document_key: str
+    replaces_id: str | None = None
+    page_count: int | None = None
+    chunk_count: int | None = None
+    chunks_reused: int | None = None
+    picture_count: int | None = None
+    pictures_read: int | None = None
+    pictures_skipped: int | None = None
+    parser: str | None = None
+    parser_version: str | None = None
+    embedding_model: str | None = None
+
+
+class UploadedFile(ApiModel):
+    """A file uploaded through the app, and how far it has got.
+
+    ``kind`` says which of ``conversation`` and ``document`` is set. A chat
+    transcript is a conversation: private to its uploader, and one of
+    ``ingesting``, ``ingested``, ``building``, ``ready``, ``failed`` or
+    ``deleting``; ``ingested`` already means turn search answers from it. Any
+    other file is a document, shared in its database: ``queued``, ``parsing``,
+    ``embedding``, ``ready``, ``failed`` or ``deleting``.
+
+    ``database_name`` is the scope the file is searched from. ``name`` is what
+    a second upload has to match to replace this one: a transcript's
+    conversation id, or a document's file name. ``error`` says why a file
+    stopped. ``uploaded_by`` is the uploader's user id from the gateway header.
     """
 
     id: str
+    kind: Literal["conversation", "document"]
     database_name: str
-    conversation_id: str
+    name: str
     file_name: str
+    file_type: str
     size_bytes: int
-    turns: int
     status: str
     error: str | None = None
     uploaded_by: str | None = None
     uploaded_at: datetime
-    graph_built_at: datetime | None = None
-    origin: str = "upload"
+    conversation: ConversationDetails | None = None
+    document: DocumentDetails | None = None
 
 
-class DeletedConversationUpload(ApiModel):
-    """What deleting an upload removed.
+class DeletedFile(ApiModel):
+    """What deleting an uploaded file removed.
 
-    ``scope_removed`` is true when the transcript was the last thing in a scope
+    ``scope_removed`` is true when the file was the last thing in a scope
     created for it, and the scope's database went with it.
     """
 
+    id: str
+    kind: Literal["conversation", "document"]
     database_name: str
-    conversation_id: str
     scope_removed: bool
 
 
-class ConversationUploadConflict(ApiModel):
+class UploadConflict(ApiModel):
     """Why an upload was refused with 409.
 
     ``code`` is for a caller deciding what to offer: only ``exists`` is one that
     uploading again with ``replace=true`` gets past. ``in_progress`` passes once
-    the ingest, build or delete ends, and ``lost`` means the upload was replaced,
-    deleted or reset while it ingested. ``owned`` means the requested
-    ``conversation_id`` is another user's transcript, which no one else may
-    replace; another id gets past it. ``ambiguous`` means no scope was named
-    and the uploader has this file in several; naming one, or deleting the
-    copies not wanted, gets past it.
+    the processing or delete under way ends. The rest are about transcripts:
+    ``lost`` means the upload was replaced, deleted or reset while it ingested.
+    ``owned`` means the requested ``conversation_id`` is another user's
+    transcript, which no one else may replace; another id gets past it.
+    ``ambiguous`` means no scope was named and the uploader has this file in
+    several; naming one, or deleting the copies not wanted, gets past it.
     """
 
     detail: str
     code: Literal["exists", "in_progress", "lost", "owned", "ambiguous"]
+
+
+class DocumentChunk(ApiModel):
+    """One searchable passage of a document, and where in the file it is.
+
+    ``locator`` has what the format offers: ``page``, ``slide``,
+    ``section_path`` or ``json_path``.
+    """
+
+    id: str
+    ordinal: int
+    kind: str
+    content: str
+    locator: dict[str, Any]
+
+
+class DocumentSearchHit(ApiModel):
+    """A passage that matched a search, with what a citation of it needs."""
+
+    document_id: str
+    document_key: str
+    name: str
+    file_name: str
+    ordinal: int
+    label: str
+    locator: dict[str, Any]
+    content: str
+    content_hash: str
+    score: float
 
 
 # ---------------------------------------------------------------------------

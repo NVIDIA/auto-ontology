@@ -27,6 +27,8 @@ def client(monkeypatch: pytest.MonkeyPatch) -> TestClient:
         ("post", "/ingest/delete"),
         ("post", "/semantic/reset"),
         ("post", "/semantic/compile"),
+        ("post", "/documents"),
+        ("post", "/documents/files/cleanup"),
     ],
 )
 def test_state_changing_endpoints_refuse_a_caller_without_the_token(
