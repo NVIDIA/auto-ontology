@@ -84,6 +84,44 @@ def test_sql_routing_keeps_a_table_where_its_cte_is_unknown(sql: str) -> None:
     assert resolve_connector_for_sql(shown, [first, second], sql) is second
 
 
+@pytest.mark.parametrize(
+    "ctes",
+    [
+        "a AS (SELECT n FROM b), b AS (SELECT 1 AS n)",
+        "a AS (SELECT 1 AS n UNION ALL SELECT n FROM a)",
+        "RECURSIVE a AS (SELECT 1 AS n UNION ALL SELECT n FROM recurring.a)",
+        '"A" AS (SELECT 1 AS n)',
+    ],
+)
+def test_sql_routing_leaves_out_what_some_databases_read_as_a_cte(ctes: str) -> None:
+    first, second = _connector("first"), _connector("second")
+    shown = [_table("first", "main", "customers"), _table("second", "main", "orders")]
+    sql = f"WITH {ctes} SELECT o.id FROM a CROSS JOIN main.orders o"
+
+    assert resolve_connector_for_sql(shown, [first, second], sql) is second
+
+
+@pytest.mark.parametrize(
+    ("dialect", "item"),
+    [
+        ("trino", "FUNCTION twice(x integer) RETURNS integer RETURN x * 2"),
+        # Trino refuses this one, but a model can write it.
+        (
+            "trino",
+            "RECURSIVE FUNCTION f() RETURNS integer RETURN (SELECT 1 FROM orders)",
+        ),
+        ("clickhouse", "(SELECT MIN(id), MAX(id) FROM main.orders) AS (low, high)"),
+        ("clickhouse", "5 AS orders"),
+    ],
+)
+def test_sql_routing_allows_more_than_ctes_in_with(dialect: str, item: str) -> None:
+    connectors = [_connector("first", dialect), _connector("second", dialect)]
+    shown = [_table("first", "main", "customers"), _table("second", "main", "orders")]
+    sql = f"WITH {item} SELECT id FROM orders"
+
+    assert resolve_connector_for_sql(shown, connectors, sql) is connectors[1]
+
+
 def test_sql_routing_parses_bigquery_names() -> None:
     austin, works = _connector("austin", "bigquery"), _connector("adventureworks")
     shown = [

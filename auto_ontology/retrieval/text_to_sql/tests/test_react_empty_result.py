@@ -127,6 +127,23 @@ def test_a_filter_on_a_table_sharing_a_ctes_name_is_checked(
     assert "Stored values equal to it as text, ignoring case: 'OPEN'." in observation
 
 
+@pytest.mark.parametrize("dialect, checked", [("postgres", True), ("sqlite", False)])
+def test_a_filter_is_checked_where_the_database_reads_the_table(
+    ctx: ToolContext, dialect: str, checked: bool
+) -> None:
+    ctx.connectors[0].dialect = dialect
+
+    observation, _ = loop.submit(
+        ctx,
+        "WITH sales_orders AS (SELECT 'x' AS status WHERE 1 = 0 UNION "
+        "SELECT status FROM sales_orders WHERE status = 'open') "
+        "SELECT status FROM sales_orders",
+    )
+
+    assert observation.startswith("Not accepted yet. The query returned 0 rows")
+    assert ("Stored values equal to it as text" in observation) is checked
+
+
 def test_a_missing_value_shows_a_sample_of_the_stored_ones(ctx: ToolContext) -> None:
     observation, _ = loop.submit(
         ctx, "SELECT order_id FROM sales_orders WHERE status = 'CANCELLED'"

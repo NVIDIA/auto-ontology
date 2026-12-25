@@ -91,7 +91,8 @@ def test_a_qualified_table_sharing_a_cte_or_subquery_name_is_checked(
     assert _problems(sql) == [problem]
 
 
-# Each reads the real ``customers``, where the CTE or subquery of that name is unknown.
+# In Postgres, each reads the real ``customers``, where the CTE or subquery of that
+# name is unknown.
 _REAL_CUSTOMERS = [
     "SELECT c.{} FROM (WITH customers AS (SELECT 1 AS n) SELECT n FROM customers) x, "
     "customers c",
@@ -104,17 +105,27 @@ _REAL_CUSTOMERS = [
 
 @pytest.mark.parametrize("sql", _REAL_CUSTOMERS)
 def test_a_table_is_checked_where_its_namesake_is_unknown(sql: str) -> None:
-    assert _problems(sql.format("status")) == []
-    assert _problems(sql.format("stattus")) == [
+    right, wrong = sql.format("status"), sql.format("stattus")
+    assert tool.check_sql(right, "postgres", CATALOG).problems == []
+    assert tool.check_sql(wrong, "postgres", CATALOG).problems == [
         "Unknown column: c.stattus (did you mean: status?)"
     ]
 
 
-@pytest.mark.parametrize("sql", _REAL_CUSTOMERS)
+@pytest.mark.parametrize(
+    "sql",
+    [
+        *_REAL_CUSTOMERS,
+        # In Postgres, a CTE reads itself only with RECURSIVE.
+        "WITH customers AS (SELECT 'x' AS {0} UNION SELECT {0} FROM customers) "
+        "SELECT * FROM customers",
+    ],
+)
 def test_run_sql_refuses_an_unseen_table_despite_its_namesake(
     monkeypatch: pytest.MonkeyPatch, sql: str
 ) -> None:
     connector = SQLiteConnector(SHOP_SCRIPT)
+    connector.dialect = "postgres"
     monkeypatch.setattr(tool, "catalog_for", lambda *_: CATALOG)
 
     text = tool.run_sql(ToolContext(connectors=[connector]), sql.format("status"))
@@ -132,20 +143,36 @@ def test_run_sql_refuses_an_unseen_table_despite_its_namesake(
         (
             "postgres",
             "WITH A AS (SELECT 1 AS n), b AS (SELECT n FROM a) "
-            "SELECT (WITH c AS (SELECT n FROM b) SELECT MAX(n) FROM c) "
+            "SELECT (WITH c AS (SELECT n FROM b) SELECT MAX(b.n) FROM b CROSS JOIN c) "
             "UNION SELECT n FROM A",
         ),
-        # RECURSIVE lets a CTE read a later one.
+        # RECURSIVE lets a CTE read a later one, and SQLite doesn't ask for it.
         (
             "postgres",
             "WITH RECURSIVE a AS (SELECT n FROM b), b AS (SELECT 1 AS n) "
             "SELECT n FROM a",
+        ),
+        (
+            "sqlite",
+            "WITH a AS (SELECT n FROM b), b AS (SELECT 1 AS n) SELECT n FROM a",
+        ),
+        # The whole UNION can be in parentheses.
+        (
+            "postgres",
+            "WITH RECURSIVE a AS ((SELECT 1 AS n UNION ALL "
+            "(SELECT n + 1 FROM a WHERE n < 5))) SELECT n FROM a",
         ),
         # SQL Server has no RECURSIVE.
         (
             "tsql",
             "WITH a AS (SELECT 1 AS n UNION ALL SELECT n + 1 FROM a WHERE n < 5) "
             "SELECT n FROM a",
+        ),
+        # DuckDB's ``recurring.t`` is all the rows of ``t`` so far.
+        (
+            "duckdb",
+            "WITH RECURSIVE t(n) USING KEY (n) AS (SELECT 1 UNION ALL SELECT t.n + 1 "
+            "FROM t JOIN recurring.t AS r ON r.n = t.n WHERE t.n < 3) SELECT n FROM t",
         ),
         (
             "databricks",
@@ -158,10 +185,141 @@ def test_run_sql_refuses_an_unseen_table_despite_its_namesake(
             "CROSS JOIN (SELECT 1 AS n) a",
         ),
         ("postgres", "SELECT a.n FROM generate_series(1, 3) AS a(n)"),
+        # Trino can declare functions in WITH, and ClickHouse can name values there.
+        (
+            "trino",
+            "WITH FUNCTION twice(x integer) RETURNS integer RETURN x * 2 "
+            "WITH a AS (SELECT 1 AS n) SELECT twice(n) FROM a",
+        ),
+        (
+            "clickhouse",
+            "WITH (SELECT MIN(amount), MAX(amount) FROM orders) AS (low, high) "
+            "SELECT order_id FROM orders WHERE amount BETWEEN low AND high",
+        ),
     ],
 )
 def test_what_is_no_real_table_is_not_reported(dialect: str, sql: str) -> None:
     assert tool.check_sql(sql, dialect, CATALOG).problems == []
+
+
+@pytest.mark.parametrize(
+    ("dialect", "sql"),
+    [
+        (
+            "postgres",
+            "WITH a AS (SELECT 1 AS n UNION ALL SELECT n + 1 FROM a WHERE n < 5) "
+            "SELECT n FROM a",
+        ),
+        (
+            "postgres",
+            "WITH b AS (SELECT n FROM a), a AS (SELECT 1 AS n) SELECT n FROM b",
+        ),
+        ("snowflake", 'WITH "a" AS (SELECT 1 AS n) SELECT n FROM a'),
+        ("sqlite", "SELECT 1 FROM (SELECT 1 AS n) AS a, a"),
+    ],
+)
+def test_an_unknown_table_is_reported_despite_its_namesake(
+    dialect: str, sql: str
+) -> None:
+    assert tool.check_sql(sql, dialect, CATALOG).problems == [
+        "Unknown table: a (a CTE or subquery has this name, but cannot be read there)"
+    ]
+
+
+# Every dialect that a connector picks by itself.
+_DIALECTS = {
+    *("bigquery", "clickhouse", "databricks", "doris", "dremio", "duckdb", "exasol"),
+    *("fabric", "hive", "mysql", "oracle", "postgres", "presto", "redshift"),
+    *("singlestore", "snowflake", "spark", "sqlite", "starrocks", "teradata"),
+    *("trino", "tsql"),
+}
+
+
+def _unseen(sql: str, dialect: str) -> list[str]:
+    """What a query reads that no ``retrieve`` showed, once its names are known."""
+    check = tool.check_sql(sql, dialect, CATALOG)
+    assert check.problems == []
+    return tool.tables_not_shown(
+        check.statement, ToolContext(connectors=[]), CATALOG, dialect
+    )
+
+
+@pytest.mark.parametrize(
+    ("sql", "reads_the_cte"),
+    [
+        # A CTE that reads itself, without RECURSIVE.
+        (
+            "WITH customers AS (SELECT 'x' AS status UNION ALL "
+            "SELECT status FROM customers) SELECT status FROM customers",
+            {"fabric", "oracle", "snowflake", "sqlite", "tsql"},
+        ),
+        # A CTE that reads a later one.
+        (
+            "WITH a AS (SELECT status FROM customers), "
+            "customers AS (SELECT 'x' AS status) SELECT status FROM a",
+            {"clickhouse", "hive", "sqlite", "teradata"},
+        ),
+        (
+            "WITH RECURSIVE a AS (SELECT status FROM customers), "
+            "customers AS (SELECT 'x' AS status) SELECT status FROM a",
+            {"bigquery", "clickhouse", "hive", "postgres", "sqlite", "teradata"},
+        ),
+        # In DuckDB, only the last branch of a UNION can read its CTE.
+        (
+            "WITH RECURSIVE customers AS (SELECT 'x' AS status UNION ALL SELECT status "
+            "FROM customers UNION ALL SELECT 'y') SELECT status FROM customers",
+            _DIALECTS - {"duckdb"},
+        ),
+        (
+            "WITH RECURSIVE customers AS (SELECT 'x' AS status EXCEPT DISTINCT "
+            "SELECT status FROM customers) SELECT status FROM customers",
+            _DIALECTS - {"duckdb"},
+        ),
+        (
+            "WITH RECURSIVE customers AS (SELECT 'x' AS status UNION ALL BY NAME "
+            "SELECT status FROM customers) SELECT status FROM customers",
+            _DIALECTS - {"duckdb"},
+        ),
+        # Only DuckDB reads itself by this name; elsewhere it is a schema's table.
+        (
+            "WITH RECURSIVE customers AS (SELECT 'x' AS status UNION ALL "
+            "SELECT status FROM recurring.customers) SELECT status FROM customers",
+            {"duckdb"},
+        ),
+        (
+            "WITH RECURSIVE customers AS (SELECT 'x' AS status UNION ALL SELECT 'y') "
+            "SELECT status FROM recurring.customers",
+            set(),
+        ),
+    ],
+)
+def test_an_unseen_table_is_refused_where_the_database_reads_it(
+    sql: str, reads_the_cte: set[str]
+) -> None:
+    assert {d for d in _DIALECTS if _unseen(sql, d)} == _DIALECTS - reads_the_cte
+
+
+def test_the_name_of_a_value_does_not_hide_a_table() -> None:
+    sql = "WITH 5 AS customers SELECT status FROM customers"
+    assert _unseen(sql, "clickhouse") == [
+        "Not in view: customers. Retrieve it (its exact name works) before using it."
+    ]
+
+
+@pytest.mark.parametrize(
+    ("dialect", "same"),
+    [
+        *[("postgres", False), ("snowflake", False), ("oracle", False)],
+        *[("duckdb", True), ("teradata", True), ("dremio", True)],
+    ],
+)
+def test_quotes_keep_the_case_of_a_name_in_some_databases(
+    dialect: str, same: bool
+) -> None:
+    sql = 'WITH "Customers" AS (SELECT 1 AS n) SELECT c.status FROM customers c'
+
+    assert (_unseen(sql, dialect) == []) is same
+    assert _unseen(sql.replace('"', ""), dialect) == []
 
 
 @pytest.mark.parametrize("cte", ["orders", "spend"])
@@ -194,6 +352,7 @@ def test_a_qualifier_is_looked_up_in_its_own_select(sql: str, cte: str) -> None:
     [
         ("postgres", "(sales.customers c CROSS JOIN sales.orders o)"),
         ("postgres", "(sales.orders o CROSS JOIN (SELECT 'active' AS status) c)"),
+        ("postgres", "(sales.orders o CROSS JOIN sales.customers) AS c"),
         (
             "postgres",
             "sales.orders x JOIN sales.orders o JOIN sales.customers c "
@@ -213,22 +372,17 @@ def test_an_alias_hides_the_same_one_outside_its_select(
     assert tool.check_sql(sql, dialect, CATALOG).problems == []
 
 
-@pytest.mark.parametrize(
-    "source",
-    [
-        "(sales.customers c CROSS JOIN sales.orders o) AS x",
-        "(SELECT o.amount FROM sales.orders o CROSS JOIN sales.customers c)",
-        # SQLGlot makes the last join a part of the aliased one.
-        "sales.orders o JOIN (sales.orders x CROSS JOIN sales.customers c) AS x "
-        "JOIN sales.customers y ON c.amount = x.amount ON true",
-    ],
-)
-def test_an_aliased_join_or_a_subquery_hides_its_tables(source: str) -> None:
+def test_a_subquery_hides_its_tables() -> None:
+    """So ``c`` is the orders outside it, not the customers in it."""
     sql = (
-        "SELECT 1 FROM sales.orders c WHERE EXISTS "
-        f"(SELECT 1 FROM {source} WHERE c.amount > 0)"
+        "SELECT 1 FROM sales.orders c WHERE EXISTS (SELECT 1 FROM (SELECT o.amount "
+        "FROM sales.orders o CROSS JOIN sales.customers c) WHERE c.{} IS NULL)"
     )
-    assert tool.check_sql(sql, "postgres", CATALOG).problems == []
+    right, wrong = sql.format("amount"), sql.format("status")
+    assert tool.check_sql(right, "postgres", CATALOG).problems == []
+    assert tool.check_sql(wrong, "postgres", CATALOG).problems == [
+        "Unknown column: c.status"
+    ]
 
 
 @pytest.mark.parametrize(
@@ -246,7 +400,6 @@ def test_an_aliased_join_can_name_its_own_tables(join: str) -> None:
 @pytest.mark.parametrize(
     "inner",
     [
-        "WITH x AS (SELECT {column}) SELECT 1 FROM x CROSS JOIN sales.customers c",
         "SELECT 1 FROM sales.customers c CROSS JOIN (SELECT {column}) x",
         "SELECT 1 FROM sales.customers c CROSS JOIN (SELECT 1 UNION SELECT {column}) x",
         "SELECT 1 FROM sales.customers c CROSS JOIN LATERAL (SELECT {column}) x",
@@ -280,18 +433,54 @@ def test_a_query_in_from_may_name_the_sources_beside_it(
             "SELECT orders.ammount FROM orders o",
             "Unknown column: orders.ammount (did you mean: amount?)",
         ),
-        # The nearest ``c`` decides, though the one outside it has the column.
-        (
-            "SELECT 1 FROM orders c WHERE EXISTS "
-            "(SELECT 1 FROM customers c WHERE EXISTS (SELECT c.amount))",
-            "Unknown column: c.amount",
-        ),
     ],
 )
 def test_an_unknown_qualified_column_is_found_in_its_source(
     sql: str, problem: str
 ) -> None:
     assert _problems(sql) == [problem]
+
+
+@pytest.mark.parametrize(
+    "ctes",
+    ["x AS (SELECT {})", "x AS (WITH y AS (SELECT {}) SELECT 1 FROM y)"],
+)
+def test_a_cte_cannot_name_the_sources_of_its_query(ctes: str) -> None:
+    """It can name those of the queries around that one."""
+    sql = (
+        f"SELECT 1 FROM orders c WHERE EXISTS (WITH {ctes} "
+        "SELECT 1 FROM x CROSS JOIN customers c)"
+    )
+    assert _problems(sql.format("c.amount")) == []
+    assert _problems(sql.format("c.status")) == ["Unknown column: c.status"]
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        # The nearest ``c`` has no such column, but the next one has.
+        "SELECT 1 FROM orders c WHERE EXISTS "
+        "(SELECT 1 FROM customers c WHERE EXISTS (SELECT c.amount))",
+        "WITH c AS (SELECT SUM(amount) AS spent FROM orders) SELECT 1 FROM c "
+        "WHERE EXISTS (SELECT 1 FROM customers c WHERE c.spent > 0)",
+        "SELECT 1 FROM orders c WHERE EXISTS (SELECT 1 FROM customers x "
+        "JOIN customers y ON y.customer_id = c.cust_ref JOIN customers c ON true)",
+        # SQLite also finds the tables of a join that has an alias.
+        "SELECT 1 FROM orders c WHERE EXISTS (SELECT 1 FROM "
+        "(customers c CROSS JOIN orders o) AS x WHERE c.status IS NOT NULL)",
+        # After a UNION, ORDER BY can name what its branches read.
+        "SELECT 1 FROM customers c WHERE c.customer_id IN (SELECT c.cust_ref "
+        "FROM orders c UNION SELECT c.order_id FROM orders c ORDER BY c.cust_ref)",
+    ],
+)
+def test_a_column_the_database_finds_is_not_reported(
+    monkeypatch: pytest.MonkeyPatch, sql: str
+) -> None:
+    ctx = ToolContext(connectors=[SQLiteConnector(SHOP_SCRIPT)])
+    show_shop_tables(ctx)
+    monkeypatch.setattr(tool, "catalog_for", lambda *_: CATALOG)
+
+    assert "rows" in tool.run_sql(ctx, sql).splitlines()[0]
 
 
 @pytest.mark.parametrize(
@@ -322,6 +511,18 @@ def test_an_alias_is_unknown_in_what_it_names(dialect: str, source: str) -> None
     assert tool.check_sql(sql.format("c.status"), dialect, CATALOG).problems == []
     assert tool.check_sql(sql.format("c.email"), dialect, CATALOG).problems == [
         "Unknown column: c.email"
+    ]
+
+
+def test_a_function_declared_in_with_has_names_of_its_own() -> None:
+    sql = (
+        "WITH FUNCTION twice(x integer) RETURNS integer RETURN x * 2 "
+        "SELECT twice({}) FROM sales.orders"
+    )
+    right, wrong = sql.format("amount"), sql.format("ammount")
+    assert tool.check_sql(right, "trino", CATALOG).problems == []
+    assert tool.check_sql(wrong, "trino", CATALOG).problems == [
+        "Unknown column: ammount (did you mean: amount?)"
     ]
 
 
@@ -510,6 +711,10 @@ _TWO_SCHEMAS = tool.SchemaCatalog(
         # Only the other schema's table has these.
         ("archive.orders.amount", ["Unknown column: orders.amount"]),
         ("sales.orders.archived_at", ["Unknown column: orders.archived_at"]),
+        # Without a qualifier, it can be in either.
+        ("amount", []),
+        ("archived_at", []),
+        ("ammount", ["Unknown column: ammount (did you mean: amount?)"]),
     ],
 )
 def test_same_named_tables_joined_without_aliases(
@@ -522,11 +727,28 @@ def test_same_named_tables_joined_without_aliases(
     assert tool.check_sql(sql, "postgres", _TWO_SCHEMAS).problems == problems
 
 
+def test_a_column_can_be_in_an_unknown_table_beside_its_namesake() -> None:
+    sql = "SELECT refunded_at FROM returns.orders CROSS JOIN sales.orders"
+    assert tool.check_sql(sql, "postgres", _TWO_SCHEMAS).problems == [
+        "Unknown table: returns.orders"
+    ]
+
+
 def test_a_schema_qualified_column_prefers_the_table_with_its_schema() -> None:
     """``orders`` alone may be either schema's, so it has the columns of both."""
     sql = "SELECT archive.orders.amount FROM orders CROSS JOIN archive.orders"
     problems = tool.check_sql(sql, "postgres", _TWO_SCHEMAS).problems
     assert problems == ["Unknown column: orders.amount"]
+
+
+def test_a_schema_qualified_column_does_not_mean_an_alias() -> None:
+    """In the subquery ``orders`` is the customers, but ``sales.orders`` is not."""
+    sql = (
+        "SELECT 1 FROM sales.orders WHERE EXISTS "
+        "(SELECT 1 FROM sales.customers orders WHERE sales.orders.status = 'x')"
+    )
+    problems = tool.check_sql(sql, "postgres", CATALOG).problems
+    assert problems == ["Unknown column: orders.status"]
 
 
 @pytest.mark.parametrize(

@@ -214,7 +214,7 @@ def _rejection(
         if aggregate:
             return None
         return _unchecked(outcome, "queries here are charged, so none were run", again)
-    filters = literal_filters(statement, catalog_for(ctx, connector))
+    filters = literal_filters(statement, catalog_for(ctx, connector), dialect)
     probed = [f for f in filters if f.table is not None][:_MAX_FILTERS]
     not_checked = [
         f.predicate.sql(dialect=dialect)
@@ -294,7 +294,9 @@ def _unchecked(outcome: str, reason: str, again: str) -> str:
     )
 
 
-def literal_filters(statement: exp.Expression, catalog: CatalogNames) -> list[_Filter]:
+def literal_filters(
+    statement: exp.Expression, catalog: CatalogNames, dialect: str | None = None
+) -> list[_Filter]:
     """The WHERE and HAVING comparisons of a column expression with literals.
 
     ``table`` is the one catalog table the column side reads, or ``None`` when
@@ -316,7 +318,7 @@ def literal_filters(statement: exp.Expression, catalog: CatalogNames) -> list[_F
             if not subject.find(*_NOT_PROBED_ALONE) and not _reads_output_alias(
                 subject, node
             ):
-                table = _table_of(subject, node, catalog)
+                table = _table_of(subject, node, catalog, dialect)
             filters.append(_Filter(node, subject, literals, table))
     return filters
 
@@ -385,9 +387,12 @@ def _table_of(
     subject: exp.Expression,
     predicate: exp.Expression,
     catalog: CatalogNames,
+    dialect: str | None,
 ) -> exp.Table | None:
     sources = scope_tables(predicate.find_ancestor(exp.Select))
-    tables = [s for s in sources if isinstance(s, exp.Table) and is_real_table(s)]
+    tables = [
+        s for s in sources if isinstance(s, exp.Table) and is_real_table(s, dialect)
+    ]
     by_name = {t.alias_or_name.lower(): t for t in tables}
     owners: set[int] = set()
     owner: exp.Table | None = None

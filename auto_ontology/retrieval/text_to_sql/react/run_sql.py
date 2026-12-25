@@ -207,17 +207,15 @@ def _joined(source: exp.Expression, column: exp.Column) -> Iterator[exp.Expressi
     """*source* and the sources joined to it, as far as *column* can name them.
 
     SQLGlot parses ``(a JOIN b)`` as a Subquery, but its tables can be named
-    outside it, unlike those of a SELECT. ``(a JOIN b) AS x`` hides them from all
-    but the columns inside it. ClickHouse's ``a FINAL`` is wrapped too.
+    outside it, unlike those of a SELECT; in SQLite, even if it has an alias.
+    ClickHouse's ``a FINAL`` is wrapped too.
     """
-    inside = _in_input(column, source)
     if isinstance(source, exp.Final) or (
         isinstance(source, exp.Subquery)
         and not isinstance(source.this, (exp.Select, exp.SetOperation))
-        and (not source.alias or inside)
     ):
         yield from _joined(source.this, column)
-    elif not inside:
+    if not _in_input(column, source):
         yield source
     for join in source.args.get("joins") or []:
         yield from _joined(join.this, column)
@@ -233,26 +231,32 @@ def _names(source: exp.Expression) -> list[str]:
     return [n.lower() for n in ([name] if name else source.alias_column_names)]
 
 
-def _is_source(query: exp.Expression) -> bool:
-    """Whether *query* is a CTE or a subquery in FROM."""
-    while isinstance(query.parent, (exp.SetOperation, exp.Subquery)):
-        query = query.parent
-    return isinstance(query.parent, (exp.CTE, exp.From, exp.Join, exp.Lateral))
+def _selects_around(column: exp.Column) -> Iterator[exp.Select]:
+    """The SELECTs whose sources *column* may be able to name, nearest first."""
+    query = column.find_ancestor(exp.Select, exp.SetOperation)
+    if isinstance(query, exp.SetOperation):
+        # In its ORDER BY, some databases know what its branches read.
+        yield from query.find_all(exp.Select)
+    while query is not None:
+        if isinstance(query, exp.Select):
+            yield query
+        query = query.find_ancestor(exp.CTE, exp.Select)
+        while isinstance(query, exp.CTE):
+            # A CTE knows nothing of the query that has it in its WITH.
+            query = query.parent.parent.find_ancestor(exp.CTE, exp.Select)
 
 
 def _sources_named(column: exp.Column) -> list[exp.Expression]:
     """The FROM and JOIN sources *column*'s qualifier can name.
 
-    The nearest SELECT that has the name decides: ``o`` can be a table inside a
-    CTE and the CTE itself outside it. Whether a query in FROM can also name the
-    sources beside it depends on the database and on LATERAL, so from one of
-    those the search goes on. Same-named tables of two schemas, joined without
-    aliases, are both returned unless *column* says which schema it means.
+    There can be several. If the nearest ``o`` lacks the column, some databases look
+    for an ``o`` further out, and some let a query in FROM name the sources beside
+    it. Same-named tables of two schemas, joined without aliases, all count as well,
+    unless *column* says which schema it means.
     """
     schema = column.db.lower()
     sources: list[exp.Expression] = []
-    select, beside = column.find_ancestor(exp.Select), False
-    while select is not None:
+    for select in _selects_around(column):
         named = [
             source
             for top in scope_tables(select) + (select.args.get("laterals") or [])
@@ -266,17 +270,15 @@ def _sources_named(column: exp.Column) -> list[exp.Expression]:
                 s for s in named if not s.text("db")
             ]
         sources += named
-        if named and not beside:
-            break
-        beside = _is_source(select)
-        select = select.find_ancestor(exp.Select)
     return sources
 
 
-def find_unknown_names(statement: exp.Expression, catalog: CatalogNames) -> list[str]:
+def find_unknown_names(
+    statement: exp.Expression, catalog: CatalogNames, dialect: str | None = None
+) -> list[str]:
     """Tables and columns *statement* names that the catalog does not have.
 
-    Qualified columns are checked against the table their qualifier points at.
+    A qualified column is checked against every source its qualifier can mean.
     An unqualified column is checked against every catalog table the query
     reads, and only when the query has no CTE or subquery that could be
     supplying it — a name that might be an inner query's output is not
@@ -290,7 +292,7 @@ def find_unknown_names(statement: exp.Expression, catalog: CatalogNames) -> list
     columns_of: dict[int, list[str] | None] = {}
     tables: dict[str, list[str] | None] = {}
     for table in statement.find_all(exp.Table):
-        if not is_real_table(table):
+        if not is_real_table(table, dialect):
             continue
         name = catalog_table(table.name, table.db or None, catalog)
         columns = catalog.columns(name, table.db or None)
@@ -298,15 +300,20 @@ def find_unknown_names(statement: exp.Expression, catalog: CatalogNames) -> list
         tables[table.alias_or_name.lower()] = columns
         tables.setdefault(name.lower(), columns)
         if columns is None:
-            problems.append(f"Unknown table: {table.sql()}")
+            note = ""
+            if not table.db and table.name.lower() in derived:
+                note = " (a CTE or subquery has this name, but cannot be read there)"
+            problems.append(f"Unknown table: {table.sql()}{note}")
 
     known_columns = {
-        c.lower() for columns in tables.values() if columns for c in columns
+        c.lower() for columns in columns_of.values() if columns for c in columns
     }
     for column in statement.find_all(exp.Column):
         name = column.name
         if not name or isinstance(column.this, exp.Star):
             continue
+        if column.find_ancestor(exp.FunctionSpecification):
+            continue  # a parameter of a function declared in WITH
         qualifier = (column.table or "").lower()
         if qualifier:
             if sources := _sources_named(column):
@@ -326,7 +333,7 @@ def find_unknown_names(statement: exp.Expression, catalog: CatalogNames) -> list
             not derived
             and name.lower() not in output_aliases
             and tables
-            and all(cols is not None for cols in tables.values())
+            and None not in columns_of.values()
             and name.lower() not in known_columns
         ):
             problems.append(
@@ -387,7 +394,9 @@ def check_sql(sql: str, dialect: str | None, catalog: CatalogNames) -> CheckResu
     check = check_read_query(sql, dialect)
     if check.problems:
         return CheckResult(check.problems)
-    return CheckResult(find_unknown_names(check.statement, catalog), check.statement)
+    return CheckResult(
+        find_unknown_names(check.statement, catalog, dialect), check.statement
+    )
 
 
 def catalog_for(ctx: ToolContext, connector: SQLDatabase) -> CatalogNames:
@@ -412,7 +421,10 @@ def catalog_for(ctx: ToolContext, connector: SQLDatabase) -> CatalogNames:
 
 
 def tables_not_shown(
-    statement: exp.Expression, ctx: ToolContext, catalog: CatalogNames
+    statement: exp.Expression,
+    ctx: ToolContext,
+    catalog: CatalogNames,
+    dialect: str | None = None,
 ) -> list[str]:
     """Catalog tables *statement* reads that no ``retrieve`` result named.
 
@@ -424,7 +436,7 @@ def tables_not_shown(
     """
     problems = []
     for table in statement.find_all(exp.Table):
-        if not is_real_table(table):
+        if not is_real_table(table, dialect):
             continue
         name = catalog_table(table.name, table.db or None, catalog)
         owners = catalog.schemas_with(name)
@@ -480,7 +492,8 @@ def foreign_catalogs(statement: exp.Expression, catalog: str) -> list[str]:
 def check_query(ctx: ToolContext, connector: SQLDatabase, sql: str) -> CheckResult:
     """:func:`check_sql` against *connector*'s catalog, then against what is in view."""
     catalog = catalog_for(ctx, connector)
-    check = check_sql(sql, getattr(connector, "dialect", None), catalog)
+    dialect = getattr(connector, "dialect", None)
+    check = check_sql(sql, dialect, catalog)
     if check.problems or check.statement is None:
         return check
     if bound := bound_catalog(connector):
@@ -488,7 +501,9 @@ def check_query(ctx: ToolContext, connector: SQLDatabase, sql: str) -> CheckResu
             return CheckResult(problems, check.statement)
     if problems := _stale_reviewed_sql(ctx, connector, sql):
         return CheckResult(problems, check.statement)
-    return CheckResult(tables_not_shown(check.statement, ctx, catalog), check.statement)
+    return CheckResult(
+        tables_not_shown(check.statement, ctx, catalog, dialect), check.statement
+    )
 
 
 def _stale_reviewed_sql(
