@@ -13,6 +13,7 @@ while it is processed. Nothing is recorded for a file refused here.
 
 from __future__ import annotations
 
+import json
 import logging
 import tempfile
 import threading
@@ -96,12 +97,9 @@ def upload_file(
     the database can search it.
     """
     file_type = detect_file_type(path, file_name)
-    if file_type is FileType.JSON:
+    if file_type in (FileType.JSON, FileType.TXT, FileType.MD):
         raw = path.read_bytes()
-        # Imported here, as the parser is of no use to any other route.
-        from auto_ontology.documents.parsers.json_file import load_json
-
-        if is_transcript(load_json(raw)):
+        if _holds_transcript(raw, file_type):
             if len(raw) > conversations.MAX_UPLOAD_BYTES:
                 raise FileTooLargeError(
                     "A conversation transcript can be at most "
@@ -136,6 +134,25 @@ def upload_file(
         ),
     )
     return Upload(public_document(queued.document), 202 if queued.created else 200)
+
+
+def _holds_transcript(raw: bytes, file_type: FileType) -> bool:
+    """Whether *raw* is a transcript, which chat exports also save as txt or md.
+
+    Raises :class:`InvalidFileError` for a json file that is not valid JSON. In
+    the other two that is no fault: most of them are not JSON at all.
+    """
+    if file_type is FileType.JSON:
+        # Imported here, as the parser is of no use to any other route.
+        from auto_ontology.documents.parsers.json_file import load_json
+
+        return is_transcript(load_json(raw))
+    try:
+        text = raw.decode("utf-8-sig").lstrip()
+        # Every transcript is an object or a list; prose is not worth parsing.
+        return text.startswith(("{", "[")) and is_transcript(json.loads(text))
+    except (ValueError, RecursionError):
+        return False
 
 
 def _bare_name(file_name: str) -> str:

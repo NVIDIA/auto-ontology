@@ -190,7 +190,8 @@ def upload_document(
 ) -> dict[str, Any] | JSONResponse:
     """Upload one file: a docx, pptx, html, pdf, txt, md or json.
 
-    A JSON file laid out as a chat transcript is a conversation. That is
+    A json, txt or md file that holds JSON laid out as a chat transcript is a
+    conversation. That is
     ``{"chat": [[message, ...], ...]}`` (sessions) or a flat
     ``{"messages": [...]}`` / ``[...]`` list, where each message has ``role``
     and ``content``. The request returns once every turn is written and

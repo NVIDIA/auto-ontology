@@ -121,6 +121,38 @@ def _pdf(tmp_path: Path, pages: int) -> bytes:
     return path.read_bytes()
 
 
+@pytest.mark.parametrize("name", ["chat.txt", "chat.md", "CHAT.TXT"])
+@pytest.mark.parametrize("lead", [b"", b"\xef\xbb\xbf", b"\n  "])
+def test_a_transcript_saved_as_text_is_still_private(
+    ingest: MagicMock, send: MagicMock, name: str, lead: bytes
+) -> None:
+    raw = lead + json.dumps(TRANSCRIPT).encode()
+
+    upload = _upload(raw, name)
+
+    assert (upload.status_code, upload.file["kind"]) == (201, "conversation")
+    assert ingest.call_args.kwargs["raw"] == raw
+    send.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Notes on role and content.",
+        "[link](a.md) starts this one",
+        '{"messages": [{"role": "user", "content": "cut off',
+        '{"policy": {"days": 90}}',
+        "[" * 200_000,
+    ],
+)
+@pytest.mark.parametrize("name", ["notes.txt", "notes.md"])
+def test_other_text_is_a_document(
+    ingest: MagicMock, send: MagicMock, name: str, text: str
+) -> None:
+    assert _upload(text.encode(), name).status_code == 202
+    ingest.assert_not_called()
+
+
 def test_a_transcript_goes_to_the_conversation_ingest(
     ingest: MagicMock, send: MagicMock
 ) -> None:
