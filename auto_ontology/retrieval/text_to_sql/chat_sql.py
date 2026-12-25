@@ -26,6 +26,7 @@ from sqlglot import exp
 from sqlglot.errors import SqlglotError
 from sqlglot.tokens import TokenType
 
+from auto_ontology.infra import deadline
 from auto_ontology.infra.feature_flags import get_sql_query_timeout_seconds
 
 logger = logging.getLogger(__name__)
@@ -242,6 +243,10 @@ def execute_chat_sql(
     Connecting and warehouse scheduling may sit outside it, so expect roughly
     the cap plus a couple of seconds of wall clock.
 
+    Under a question deadline the cap is the smallest of the SQL Query Timeout,
+    *timeout_s* and the time left, and nothing runs once the deadline has
+    passed (:class:`~auto_ontology.infra.deadline.DeadlineExceeded`).
+
     Every built-in connector honours the cap -- server side where the engine
     has a statement timeout, client side for DuckDB, SQLite and HeavyDB. One
     that doesn't advertise ``supports_statement_timeout`` is called unchanged,
@@ -264,13 +269,18 @@ def execute_chat_sql(
             truncate_sql(sql),
         )
         raise
+    deadline.check()
     log_chat_sql(connector, sql, kind=kind)
 
     kwargs: dict[str, Any] = {}
     if getattr(connector, "supports_read_only", False) is True:
         kwargs["read_only"] = True
     if getattr(connector, "supports_statement_timeout", False):
-        kwargs["timeout_s"] = (
-            get_sql_query_timeout_seconds() if timeout_s is None else timeout_s
-        )
+        if timeout_s is None:
+            timeout_s = get_sql_query_timeout_seconds()
+        elif deadline.remaining() is not None:
+            timeout_s = min(timeout_s, get_sql_query_timeout_seconds())
+        # Read last: looking up the setting takes time too.
+        left = deadline.remaining()
+        kwargs["timeout_s"] = timeout_s if left is None else min(timeout_s, left)
     return connector.execute(sql, **kwargs)

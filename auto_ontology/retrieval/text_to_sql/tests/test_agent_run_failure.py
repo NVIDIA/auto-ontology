@@ -13,6 +13,7 @@ os.environ.setdefault("REASONING_API_KEY", "test-key")
 os.environ.setdefault("REASONING_ENDPOINT", "https://example.test/v1")
 os.environ.setdefault("REASONING_MODEL", "openai/test-model")
 
+from auto_ontology.infra import deadline  # noqa: E402
 from auto_ontology.utils import llm_invoke  # noqa: E402
 
 llm_invoke._API_KEY = "test-key"
@@ -20,6 +21,7 @@ llm_invoke._BASE_URL = "https://example.test/v1"
 llm_invoke._MODEL_NAME = "openai/test-model"
 
 from auto_ontology.retrieval.text_to_sql import main  # noqa: E402
+from auto_ontology.retrieval.text_to_sql.react.agent import ReactSQLAgent  # noqa: E402
 
 
 def _fail_after_generation(_state: Any, _steps: Any) -> Iterator[tuple[str, str, Any]]:
@@ -117,3 +119,24 @@ def test_error_after_a_node_completes_names_the_running_node(
     events = list(main.stream_agent_response({"question": "q"}))
 
     assert events[-1]["node"] == "format_and_respond"
+
+
+def test_running_out_of_time_is_never_turned_into_an_answer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The real pipeline answers "can't be constructed" when its agent fails.
+    That would be a wrong answer to a question that only ran out of time."""
+
+    def out_of_time(_self: Any, _state: Any) -> dict:
+        raise deadline.DeadlineExceeded
+
+    monkeypatch.setattr(main, "_build_state", lambda payload: {"path_state": {}})
+    monkeypatch.setattr(ReactSQLAgent, "validate_input", lambda _self, _state: True)
+    monkeypatch.setattr(ReactSQLAgent, "execute", out_of_time)
+
+    events = []
+    with pytest.raises(deadline.DeadlineExceeded):
+        for event in main.stream_agent_response({"question": "q"}):
+            events.append(event)
+
+    assert [event["type"] for event in events] == ["step"]

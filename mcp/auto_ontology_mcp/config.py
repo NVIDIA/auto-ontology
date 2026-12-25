@@ -48,8 +48,10 @@ DEFAULT_HOST = "0.0.0.0"
 DEFAULT_TIMEOUT_S = 30.0
 
 # One chat turn is many sequential LLM calls. The backend caps individual SQL
-# statements at 30s but puts no ceiling on a whole run, so this is a client-side
-# guard against waiting forever rather than a mirror of a server-side limit.
+# statements at 30s but puts no ceiling on a whole run unless the caller sends
+# `deadline_s`. This is not one either: it is the longest silence this client
+# accepts. The backend pings several times a second once a run is streaming, so
+# it catches a backend that never starts or goes quiet, not a long run.
 DEFAULT_CHAT_TIMEOUT_S = 900.0
 
 

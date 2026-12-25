@@ -1008,6 +1008,19 @@
                         "type": "null"
                       }
                     ]
+                  },
+                  "deadline_s": {
+                    "description": "Seconds the server may spend on this question before it stops the run. Omit it, or send null, for no overall limit.",
+                    "anyOf": [
+                      {
+                        "type": "number",
+                        "exclusiveMinimum": 0,
+                        "maximum": 3600
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
                   }
                 },
                 "required": ["question"]
@@ -1017,14 +1030,14 @@
         },
         "responses": {
           "200": {
+            "description": "Server-sent events; the stream ends with `data: [DONE]`. A run that reaches its `deadline_s` ends with one `error` event and no answer: `{\"type\": \"error\", \"code\": \"deadline_exceeded\", \"message\": \"Agent failed: ...\", \"deadline_s\": 60}`.",
             "content": {
               "text/event-stream": {
                 "schema": {
                   "type": "string"
                 }
               }
-            },
-            "description": "Server-sent events; the stream ends with `data: [DONE]`"
+            }
           },
           "401": {
             "description": "No authenticated caller could be resolved"

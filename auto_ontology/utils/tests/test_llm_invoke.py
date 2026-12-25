@@ -8,6 +8,7 @@ import contextlib
 import threading
 import time
 import warnings
+from collections.abc import Callable, Iterator
 from typing import Any
 from unittest.mock import MagicMock
 
@@ -15,6 +16,7 @@ import pytest
 from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
 from pydantic import BaseModel
 
+from auto_ontology.infra import deadline
 from auto_ontology.utils import llm_invoke
 from auto_ontology.utils.llm_invoke import (
     _structured_output_kwargs,
@@ -671,3 +673,122 @@ def test_a_client_error_mentioning_502_is_not_retried(
             client, [HumanMessage(content="q")], _GuidedAnswer
         )
     assert len(payloads) == 1
+
+
+# ----------------------------------------------------------------------
+# Question deadline
+# ----------------------------------------------------------------------
+
+
+class _RateLimited:
+    """A model that is always rate limited; counts how often it was asked."""
+
+    model_name = "openai/gpt-5"
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    def with_structured_output(self, _schema: Any, **_kwargs: Any) -> "_RateLimited":
+        return self
+
+    def invoke(self, _messages: Any) -> Any:
+        self.calls += 1
+        raise Exception("429 Too Many Requests")
+
+
+class _Clock:
+    """The time a question has left, spent by sleeping."""
+
+    def __init__(self) -> None:
+        self.now = 0.0
+        self.waits: list[float] = []
+
+    def monotonic(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.waits.append(seconds)
+        self.now += seconds
+
+
+@pytest.fixture
+def clock(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Clock]:
+    fake = _Clock()
+    monkeypatch.setattr(deadline, "time", fake)
+    monkeypatch.setattr(llm_invoke, "time", fake)
+    yield fake
+    deadline.start(None)
+
+
+@pytest.mark.parametrize("seconds", [0.5, 5.0, 10.0, 40.0])
+def test_no_retry_wait_outlasts_the_deadline(clock: _Clock, seconds: float) -> None:
+    model = _RateLimited()
+    deadline.start(seconds)
+
+    with pytest.raises(deadline.DeadlineExceeded):
+        llm_invoke.invoke_with_retry(model, [], max_attempts=50)
+
+    assert clock.now < seconds
+    assert model.calls == len(clock.waits) + 1
+
+
+def test_retries_are_unchanged_without_a_deadline(clock: _Clock) -> None:
+    model = _RateLimited()
+
+    with pytest.raises(Exception, match="429"):
+        llm_invoke.invoke_with_retry(model, [], max_attempts=4)
+
+    assert model.calls == 4
+    assert [int(wait) for wait in clock.waits] == [2, 4, 8]
+
+
+def test_a_structured_call_that_cannot_retry_in_time_just_fails(clock: _Clock) -> None:
+    """Its callers go on without it, so an answer in hand still gets out."""
+    model = _RateLimited()
+    deadline.start(1)
+
+    with pytest.raises(Exception, match="429"):
+        llm_invoke.safe_invoke_with_structured_output(
+            model, [HumanMessage(content="q")], _GuidedAnswer
+        )
+
+    assert model.calls == 1
+    assert clock.waits == []
+
+
+def test_an_empty_structured_answer_is_not_waited_on_past_the_deadline(
+    clock: _Clock,
+) -> None:
+    llm = MagicMock()
+    llm.model_name = "openai/gpt-5"
+    llm.with_structured_output.return_value.invoke.return_value = None
+    deadline.start(1)
+
+    result = llm_invoke.safe_invoke_with_structured_output(
+        llm, [HumanMessage(content="q")], _GuidedAnswer
+    )
+
+    assert result is None
+    assert clock.waits == []
+
+
+@pytest.mark.parametrize(
+    "ask",
+    [
+        lambda llm: llm_invoke.invoke_with_retry(llm, []),
+        lambda llm: llm_invoke.invoke_text(llm, "q"),
+        lambda llm: llm_invoke.invoke_with_structured_output(
+            llm, [HumanMessage(content="q")], _GuidedAnswer
+        ),
+    ],
+)
+def test_no_model_call_starts_after_the_deadline(
+    clock: _Clock, ask: Callable[[Any], Any]
+) -> None:
+    model = _RateLimited()
+    deadline.start(0)
+
+    with pytest.raises(deadline.DeadlineExceeded):
+        ask(model)
+
+    assert model.calls == 0

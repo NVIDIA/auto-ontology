@@ -26,9 +26,27 @@ export const openapi: OpenApiRoute = {
 				conversation_id: z.string().uuid().nullish(),
 				target_db: z.string().nullish(),
 				prediction: z.boolean().nullish(),
+				deadline_s: z
+					.number()
+					.gt(0)
+					.max(3600)
+					.nullish()
+					.describe(
+						'Seconds the server may spend on this question before it stops the run. ' +
+							'Omit it, or send null, for no overall limit.',
+					),
 			}),
 		},
 		responses: {
+			200: {
+				description:
+					'Server-sent events; the stream ends with `data: [DONE]`. A run that ' +
+					'reaches its `deadline_s` ends with one `error` event and no answer: ' +
+					'`{"type": "error", "code": "deadline_exceeded", "message": "Agent failed: ...", ' +
+					'"deadline_s": 60}`.',
+				contentType: 'text/event-stream',
+				schema: z.string(),
+			},
 			409: {
 				description:
 					'Relayed from the backend: a run is already in flight for this ' +

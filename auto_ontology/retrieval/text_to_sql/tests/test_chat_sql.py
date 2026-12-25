@@ -13,6 +13,7 @@ import pytest
 from pytest import LogCaptureFixture
 
 from auto_ontology.connectors.databricks import AUTH_SSO_FEDERATION, AUTH_STORED_TOKEN
+from auto_ontology.infra import deadline
 from auto_ontology.infra.feature_flags import DEFAULT_SQL_QUERY_TIMEOUT_SECONDS
 from auto_ontology.retrieval.text_to_sql import chat_sql
 from auto_ontology.retrieval.text_to_sql.chat_sql import (
@@ -182,6 +183,71 @@ def test_an_explicit_timeout_overrides_the_configured_one(
     execute_chat_sql(connector, "SELECT 1", timeout_s=7)
 
     assert connector.calls == [("SELECT 1", {"timeout_s": 7})]
+
+
+@pytest.mark.parametrize(
+    ("configured", "own", "left", "cap"),
+    [
+        (30, None, 4.5, 4.5),
+        (30, None, 100.0, 30),
+        (30, 7, 4.5, 4.5),
+        (30, 7, 100.0, 7),
+        (5, 7, 100.0, 5),
+        (30, None, 0.002, 0.002),
+    ],
+)
+def test_under_a_deadline_the_smallest_limit_wins(
+    configured_timeout: list[int],
+    monkeypatch: pytest.MonkeyPatch,
+    configured: int,
+    own: float | None,
+    left: float,
+    cap: float,
+) -> None:
+    configured_timeout.append(configured)
+    monkeypatch.setattr(deadline, "remaining", lambda: left)
+    connector = _Recorder(supports_timeout=True)
+
+    execute_chat_sql(connector, "SELECT 1", timeout_s=own)
+
+    assert connector.calls == [("SELECT 1", {"timeout_s": cap})]
+
+
+@pytest.mark.parametrize("supports_timeout", [True, False])
+def test_no_statement_starts_after_the_deadline(
+    configured_timeout: list[int], supports_timeout: bool
+) -> None:
+    connector = _Recorder(supports_timeout=supports_timeout)
+    deadline.start(0)
+    try:
+        with pytest.raises(deadline.DeadlineExceeded):
+            execute_chat_sql(connector, "SELECT 1", timeout_s=7)
+    finally:
+        deadline.start(None)
+
+    assert connector.calls == []
+
+
+def test_time_spent_reading_the_setting_counts_against_the_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The setting comes from a database that may itself be slow to answer."""
+    now = [100.0]
+    monkeypatch.setattr(deadline, "time", SimpleNamespace(monotonic=lambda: now[0]))
+
+    def slow_setting() -> int:
+        now[0] += 3
+        return 30
+
+    monkeypatch.setattr(chat_sql, "get_sql_query_timeout_seconds", slow_setting)
+    connector = _Recorder(supports_timeout=True)
+    deadline.start(8)
+    try:
+        execute_chat_sql(connector, "SELECT 1")
+    finally:
+        deadline.start(None)
+
+    assert connector.calls == [("SELECT 1", {"timeout_s": 5.0})]
 
 
 def test_chat_sql_runs_read_only_where_the_connector_supports_it(

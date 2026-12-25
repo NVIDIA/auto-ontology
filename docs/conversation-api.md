@@ -28,7 +28,7 @@ JSON.
 | `sql`    | A query that passed validation and is about to run. |
 | `result` | The final `answer`: `response` (prose), `sql_code`, `sql_response_from_db` (rows), `thoughts` (step trace). |
 | `charts` | A chart or table for the result (`content`, `sql_response`). Sent after `result` when the query ran and the request includes a `conversation_id`. |
-| `error`  | A `message` describing why the run failed. |
+| `error`  | A `message` describing why the run failed. When the run reached its [deadline](#deadlines), also `code` and `deadline_s`. |
 
 A run makes many sequential model calls and typically takes tens of seconds, so
 read the stream as it arrives:
@@ -67,6 +67,78 @@ for line in response.iter_lines(decode_unicode=True):
 
 The MCP server's `ask_question` tool wraps this same call and returns the
 answer, SQL, and rows as separate fields; see [mcp.md](./mcp.md).
+
+## Deadlines
+
+Send `deadline_s` to limit how long the server spends on one question. It is a
+number of seconds, greater than 0 and at most 3600. Any other value returns
+`422`. If you omit it or send `null`, the run has no overall limit.
+
+Deadlines are supported for calls to this API and to the MCP server. If you run
+the agent inside your own process instead, nothing can stop it safely, so no
+deadline applies.
+
+```json
+{
+  "question": "How many orders shipped last week?",
+  "deadline_s": 60
+}
+```
+
+If the deadline passes first, the stream ends with one `error` event and then
+`[DONE]`. No partial result is sent as an answer. Check `code` to tell a deadline
+from other failures:
+
+```json
+{
+  "type": "error",
+  "code": "deadline_exceeded",
+  "message": "Agent failed: ...",
+  "deadline_s": 60
+}
+```
+
+At the deadline:
+
+- **The run stops.** No new model call, retry wait, or SQL statement starts. The
+  server kills the process working on the question within about 2 seconds of
+  sending the event.
+- **SQL stops at about the deadline.** Each statement is capped at the time
+  remaining. Most databases enforce the cap themselves. With some connectors, such
+  as HeavyDB and Kyuubi, Auto-Ontology has to send the cancel, and it uses those
+  2 seconds to do so. If the cancel cannot be delivered in that time, or the
+  database ignores it, the query keeps running. A connector that rounds timeouts
+  to whole seconds can overrun by about 1 second.
+- **A connector without timeout support cannot be capped or cancelled.** All
+  built-in connectors support it. With one that does not, the run still stops, but
+  the database may keep working on the query.
+- **A model call in progress is disconnected.** The provider may still finish it
+  and bill for it.
+
+After a timeout, the conversation takes the next question at once. That question
+may first wait for a new worker process to start, which counts against its own
+deadline.
+
+The `error` event usually arrives within a second after the deadline. It can also
+arrive early, when a failed model call needs a retry that would not fit in the
+time left.
+
+An answer that is ready in time is always delivered. If no time is left to draw
+its chart, the `charts` event carries the plain table instead.
+
+The deadline is separate from two other limits:
+
+| Limit | Covers | Set by |
+| ----- | ------ | ------ |
+| `deadline_s` | The whole question, on the server. | The caller, for each request. |
+| SQL query timeout | One SQL statement. A run can issue several, and the agent can recover when one times out. | An admin, under **Settings → Management**. |
+| Client timeout | How long the client waits. The run continues after the client disconnects. | The client. |
+
+Keep a client-side timeout as well, because an older server ignores `deadline_s`
+without an error. Make it longer than the deadline, so that the
+`deadline_exceeded` event arrives before the client gives up. Measure the total
+time: the server sends `: ping` comments while it works, so a read timeout such
+as `timeout=900` above does not limit a run that has started streaming.
 
 ## Conversations
 

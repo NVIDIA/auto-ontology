@@ -15,6 +15,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from auto_ontology.infra import deadline
+
 # Per-call entity caps above which predict() switches to batch mode (from aiq-rfm).
 _PREDICT_CAP = 1_000
 _LINK_PREDICT_CAP = 200
@@ -56,6 +58,7 @@ class KumoModel:
         **kwargs: Any,
     ) -> Any:
         """Run a prediction, transparently batching when ``indices`` exceeds the cap."""
+        deadline.check()
         cap = _LINK_PREDICT_CAP if is_link_prediction(query) else _PREDICT_CAP
         batch_size = "max" if indices is not None and len(indices) > cap else None
         return self.model.predict(

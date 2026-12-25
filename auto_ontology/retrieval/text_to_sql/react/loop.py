@@ -32,6 +32,7 @@ from langchain_core.messages import (
 from auto_ontology.connectors.base import SQLDatabase
 from auto_ontology.conversations.semantic.digest import HEADINGS_ONLY, digest_listing
 from auto_ontology.conversations.store import turn_anchors
+from auto_ontology.infra import deadline
 from auto_ontology.infra.feature_flags import is_conversation_briefing_enabled
 from auto_ontology.retrieval.conversation.cutoff import (
     admits_nothing,
@@ -687,6 +688,8 @@ def _dispatch(
         ),
         ToolName.ASK_USER: lambda question: _ask_user(ctx, question),
     }
+    # The reply that asked for this may have arrived after the deadline.
+    deadline.check()
     try:
         if name not in offered:
             return f"Unknown tool {name!r}. Use {', '.join(offered)}.", None
