@@ -75,7 +75,10 @@ export const uploadErrorMessage = ({ status, message }: Partial<ApiError>): stri
 		case 422:
 			return reason ?? 'The file is not valid, or its type is not supported.';
 		case 503:
-			return 'File processing is not available right now, so the file was not uploaded. Try again in a few minutes.';
+			// The reason says whether the file may be queued all the same.
+			return (
+				reason ?? 'File processing is not available right now. Try again in a few minutes.'
+			);
 		default:
 			return reason ?? 'The file could not be uploaded.';
 	}

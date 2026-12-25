@@ -60,7 +60,10 @@ describe('uploadErrorMessage', () => {
 		expect(bare(500)).toBe('The file could not be uploaded.');
 	});
 
-	it('says a 503 is temporary', () => {
-		expect(uploadErrorMessage({ status: 503, message: 'x' })).toContain('Try again');
+	it('passes on why a 503 happened, as the file may still be queued', () => {
+		expect(uploadErrorMessage({ status: 503, message: 'It may still be queued.' })).toBe(
+			'It may still be queued.',
+		);
+		expect(uploadErrorMessage({ status: 503 })).toContain('Try again');
 	});
 });
