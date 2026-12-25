@@ -248,6 +248,25 @@ def test_a_diagnosis_inside_a_longer_name_is_still_a_timeout(message: str) -> No
     )
 
 
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "SELECT timeout FROM events",
+        "SELECT timeout\n  FROM events",
+        "SELECT [timeout] FROM [events]",
+    ],
+)
+def test_an_echoed_statement_that_names_timeout_plainly_is_not_a_timeout(
+    statement: str,
+) -> None:
+    """The echo is dropped whole, and only the echo: the server's word stays."""
+    error = f'column "missing" does not exist\nLINE 1: {statement}'
+    timeout = f"canceling statement due to statement timeout: {statement}"
+
+    assert not is_timeout_error(error, statement)
+    assert is_timeout_error(timeout, statement)
+
+
 @pytest.mark.parametrize("statement", [None, 'SELECT "status_ref" FROM "orders"'])
 def test_a_quoted_value_is_not_a_timeout(statement: str | None) -> None:
     error = (

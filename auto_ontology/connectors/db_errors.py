@@ -169,16 +169,23 @@ def is_infrastructure_error(
 def is_timeout_error(error: BaseException | str, statement: str | None = None) -> bool:
     """Whether *error* says that something ran out of time.
 
-    A driver echoes the names in *statement*, which may contain ``timeout``:
-    a word that is one of them says nothing. The echo may be cut short, as
-    Postgres does (``LINE 1: ... IN (SELECT "request_timeout_...``), so part of
-    a name is one too, but only next to the cut: dots, or a quote without its
-    pair. ``TIMEOUT_EXCEEDED`` elsewhere is a diagnosis even when a table is
+    An echo of the whole *statement* is dropped first. A driver may also echo
+    only its names, which may contain ``timeout``: a word that is one of them
+    says nothing. The echo may be cut short, as Postgres does
+    (``LINE 1: ... IN (SELECT "request_timeout_...``), so part of a name is one
+    too, but only next to the cut: dots, or a quote without its pair.
+    ``TIMEOUT_EXCEEDED`` elsewhere is a diagnosis even when a table is
     called ``timeout_exceeded_events``. So is a plain ``timeout`` without
     quotes, which is how servers report one, while a word in quotes is always
     a name or a value (``converting the varchar value 'TIMEOUT'``).
     """
-    names = {word for _, word, _, _ in _TIMEOUT.findall(_collapse(statement or ""))}
+    sent = _collapse(statement or "")
+    names = {word for _, word, _, _ in _TIMEOUT.findall(sent)}
+    # Not ``_diagnosis(error, statement)``: that drops each quoted name as well,
+    # so a column called "timeout" would empty "due to statement timeout".
+    text = _diagnosis(error)
+    if sent:
+        text = text.replace(sent, " ")
 
     def is_echo(before: str, word: str, marker: str, after: str) -> bool:
         quoted = (before in _QUOTES, after in _QUOTES)
@@ -190,7 +197,7 @@ def is_timeout_error(error: BaseException | str, statement: str | None = None) -
             bool(before or after) and any(word in name for name in names)
         )
 
-    return any(not is_echo(*match) for match in _TIMEOUT.findall(_diagnosis(error)))
+    return any(not is_echo(*match) for match in _TIMEOUT.findall(text))
 
 
 __all__ = ["is_infrastructure_error", "is_session_lost", "is_timeout_error"]
