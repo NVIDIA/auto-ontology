@@ -50,6 +50,11 @@ _SNAPSHOT = (
     "The SQL reads no table: it states what an earlier query found in the "
     "current data and does not recompute the answer when the data changes."
 )
+_WINDOW_UNRESOLVED = (
+    "Note: a window measure in this result may be computed over only the "
+    "rows shown, rather than the wider population the question names; "
+    "the query was accepted unresolved on the last attempt."
+)
 
 
 def _tool_thought(call: dict[str, Any]) -> str:
@@ -157,6 +162,7 @@ class ReactSQLAgent(BaseAgent):
         if ctx.unread_refused:
             path_state["react_unread_refused"] = list(ctx.unread_refused)
         path_state["relevant_tables"] = list(ctx.seen_tables.values())
+        path_state["window_population_unresolved"] = result.window_population_unresolved
 
         if result.prediction is not None:
             response = result.prediction.response
@@ -263,6 +269,10 @@ class ReactSQLAgent(BaseAgent):
                 else "Here is the result of the query."
             )
         assumptions = submission.assumptions
+        if submission.window_population_unresolved:
+            # Added here rather than asked of synthesis, which can drop it.
+            answer = f"{answer}\n\n{_WINDOW_UNRESOLVED}"
+            assumptions = f"{assumptions}\n{_WINDOW_UNRESOLVED}".strip()
         if submission.snapshot:
             # Added here rather than asked of synthesis, which can drop it.
             answer = f"{answer}\n\n{_SNAPSHOT}"

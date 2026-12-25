@@ -54,6 +54,7 @@ from auto_ontology.retrieval.text_to_sql.react import (
     precision,
     prompts,
     replayable,
+    window_population,
 )
 from auto_ontology.retrieval.text_to_sql.react.context import SubmitStatus, ToolContext
 from auto_ontology.retrieval.text_to_sql.react.conversation import (
@@ -82,6 +83,7 @@ from auto_ontology.retrieval.text_to_sql.react.run_sql import (
     join_fanouts,
     no_database_error,
     run_sql,
+    shrunk_windows,
 )
 
 logger = logging.getLogger(__name__)
@@ -105,6 +107,11 @@ class Submission:
     assumptions: str
     db_response: QueryResponse | None
     snapshot: bool = False
+    # The window-population gate would have held this query, but it was
+    # the last answer attempt, so it was accepted knowingly unresolved
+    # rather than leaving no answer. Carried on the submission itself,
+    # so a recipient can tell it from a result that cleared the gate.
+    window_population_unresolved: bool = False
 
 
 @dataclass
@@ -116,6 +123,11 @@ class EpisodeResult:
     tool_calls: int
     trajectory: list[dict[str, Any]] = field(default_factory=list)
     prediction: Prediction | None = None
+
+    @property
+    def window_population_unresolved(self) -> bool:
+        """Whether the accepted submission was let through unresolved."""
+        return bool(self.submission and self.submission.window_population_unresolved)
 
 
 def _prose_sources(ctx: ToolContext) -> str:
@@ -213,6 +225,12 @@ def submit(
     fanouts = join_fanouts(ctx, connector, check.statement)
     if refusal := fanout.submit_refusal(ctx, fanouts, sql, resubmit):
         return refusal, None
+    findings = shrunk_windows(check.statement)
+    if refusal := window_population.submit_refusal(ctx, findings, sql, resubmit):
+        return refusal, None
+    # Stamped on the submission below, only if a later check does not
+    # reject this attempt first.
+    unresolved = window_population.accepted_unresolved(ctx, findings)
     if refusal := requirements_rejection(ctx, check.statement, resubmit):
         return refusal, None
     if refusal := evidence_conflict.conflict_rejection(ctx, check.statement, resubmit):
@@ -243,7 +261,12 @@ def submit(
                     ctx, check.statement
                 )
                 submission = Submission(
-                    sql, (response or "").strip(), assumptions, unrun, snapshot
+                    sql,
+                    (response or "").strip(),
+                    assumptions,
+                    unrun,
+                    snapshot,
+                    unresolved,
                 )
                 ctx.submitted_database = getattr(connector, "database_name", None)
                 if snapshot:
@@ -276,7 +299,9 @@ def submit(
     ctx.evidence_conflicts_mixed = evidence_conflict.mixed_conflicts(
         ctx, check.statement
     )
-    submission = Submission(sql, response, assumptions, db_response, snapshot)
+    submission = Submission(
+        sql, response, assumptions, db_response, snapshot, unresolved
+    )
     ctx.submitted_database = getattr(connector, "database_name", None)
     if snapshot:
         return replayable.ACCEPTED_AS_OBSERVATION, submission
@@ -536,6 +561,8 @@ def _start_follow_up(ctx: ToolContext, question: str) -> None:
     ctx.evidence_conflicts_mixed.clear()
     ctx.empty_result_checked.clear()
     ctx.fanout_refused.clear()
+    ctx.window_scope = None
+    ctx.window_population_held.clear()
     ctx.snapshot_checked.clear()
     ctx.saw_empty_source_probe = False
     ctx.last_run = None
@@ -855,6 +882,13 @@ def run_episode(
 
     while True:
         last_turn = calls >= budget
+        # The last-attempt exception belongs to the final model turn,
+        # not to the call counter: earlier calls in one reply can
+        # exhaust the budget before a submission, but a refusal still
+        # earns the final turn, so the gates must not release early.
+        # Set at turn start so a draft submission's True cannot leak
+        # into a follow-up turn.
+        ctx.last_answer_attempt = last_turn
         if writes_sql and not out_of_queries and not _can_run_queries(ctx):
             out_of_queries = True
             no_queries_left = prompts.no_queries_left_for()
@@ -945,7 +979,6 @@ def run_episode(
             else:
                 if calls >= budget:
                     answered_over_budget = True
-                ctx.last_answer_attempt = calls >= budget
                 made.add(key)
                 calls += 1
                 follow_ups = ctx.follow_ups

@@ -81,6 +81,9 @@ class ResponseAgent(BaseAgent):
             "custom_analyses_used": path_state.get("custom_analyses_used", []),
             "sql_response_from_db": sql_response_from_db,
             "sql_is_snapshot": bool(path_state.get("sql_is_snapshot")),
+            "window_population_unresolved": bool(
+                path_state.get("window_population_unresolved")
+            ),
         }
 
         self.logger.info("Calculation response prepared and returned")
