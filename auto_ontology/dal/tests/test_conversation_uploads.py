@@ -839,6 +839,24 @@ def test_a_database_in_a_zone_is_kept(scope: str) -> None:
     assert _count(s.zone_target, scope) == 1
 
 
+def test_a_database_with_a_document_is_kept(scope: str) -> None:
+    upload = _ingested(scope)
+    store().query_write(
+        s.document.insert().values(
+            database_id=_database_id(scope),
+            name="report",
+            file_name="report.pdf",
+            file_type="pdf",
+            size_bytes=1,
+            sha256="a",
+            status="queued",
+        )
+    )
+
+    assert not _delete(upload["id"]).scope_removed
+    assert _count(s.document, scope) == 1
+
+
 def test_an_upload_still_ingesting_is_not_deleted(scope: str) -> None:
     upload = _start(scope)
     _add_turn(scope, "c1")
