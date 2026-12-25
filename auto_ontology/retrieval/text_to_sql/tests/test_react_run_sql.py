@@ -217,13 +217,27 @@ def test_an_unknown_qualified_column_is_found_in_its_source(
     assert _problems(sql) == [problem]
 
 
-def test_an_unnested_value_sharing_a_cte_name_is_not_checked() -> None:
-    """BigQuery's alias names the value, so it is not a source of the SELECT."""
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "WITH d AS (SELECT c.status FROM sales.customers c) "
+        "SELECT c.tag FROM d CROSS JOIN UNNEST([STRUCT('a' AS tag)]) AS c",
+        "SELECT 1 FROM sales.customers c WHERE EXISTS "
+        "(SELECT 1 FROM UNNEST([STRUCT('a' AS tag)]) AS c WHERE c.tag = 'a')",
+    ],
+)
+def test_an_unnested_value_hides_a_table_with_its_alias(sql: str) -> None:
+    assert tool.check_sql(sql, "bigquery", CATALOG).problems == []
+
+
+def test_a_pivot_sharing_a_cte_name_is_not_checked() -> None:
+    """SQLGlot keeps ``c`` on the pivot, so no source of the SELECT has the name."""
     sql = (
         "WITH c AS (SELECT 1 AS n), d AS (SELECT c.status FROM sales.customers c) "
-        "SELECT c.tag FROM d CROSS JOIN UNNEST([STRUCT('a' AS tag)]) AS c"
+        "SELECT c.total FROM d CROSS JOIN sales.orders "
+        "PIVOT(SUM(amount) FOR cust_ref IN (1)) AS c (order_id, discount, total)"
     )
-    assert tool.check_sql(sql, "bigquery", CATALOG).problems == []
+    assert tool.check_sql(sql, "snowflake", CATALOG).problems == []
 
 
 def test_a_database_qualified_table_sharing_a_cte_name_is_checked() -> None:

@@ -214,6 +214,16 @@ def _joined(source: exp.Expression, column: exp.Column) -> Iterator[exp.Expressi
         yield from _joined(join.this, column)
 
 
+def _names(source: exp.Expression) -> list[str]:
+    """What a column can call *source*, in lower case.
+
+    BigQuery's ``UNNEST(...) AS c`` names the value, which SQLGlot keeps as the
+    alias of a column.
+    """
+    name = source.alias_or_name
+    return [n.lower() for n in ([name] if name else source.alias_column_names)]
+
+
 def _is_source(query: exp.Expression) -> bool:
     """Whether *query* is a CTE or a subquery in FROM."""
     while isinstance(query.parent, (exp.SetOperation, exp.Subquery)):
@@ -238,7 +248,7 @@ def _sources_named(column: exp.Column) -> list[exp.Expression]:
             source
             for top in scope_tables(select) + (select.args.get("laterals") or [])
             for source in _joined(top, column)
-            if source.alias_or_name.lower() == column.table.lower()
+            if column.table.lower() in _names(source)
         ]
         if schema:
             # An alias hides the table's own name, so it is not the one meant.
