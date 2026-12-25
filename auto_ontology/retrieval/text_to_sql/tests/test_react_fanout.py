@@ -526,6 +526,34 @@ def test_ambiguous_unqualified_column_passes(profiles: dict[str, KeyProfile]) ->
     assert _fanouts(sql, profiles) == []
 
 
+@pytest.mark.parametrize("count_enabled", [False, True])
+def test_partial_profile_failure_keeps_independent_warning(
+    profiles: dict[str, KeyProfile],
+    monkeypatch: pytest.MonkeyPatch,
+    count_enabled: bool,
+) -> None:
+    monkeypatch.setenv(
+        "TEXT_TO_SQL_REACT_ENTITY_COUNT_CHECK", str(count_enabled).lower()
+    )
+    failing = "suppliers" if count_enabled else "contracts"
+
+    def profile(name: str, schema: str | None) -> KeyProfile | None:
+        if name == failing:
+            raise RuntimeError("profile unavailable")
+        return profiles[name]
+
+    monkeypatch.setattr(fanout, "key_profiles", lambda *_: profile)
+    ctx = ToolContext(connectors=[], question="How many suppliers are there?")
+    sql = (
+        "SELECT COUNT(s.id) FROM suppliers s JOIN asn a ON s.id = a.supplier_id"
+        if count_enabled
+        else "SELECT SUM(c.supplier_id) FROM suppliers s JOIN asn a ON s.id = a.supplier_id "
+        "LEFT JOIN contracts c ON s.id = c.supplier_id WHERE c.terms IS NULL"
+    )
+    found = fanout.safe_find_fanouts(sqlglot.parse_one(sql), CATALOG, ctx, None)
+    assert [(f.detail, f.entity_count) for f in found] == [("asn", False)]
+
+
 def test_failing_profile_lookup_finds_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
     def broken(*_args: object) -> None:
         raise RuntimeError("store down")

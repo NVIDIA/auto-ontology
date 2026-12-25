@@ -165,7 +165,13 @@ def find_fanouts(
     def cached(name: str, schema: str | None) -> KeyProfile | None:
         key = (name.lower(), (schema or "").lower() or None)
         if key not in cache:
-            cache[key] = profile(name, schema)
+            try:
+                cache[key] = profile(name, schema)
+            except Exception:  # noqa: BLE001 — advisory check; other tables may still have evidence
+                logger.warning(
+                    "fanout profile unavailable; skipping table", exc_info=True
+                )
+                cache[key] = None
         return cache[key]
 
     found: list[Fanout] = []
@@ -645,7 +651,7 @@ def safe_find_fanouts(
     ctx: ToolContext,
     database_name: str | None,
 ) -> list[Fanout]:
-    """:func:`find_fanouts`, where a failing lookup finds nothing.
+    """:func:`find_fanouts`, where a failing lookup supplies no evidence for that table.
 
     The check only advises against a query that already passed the others, so
     an error in it must not keep the query from running.
