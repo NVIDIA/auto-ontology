@@ -21,7 +21,7 @@ from collections.abc import Callable, Iterator
 
 import httpx
 import pytest
-from PIL import Image
+from PIL import Image, ImageColor
 
 from auto_ontology.documents.errors import ParseFailedError, ParserUnavailableError
 from auto_ontology.documents.model import Element, ElementKind, Locator
@@ -178,6 +178,25 @@ def test_an_invalid_address_is_reported(parse_env: pytest.MonkeyPatch) -> None:
         pytest.raises(PageReaderDownError, match="PARSE_ENDPOINT"),
     ):
         client.read(_image())
+
+
+def test_a_host_name_that_cannot_be_encoded_is_reported(
+    parse_env: pytest.MonkeyPatch,
+) -> None:
+    # No fake transport: the socket layer rejects the name before any lookup.
+    parse_env.setenv("PARSE_ENDPOINT", "http://parse..internal/v1")
+    with (
+        ParseClient() as client,
+        pytest.raises(PageReaderDownError, match="PARSE_ENDPOINT"),
+    ):
+        client.read(_image())
+
+
+def test_a_key_that_cannot_be_sent_is_reported(parse_env: pytest.MonkeyPatch) -> None:
+    parse_env.setenv("PARSE_API_KEY", "nvapi-t\u00e9st")
+    with pytest.raises(ParserUnavailableError, match="PARSE_API_KEY") as raised:
+        ParseClient()
+    assert "nvapi-" not in str(raised.value)
 
 
 def test_a_rate_limit_is_waited_out_for_over_a_minute(
@@ -459,6 +478,22 @@ def test_an_unusable_html_table_keeps_its_source_as_text(source: str) -> None:
     assert (element.kind, element.text) == (ElementKind.PARAGRAPH, source)
 
 
+@pytest.mark.parametrize(
+    ("cell", "text"),
+    [
+        ("a<b", "a<b"),
+        ("p<0.05", "p<0.05"),
+        ("a<bc and d>e", "a<bc and d>e"),
+        ("<![foo[x", "<![foo[x"),
+        ("a&lt;b", "a<b"),
+        ('<b>x</b><br/><span class="n">y</span>', "x y"),
+    ],
+)
+def test_an_unescaped_less_than_is_text(cell: str, text: str) -> None:
+    source = f"<table><tr><td nowrap>{cell}</td><td>2</td></tr></table>"
+    assert _grid(source) == [[text, "2"]]
+
+
 def test_a_markdown_table_is_found_below_its_caption() -> None:
     grid = "| a | b |\n|---|---|\n| 1 | 2 |"
     elements = to_elements([Region("Chart", f"T\n{grid}\nnote")], Locator())
@@ -480,6 +515,43 @@ def test_an_image_is_shrunk_to_fit_and_never_enlarged() -> None:
 def test_transparency_becomes_white() -> None:
     image = fit_image(Image.new("RGBA", (10, 10), (0, 0, 0, 0)))
     assert (image.mode, image.getpixel((0, 0))) == ("RGB", (255, 255, 255))
+
+
+@pytest.mark.parametrize(
+    ("inks", "background"),
+    [
+        (["white"], "black"),
+        (["white", (0, 112, 192)], "black"),
+        (["black"], "white"),
+        (["white", "black"], "white"),
+    ],
+    ids=["light", "light and blue", "dark", "light and dark"],
+)
+def test_transparency_does_not_hide_the_text(
+    inks: list[str | tuple[int, int, int]], background: str
+) -> None:
+    source = Image.new("RGBA", (200, 200), (0, 0, 0, 0))
+    for index, ink in enumerate(inks):
+        source.paste(ink, (20, 20 + 40 * index, 80, 40 + 40 * index))
+
+    image = fit_image(source)
+
+    assert image.getpixel((0, 0)) == ImageColor.getrgb(background)
+    assert not is_blank(image)
+
+
+@pytest.mark.parametrize(
+    ("mode", "paper", "ink"), [("I", 20000, 3000), ("F", 1.0, 0.0)]
+)
+def test_32_bit_grey_keeps_its_levels(mode: str, paper: float, ink: float) -> None:
+    source = Image.new(mode, (200, 200), paper)
+    assert is_blank(fit_image(source))
+    source.paste(ink, (20, 20, 80, 40))
+
+    image = fit_image(source)
+
+    assert image.getpixel((0, 0)) == (255, 255, 255)
+    assert image.getpixel((30, 30)) == (0, 0, 0)
 
 
 @pytest.mark.parametrize("colour", ["white", "navy"])

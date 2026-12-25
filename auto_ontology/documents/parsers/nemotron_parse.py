@@ -77,6 +77,10 @@ _BLANK_INK_FRACTION = 0.0001
 # Above the grain of a scanned empty page and below pale grey text on white. Text
 # taken for noise is lost without a trace, so this errs towards sending.
 _INK_CONTRAST = 24
+# How bright, of 255, a colour is when it can be lost on a white background, or
+# on a black one.
+_LIGHT = 192
+_DARK = 64
 
 
 class PageReaderDownError(ParseFailedError):
@@ -118,20 +122,42 @@ def parsing_available() -> bool:
 
 
 def fit_image(image: Image.Image) -> Image.Image:
-    """*image* as RGB on white, shrunk if needed to the size the model reads."""
+    """*image* as opaque RGB, shrunk if needed to the size the model reads."""
     if image.mode.startswith("I;16"):
         # Pillow would clip 16-bit grey at 255, which turns most of it white.
         image = image.convert("I").point(lambda level: level * (1 / 257)).convert("L")
         # Still a 16-bit level, which means nothing in the 8-bit image.
         image.info.pop("transparency", None)
+    elif image.mode in ("I", "F"):
+        image = _stretched(image)
     if image.has_transparency_data:
         rgba = image.convert("RGBA")
-        image = Image.new("RGB", rgba.size, "white")
+        image = Image.new("RGB", rgba.size, _background(rgba))
         image.paste(rgba, mask=rgba.getchannel("A"))
     else:
         image = image.convert("RGB")
     image.thumbnail(MAX_IMAGE_SIZE, Image.Resampling.LANCZOS)
     return image
+
+
+def _stretched(image: Image.Image) -> Image.Image:
+    """32-bit levels as 8-bit grey. They have no fixed range, so use the image's."""
+    low, high = image.getextrema()
+    if high == low:
+        return Image.new("L", image.size, "white")
+    scale = 255 / (high - low)
+    offset = -low * scale
+    return image.convert("F").point(lambda level: level * scale + offset).convert("L")
+
+
+def _background(rgba: Image.Image) -> str:
+    """The colour to put behind a transparent picture: white, or black for one
+    made for a dark slide, whose light text would vanish on white."""
+    opaque = rgba.getchannel("A").point(lambda alpha: 255 if alpha >= 128 else 0)
+    histogram = rgba.convert("L").histogram(opaque)
+    enough = rgba.width * rgba.height * _BLANK_INK_FRACTION
+    light, dark = sum(histogram[_LIGHT:]), sum(histogram[:_DARK])
+    return "black" if light > enough >= dark else "white"
 
 
 def is_blank(image: Image.Image) -> bool:
@@ -180,11 +206,20 @@ class ParseClient:
         headers = {"Accept": "application/json"}
         if api_key:
             headers["Authorization"] = f"Bearer {api_key}"
-        self._http = httpx.Client(
-            headers=headers,
-            timeout=_positive("PARSE_TIMEOUT_SECONDS", 120),
-            transport=transport,
-        )
+        try:
+            self._http = httpx.Client(
+                headers=headers,
+                timeout=_positive("PARSE_TIMEOUT_SECONDS", 120),
+                transport=transport,
+            )
+        except (ValueError, OSError, httpx.InvalidURL) as exc:
+            # A key that is not ASCII, or a bad proxy or certificate setting.
+            # The cause can hold the key, so it is neither chained nor logged.
+            raise ParserUnavailableError(
+                "The page reader's settings are not valid. An administrator "
+                "should check PARSE_API_KEY and the proxy and certificate "
+                f"settings ({type(exc).__name__})."
+            ) from None
         self._concurrency = _positive("PARSE_MAX_CONCURRENCY", 4)
         self._pool = ThreadPoolExecutor(max_workers=self._concurrency)
         self._closing = threading.Event()
@@ -250,7 +285,13 @@ class ParseClient:
             wait = delay * random.uniform(0.75, 1.25)
             try:
                 response = self._post(png)
-            except (httpx.InvalidURL, httpx.UnsupportedProtocol) as exc:
+            except (
+                httpx.InvalidURL,
+                httpx.UnsupportedProtocol,
+                # From the socket layer, for a host name or port it cannot encode.
+                UnicodeError,
+                OverflowError,
+            ) as exc:
                 raise PageReaderDownError(
                     "The page reader's address is not valid. An administrator "
                     "should check PARSE_ENDPOINT."
@@ -415,6 +456,14 @@ _INNERMOST_TABULAR = re.compile(
     r"\\begin\{tabular\}((?:(?!\\begin\{tabular\}).)*?)\\end\{tabular\}", re.DOTALL
 )
 _HTML_EDGE = re.compile(r"<(?:(table)\b[^>]*|/table\s*)>", re.IGNORECASE)
+# A "<" that opens no tag a table can hold is one the model did not escape, as
+# in "a<b". Formatting tags must be complete, since "b" is one of them.
+_BARE_LESS_THAN = re.compile(
+    r"<(?!/?(?:table|thead|tbody|tfoot|tr|td|th|caption|colgroup|col)\b[^<>]*>"
+    r"|/?(?:a|b|br|code|div|em|font|h[1-6]|hr|i|img|li|ol|p|s|small|span|strong"
+    r"|sub|sup|u|ul)(?:\s+[\w-]+=[^<>]*)?\s*/?>)",
+    re.IGNORECASE,
+)
 # A header row, the row of dashes that makes it a table, and the rows after it.
 _PIPE_TABLE = re.compile(
     r"^[ \t]*\|.*\n"
@@ -704,7 +753,7 @@ def _convert_html(source: str) -> list[Piece]:
     ``ValueError`` if it has no cells or its spans make it far too large.
     """
     table = _HtmlTable()
-    table.feed(source)
+    table.feed(_BARE_LESS_THAN.sub("&lt;", source))
     table.close()
     if not any(table.rows):
         raise ValueError("no cells")

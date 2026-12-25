@@ -130,12 +130,10 @@ def test_a_repeated_picture_is_sent_once(reader: Install) -> None:
     "data",
     [
         _picture(size=(400, 60)),
-        _bomb(20_000, 20_000),
-        _bomb(10_000, 9_000),
         b"\x01\x00\x00\x00 not a raster image",
         _picture()[:60],
     ],
-    ids=["icon", "bomb", "smaller bomb", "vector", "truncated"],
+    ids=["icon", "vector", "truncated"],
 )
 def test_a_picture_not_worth_sending_is_skipped(reader: Install, data: bytes) -> None:
     reader(lambda _: pytest.fail("the picture was sent"))
@@ -145,6 +143,19 @@ def test_a_picture_not_worth_sending_is_skipped(reader: Install, data: bytes) ->
     assert _counts(document) == (1, 0, 1)
     figure = document.elements[1]
     assert (figure.text, figure.image, figure.from_image) == ("Figure 1", None, False)
+
+
+# Pillow itself refuses only the first: up to twice its limit it just warns.
+@pytest.mark.parametrize("size", [(20_000, 20_000), (10_000, 9_000)])
+def test_a_bomb_is_skipped_before_it_is_decoded(
+    reader: Install, monkeypatch: pytest.MonkeyPatch, size: tuple[int, int]
+) -> None:
+    reader(lambda _: pytest.fail("the picture was sent"))
+    monkeypatch.setattr(
+        pictures, "fit_image", lambda _: pytest.fail("the picture was decoded")
+    )
+
+    assert _counts(read_pictures(_deck(_bomb(*size)))) == (1, 0, 1)
 
 
 def test_pictures_over_the_cap_are_skipped(
@@ -190,6 +201,28 @@ def test_an_invalid_address_does_not_fail_the_document(
 ) -> None:
     monkeypatch.setenv("PARSE_ENDPOINT", "http://host:port/v1")
     reader(lambda _: pytest.fail("the picture was sent"))
+
+    document = read_pictures(_deck(_picture()))
+
+    assert document.elements[0].text == "Intro"
+    assert _counts(document) == (1, 0, 1)
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("PARSE_ENDPOINT", "http://parse..internal/v1"),
+        ("PARSE_ENDPOINT", f"http://{'a' * 64}.internal/v1"),
+        ("PARSE_API_KEY", "nvapi-t\u00e9st"),
+        ("HTTPS_PROXY", "unknown://proxy"),
+    ],
+    ids=["empty label", "long label", "key", "proxy"],
+)
+def test_a_setting_that_cannot_be_used_does_not_fail_the_document(
+    reader: Install, monkeypatch: pytest.MonkeyPatch, name: str, value: str
+) -> None:
+    # The real transport: the setting is rejected before anything is sent.
+    monkeypatch.setenv(name, value)
 
     document = read_pictures(_deck(_picture()))
 

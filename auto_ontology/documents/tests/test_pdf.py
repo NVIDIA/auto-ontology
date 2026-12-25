@@ -13,7 +13,7 @@ from pathlib import Path
 
 import httpx
 import pytest
-from PIL import Image
+from PIL import Image, ImageOps
 
 from auto_ontology.documents.errors import (
     InvalidFileError,
@@ -67,8 +67,12 @@ def _pdf(
     *,
     size: tuple[int, int] = (612, 792),
     user_password: bytes | None = None,
+    form_value: str | None = None,
 ) -> Path:
-    """A pdf with one line of text per page; an empty string is a blank page."""
+    """A pdf with one line of text per page; an empty string is a blank page.
+
+    *form_value* is typed into a form field on the first page.
+    """
     objects = [
         b"<< /Type /Catalog /Pages 2 0 R >>",
         b"<< /Type /Pages /Count %d /Kids [%s] >>"
@@ -82,6 +86,18 @@ def _pdf(
             b"/Resources << /Font << /F1 3 0 R >> >> >>" % (*size, 5 + 2 * index),
             b"<< /Length %d >>\nstream\n%s\nendstream" % (len(stream), stream),
         ]
+    if form_value is not None:
+        field = b"%d 0 R" % (len(objects) + 1)
+        objects[0] = (
+            b"<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [%s] "
+            b"/DR << /Font << /F1 3 0 R >> >> >> >>" % field
+        )
+        objects[3] = objects[3][:-2] + b"/Annots [%s] >>" % field
+        objects.append(
+            b"<< /Type /Annot /Subtype /Widget /FT /Tx /T (name) /F 4 "
+            b"/DA (/F1 24 Tf 0 g) /Rect [20 100 400 140] /P 4 0 R /V (%s) >>"
+            % form_value.encode()
+        )
     trailer = b""
     if user_password is not None:
         objects.append(_encryption(user_password))
@@ -185,6 +201,25 @@ def test_a_page_with_only_a_picture_is_sent(
 
     (element,) = PdfParser(FileType.PDF).parse(path).elements
     assert element.text == "scanned words"
+
+
+def test_a_value_typed_into_a_form_is_drawn(
+    tmp_path: Path, reader: Callable[[Handler], None]
+) -> None:
+    ink = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        ink.append(ImageOps.invert(_sent_image(request).convert("L")).getbbox())
+        return _answer("text")
+
+    reader(handler)
+    for value in ("Jane", "Jane Q. Public"):
+        path = _pdf(tmp_path / "form.pdf", [""], form_value=value)
+        PdfParser(FileType.PDF).parse(path)
+
+    short, long = ink
+    assert short is not None and long is not None
+    assert long[2] - long[0] > short[2] - short[0]
 
 
 def test_a_page_that_fails_fails_the_document_by_name(

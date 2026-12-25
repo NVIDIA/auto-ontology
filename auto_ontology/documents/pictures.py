@@ -18,7 +18,7 @@ from dataclasses import replace
 
 from PIL import Image
 
-from auto_ontology.documents.errors import ParseFailedError
+from auto_ontology.documents.errors import ParseFailedError, ParserUnavailableError
 from auto_ontology.documents.limits import max_pictures, min_picture_pixels
 from auto_ontology.documents.model import Element, ParsedDocument
 from auto_ontology.documents.parsers.nemotron_parse import (
@@ -105,7 +105,12 @@ def _read(pictures: dict[str, bytes]) -> dict[str, str]:
                 sent += 1
                 yield key, image
 
-    with ParseClient() as client:
+    try:
+        client = ParseClient()
+    except ParserUnavailableError as exc:
+        logger.warning("Skipped every picture: %s", exc)
+        return texts
+    with client:
         for key, regions in client.read_all(images()):
             try:
                 texts[key] = to_markdown(regions.result())
