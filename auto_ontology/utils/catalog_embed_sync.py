@@ -64,6 +64,11 @@ deterministic row id, so overlapping runs cannot duplicate a row, but one that r
 the catalog before the other added a node, then read the vectors after, takes
 the new node's vector for a removed one and deletes it. That is a narrow window
 and the next sync re-embeds the node; it is accepted rather than locked against.
+The same window lets a run that read the catalog before an update finish after
+one that read it after, and put back the older text and vector for a changed
+row; the next sync corrects it. Every changed row is exposed this way, so a
+run that changes many rows at once (``--force``, a model switch, the one-time
+re-embed into the versioned sample format) exposes more rows for that one run.
 
 A changed row is replaced without a gap: the new row is written first (upsert),
 and only then are the older copies of that node deleted, so a crash between the
