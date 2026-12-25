@@ -177,6 +177,18 @@ def databases_for_sql(
     return candidates or []
 
 
+def reads_derived(table: exp.Table, derived: set[str]) -> bool:
+    """Whether *table* reads a CTE or subquery named in *derived*, not a real table.
+
+    SQL never qualifies such a name, so a schema- or catalog-qualified table is
+    a real one even where a CTE shares its name, as in
+    ``WITH orders AS (SELECT id FROM sales.orders)``.
+    """
+    if table.args.get("db") or table.args.get("catalog"):
+        return False
+    return table.name.lower() in derived
+
+
 def _referenced_tables(
     sql: str, connectors: list[SQLDatabase]
 ) -> list[tuple[str | None, str]] | None:
@@ -197,13 +209,14 @@ def _referenced_tables(
         return [
             ((table.db or "").lower() or None, table.name.lower())
             for table in statement.find_all(exp.Table)
-            if table.name and table.name.lower() not in derived
+            if table.name and not reads_derived(table, derived)
         ]
     return None
 
 
 __all__ = [
     "databases_for_sql",
+    "reads_derived",
     "resolve_connector_for_sql",
     "resolve_connector_from_tables",
     "resolve_target_database_name",

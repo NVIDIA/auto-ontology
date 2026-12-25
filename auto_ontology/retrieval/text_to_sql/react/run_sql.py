@@ -40,6 +40,7 @@ from auto_ontology.retrieval.text_to_sql.agents.sql_execution import (
 from auto_ontology.retrieval.text_to_sql.chat_sql import execute_chat_sql
 from auto_ontology.retrieval.text_to_sql.connector_routing import (
     databases_for_sql,
+    reads_derived,
     resolve_connector_for_sql,
     wildcard_for,
 )
@@ -181,6 +182,35 @@ def catalog_table(name: str, schema: str | None, catalog: CatalogNames) -> str:
     return name
 
 
+def scope_tables(select: exp.Select | None) -> list[exp.Expression]:
+    """The FROM and JOIN sources of *select*, not of its subqueries."""
+    if select is None:
+        return []
+    from_ = select.args.get("from_") or select.args.get("from")
+    sources = [from_.this] if from_ is not None else []
+    return sources + [join.this for join in select.args.get("joins") or []]
+
+
+def _sources_named(column: exp.Column) -> list[exp.Expression]:
+    """The FROM and JOIN sources *column*'s qualifier can name.
+
+    The nearest SELECT that has the name decides: ``o`` can be a table inside a
+    CTE and the CTE itself outside it. More than one source is returned for
+    same-named tables of two schemas, joined without aliases.
+    """
+    select = column.find_ancestor(exp.Select)
+    while select is not None:
+        named = [
+            source
+            for source in scope_tables(select)
+            if source.alias_or_name.lower() == column.table.lower()
+        ]
+        if named:
+            return named
+        select = select.find_ancestor(exp.Select)
+    return []
+
+
 def find_unknown_names(statement: exp.Expression, catalog: CatalogNames) -> list[str]:
     """Tables and columns *statement* names that the catalog does not have.
 
@@ -195,13 +225,15 @@ def find_unknown_names(statement: exp.Expression, catalog: CatalogNames) -> list
     output_aliases = {a.alias.lower() for a in statement.find_all(exp.Alias) if a.alias}
 
     problems: list[str] = []
+    columns_of: dict[int, list[str] | None] = {}
     tables: dict[str, list[str] | None] = {}
     for table in statement.find_all(exp.Table):
         name = table.name
-        if not name or name.lower() in derived:
+        if not name or reads_derived(table, derived):
             continue
         name = catalog_table(name, table.db or None, catalog)
         columns = catalog.columns(name, table.db or None)
+        columns_of[id(table)] = columns
         tables[table.alias_or_name.lower()] = columns
         tables.setdefault(name.lower(), columns)
         if columns is None:
@@ -216,10 +248,16 @@ def find_unknown_names(statement: exp.Expression, catalog: CatalogNames) -> list
             continue
         qualifier = (column.table or "").lower()
         if qualifier:
-            if qualifier in derived or qualifier not in tables:
+            if sources := _sources_named(column):
+                found = [columns_of.get(id(source)) for source in sources]
+            else:
+                found = [None if qualifier in derived else tables.get(qualifier)]
+            if None in found:
+                # A CTE or subquery, whose columns the catalog doesn't have, or a
+                # table it doesn't have, which is already reported.
                 continue
-            columns = tables[qualifier]
-            if columns is not None and name.lower() not in {c.lower() for c in columns}:
+            columns = [c for cols in found for c in cols or []]
+            if name.lower() not in {c.lower() for c in columns}:
                 problems.append(
                     f"Unknown column: {column.table}.{name}{_suggest(name, columns)}"
                 )
@@ -326,7 +364,7 @@ def tables_not_shown(
     derived = _derived_names(statement)
     problems = []
     for table in statement.find_all(exp.Table):
-        if not table.name or table.name.lower() in derived:
+        if not table.name or reads_derived(table, derived):
             continue
         name = catalog_table(table.name, table.db or None, catalog)
         owners = catalog.schemas_with(name)

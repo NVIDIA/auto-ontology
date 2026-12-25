@@ -60,6 +60,80 @@ def test_output_alias_and_cte_columns_are_not_reported() -> None:
 
 
 @pytest.mark.parametrize(
+    "sql, problem",
+    [
+        (
+            "WITH clients AS (SELECT c.id FROM sales.clients c) SELECT id FROM clients",
+            "Unknown table: sales.clients AS c",
+        ),
+        (
+            "WITH orders AS (SELECT o.ammount FROM sales.orders o) SELECT * FROM orders",
+            "Unknown column: o.ammount (did you mean: amount?)",
+        ),
+        (
+            "WITH orders AS (SELECT orders.ammount FROM sales.orders) "
+            "SELECT * FROM orders",
+            "Unknown column: orders.ammount (did you mean: amount?)",
+        ),
+        (
+            "SELECT * FROM (SELECT o.ammount FROM sales.orders o) orders",
+            "Unknown column: o.ammount (did you mean: amount?)",
+        ),
+    ],
+)
+def test_a_qualified_table_sharing_a_cte_or_subquery_name_is_checked(
+    sql: str, problem: str
+) -> None:
+    assert _problems(sql) == [problem]
+
+
+@pytest.mark.parametrize("cte", ["orders", "spend"])
+@pytest.mark.parametrize(
+    "sql",
+    [
+        # The CTE takes over the alias its table had inside it.
+        "WITH {cte} AS (SELECT SUM(o.amount) AS spent FROM sales.orders o) "
+        "SELECT o.spent FROM {cte} o",
+        # Two CTEs give different tables the same alias.
+        "WITH {cte} AS (SELECT t.amount FROM sales.orders t), "
+        "active AS (SELECT t.status FROM sales.customers t) "
+        "SELECT {cte}.amount FROM {cte} CROSS JOIN active",
+        # ``c`` is the outer table in one subquery and a table of its own in the next.
+        "WITH {cte} AS (SELECT order_id AS n FROM sales.orders) "
+        "SELECT c.status FROM sales.customers c WHERE EXISTS "
+        "(SELECT 1 FROM {cte} WHERE {cte}.n = c.customer_id) AND EXISTS "
+        "(SELECT 1 FROM sales.orders c WHERE c.amount > 0)",
+        # A join in parentheses is not one of the SELECT's own sources.
+        "WITH {cte} AS (SELECT o.order_id AS n FROM sales.orders o) "
+        "SELECT {cte}.n FROM ({cte} CROSS JOIN sales.customers)",
+    ],
+)
+def test_a_qualifier_is_looked_up_in_its_own_select(sql: str, cte: str) -> None:
+    assert _problems(sql.format(cte=cte)) == []
+
+
+def test_a_join_in_parentheses_is_still_checked() -> None:
+    problems = _problems("SELECT o.ammount FROM (orders o CROSS JOIN customers)")
+    assert problems == ["Unknown column: o.ammount (did you mean: amount?)"]
+
+
+def test_a_database_qualified_table_sharing_a_cte_name_is_checked() -> None:
+    """``shop..orders`` leaves out only the schema: it is still a real table."""
+    sql = "WITH orders AS (SELECT o.ammount FROM shop..orders o) SELECT * FROM orders"
+    problems = tool.check_sql(sql, "snowflake", CATALOG).problems
+    assert problems == ["Unknown column: o.ammount (did you mean: amount?)"]
+
+
+@pytest.mark.parametrize("cte", ["orders", "spend"])
+def test_a_reused_alias_does_not_hide_an_unknown_column(cte: str) -> None:
+    problems = _problems(
+        f"WITH {cte} AS (SELECT o.ammount AS spent FROM sales.orders o) "
+        f"SELECT o.spent FROM {cte} o"
+    )
+    assert problems == ["Unknown column: o.ammount (did you mean: amount?)"]
+
+
+@pytest.mark.parametrize(
     "sql, message",
     [
         ("DELETE FROM orders", "Only read queries"),
@@ -188,6 +262,33 @@ def test_schema_catalog_guesses_no_copy_for_an_unqualified_name() -> None:
     assert sorted(catalog.schemas_with("orders")) == ["archive", "sales"]
 
 
+@pytest.mark.parametrize(
+    "column, problems",
+    [
+        ("sales.orders.amount", []),
+        ("archive.orders.archived_at", []),
+        (
+            "sales.orders.ammount",
+            ["Unknown column: orders.ammount (did you mean: amount?)"],
+        ),
+    ],
+)
+def test_same_named_tables_joined_without_aliases(
+    column: str, problems: list[str]
+) -> None:
+    catalog = tool.SchemaCatalog(
+        {
+            "sales": _StubSchema({"orders": ["order_id", "amount"]}),
+            "archive": _StubSchema({"orders": ["order_id", "archived_at"]}),
+        }
+    )
+    sql = (
+        f"SELECT {column} FROM sales.orders JOIN archive.orders "
+        "ON archive.orders.order_id = sales.orders.order_id"
+    )
+    assert tool.check_sql(sql, "postgres", catalog).problems == problems
+
+
 class _ThreeLevelConnector(SQLiteConnector):
     """A Trino-like engine: names are ``catalog.schema.table``, bound to ``lake``."""
 
@@ -268,6 +369,13 @@ def test_was_shown_matches_the_table_each_name_resolves_to(
         (
             (None, "orders"),
             "SELECT amount FROM archive.orders",
+            "Not in view: archive.orders. "
+            "Retrieve it (its exact name works) before using it.",
+        ),
+        (
+            ("sales", "orders"),
+            "WITH orders AS (SELECT amount FROM archive.orders) "
+            "SELECT amount FROM orders",
             "Not in view: archive.orders. "
             "Retrieve it (its exact name works) before using it.",
         ),

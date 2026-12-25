@@ -107,6 +107,20 @@ def test_a_value_in_the_wrong_case_shows_the_stored_one(ctx: ToolContext) -> Non
     assert "Stored values equal to it as text, ignoring case: 'OPEN'." in observation
 
 
+def test_a_filter_on_a_table_sharing_its_ctes_name_is_checked(
+    ctx: ToolContext,
+) -> None:
+    ctx.show_table("main", "sales_orders")
+
+    observation, _ = loop.submit(
+        ctx,
+        "WITH sales_orders AS (SELECT order_id FROM main.sales_orders "
+        "WHERE status = 'open') SELECT order_id FROM sales_orders",
+    )
+
+    assert "Stored values equal to it as text, ignoring case: 'OPEN'." in observation
+
+
 def test_a_missing_value_shows_a_sample_of_the_stored_ones(ctx: ToolContext) -> None:
     observation, _ = loop.submit(
         ctx, "SELECT order_id FROM sales_orders WHERE status = 'CANCELLED'"

@@ -51,6 +51,7 @@ from sqlglot import exp
 from auto_ontology.connectors.base import SQLDatabase
 from auto_ontology.infra.feature_flags import get_sql_query_timeout_seconds
 from auto_ontology.retrieval.text_to_sql.agents.sql_execution import QueryResponse
+from auto_ontology.retrieval.text_to_sql.connector_routing import reads_derived
 from auto_ontology.retrieval.text_to_sql.db_probe import ProbeExecutor
 from auto_ontology.retrieval.text_to_sql.react import config
 from auto_ontology.retrieval.text_to_sql.react.context import ToolContext
@@ -58,6 +59,7 @@ from auto_ontology.retrieval.text_to_sql.react.run_sql import (
     CatalogNames,
     catalog_for,
     catalog_table,
+    scope_tables,
 )
 
 _MAX_FILTERS = 4
@@ -380,26 +382,17 @@ def _split(node: exp.Expression) -> tuple[exp.Expression, list[exp.Expression]] 
     return None
 
 
-def _scope_tables(select: exp.Select | None) -> list[exp.Expression]:
-    """The FROM and JOIN sources of *select*, not of its subqueries."""
-    if select is None:
-        return []
-    from_ = select.args.get("from_") or select.args.get("from")
-    sources = [from_.this] if from_ is not None else []
-    return sources + [join.this for join in select.args.get("joins") or []]
-
-
 def _table_of(
     subject: exp.Expression,
     predicate: exp.Expression,
     derived: set[str],
     catalog: CatalogNames,
 ) -> exp.Table | None:
-    sources = _scope_tables(predicate.find_ancestor(exp.Select))
+    sources = scope_tables(predicate.find_ancestor(exp.Select))
     tables = [
         s
         for s in sources
-        if isinstance(s, exp.Table) and s.name and s.name.lower() not in derived
+        if isinstance(s, exp.Table) and s.name and not reads_derived(s, derived)
     ]
     by_name = {t.alias_or_name.lower(): t for t in tables}
     owners: set[int] = set()
