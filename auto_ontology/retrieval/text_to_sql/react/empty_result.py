@@ -51,7 +51,7 @@ from sqlglot import exp
 from auto_ontology.connectors.base import SQLDatabase
 from auto_ontology.infra.feature_flags import get_sql_query_timeout_seconds
 from auto_ontology.retrieval.text_to_sql.agents.sql_execution import QueryResponse
-from auto_ontology.retrieval.text_to_sql.connector_routing import reads_derived
+from auto_ontology.retrieval.text_to_sql.connector_routing import is_real_table
 from auto_ontology.retrieval.text_to_sql.db_probe import ProbeExecutor
 from auto_ontology.retrieval.text_to_sql.react import config
 from auto_ontology.retrieval.text_to_sql.react.context import ToolContext
@@ -301,7 +301,6 @@ def literal_filters(statement: exp.Expression, catalog: CatalogNames) -> list[_F
     it cannot be probed alone: it aggregates, reads a CTE or subquery, or its
     columns are not all in one table.
     """
-    derived = {cte.alias_or_name.lower() for cte in statement.find_all(exp.CTE)}
     seen: set[int] = set()
     filters: list[_Filter] = []
     for clause in statement.find_all(exp.Where, exp.Having):
@@ -317,7 +316,7 @@ def literal_filters(statement: exp.Expression, catalog: CatalogNames) -> list[_F
             if not subject.find(*_NOT_PROBED_ALONE) and not _reads_output_alias(
                 subject, node
             ):
-                table = _table_of(subject, node, derived, catalog)
+                table = _table_of(subject, node, catalog)
             filters.append(_Filter(node, subject, literals, table))
     return filters
 
@@ -385,15 +384,10 @@ def _split(node: exp.Expression) -> tuple[exp.Expression, list[exp.Expression]] 
 def _table_of(
     subject: exp.Expression,
     predicate: exp.Expression,
-    derived: set[str],
     catalog: CatalogNames,
 ) -> exp.Table | None:
     sources = scope_tables(predicate.find_ancestor(exp.Select))
-    tables = [
-        s
-        for s in sources
-        if isinstance(s, exp.Table) and s.name and not reads_derived(s, derived)
-    ]
+    tables = [s for s in sources if isinstance(s, exp.Table) and is_real_table(s)]
     by_name = {t.alias_or_name.lower(): t for t in tables}
     owners: set[int] = set()
     owner: exp.Table | None = None

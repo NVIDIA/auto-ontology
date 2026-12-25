@@ -41,7 +41,7 @@ from auto_ontology.retrieval.text_to_sql.agents.sql_execution import (
 from auto_ontology.retrieval.text_to_sql.chat_sql import execute_chat_sql
 from auto_ontology.retrieval.text_to_sql.connector_routing import (
     databases_for_sql,
-    reads_derived,
+    is_real_table,
     resolve_connector_for_sql,
     wildcard_for,
 )
@@ -290,10 +290,9 @@ def find_unknown_names(statement: exp.Expression, catalog: CatalogNames) -> list
     columns_of: dict[int, list[str] | None] = {}
     tables: dict[str, list[str] | None] = {}
     for table in statement.find_all(exp.Table):
-        name = table.name
-        if not name or reads_derived(table, derived):
+        if not is_real_table(table):
             continue
-        name = catalog_table(name, table.db or None, catalog)
+        name = catalog_table(table.name, table.db or None, catalog)
         columns = catalog.columns(name, table.db or None)
         columns_of[id(table)] = columns
         tables[table.alias_or_name.lower()] = columns
@@ -423,10 +422,9 @@ def tables_not_shown(
     copies. A name is matched as the table it resolves to, so neither side can
     stand in for a same-named table in another schema.
     """
-    derived = _derived_names(statement)
     problems = []
     for table in statement.find_all(exp.Table):
-        if not table.name or reads_derived(table, derived):
+        if not is_real_table(table):
             continue
         name = catalog_table(table.name, table.db or None, catalog)
         owners = catalog.schemas_with(name)

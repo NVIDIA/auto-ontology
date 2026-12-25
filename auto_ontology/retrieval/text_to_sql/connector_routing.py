@@ -177,16 +177,38 @@ def databases_for_sql(
     return candidates or []
 
 
-def reads_derived(table: exp.Table, derived: set[str]) -> bool:
-    """Whether *table* reads a CTE or subquery named in *derived*, not a real table.
+def is_real_table(table: exp.Table) -> bool:
+    """Whether *table* is a table of the database, not a CTE's name or an alias.
 
-    SQL never qualifies such a name, so a schema- or catalog-qualified table is
-    a real one even where a CTE shares its name, as in
-    ``WITH orders AS (SELECT id FROM sales.orders)``.
+    SQL never qualifies a CTE's name, and knows it only in the query whose WITH
+    defines it. Without RECURSIVE, a CTE there knows only the ones before it, so
+    ``WITH orders AS (SELECT id FROM orders)`` reads the real table. A later branch
+    of a UNION may still read its own CTE, as not every database has the RECURSIVE
+    keyword. A name in a hint, like ``/*+ BROADCAST(o) */``, is an alias.
     """
-    if table.args.get("db") or table.args.get("catalog"):
+    if not table.name or table.find_ancestor(exp.Hint):
         return False
-    return table.name.lower() in derived
+    if table.args.get("db") or table.args.get("catalog"):
+        return True
+    cte: exp.CTE | None = None
+    node = table.parent
+    while node is not None:
+        if isinstance(node, exp.CTE):
+            cte = node
+        clause = node.args.get("with_") or node.args.get("with")
+        if clause is not None:
+            known = clause.expressions
+            inside = cte is not None and cte.parent is clause
+            if inside and not clause.args.get("recursive"):
+                first = cte.this
+                while isinstance(first, exp.SetOperation):
+                    first = first.this
+                own = all(t is not table for t in first.find_all(exp.Table))
+                known = known[: known.index(cte) + own]
+            if table.name.lower() in {c.alias_or_name.lower() for c in known}:
+                return False
+        node = node.parent
+    return True
 
 
 def _referenced_tables(
@@ -205,18 +227,17 @@ def _referenced_tables(
             statement = sqlglot.parse_one(sql, read=dialect)
         except (sqlglot.errors.SqlglotError, ValueError):
             continue
-        derived = {cte.alias_or_name.lower() for cte in statement.find_all(exp.CTE)}
         return [
             ((table.db or "").lower() or None, table.name.lower())
             for table in statement.find_all(exp.Table)
-            if table.name and not reads_derived(table, derived)
+            if is_real_table(table)
         ]
     return None
 
 
 __all__ = [
     "databases_for_sql",
-    "reads_derived",
+    "is_real_table",
     "resolve_connector_for_sql",
     "resolve_connector_from_tables",
     "resolve_target_database_name",

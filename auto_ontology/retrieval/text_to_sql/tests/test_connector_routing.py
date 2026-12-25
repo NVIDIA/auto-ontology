@@ -70,6 +70,20 @@ def test_sql_routing_keeps_a_qualified_table_sharing_a_cte_name(cte: str) -> Non
     assert resolve_connector_for_sql(shown, [first, second], sql) is second
 
 
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT 1 FROM (WITH orders AS (SELECT 1 AS n) SELECT n FROM orders) x, orders",
+        "WITH orders AS (SELECT id FROM orders) SELECT id FROM orders",
+    ],
+)
+def test_sql_routing_keeps_a_table_where_its_cte_is_unknown(sql: str) -> None:
+    first, second = _connector("first"), _connector("second")
+    shown = [_table("first", "main", "customers"), _table("second", "main", "orders")]
+
+    assert resolve_connector_for_sql(shown, [first, second], sql) is second
+
+
 def test_sql_routing_parses_bigquery_names() -> None:
     austin, works = _connector("austin", "bigquery"), _connector("adventureworks")
     shown = [

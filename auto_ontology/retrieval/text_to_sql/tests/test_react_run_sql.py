@@ -76,6 +76,10 @@ def test_output_alias_and_cte_columns_are_not_reported() -> None:
             "Unknown column: orders.ammount (did you mean: amount?)",
         ),
         (
+            "WITH orders AS (SELECT 1 AS n) SELECT o.ammount FROM sales.orders o, orders",
+            "Unknown column: o.ammount (did you mean: amount?)",
+        ),
+        (
             "SELECT * FROM (SELECT o.ammount FROM sales.orders o) orders",
             "Unknown column: o.ammount (did you mean: amount?)",
         ),
@@ -85,6 +89,79 @@ def test_a_qualified_table_sharing_a_cte_or_subquery_name_is_checked(
     sql: str, problem: str
 ) -> None:
     assert _problems(sql) == [problem]
+
+
+# Each reads the real ``customers``, where the CTE or subquery of that name is unknown.
+_REAL_CUSTOMERS = [
+    "SELECT c.{} FROM (WITH customers AS (SELECT 1 AS n) SELECT n FROM customers) x, "
+    "customers c",
+    "SELECT c.{} FROM (SELECT 1 AS n) AS customers, customers c",
+    "WITH customers AS (SELECT c.{} FROM customers c) SELECT * FROM customers",
+    "WITH customers AS (SELECT c.{} FROM customers c UNION SELECT 'x') "
+    "SELECT * FROM customers",
+]
+
+
+@pytest.mark.parametrize("sql", _REAL_CUSTOMERS)
+def test_a_table_is_checked_where_its_namesake_is_unknown(sql: str) -> None:
+    assert _problems(sql.format("status")) == []
+    assert _problems(sql.format("stattus")) == [
+        "Unknown column: c.stattus (did you mean: status?)"
+    ]
+
+
+@pytest.mark.parametrize("sql", _REAL_CUSTOMERS)
+def test_run_sql_refuses_an_unseen_table_despite_its_namesake(
+    monkeypatch: pytest.MonkeyPatch, sql: str
+) -> None:
+    connector = SQLiteConnector(SHOP_SCRIPT)
+    monkeypatch.setattr(tool, "catalog_for", lambda *_: CATALOG)
+
+    text = tool.run_sql(ToolContext(connectors=[connector]), sql.format("status"))
+
+    assert text.splitlines() == [
+        "Not run. Fix these first:",
+        "- Not in view: customers. Retrieve it (its exact name works) before using it.",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("dialect", "sql"),
+    [
+        # In a later CTE, a WITH further in and a UNION, and in any case.
+        (
+            "postgres",
+            "WITH A AS (SELECT 1 AS n), b AS (SELECT n FROM a) "
+            "SELECT (WITH c AS (SELECT n FROM b) SELECT MAX(n) FROM c) "
+            "UNION SELECT n FROM A",
+        ),
+        # RECURSIVE lets a CTE read a later one.
+        (
+            "postgres",
+            "WITH RECURSIVE a AS (SELECT n FROM b), b AS (SELECT 1 AS n) "
+            "SELECT n FROM a",
+        ),
+        # SQL Server has no RECURSIVE.
+        (
+            "tsql",
+            "WITH a AS (SELECT 1 AS n UNION ALL SELECT n + 1 FROM a WHERE n < 5) "
+            "SELECT n FROM a",
+        ),
+        (
+            "databricks",
+            "SELECT /*+ BROADCAST(a) */ o.amount FROM sales.orders o "
+            "JOIN sales.customers a ON a.customer_id = o.cust_ref",
+        ),
+        (
+            "databricks",
+            "SELECT /*+ BROADCAST(a) */ o.amount FROM sales.orders o "
+            "CROSS JOIN (SELECT 1 AS n) a",
+        ),
+        ("postgres", "SELECT a.n FROM generate_series(1, 3) AS a(n)"),
+    ],
+)
+def test_what_is_no_real_table_is_not_reported(dialect: str, sql: str) -> None:
+    assert tool.check_sql(sql, dialect, CATALOG).problems == []
 
 
 @pytest.mark.parametrize("cte", ["orders", "spend"])
@@ -268,7 +345,7 @@ def test_a_pivot_sharing_a_cte_name_is_not_checked() -> None:
 
 def test_a_database_qualified_table_sharing_a_cte_name_is_checked() -> None:
     """``shop..orders`` leaves out only the schema: it is still a real table."""
-    sql = "WITH orders AS (SELECT o.ammount FROM shop..orders o) SELECT * FROM orders"
+    sql = "WITH orders AS (SELECT 1 AS n) SELECT o.ammount FROM shop..orders o, orders"
     problems = tool.check_sql(sql, "snowflake", CATALOG).problems
     assert problems == ["Unknown column: o.ammount (did you mean: amount?)"]
 
