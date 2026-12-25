@@ -626,6 +626,7 @@ def test_columns_whose_count_could_not_run_are_linked_by_a_later_compile(
                 ]
             ),
             FkAndPkResult(),
+            FkAndPkResult(),
             FkAndPkResult(pk_column_names=["from_account_id"]),
         ]
     )
@@ -682,6 +683,11 @@ def test_columns_whose_count_could_not_run_are_linked_by_a_later_compile(
         for _ in range(2):
             compile_mod.run_semantic_compilation(down.prefix)
             assert unlinked(down) == pending
+        # A compile that cannot search for a target does not use the retry up.
+        with monkeypatch.context() as offline:
+            offline.setattr(semantic_fk, "_build_retriever", lambda _db: None)
+            compile_mod.run_semantic_compilation(down.prefix)
+        assert unlinked(down) == pending
         extract_term.assert_not_called()
         bridge.assert_not_called()
         assert "transfers" in _by_name(d.fetch_all_tables_without_term(down.prefix))
@@ -691,7 +697,7 @@ def test_columns_whose_count_could_not_run_are_linked_by_a_later_compile(
         count.return_value = pd.DataFrame({"total": [100], "matched": [100]})
         compile_mod.run_semantic_compilation(down.prefix)
 
-        assert nominate.call_count == 3
+        assert nominate.call_count == 4
         assert unlinked(down) == set()
         edges = select(
             s.column__semantic_fk.c.column_id, s.column__semantic_fk.c.attribute_id

@@ -10,7 +10,7 @@ import json
 import logging
 import re
 from collections.abc import Callable, Iterator
-from contextlib import AbstractContextManager
+from contextlib import AbstractContextManager, nullcontext
 from decimal import Decimal
 from types import SimpleNamespace
 from typing import Any
@@ -2202,6 +2202,9 @@ def _source(count: Callable[[str], pd.DataFrame], *, joins: bool = True) -> Magi
     return connector
 
 
+_REAL_PICK = semantic_fk._llm_pick_hit
+
+
 def _failing(error: Exception) -> Callable[[str], pd.DataFrame]:
     return MagicMock(side_effect=error)
 
@@ -2221,8 +2224,12 @@ def _compile_fks(
     hits: list[dict] | None = None,
     pick: Callable[..., str | None] = lambda *_args, **_kwargs: "customers-id",
     validate: bool = True,
+    outage: AbstractContextManager[Any] = nullcontext(),
 ) -> tuple[set[tuple[str, str]], set[str]]:
-    """Resolve ``orders.customer_id``; return the links stored and columns deferred."""
+    """Resolve ``orders.customer_id``; return the links stored and columns deferred.
+
+    *outage* replaces one of the services stubbed here.
+    """
     rows = keys or [_customer_key()]
     links: set[tuple[str, str]] = set()
     deferred: set[str] = set()
@@ -2259,6 +2266,7 @@ def _compile_fks(
         ),
         patch(f"{module}.merge_semantic_fk", side_effect=merge),
         patch(f"{module}.select_semantic_fk_join_defaults"),
+        outage,
     ):
         created = semantic_fk.resolve_semantic_fks(
             "database", deferred_column_ids=deferred
@@ -2358,6 +2366,51 @@ def test_a_low_capped_share_defers_only_a_pick_the_chance_check_could_take(
     assert links == set()
     assert deferred == ({"source-column"} if outcome == "deferred" else set())
     assert count.call_count == 2
+
+
+@pytest.mark.parametrize("was_pending", [True, False])
+@pytest.mark.parametrize(
+    "outage", ["no-embedding-key", "embedding", "model", "meaning-check"]
+)
+def test_a_pending_check_stays_pending_until_it_has_run(
+    outage: str, was_pending: bool
+) -> None:
+    """Without the services it needs, a retry has decided nothing.
+
+    A column that was not waiting is still given up, as before.
+    """
+    module = "auto_ontology.semantic.semantic_fk"
+    column = _fk_column([1000, 1003], name="owner_id")
+    column["fk_check_pending"] = was_pending
+    down = {
+        "no-embedding-key": patch(f"{module}._build_retriever", return_value=None),
+        "embedding": patch(f"{module}._vector_hits", side_effect=ValueError("503")),
+        "model": patch(f"{module}._llm_pick_hit", _REAL_PICK),
+        "meaning-check": patch(f"{module}._dense_key_share", return_value=1.0),
+    }[outage]
+    with (
+        patch(f"{module}.get_llm_client"),
+        patch(f"{module}.fetch_attr_column_contexts", return_value={}),
+        patch(f"{module}.invoke_with_structured_output", return_value=None),
+    ):
+        links, deferred = _compile_fks(
+            _source(MagicMock(return_value=_held(2 if outage == "model" else 100))),
+            columns=[column],
+            outage=down,
+        )
+
+    assert links == set()
+    assert deferred == ({"source-column"} if was_pending else set())
+
+
+def test_a_pending_check_that_ran_is_decided() -> None:
+    column = _fk_column([1000, 1003], name="customer_id") | {"fk_check_pending": True}
+
+    links, deferred = _compile_fks(
+        _source(MagicMock(return_value=_held(2))), columns=[column]
+    )
+
+    assert (links, deferred) == (set(), set())
 
 
 def test_an_unknown_target_is_not_an_outage() -> None:

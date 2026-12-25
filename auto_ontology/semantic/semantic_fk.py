@@ -349,6 +349,11 @@ def _resolve_semantic_fks(
             "for %d column(s)",
             len(llm_queue),
         )
+        deferred_column_ids.update(
+            col["id"]
+            for _, col in llm_queue
+            if col.get("fk_check_pending") and col["id"] not in linked
+        )
         return declared_written
     keys: _KeyIndex | None = None
     if not is_flag_enabled("semantic_fk_validation_enabled"):
@@ -370,7 +375,7 @@ def _resolve_semantic_fks(
 
     def _resolve_one(index: int, col: dict[str, Any]) -> bool | None:
         _log_start(index, col)
-        trace = _Trace()
+        trace = _Trace(pending=bool(col.get("fk_check_pending")))
         try:
             attr_id = _resolve_via_vdb(
                 col, retriever, database_name, keys, families, trace=trace
@@ -400,6 +405,7 @@ def _resolve_semantic_fks(
                 "resolve_semantic_fks [llm]: unexpected error for column %s",
                 col.get("id"),
             )
+            trace.no_answer()
         return trace.no_link()
 
     deferred: dict[str, str] = {}
@@ -421,9 +427,8 @@ def _resolve_semantic_fks(
     deferred_column_ids.update(deferred)
     if deferred:
         logger.warning(
-            "resolve_semantic_fks: %d column(s) left for the next compile — a "
-            "value count timed out or lost its connection, and no link was "
-            "found: %s",
+            "resolve_semantic_fks: %d column(s) left for the next compile — "
+            "their check could not run, and no link was found: %s",
             len(deferred),
             sorted(deferred.values()),
         )
@@ -780,9 +785,19 @@ class _Trace:
     vector_distance: float | None = None
     join_verified: bool | None = None
     rationale: str | None = None
+    # An earlier compile could not check the column (``fk_check_pending``).
+    pending: bool = False
     # A value count timed out or lost its connection: finding no link is then
     # not a verdict on the column.
     unchecked: bool = False
+
+    def no_answer(self) -> None:
+        """The embedding service or the model did not answer.
+
+        Not a reason to defer a column by itself, but a check that was already
+        pending stays so until it has run.
+        """
+        self.unchecked = self.unchecked or self.pending
 
     def no_link(self) -> bool | None:
         """The outcome of a column left unlinked: ``None`` to defer it."""
@@ -1212,6 +1227,8 @@ def _passes_coincidence_guard(
         f"{target['table_name']}.{target['column_name']}"
     )
     accepted, rationale = _judge_by_meaning(col, attribute_id, target)
+    if accepted is None and trace is not None:
+        trace.no_answer()
     logger.info(
         "resolve_semantic_fks [coincidence]: %s — %s and the names share no "
         "word; %s by meaning (%s)",
@@ -1223,7 +1240,7 @@ def _passes_coincidence_guard(
     if accepted and trace is not None:
         trace.method = "meaning_judged"
         trace.rationale = (rationale or "").strip() or None
-    return accepted
+    return bool(accepted)
 
 
 def _name_words(name: str) -> set[str]:
@@ -1336,11 +1353,11 @@ def _keys_in_range_sql(
 
 def _judge_by_meaning(
     col: dict[str, Any], attribute_id: str, target: dict[str, Any]
-) -> tuple[bool, str]:
+) -> tuple[bool | None, str]:
     """Whether the LLM, shown no values, judges that *col* refers to the target.
 
-    A failed or empty answer counts as a rejection: the edge's values prove
-    nothing, so without the judgement there is no evidence to store it on.
+    ``None`` for a failed or empty answer, which stores no edge either: its
+    values prove nothing, so without the judgement there is no evidence for it.
     """
     context = fetch_attr_column_contexts([attribute_id], database_name=None).get(
         attribute_id, {}
@@ -1373,9 +1390,9 @@ def _judge_by_meaning(
             col.get("name"),
             exc_info=True,
         )
-        return False, "judgement failed"
+        return None, "judgement failed"
     if result is None:
-        return False, "no judgement"
+        return None, "no judgement"
     return bool(result.references), result.rationale
 
 
@@ -1812,6 +1829,8 @@ def _llm_pick_hit(
         FkHitSelection,
     )
     if result is None:
+        if trace is not None:
+            trace.no_answer()
         return None
 
     selected = result.selected_id

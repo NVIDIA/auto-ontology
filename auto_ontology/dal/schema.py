@@ -329,9 +329,9 @@ catalog_column = Table(
     Column("is_not_useful", Boolean, nullable=False, server_default=text("false")),
     # Set by semantic compilation on a suspected foreign key it could not check
     # against the source database, so the next compile checks it even if the
-    # model no longer names it. Every compile sets it anew for the columns it
-    # resolved, and a semantic reset clears it. Stored `distinct_values` say
-    # nothing of the kind: a table's own key has them too.
+    # model no longer names it. It stays set until that check has run, or a
+    # semantic reset clears it. Stored `distinct_values` say nothing of the
+    # kind: a table's own key has them too.
     Column("fk_check_pending", Boolean, nullable=False, server_default=text("false")),
     _imported_id(),
     UniqueConstraint("table_id", "name", name="uq_catalog_column_table_name"),
