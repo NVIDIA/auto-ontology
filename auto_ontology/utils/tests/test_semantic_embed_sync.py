@@ -46,39 +46,53 @@ class _FakeSemanticVDB:
 
     def fetch_placement_rows_for_diff(
         self, labels: list[str], *, database_name: str | None = None
-    ) -> dict[tuple[str, str], list[tuple[str, str | None, str]]]:
+    ) -> dict[tuple[str, str], list[tuple]]:
         self.calls.append("fetch_stored")
         self.fetch_calls.append((list(labels), database_name))
         if database_name is None:
             return dict(self.stored)
         return {k: v for k, v in self.stored.items() if k[1] == database_name}
 
-    def delete_placements(self, placements: list[tuple[str, str]]) -> int:
-        self.calls.append("delete_placements")
-        self.deleted_placements.append(list(placements))
-        for p in placements:
-            self.stored.pop(p, None)
-        return len(placements)
-
-    def run(self, records: list, *, by_placement: bool = False) -> int:
-        assert by_placement, (
-            "semantic sync must upsert by (id, database_name) placement"
+    def prune_placements(
+        self,
+        placements: list[tuple[str, str]],
+        confirm_removed: Any = None,
+    ) -> int:
+        self.calls.append("prune_placements")
+        target = (
+            sorted(confirm_removed(set(placements)))
+            if confirm_removed is not None
+            else list(placements)
         )
-        self.calls.append("write")
+        if not target:
+            return 0
+        self.deleted_placements.append(target)
+        for p in target:
+            self.stored.pop(p, None)
+        return len(target)
+
+    def publish_placements(
+        self,
+        records: list,
+        superseded: dict[tuple[str, str], list[str]],
+        *,
+        filter_current: Any = None,
+    ) -> int:
+        self.calls.append("publish_placements")
+        flat = [r for batch in records for r in batch]
+        current = filter_current(flat) if filter_current is not None else flat
+        if not current:
+            return 0
         written_now = [
             (str(r["metadata"]["id"]), r["metadata"].get("database_name") or "")
-            for batch in records
-            for r in batch
+            for r in current
         ]
         self.written.extend(written_now)
+        written_keys = set(written_now)
+        kept_superseded = {k: v for k, v in superseded.items() if k in written_keys}
+        if kept_superseded:
+            self.superseded.append(kept_superseded)
         return len(written_now)
-
-    def delete_superseded_placements(
-        self, old_rows: dict[tuple[str, str], list[str]]
-    ) -> int:
-        self.calls.append("delete_superseded")
-        self.superseded.append(old_rows)
-        return sum(len(v) for v in old_rows.values())
 
 
 def _install_embed_ok(monkeypatch: pytest.MonkeyPatch, mod: Any) -> None:
@@ -437,3 +451,178 @@ def test_fetch_all_analysis_embed_rows_batched(
     assert len(pql_rows) == 1
     assert pql_rows[0]["metadata"]["label"] == "PqlAnalysis"
     assert pql_rows[0]["metadata"]["database_name"] is None
+
+
+def test_metadata_only_change_triggers_reembed_without_force(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import auto_ontology.utils.semantic_embed_sync as mod
+
+    vdb = _FakeSemanticVDB(
+        {
+            (
+                "a1",
+                "db_a",
+            ): [
+                (
+                    "ColumnAttribute: Id of Term Order. id",
+                    "embed-v1",
+                    "row-a1",
+                    {
+                        "id": "a1",
+                        "label": "ColumnAttribute",
+                        "is_unique": False,
+                        "schema_name": "public",
+                    },
+                )
+            ],
+            (
+                "t1",
+                "db_a",
+            ): [
+                (
+                    "Term: Order.",
+                    "embed-v1",
+                    "row-t1",
+                    {
+                        "id": "t1",
+                        "label": "Term",
+                        "schema_names": ["b", "a"],
+                    },
+                )
+            ],
+        }
+    )
+    wanted = [
+        {
+            "text": "ColumnAttribute: Id of Term Order. id",
+            "metadata": {
+                "id": "a1",
+                "label": "ColumnAttribute",
+                "database_name": "db_a",
+                "is_unique": True,
+                "schema_name": "public",
+            },
+        },
+        {
+            "text": "Term: Order.",
+            "metadata": {
+                "id": "t1",
+                "label": "Term",
+                "database_name": "db_a",
+                "schema_names": ["a", "b"],
+            },
+        },
+    ]
+    monkeypatch.setattr(mod, "get_semantic_vdb", lambda: vdb)
+    monkeypatch.setattr(mod, "build_all_semantic_rows", lambda **kw: wanted)
+    _install_embed_ok(monkeypatch, mod)
+
+    written = mod.sync_semantic_embeddings(_params("embed-v1"))
+
+    assert written == 1
+    assert vdb.written == [("a1", "db_a")]
+    assert vdb.superseded == [{("a1", "db_a"): ["row-a1"]}]
+
+
+def test_unstamped_warning_quotes_empty_and_spaced_database_names(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    import auto_ontology.utils.semantic_embed_sync as mod
+
+    vdb = _FakeSemanticVDB(
+        {
+            ("p1", ""): [("PQL text", None, "r1")],
+            ("t1", "my db"): [("Term text", None, "r2")],
+        }
+    )
+    monkeypatch.setattr(mod, "get_semantic_vdb", lambda: vdb)
+    monkeypatch.setattr(mod, "_warned_unstamped", set())
+    monkeypatch.setattr(
+        mod,
+        "build_all_semantic_rows",
+        lambda database_name=None: (
+            [_row("p1", "", "PQL text")]
+            if database_name == ""
+            else [_row("t1", "my db", "Term text")]
+        ),
+    )
+
+    with caplog.at_level("WARNING", logger=mod.logger.name):
+        mod.sync_semantic_embeddings(_params(), database_name="")
+        mod.sync_semantic_embeddings(_params(), database_name="my db")
+
+    warnings = [r.getMessage() for r in caplog.records if "no embed_model" in r.message]
+    assert "--database '' --force" in warnings[0]
+    assert "--database 'my db' --force" in warnings[1]
+
+
+def test_prune_rechecks_committed_state_and_skips_reattached_placement(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import auto_ontology.utils.semantic_embed_sync as mod
+
+    vdb = _FakeSemanticVDB(
+        {
+            ("t1", "db_a"): [("Term: Order.", "embed-v1", "row-a")],
+            ("t1", "db_b"): [("Term: Order.", "embed-v1", "row-b")],
+        }
+    )
+    calls = 0
+
+    def build_rows(**kw: Any) -> list[dict[str, Any]]:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return [_row("t1", "db_a", "Term: Order.")]
+        # Re-attached before locked prune confirmation ran.
+        return [
+            _row("t1", "db_a", "Term: Order."),
+            _row("t1", "db_b", "Term: Order."),
+        ]
+
+    monkeypatch.setattr(mod, "get_semantic_vdb", lambda: vdb)
+    monkeypatch.setattr(mod, "build_all_semantic_rows", build_rows)
+    _install_embed_ok(monkeypatch, mod)
+
+    mod.sync_semantic_embeddings(_params(), prune=True)
+
+    assert "prune_placements" in vdb.calls
+    assert vdb.deleted_placements == []
+
+
+def test_concurrent_edit_or_delete_during_embed_skips_stale_publish(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import auto_ontology.utils.semantic_embed_sync as mod
+
+    vdb = _FakeSemanticVDB(
+        {
+            ("t1", "db_a"): [("Term: T1. v0", "embed-v1", "r1")],
+            ("t2", "db_a"): [("Term: T2. v0", "embed-v1", "r2")],
+            ("t3", "db_a"): [("Term: T3. v0", "embed-v1", "r3")],
+        }
+    )
+    snapshots = iter(
+        [
+            [
+                _row("t1", "db_a", "Term: T1. v1"),
+                _row("t2", "db_a", "Term: T2. v1"),
+                _row("t3", "db_a", "Term: T3. v1"),
+            ],
+            [
+                # t1 edited concurrently to v2; t2 deleted; only t3 stayed v1.
+                _row("t1", "db_a", "Term: T1. v2"),
+                _row("t3", "db_a", "Term: T3. v1"),
+            ],
+        ]
+    )
+    monkeypatch.setattr(mod, "get_semantic_vdb", lambda: vdb)
+    monkeypatch.setattr(mod, "build_all_semantic_rows", lambda **kw: next(snapshots))
+    _install_embed_ok(monkeypatch, mod)
+
+    written = mod.sync_semantic_embeddings(_params(), strict=True)
+
+    assert written == 1
+    assert vdb.written == [("t3", "db_a")]
+    assert vdb.superseded == [{("t3", "db_a"): ["r3"]}]

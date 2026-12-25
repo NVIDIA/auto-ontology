@@ -17,6 +17,7 @@ exact ``(id, database_name)`` placements.
 from __future__ import annotations
 
 import logging
+import shlex
 from typing import Any
 
 from auto_ontology.catalog.constants import Labels
@@ -38,6 +39,7 @@ from auto_ontology.utils.embedding import (
     stamp_embed_model,
 )
 from auto_ontology.vdb import get_semantic_vdb
+from auto_ontology.vdb.postgres import domain_metadata
 from auto_ontology.vdb.records import to_vdb_records
 
 logger = logging.getLogger(__name__)
@@ -61,19 +63,36 @@ def _placement_key(row: dict[str, Any]) -> tuple[str, str] | None:
     return (str(node_id), metadata.get("database_name") or "")
 
 
+def _metadata_key(row: dict[str, Any]) -> dict[str, Any]:
+    return domain_metadata(row.get("metadata"))
+
+
+def _build_placement_map(
+    database_name: str | None,
+) -> dict[tuple[str, str], dict[str, Any]]:
+    deduped: dict[tuple[str, str], dict[str, Any]] = {}
+    for row in build_all_semantic_rows(database_name=database_name):
+        key = _placement_key(row)
+        if key is not None:
+            deduped[key] = row
+    return deduped
+
+
 def _scope_text(database_name: str | None) -> str:
     return f" for database {database_name}" if database_name is not None else ""
 
 
 def _warn_unstamped(
     database_name: str | None,
-    stored: dict[tuple[str, str], list[tuple[str, str | None, str]]],
+    stored: dict[tuple[str, str], list[tuple[Any, ...]]],
 ) -> None:
     unstamped = count_unstamped_rows(stored)
     if not unstamped or database_name in _warned_unstamped:
         return
     _warned_unstamped.add(database_name)
-    flag = f" --database {database_name}" if database_name is not None else ""
+    flag = (
+        f" --database {shlex.quote(database_name)}" if database_name is not None else ""
+    )
     logger.warning(
         "%d semantic embedding row(s)%s have no embed_model stamp; if the "
         "embedding model has changed or will change, run "
@@ -94,30 +113,33 @@ def sync_semantic_embeddings(
 ) -> int:
     """Reconcile semantic VDB placements with committed state; return rows written.
 
-    Stored VDB rows are read *before* committed rows so an entity created and
-    embedded concurrently cannot be mistaken for an orphan and pruned.
+    Stored VDB rows are read *before* committed rows, and both pruning and
+    chunk publication re-verify live committed state under a table lock so
+    concurrent edits, deletions, or reattachments cannot be clobbered.
     """
     vdb = get_semantic_vdb()
     stored = vdb.fetch_placement_rows_for_diff(_LABELS, database_name=database_name)
-    built = build_all_semantic_rows(database_name=database_name)
-    if not built:
+    wanted_map = _build_placement_map(database_name)
+    if not wanted_map:
         reason = f"No semantic nodes are stored{_scope_text(database_name)}"
         if strict:
             raise IncompleteSyncError(f"{reason}; semantic embeddings were not rebuilt")
         logger.warning("%s; leaving semantic embeddings untouched", reason)
         return 0
 
-    deduped: dict[tuple[str, str], dict[str, Any]] = {}
-    for row in built:
-        key = _placement_key(row)
-        if key is not None:
-            deduped[key] = row
-    wanted = list(deduped.values())
+    wanted = list(wanted_map.values())
     stamp_embed_model(wanted, params)
 
     if not force:
         _warn_unstamped(database_name, stored)
-    diff = diff_rows(wanted, stored, params.model_name, force=force, key=_placement_key)
+    diff = diff_rows(
+        wanted,
+        stored,
+        params.model_name,
+        force=force,
+        key=_placement_key,
+        metadata_key=_metadata_key,
+    )
     scope = database_name or "all databases"
     logger.info(
         "Semantic embeddings (%s): %d new or changed, %d removed, %d unchanged",
@@ -127,9 +149,15 @@ def sync_semantic_embeddings(
         diff.unchanged,
     )
 
+    def _confirm_removed(candidates: set[tuple[str, str]]) -> set[tuple[str, str]]:
+        live_map = _build_placement_map(database_name)
+        if not live_map:
+            return set()
+        return {p for p in candidates if p not in live_map}
+
     if diff.removed:
         if prune:
-            vdb.delete_placements(sorted(diff.removed))
+            vdb.prune_placements(sorted(diff.removed), _confirm_removed)
         else:
             logger.info(
                 "Semantic embeddings (%s): %d orphaned placement(s) kept "
@@ -138,26 +166,53 @@ def sync_semantic_embeddings(
                 len(diff.removed),
             )
 
+    def _filter_current(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        live_map = _build_placement_map(database_name)
+        current: list[dict[str, Any]] = []
+        for item in items:
+            key = _placement_key(item)
+            if key is None:
+                continue
+            live = live_map.get(key)
+            if live is None:
+                continue
+            item_text = str(
+                item.get("text") or (item.get("metadata") or {}).get("content") or ""
+            ).strip()
+            live_text = str(live.get("text") or "").strip()
+            if item_text == live_text and _metadata_key(item) == _metadata_key(live):
+                current.append(item)
+        if len(current) < len(items):
+            logger.info(
+                "Semantic embeddings (%s): skipped %d stale or deleted placement(s) "
+                "modified concurrently",
+                scope,
+                len(items) - len(current),
+            )
+        return current
+
     written = 0
+    embedded_count = 0
     for chunk in batch_embed_chunks(diff.to_embed, params, label=f"semantic:{scope}"):
         records = to_vdb_records(chunk)
         if not records:
             continue
-        # Write by deterministic placement id first so another database's row for
-        # the same entity is never overwritten and a failed embed never drops old rows.
-        written += vdb.run(records, by_placement=True)
+        embedded_count += len(records[0])
         chunk_replaced = {
             placement: diff.replaced[placement]
             for record in records[0]
             if (placement := _placement_key(record)) is not None
             and placement in diff.replaced
         }
-        if chunk_replaced:
-            vdb.delete_superseded_placements(chunk_replaced)
+        written += vdb.publish_placements(
+            records,
+            chunk_replaced,
+            filter_current=_filter_current,
+        )
 
-    if written < len(diff.to_embed):
+    if embedded_count < len(diff.to_embed):
         message = (
-            f"{len(diff.to_embed) - written} of {len(diff.to_embed)} semantic "
+            f"{len(diff.to_embed) - embedded_count} of {len(diff.to_embed)} semantic "
             f"row(s) ({scope}) were not embedded"
         )
         if strict:

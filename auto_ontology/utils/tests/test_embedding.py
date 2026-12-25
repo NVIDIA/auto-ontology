@@ -676,7 +676,8 @@ def test_embed_settings_are_read_when_asked_for_not_when_the_module_loads(
 
 
 def test_embed_rows_and_embed_docs_into_vdb_stamp_embed_model(
-    endpoint, monkeypatch: pytest.MonkeyPatch
+    endpoint: Callable[[Handler], list[httpx.Request]],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from auto_ontology.utils.embedding import EMBED_MODEL_KEY, embed_docs_into_vdb
 

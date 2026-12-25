@@ -100,17 +100,20 @@ def _row_id(row: dict[str, Any]) -> str | None:
 
 def diff_rows(
     wanted: list[dict[str, Any]],
-    stored: dict[Any, list[tuple[str, str | None, str]]],
+    stored: dict[Any, list[tuple[Any, ...]]],
     embed_model: str,
     *,
     force: bool = False,
     key: Callable[[dict[str, Any]], Any] = _row_id,
+    metadata_key: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
 ) -> EmbedDiff:
     """Split *wanted* rows against *stored* ones into embed / replace / remove.
 
     With *force* every wanted row is embedded, and replaces its stored one.
     *key* defaults to node ``id`` for data-tier sync and may be a tuple key
-    (e.g. ``(id, database_name)``) for multi-database placement sync.
+    (e.g. ``(id, database_name)``) for multi-database placement sync. When
+    *metadata_key* is given and a stored entry carries metadata as its fourth
+    element, metadata drift also marks the row for re-embedding.
     """
     to_embed: list[dict[str, Any]] = []
     replaced: dict[Any, list[str]] = {}
@@ -129,12 +132,20 @@ def diff_rows(
         # Full-text comparison, sample values included -- see the module
         # docstring for why that can re-embed unchanged columns every run.
         text = str(row.get("text", "")).strip()
-        clean = len(existing) == 1 and (existing[0][0] or "").strip() == text
-        current = all(model in (None, embed_model) for _, model, _ in existing)
+        first = existing[0]
+        text_match = (first[0] or "").strip() == text
+        meta_match = (
+            metadata_key is None
+            or len(first) < 4
+            or first[3] is None
+            or metadata_key({"metadata": first[3]}) == metadata_key(row)
+        )
+        clean = len(existing) == 1 and text_match and meta_match
+        current = all(entry[1] in (None, embed_model) for entry in existing)
         if clean and current and not force:
             unchanged += 1
             continue
-        replaced[entry_key] = [row_id for _, _, row_id in existing]
+        replaced[entry_key] = [entry[2] for entry in existing]
         to_embed.append(row)
 
     return EmbedDiff(
@@ -168,10 +179,10 @@ def exit_incomplete_sync(exc: IncompleteSyncError, *, force: bool) -> NoReturn:
 
 
 def count_unstamped_rows(
-    stored: dict[Any, list[tuple[str, str | None, str]]],
+    stored: dict[Any, list[tuple[Any, ...]]],
 ) -> int:
     """Count stored rows lacking an ``embed_model`` stamp."""
-    return sum(1 for rows in stored.values() for _, model, _ in rows if model is None)
+    return sum(1 for rows in stored.values() for entry in rows if entry[1] is None)
 
 
 def _warn_unstamped(

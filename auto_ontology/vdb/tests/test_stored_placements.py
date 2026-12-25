@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import uuid
+from typing import Any
 
 import psycopg
 import pytest
@@ -175,9 +176,33 @@ def test_fetch_placement_rows_for_diff_scopes_by_placement_and_database(
 
         def fetchall(self) -> list[tuple]:
             return [
-                ("t1", "db_a", "Term: Order.", "m1", "row-a"),
-                ("t1", "db_b", "Term: Order.", None, "row-b"),
-                ("pql1", "", "PQL text", "m1", "row-pql"),
+                (
+                    "t1",
+                    "db_a",
+                    "Term: Order.",
+                    "m1",
+                    "row-a",
+                    "Term",
+                    {"id": "t1", "embed_model": "m1", "content": "Term: Order."},
+                ),
+                (
+                    "t1",
+                    "db_b",
+                    "Term: Order.",
+                    None,
+                    "row-b",
+                    "Term",
+                    {"id": "t1"},
+                ),
+                (
+                    "pql1",
+                    "",
+                    "PQL text",
+                    "m1",
+                    "row-pql",
+                    "PqlAnalysis",
+                    {"id": "pql1", "embed_model": "m1"},
+                ),
             ]
 
         def __enter__(self) -> FakeCursor:
@@ -207,9 +232,15 @@ def test_fetch_placement_rows_for_diff_scopes_by_placement_and_database(
     rows = vdb.fetch_placement_rows_for_diff(["Term", "PqlAnalysis"])
 
     assert rows == {
-        ("t1", "db_a"): [("Term: Order.", "m1", "row-a")],
-        ("t1", "db_b"): [("Term: Order.", None, "row-b")],
-        ("pql1", ""): [("PQL text", "m1", "row-pql")],
+        ("t1", "db_a"): [
+            ("Term: Order.", "m1", "row-a", {"id": "t1", "label": "Term"})
+        ],
+        ("t1", "db_b"): [
+            ("Term: Order.", None, "row-b", {"id": "t1", "label": "Term"})
+        ],
+        ("pql1", ""): [
+            ("PQL text", "m1", "row-pql", {"id": "pql1", "label": "PqlAnalysis"})
+        ],
     }
     assert executed[0][1] == (["Term", "PqlAnalysis"],)
 
@@ -268,3 +299,251 @@ def test_delete_superseded_placements_keeps_placement_row_id(
             [placement_row_id("t1", "db_a"), placement_row_id("pql1", "")],
         )
     ]
+
+
+def test_fetch_placement_rows_for_diff_raises_on_storage_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import auto_ontology.vdb.postgres as pg_mod
+
+    vdb = PostgresVDB(
+        connection_string="postgresql://unused",
+        collection_name="col",
+        schema_name="vdb",
+    )
+    monkeypatch.setattr(
+        pg_mod.psycopg,
+        "connect",
+        lambda *a, **kw: (_ for _ in ()).throw(psycopg.OperationalError("db down")),
+    )
+
+    with pytest.raises(psycopg.OperationalError, match="db down"):
+        vdb.fetch_placement_rows_for_diff(["Term"])
+
+
+def test_prune_placements_acquires_lock_before_rechecking_and_deleting(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import auto_ontology.vdb.postgres as pg_mod
+
+    events: list[tuple[str, Any]] = []
+
+    class FakeCursor:
+        rowcount = 1
+
+        def execute(self, query: object, params: tuple = ()) -> None:
+            sql_text = str(query)
+            if "LOCK TABLE" in sql_text:
+                events.append(("lock", sql_text))
+            elif "DELETE FROM" in sql_text:
+                events.append(("delete", params[:2]))
+
+        def __enter__(self) -> FakeCursor:
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            pass
+
+    class FakeConn:
+        def cursor(self) -> FakeCursor:
+            return FakeCursor()
+
+        def __enter__(self) -> FakeConn:
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            pass
+
+    vdb = PostgresVDB(
+        connection_string="postgresql://unused",
+        collection_name="col",
+        schema_name="vdb",
+    )
+    monkeypatch.setattr(vdb, "_table_exists", lambda: True)
+    monkeypatch.setattr(pg_mod.psycopg, "connect", lambda *a, **kw: FakeConn())
+
+    def confirm(candidates: set[tuple[str, str]]) -> set[tuple[str, str]]:
+        events.append(("confirm", sorted(candidates)))
+        return {("gone", "db_a")}
+
+    deleted = vdb.prune_placements([("t1", "db_b"), ("gone", "db_a")], confirm)
+
+    assert deleted == 1
+    assert events[0][0] == "lock"
+    assert "SHARE ROW EXCLUSIVE MODE" in events[0][1]
+    assert events[1] == ("confirm", [("gone", "db_a"), ("t1", "db_b")])
+    assert events[2] == ("delete", (["gone"], ["db_a"]))
+
+
+def test_publish_placements_locks_filters_upserts_and_deletes_superseded(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import auto_ontology.vdb.postgres as pg_mod
+
+    events: list[tuple[str, Any]] = []
+
+    class FakeCursor:
+        rowcount = 1
+
+        def execute(self, query: object, params: tuple = ()) -> None:
+            sql_text = str(query)
+            if "LOCK TABLE" in sql_text:
+                events.append(("lock", "SHARE ROW EXCLUSIVE MODE" in sql_text))
+            elif "DELETE FROM" in sql_text:
+                events.append(("delete_superseded", params))
+
+        def __enter__(self) -> FakeCursor:
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            pass
+
+    class FakeConn:
+        def cursor(self) -> FakeCursor:
+            return FakeCursor()
+
+        def commit(self) -> None:
+            pass
+
+        def __enter__(self) -> FakeConn:
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            pass
+
+    vdb = PostgresVDB(
+        connection_string="postgresql://unused",
+        collection_name="col",
+        schema_name="vdb",
+    )
+    monkeypatch.setattr(
+        vdb, "create_index", lambda: events.append(("create_index", True))
+    )
+    monkeypatch.setattr(
+        vdb,
+        "_upsert_copy_with_cursor",
+        lambda cur, target, rows, batch_size: events.append(
+            ("upsert", [r[0] for r in rows])
+        ),
+    )
+    monkeypatch.setattr(pg_mod.psycopg, "connect", lambda *a, **kw: FakeConn())
+
+    records = [
+        [
+            {
+                "text": "stale",
+                "metadata": {"id": "t1", "database_name": "a", "embedding": [0.1]},
+            },
+            {
+                "text": "keep",
+                "metadata": {"id": "t2", "database_name": "b", "embedding": [0.2]},
+            },
+        ]
+    ]
+    written = vdb.publish_placements(
+        records,
+        {("t1", "a"): ["old-1"], ("t2", "b"): ["old-2"]},
+        filter_current=lambda items: [r for r in items if r["metadata"]["id"] == "t2"],
+    )
+
+    assert written == 1
+    assert events == [
+        ("create_index", True),
+        ("lock", True),
+        ("upsert", [placement_row_id("t2", "b")]),
+        ("delete_superseded", (["old-2"], [placement_row_id("t2", "b")])),
+    ]
+
+
+def test_two_session_delayed_prune_keeps_reattached_placement() -> None:
+    """@cafzal regression: a blocked prune must re-read committed state after
+    the table lock is released and spare a placement reattached in the meantime.
+    """
+    import threading
+    import time
+
+    from auto_ontology.vdb.records import to_vdb_records
+
+    name = f"delayed_prune_{uuid.uuid4().hex[:8]}"
+    try:
+        dsn = get_postgres_connection_string()
+        psycopg.connect(dsn, connect_timeout=3).close()
+    except Exception as exc:  # noqa: BLE001 -- no database, nothing to assert
+        pytest.skip(f"postgres not reachable: {exc}")
+
+    store = PostgresVDB(
+        connection_string=dsn,
+        collection_name=name,
+        schema_name="vdb",
+    )
+
+    def row(database: str, text: str) -> dict:
+        return {
+            "text": text,
+            "metadata": {
+                "id": "t1",
+                "label": "Term",
+                "database_name": database,
+                "embedding": [0.001] * 2048,
+            },
+        }
+
+    # Simulated committed memberships modified by another session.
+    committed_lock = threading.Lock()
+    committed: set[tuple[str, str]] = {("t1", "a")}
+
+    def confirm_removed(candidates: set[tuple[str, str]]) -> set[tuple[str, str]]:
+        with committed_lock:
+            return {p for p in candidates if p not in committed}
+
+    result_box: list[int] = []
+    errors: list[BaseException] = []
+
+    def run_prune() -> None:
+        try:
+            result_box.append(store.prune_placements([("t1", "b")], confirm_removed))
+        except BaseException as exc:  # noqa: BLE001
+            errors.append(exc)
+
+    try:
+        store.run(
+            to_vdb_records([row("a", "sibling"), row("b", "target")]),
+            by_placement=True,
+        )
+        # Session 1 holds SHARE lock while Session 2's prune waits.
+        with psycopg.connect(dsn) as blocker:
+            blocker.execute(f"LOCK TABLE vdb.{name} IN SHARE MODE")
+            worker = threading.Thread(target=run_prune)
+            worker.start()
+
+            deadline = time.monotonic() + 5.0
+            blocked = False
+            with psycopg.connect(dsn) as observer:
+                while time.monotonic() < deadline:
+                    row_wait = observer.execute(
+                        "SELECT 1 FROM pg_stat_activity "
+                        "WHERE pid <> pg_backend_pid() "
+                        "  AND wait_event_type = 'Lock' "
+                        "  AND query LIKE %s",
+                        (f"%{name}%",),
+                    ).fetchone()
+                    if row_wait is not None:
+                        blocked = True
+                        break
+                    time.sleep(0.05)
+            assert blocked, "prune worker did not block on SHARE lock"
+
+            # Session 3 restores the target placement before lock release.
+            with committed_lock:
+                committed.add(("t1", "b"))
+            blocker.commit()
+            worker.join(timeout=5.0)
+
+        assert not errors
+        assert result_box == [0]
+        assert store.stored_placements(["t1"]) == {("t1", "a"), ("t1", "b")}
+    finally:
+        store.close()
+        with psycopg.connect(dsn) as cleanup:
+            cleanup.execute(f"DROP TABLE IF EXISTS vdb.{name}")
+            cleanup.commit()
