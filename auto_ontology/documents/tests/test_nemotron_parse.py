@@ -1,0 +1,351 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES.
+# All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""The Parse client: its two request formats, retries, and reading the output.
+
+The responses here are constructed from the documented output format (the API
+reference on build.nvidia.com and the Hugging Face model card, 2026-12-25).
+None was captured from the service.
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+import threading
+import time
+from collections.abc import Callable, Iterator
+
+import httpx
+import pytest
+from PIL import Image
+
+from auto_ontology.documents.errors import ParseFailedError, ParserUnavailableError
+from auto_ontology.documents.model import Element, ElementKind, Locator
+from auto_ontology.documents.parsers import nemotron_parse
+from auto_ontology.documents.parsers.nemotron_parse import (
+    PageReaderDownError,
+    ParseClient,
+    Region,
+    fit_image,
+    is_blank,
+    parsing_available,
+    split_regions,
+    to_elements,
+)
+
+HOSTED = "https://ai.api.nvidia.com/v1/retrieval/nvidia/nemotron-3.5-parse/parse"
+PNG = b"\x89PNG\r\n\x1a\n"
+
+PAGE = (
+    "<x_0.05><y_0.03>**Quarterly review**<x_0.9><y_0.06><class_Title>\n\n"
+    "<x_0.05><y_0.1>## Results<x_0.4><y_0.12><class_Section-header>\n\n"
+    "<x_0.05><y_0.15>Revenue grew.<x_0.9><y_0.2><class_Text>\n\n"
+    "<x_0.05><y_0.25>\\begin{tabular}{cc}\nRegion & Growth\\\\\n"
+    "R\\&D & 5\\%\\\\\n\\end{tabular}<x_0.9><y_0.5><class_Table>\n\n"
+    "<x_0.05><y_0.55><x_0.4><y_0.7><class_Picture>\n\n"
+    "<x_0.5><y_0.55>Our plant<x_0.9><y_0.7><class_Picture>"
+)
+
+
+@pytest.fixture(autouse=True)
+def parse_env(monkeypatch: pytest.MonkeyPatch) -> pytest.MonkeyPatch:
+    for name in ("DEFAULT_MODELS_API_KEY", "NVIDIA_API_KEY", "PARSE_MAX_CONCURRENCY"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("PARSE_ENDPOINT", HOSTED)
+    monkeypatch.setenv("PARSE_MODEL", "nvidia/nemotron-3.5-parse")
+    monkeypatch.setenv("PARSE_API_KEY", "nvapi-test")
+    monkeypatch.setattr(nemotron_parse, "_BACKOFF_SECONDS", 0.001)
+    return monkeypatch
+
+
+def _hosted(content: str, finish_reason: str = "stop") -> httpx.Response:
+    return httpx.Response(
+        200,
+        json={
+            "content": content,
+            "finish_reason": finish_reason,
+            "usage": {"output_tokens": 1},
+        },
+    )
+
+
+def _client(handler: Callable[[httpx.Request], httpx.Response]) -> ParseClient:
+    return ParseClient(transport=httpx.MockTransport(handler))
+
+
+def _image() -> Image.Image:
+    return Image.new("RGB", (20, 20), "white")
+
+
+# --- requests ---------------------------------------------------------------
+
+
+def test_the_hosted_endpoint_gets_a_multipart_upload() -> None:
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return _hosted(PAGE)
+
+    with _client(handler) as client:
+        regions = client.read(_image())
+
+    (request,) = requests
+    assert str(request.url) == HOSTED
+    assert request.headers["Authorization"] == "Bearer nvapi-test"
+    assert request.headers["Content-Type"].startswith("multipart/form-data")
+    assert b'name="document"' in request.content
+    assert PNG in request.content
+    assert regions[0] == Region(
+        "Title", "**Quarterly review**", (0.05, 0.03, 0.9, 0.06)
+    )
+
+
+def test_another_endpoint_gets_a_chat_request(
+    parse_env: pytest.MonkeyPatch,
+) -> None:
+    parse_env.setenv("PARSE_ENDPOINT", "http://parse.internal:8000/v1/")
+    parse_env.setenv("PARSE_MODEL", "nemotron-parse")
+    parse_env.delenv("PARSE_API_KEY")
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        choice = {"message": {"content": PAGE}, "finish_reason": "stop"}
+        return httpx.Response(200, json={"choices": [choice]})
+
+    with _client(handler) as client:
+        regions = client.read(_image())
+
+    (request,) = requests
+    body = json.loads(request.content)
+    text, image = body["messages"][0]["content"]
+    assert str(request.url) == "http://parse.internal:8000/v1/chat/completions"
+    assert "Authorization" not in request.headers
+    assert body["model"] == "nemotron-parse"
+    assert body["skip_special_tokens"] is False
+    assert text["text"].endswith("<predict_text_in_pic>")
+    encoded = image["image_url"]["url"].removeprefix("data:image/png;base64,")
+    assert base64.b64decode(encoded).startswith(PNG)
+    assert regions[0].label == "Title"
+
+
+@pytest.mark.parametrize("status", [429, 500, 503])
+def test_a_passing_failure_is_retried(status: int) -> None:
+    answers = iter([httpx.Response(status), _hosted(PAGE)])
+    with _client(lambda _: next(answers)) as client:
+        assert client.read(_image())
+
+
+def test_a_dropped_connection_is_retried_then_reported() -> None:
+    calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        raise httpx.ReadTimeout("slow", request=request)
+
+    with _client(handler) as client, pytest.raises(PageReaderDownError):
+        client.read(_image())
+    assert calls == nemotron_parse._ATTEMPTS
+
+
+@pytest.mark.parametrize(("status", "down"), [(401, True), (404, True), (422, False)])
+def test_a_refusal_is_not_retried(status: int, down: bool) -> None:
+    calls = 0
+
+    def handler(_: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        return httpx.Response(status, json={"message": "no"})
+
+    with _client(handler) as client, pytest.raises(ParseFailedError) as raised:
+        client.read(_image())
+    assert calls == 1
+    assert isinstance(raised.value, PageReaderDownError) is down
+    assert "nvapi-test" not in str(raised.value)
+
+
+def test_a_cut_off_answer_is_a_failure() -> None:
+    with (
+        _client(lambda _: _hosted(PAGE, "length")) as client,
+        pytest.raises(ParseFailedError, match="too much"),
+    ):
+        client.read(_image())
+
+
+@pytest.mark.parametrize("body", [b"<html>", b"[]", b'{"content": "x"}'])
+def test_an_unknown_answer_is_a_failure(body: bytes) -> None:
+    with (
+        _client(lambda _: httpx.Response(200, content=body)) as client,
+        pytest.raises(PageReaderDownError, match="unknown format"),
+    ):
+        client.read(_image())
+
+
+def test_results_keep_their_order_and_requests_are_bounded(
+    parse_env: pytest.MonkeyPatch,
+) -> None:
+    parse_env.setenv("PARSE_MAX_CONCURRENCY", "3")
+    lock = threading.Lock()
+    running = most_running = calls = made = read = most_waiting = 0
+
+    def handler(_: httpx.Request) -> httpx.Response:
+        nonlocal running, most_running, calls
+        with lock:
+            calls += 1
+            call = calls
+            running += 1
+            most_running = max(most_running, running)
+        # Earlier requests take longer, so finishing order is not page order.
+        time.sleep(0.03 if call % 3 == 1 else 0.001)
+        with lock:
+            running -= 1
+        return _hosted("text")
+
+    def images() -> Iterator[tuple[int, Image.Image]]:
+        nonlocal made, most_waiting
+        for number in range(12):
+            made += 1
+            most_waiting = max(most_waiting, made - read)
+            yield number, _image()
+
+    order = []
+    with _client(handler) as client:
+        for number, regions in client.read_all(images()):
+            assert regions.result()[0].text == "text"
+            order.append(number)
+            read += 1
+
+    assert order == list(range(12))
+    assert 1 < most_running <= 3
+    assert most_waiting <= 3
+
+
+# --- availability -----------------------------------------------------------
+
+
+def test_hosted_parsing_needs_a_key(parse_env: pytest.MonkeyPatch) -> None:
+    assert parsing_available()
+    parse_env.delenv("PARSE_API_KEY")
+    assert not parsing_available()
+    with pytest.raises(ParserUnavailableError):
+        ParseClient()
+
+
+def test_a_self_hosted_server_needs_no_key(parse_env: pytest.MonkeyPatch) -> None:
+    parse_env.delenv("PARSE_API_KEY")
+    parse_env.setenv("PARSE_ENDPOINT", "http://parse.internal:8000/v1")
+    assert parsing_available()
+
+
+def test_nothing_configured_is_unavailable(parse_env: pytest.MonkeyPatch) -> None:
+    parse_env.delenv("PARSE_API_KEY")
+    parse_env.delenv("PARSE_ENDPOINT")
+    assert not parsing_available()
+
+
+# --- output -----------------------------------------------------------------
+
+
+def test_regions_become_elements() -> None:
+    page = Locator(page=2)
+    assert to_elements(split_regions(PAGE), page) == [
+        Element(ElementKind.HEADING, "Quarterly review", page, level=1),
+        Element(ElementKind.HEADING, "Results", page, level=2),
+        Element(ElementKind.PARAGRAPH, "Revenue grew.", page),
+        Element(
+            ElementKind.TABLE,
+            "| Region | Growth |\n| --- | --- |\n| R&D | 5% |",
+            page,
+        ),
+        Element(ElementKind.FIGURE, "Our plant", page, from_image=True),
+    ]
+
+
+def test_no_text_is_lost_and_no_token_is_kept() -> None:
+    content = (
+        "before <x_0.1><y_0.1>a<tbc><x_0.2><y_0.2><class_Text> between "
+        "<x_0.3><y_0.3>cut off"
+    )
+    texts = [region.text for region in split_regions(content)]
+    assert texts == ["before", "a", "between cut off"]
+
+
+def test_a_region_repeated_in_place_is_dropped() -> None:
+    region = "<x_0.1><y_0.1>again<x_0.2><y_0.2><class_Text>"
+    assert len(split_regions(region * 3)) == 1
+
+
+def _only(label: str, text: str) -> Element:
+    (element,) = to_elements([Region(label, text)], Locator())
+    return element
+
+
+def test_merged_cells_repeat_their_text() -> None:
+    table = _only(
+        "Table",
+        "\\begin{tabular}{ccc}\n\\hline\n"
+        "\\multicolumn{2}{c}{\\textbf{Site}} & Count\\\\\n"
+        "\\multirow{2}{*}{North} & a | b & 1\\\\\n"
+        " & c & 2\\\\\n\\end{tabular}",
+    )
+    assert table.text == (
+        "| Site | Site | Count |\n"
+        "| --- | --- | --- |\n"
+        "| North | a \\| b | 1 |\n"
+        "| North | c | 2 |"
+    )
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "{cc}\n\\multicolumn{999999999}{c}{x}\\\\\n",
+        "{cc}\n\\textbf{open & x\\\\\n",
+        "no column spec",
+    ],
+)
+def test_a_malformed_table_keeps_its_source_as_text(body: str) -> None:
+    source = f"\\begin{{tabular}}{body}\\end{{tabular}}"
+    element = _only("Table", source)
+    assert (element.kind, element.text) == (ElementKind.PARAGRAPH, source)
+
+
+def test_a_chart_is_a_table_beside_its_caption() -> None:
+    elements = to_elements(
+        [
+            Region(
+                "Chart", "Sales\n\\begin{tabular}{cc}\nQ1 & 4\\\\\n\\end{tabular}\nnote"
+            )
+        ],
+        Locator(page=1),
+    )
+    assert [(element.kind, element.text) for element in elements] == [
+        (ElementKind.PARAGRAPH, "Sales"),
+        (ElementKind.TABLE, "| Q1 | 4 |\n| --- | --- |"),
+        (ElementKind.PARAGRAPH, "note"),
+    ]
+
+
+# --- images -----------------------------------------------------------------
+
+
+def test_an_image_is_shrunk_to_fit_and_never_enlarged() -> None:
+    assert fit_image(Image.new("L", (4000, 1000))).size == (1664, 416)
+    assert fit_image(Image.new("L", (200, 100))).size == (200, 100)
+
+
+def test_transparency_becomes_white() -> None:
+    image = fit_image(Image.new("RGBA", (10, 10), (0, 0, 0, 0)))
+    assert (image.mode, image.getpixel((0, 0))) == ("RGB", (255, 255, 255))
+
+
+@pytest.mark.parametrize("colour", ["white", "navy"])
+def test_a_page_of_one_colour_is_blank(colour: str) -> None:
+    image = Image.new("RGB", (1000, 1000), colour)
+    assert is_blank(image)
+    image.paste("orange", (0, 0, 20, 20))
+    assert not is_blank(image)

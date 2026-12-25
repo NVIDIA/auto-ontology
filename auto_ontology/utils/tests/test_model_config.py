@@ -10,7 +10,7 @@ import pytest
 
 from auto_ontology.utils import model_config
 
-_PREFIXES = ("DEFAULT_MODELS", "REASONING", "NON_REASONING", "EMBED", "RERANK")
+_PREFIXES = ("DEFAULT_MODELS", "REASONING", "NON_REASONING", "EMBED", "RERANK", "PARSE")
 _FIELDS = ("ENDPOINT", "API_KEY", "MODEL")
 _LEGACY = ("NVIDIA_API_KEY", "BASE_URL", "MODEL_NAME")
 
@@ -35,6 +35,10 @@ NVAPI_DEFAULTS = {
     ("RERANK", "MODEL"): "nvidia/nemotron-3.5-rerank-8b",
     ("RERANK", "ENDPOINT"): (
         "https://ai.api.nvidia.com/v1/retrieval/nvidia/nemotron-3.5-rerank-8b/reranking"
+    ),
+    ("PARSE", "MODEL"): "nvidia/nemotron-3.5-parse",
+    ("PARSE", "ENDPOINT"): (
+        "https://ai.api.nvidia.com/v1/retrieval/nvidia/nemotron-3.5-parse/parse"
     ),
 }
 
@@ -71,3 +75,26 @@ def test_an_explicit_setting_wins_over_the_default(
     clean_env.setenv("REASONING_MODEL", "nvidia/some-other-model")
 
     assert model_config.resolve("REASONING", "MODEL") == "nvidia/some-other-model"
+
+
+def test_parse_shares_the_key_but_not_the_chat_endpoint_or_model(
+    clean_env: pytest.MonkeyPatch,
+) -> None:
+    clean_env.setenv("DEFAULT_MODELS_API_KEY", "nvapi-test")
+    clean_env.setenv("DEFAULT_MODELS_ENDPOINT", "https://chat.example/v1")
+    clean_env.setenv("DEFAULT_MODELS_MODEL", "some/chat-model")
+    clean_env.setenv("BASE_URL", "https://chat.example/v1")
+    clean_env.setenv("MODEL_NAME", "some/chat-model")
+
+    assert model_config.resolve("PARSE", "API_KEY") == "nvapi-test"
+    assert model_config.resolve("PARSE", "MODEL") == "nvidia/nemotron-3.5-parse"
+    assert model_config.resolve("PARSE", "ENDPOINT").endswith(
+        "nemotron-3.5-parse/parse"
+    )
+
+
+def test_parse_has_no_default_for_an_sk_key(clean_env: pytest.MonkeyPatch) -> None:
+    clean_env.setenv("DEFAULT_MODELS_API_KEY", "sk-test")
+
+    assert model_config.resolve("PARSE", "ENDPOINT") == ""
+    assert model_config.resolve("PARSE", "MODEL") == ""
