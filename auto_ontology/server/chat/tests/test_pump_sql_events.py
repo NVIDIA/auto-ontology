@@ -1,11 +1,12 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES.
+# All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
 """``_pump``'s handling of the live ``sql`` event.
 
 The event is what lets the UI show the query while it runs; the pump also
-remembers the last one so the failure paths - which produce an answer with no
-``sql_code`` at all - still persist the query the user watched.
+remembers the last one so the failure paths — which produce an answer with no
+``sql_code`` at all — still persist the query the user watched.
 """
 
 import threading
@@ -32,21 +33,6 @@ def persisted_fixture(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     monkeypatch.setattr(router, "_build_charts_event", lambda *_args: None)
     monkeypatch.setattr(router, "_release", lambda _slot: None)
     return calls
-
-
-def _row(
-    role: str,
-    content: str,
-    *,
-    sql_code: str | None = None,
-    sql_response: str | None = None,
-) -> dict:
-    return {
-        "role": role,
-        "content": content,
-        "sql_code": sql_code,
-        "sql_response": sql_response,
-    }
 
 
 def _run_pump(events: list[dict[str, Any]]) -> router._Slot:
@@ -93,7 +79,7 @@ def test_sql_event_reaches_the_client_buffer(
 def test_error_persists_the_last_streamed_sql(
     persisted: list[dict[str, Any]],
 ) -> None:
-    """An ``error`` event carries no SQL of its own - without the fallback the
+    """An ``error`` event carries no SQL of its own — without the fallback the
     query the user just watched fail would vanish on reload."""
 
     _run_pump(
@@ -242,49 +228,16 @@ def test_no_sql_event_leaves_the_turn_unchanged(
     assert persisted[0]["sql_code"] is None
 
 
-def test_generation_stored_on_slot(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Verify that the slot's generation field is set correctly when
-    prepare_conversation returns a generation, and that _pump passes it
-    to persist_assistant_result.
-
-    This is a structural test that confirms the generation flow works.
-    """
-
-    import uuid
+def test_generation_stored_on_slot(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``_pump`` forwards the slot's generation to assistant persistence."""
 
     calls: list[dict[str, Any]] = []
-
-    def mock_persist_assistant_result(
-        *,
-        conversation_id: uuid.UUID,
-        user_id: str,
-        analytics_id: str,
-        response: str,
-        sql_code: str | None,
-        target_db: str | None = None,
-        generation: uuid.UUID | None = None,
-    ) -> None:
-        calls.append(
-            {
-                "conversation_id": str(conversation_id),
-                "user_id": user_id,
-                "response": response,
-                "sql_code": sql_code,
-                "target_db": target_db,
-                "generation": str(generation) if generation else None,
-            }
-        )
-
-    # Monkeypatch persist_assistant_result before running _pump
-    monkeypatch.setattr(router, "persist_assistant_result", mock_persist_assistant_result)
+    monkeypatch.setattr(
+        router, "persist_assistant_result", lambda **kwargs: calls.append(kwargs)
+    )
     monkeypatch.setattr(router, "_build_charts_event", lambda *_args: None)
     monkeypatch.setattr(router, "_release", lambda _slot: None)
 
-    # Create a slot with a generation (simulating what chat_completions does
-    # after prepare_conversation returns). Use a fresh conversation_id so
-    # the slot is not in _active_slots.
     generation = uuid.uuid4()
     slot = router._Slot(
         key=f"user:{uuid.uuid4()}",
@@ -299,12 +252,15 @@ def test_generation_stored_on_slot(
         generation=generation,
     )
 
-    # Run _pump with events that would trigger persistence
     class _FakeWorker:
-        def events(self):
+        def events(self) -> Iterator[dict[str, Any]]:
             return iter(
                 [
-                    {"type": "sql", "node": "construct_sql_from_candidates", "sql": "SELECT 1"},
+                    {
+                        "type": "sql",
+                        "node": "construct_sql_from_candidates",
+                        "sql": "SELECT 1",
+                    },
                     {
                         "type": "result",
                         "answer": {"response": "1", "sql_code": "SELECT 1"},
@@ -312,69 +268,28 @@ def test_generation_stored_on_slot(
                 ]
             )
 
-    slot.worker = _FakeWorker()
+    slot.worker = _FakeWorker()  # type: ignore[assignment]
     router._pump(slot)
 
-    # The mock should have captured the generation
-    assert len(calls) == 1, f"Expected 1 persistence call, got {len(calls)}"
-    assert calls[0]["generation"] == str(generation), (
-        f"Expected generation {generation} in persistence call, "
-        f"got {calls[0].get('generation')}"
-    )
+    assert len(calls) == 1
+    assert calls[0]["generation"] == generation
 
 
-def test_generation_mismatch_rejects_persistence(
+def test_generation_propagates_to_chart_persistence(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """When a conversation's generation UUID changes (e.g. deleted and recreated),
-    late assistant answers from the old generation are rejected.
-
-    This reproduces the race condition from issue #1115: an in-flight request
-    that started with generation G1 continues running after the conversation
-    is deleted and recreated with generation G2. When the old request's
-    ``_pump`` calls ``persist_assistant_result``, the generation check fails
-    and the answer is not persisted to the new conversation.
-    """
-
-    import uuid
+    """``_build_charts_event`` forwards the slot's generation to Message 2."""
 
     calls: list[dict[str, Any]] = []
-
-    def mock_persist_assistant_result(
-        *,
-        conversation_id: uuid.UUID,
-        user_id: str,
-        analytics_id: str,
-        response: str,
-        sql_code: str | None,
-        target_db: str | None = None,
-        generation: uuid.UUID | None = None,
-    ) -> None:
-        # Generation mismatch — reject the persistence
-        if generation is not None:
-            raise Exception(
-                f"ConversationAccessError: generation {generation} does not match "
-                "(stale generation from deleted chat)"
-            )
-        # No generation provided — allow (backward compatibility)
-        calls.append(
-            {
-                "conversation_id": str(conversation_id),
-                "user_id": user_id,
-                "response": response,
-                "sql_code": sql_code,
-                "target_db": target_db,
-            }
-        )
-
-    # Monkeypatch persist_assistant_result before running _pump
-    monkeypatch.setattr(router, "persist_assistant_result", mock_persist_assistant_result)
-    monkeypatch.setattr(router, "_build_charts_event", lambda *_args: None)
+    monkeypatch.setattr(router, "persist_assistant_result", lambda **_kwargs: None)
+    monkeypatch.setattr(
+        router, "persist_result_message", lambda **kwargs: calls.append(kwargs)
+    )
+    monkeypatch.setattr(router, "_non_reasoning_llm", None)
+    monkeypatch.setattr(router, "_reasoning_llm", None)
     monkeypatch.setattr(router, "_release", lambda _slot: None)
 
-    # Create a slot with a stale generation (simulating old generation
-    # before conversation was deleted and recreated)
-    stale_gen = uuid.uuid4()
+    generation = uuid.uuid4()
     slot = router._Slot(
         key=f"user:{uuid.uuid4()}",
         worker=lambda: None,  # type: ignore[arg-type]
@@ -385,29 +300,26 @@ def test_generation_mismatch_rejects_persistence(
         client_alive=threading.Event(),
         cancelled=threading.Event(),
         released=threading.Event(),
-        generation=stale_gen,  # Slot has stale generation
+        generation=generation,
     )
 
-    # Run _pump with events that would trigger persistence
     class _FakeWorker:
-        def events(self):
+        def events(self) -> Iterator[dict[str, Any]]:
             return iter(
                 [
-                    {"type": "sql", "node": "construct_sql_from_candidates", "sql": "SELECT 1"},
                     {
                         "type": "result",
-                        "answer": {"response": "1", "sql_code": "SELECT 1"},
-                    },
+                        "answer": {
+                            "response": "1",
+                            "sql_code": "SELECT 1",
+                            "sql_response_from_db": [{"count": 1}],
+                        },
+                    }
                 ]
             )
 
-    slot.worker = _FakeWorker()
+    slot.worker = _FakeWorker()  # type: ignore[assignment]
     router._pump(slot)
 
-    # Persistence should have been REJECTED due to generation mismatch
-    # (the mock raises Exception when generation is not None)
-    # Since _pump catches the Exception internally, no call should have been added
-    assert len(calls) == 0, (
-        f"Expected 0 persistence calls due to generation mismatch, "
-        f"but got {len(calls)}: {calls}"
-    )
+    assert len(calls) == 1
+    assert calls[0]["generation"] == generation

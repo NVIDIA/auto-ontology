@@ -163,7 +163,9 @@ def prepare_conversation(
                 (conversation_str,),
             )
 
-    return PreparedConversation(history=history, analytics_id=analytics_id, generation=generation)
+    return PreparedConversation(
+        history=history, analytics_id=analytics_id, generation=generation
+    )
 
 
 def persist_assistant_result(
@@ -190,7 +192,10 @@ def persist_assistant_result(
 
     conversation_str = str(conversation_id)
     with psycopg.connect(get_postgres_connection_string(), connect_timeout=3) as conn:
-        with conn.cursor() as cur:
+        # Keep the FOR UPDATE lock and the writes below in one transaction:
+        # concurrent deletes must wait until this turn commits or rolls back,
+        # and cannot slip between the generation check and the INSERT.
+        with conn.transaction(), conn.cursor() as cur:
             if generation is not None:
                 # Use FOR UPDATE to acquire a row-level lock that blocks
                 # concurrent deletion/recreation of the conversation.
@@ -256,7 +261,10 @@ def persist_result_message(
 
     conversation_str = str(conversation_id)
     with psycopg.connect(get_postgres_connection_string(), connect_timeout=3) as conn:
-        with conn.cursor() as cur:
+        # Keep the FOR UPDATE lock and the writes below in one transaction:
+        # concurrent deletes must wait until this turn commits or rolls back,
+        # and cannot slip between the generation check and the INSERT.
+        with conn.transaction(), conn.cursor() as cur:
             if generation is not None:
                 # Use FOR UPDATE to acquire a row-level lock that blocks
                 # concurrent deletion/recreation of the conversation.

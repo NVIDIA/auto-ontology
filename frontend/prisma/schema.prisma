@@ -24,7 +24,9 @@ model Conversation {
   title       String    @default("")
   created_at  DateTime  @default(now()) @map("created_at") @db.Timestamptz
   updated_at  DateTime  @updatedAt @map("updated_at") @db.Timestamptz
-  generation  UUID      @default(uuid()) @map("generation")
+  // Generation changes whenever a conversation is deleted and recreated with
+  // the same ID; PostgreSQL generates the value so manual inserts get one too.
+  generation  String    @default(dbgenerated("gen_random_uuid()")) @db.Uuid @map("generation")
   messages    Message[]
 
   @@index([user_id])
