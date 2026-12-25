@@ -118,6 +118,7 @@ from auto_ontology.semantic.models import (
     SemanticFkJoinDefaultSelection,
 )
 from auto_ontology.vdb import get_semantic_vdb
+from auto_ontology.vdb.postgres import VectorSearchError
 
 logger = logging.getLogger(__name__)
 
@@ -220,13 +221,14 @@ def resolve_semantic_fks(
     ``fk_check_pending``, so that a later compile retries it, and added to
     *deferred_column_ids*, for the unmatched-attribute stage to skip.
     """
+    candidates = find_unlinked_fk_columns(
+        database_name, excluded_table_ids=excluded_table_ids
+    )
     deferred: set[str] = set()
-    created = _resolve_semantic_fks(database_name, excluded_table_ids, deferred)
+    created = _resolve_semantic_fks(database_name, candidates, deferred)
     # Stored before the join defaults are chosen: that can take a model call per
     # pair of tables, and stopping there would lose the deferral.
-    set_pending_fk_checks(
-        database_name, deferred, excluded_table_ids=excluded_table_ids
-    )
+    set_pending_fk_checks({col["id"] for col in candidates}, deferred)
     if deferred_column_ids is not None:
         deferred_column_ids.update(deferred)
     select_semantic_fk_join_defaults(database_name)
@@ -235,13 +237,10 @@ def resolve_semantic_fks(
 
 def _resolve_semantic_fks(
     database_name: str,
-    excluded_table_ids: frozenset[str],
+    candidates: list[dict[str, Any]],
     deferred_column_ids: set[str],
 ) -> int:
     """Create missing semantic FK edges before default selection."""
-    candidates = find_unlinked_fk_columns(
-        database_name, excluded_table_ids=excluded_table_ids
-    )
     if not candidates:
         logger.info("resolve_semantic_fks: no unlinked FK columns found")
         return 0
@@ -792,7 +791,7 @@ class _Trace:
     unchecked: bool = False
 
     def no_answer(self) -> None:
-        """The embedding service or the model did not answer.
+        """The embedding service, the vector store or the model did not answer.
 
         Not a reason to defer a column by itself, but a check that was already
         pending stays so until it has run.
@@ -861,9 +860,16 @@ def _resolve_via_vdb(
     *trace*, when given, records which of these paths chose the result and
     what it measured.
     """
+    try:
+        found = _vector_hits(col, retriever, database_name)
+    except VectorSearchError:
+        # The values may still show the target, so the search goes on without.
+        found = []
+        if trace is not None:
+            trace.no_answer()
     hits = [
         hit
-        for hit in _vector_hits(col, retriever, database_name)
+        for hit in found
         if not families.crosses(
             col.get("table_id"), (hit.get("metadata") or {}).get("table_id")
         )
@@ -900,7 +906,8 @@ def _vector_hits(
     description. The FK column itself is excluded, and so are candidates whose
     owning column is not unique, which cannot be the referenced key; another
     key of its own table stays, as a possible self-reference. The hit's
-    ``metadata["id"]`` is the ColumnAttribute id.
+    ``metadata["id"]`` is the ColumnAttribute id. Raises ``VectorSearchError``
+    when the store cannot be searched.
     """
     vdb_kwargs = {
         "where": {
@@ -912,8 +919,12 @@ def _vector_hits(
     full_query = _build_query_text(col)
     name_query = f"column_name: {col.get('name', '')}"
 
-    full_hits = retriever.query(full_query, top_k=3, vdb_kwargs=vdb_kwargs) or []
-    name_hits = retriever.query(name_query, top_k=3, vdb_kwargs=vdb_kwargs) or []
+    full_hits = (
+        retriever.query(full_query, top_k=3, vdb_kwargs=vdb_kwargs, strict=True) or []
+    )
+    name_hits = (
+        retriever.query(name_query, top_k=3, vdb_kwargs=vdb_kwargs, strict=True) or []
+    )
 
     seen_ids: set[str] = set()
     merged: list[dict[str, Any]] = []

@@ -383,7 +383,7 @@ def test_a_semantic_reset_drops_the_foreign_key_checks_it_covers(
     _, make = world
     shop, other = make("shop"), make("other")
     for database in (shop, other):
-        set_pending_fk_checks(database.name, {database.column})
+        set_pending_fk_checks({database.column}, {database.column})
 
     def pending() -> list[bool]:
         return [

@@ -487,6 +487,7 @@ def test_fk_stages_wait_for_a_declared_target_that_rolled_back(
     )
     monkeypatch.setattr(unmatched_fks, "is_flag_enabled", lambda _key: False)
     failed_ids = frozenset({world.tables["customers"]})
+    d.set_pending_fk_checks({source, backup}, {source})
     semantic_fk.resolve_semantic_fks(world.prefix, excluded_table_ids=failed_ids)
     unmatched_fks.attach_unmatched_fk_columns(
         world.prefix, excluded_table_ids=failed_ids
@@ -497,6 +498,8 @@ def test_fk_stages_wait_for_a_declared_target_that_rolled_back(
     assert {source, backup} <= {
         row["id"] for row in find_unlinked_fk_columns(world.prefix)
     }
+    # Neither was looked at, so the check pending from before still is.
+    assert _pending_checks(world) == {"orders.customer_id"}
     healthy_fk = select(s.column__semantic_fk.c.attribute_id).where(
         s.column__semantic_fk.c.column_id == world.columns["order_tag.tag_id"]
     )
@@ -518,6 +521,7 @@ def test_fk_stages_wait_for_a_declared_target_that_rolled_back(
     assert {
         (row["column_id"], row["attribute_id"]) for row in store().query_read(edges)
     } == expected_edges
+    assert _pending_checks(world) == set()
 
 
 def test_columns_whose_count_could_not_run_are_linked_by_a_later_compile(
@@ -1062,7 +1066,8 @@ def test_tables_by_ids_reads_an_empty_list_only_for_the_empty_column_mark(
 def test_table_context_marks_linked_and_unchecked_foreign_keys(world: World) -> None:
     """Not a column that merely has stored key values, as a table's own key does."""
     d.store_column_distinct_values(world.tables["orders"], {"order_id": [1, 2]})
-    d.set_pending_fk_checks(world.prefix, {world.columns["orders.customer_id"]})
+    customer_id = world.columns["orders.customer_id"]
+    d.set_pending_fk_checks({customer_id}, {customer_id})
     _link(
         s.column__semantic_fk,
         column_id=world.columns["orders.total"],
@@ -1078,43 +1083,28 @@ def test_table_context_marks_linked_and_unchecked_foreign_keys(world: World) -> 
     }
 
 
-def test_pending_fk_checks_are_replaced_except_on_tables_left_out(
-    world: World,
-) -> None:
-    def pending() -> set[str]:
-        rows = store().query_read(
-            select(s.catalog_column.c.id).where(
-                s.catalog_column.c.id.in_(columns.values()),
-                s.catalog_column.c.fk_check_pending,
-            )
-        )
-        return {name for name, cid in columns.items() for r in rows if cid == r["id"]}
+def _pending_checks(world: World) -> set[str]:
+    rows = store().query_read(
+        select(s.catalog_column.c.id).where(s.catalog_column.c.fk_check_pending)
+    )
+    pending = {row["id"] for row in rows}
+    return {name for name, column in world.columns.items() if column in pending}
 
-    other = World(f"{world.prefix}-other")
-    other.table("orders")
-    elsewhere = other.column("orders", "customer_id")
-    columns = {**world.columns, "elsewhere": elsewhere}
-    try:
-        d.set_pending_fk_checks(other.prefix, {elsewhere})
-        d.set_pending_fk_checks(
-            world.prefix,
-            {columns["orders.customer_id"], columns["order_tag.tag_id"], elsewhere},
-        )
-        assert pending() == {"orders.customer_id", "order_tag.tag_id", "elsewhere"}
 
-        d.set_pending_fk_checks(
-            world.prefix,
-            {columns["order_tag.order_id"]},
-            excluded_table_ids={world.tables["orders"]},
-        )
-        assert pending() == {"orders.customer_id", "order_tag.order_id", "elsewhere"}
+def test_only_the_columns_looked_at_change_their_pending_flag(world: World) -> None:
+    customer, order, tag = (
+        world.columns[name]
+        for name in ("orders.customer_id", "order_tag.order_id", "order_tag.tag_id")
+    )
 
-        d.set_pending_fk_checks(world.prefix, set())
-        assert pending() == {"elsewhere"}
-    finally:
-        store().query_write(
-            s.catalog_database.delete().where(s.catalog_database.c.id == other.db)
-        )
+    d.set_pending_fk_checks({customer, order, tag}, {customer, tag})
+    assert _pending_checks(world) == {"orders.customer_id", "order_tag.tag_id"}
+
+    d.set_pending_fk_checks({order, tag}, {order})
+    assert _pending_checks(world) == {"orders.customer_id", "order_tag.order_id"}
+
+    d.set_pending_fk_checks(set(), set())
+    assert _pending_checks(world) == {"orders.customer_id", "order_tag.order_id"}
 
 
 def test_table_context_returns_columns_and_outgoing_fks(world) -> None:

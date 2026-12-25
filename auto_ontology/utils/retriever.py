@@ -65,6 +65,8 @@ class Retriever:
         text: str,
         top_k: int = 10,
         vdb_kwargs: dict[str, Any] | None = None,
+        *,
+        strict: bool = False,
     ) -> list[dict[str, Any]]:
         """The *top_k* nearest rows to *text*, best first.
 
@@ -74,13 +76,14 @@ class Retriever:
         5xx/408/429 from the embedding endpoint is retried with backoff; when
         the query still cannot be embedded this raises, with the endpoint's
         HTTP status in the message, so callers can tell a failure from an
-        empty result.
+        empty result. A search the store cannot run has no hits, unless
+        *strict* makes it raise ``VectorSearchError``.
         """
         vector = self._embed_query(text)
         if vector is None:
             raise ValueError("Cannot search for a blank query.")
         where = (vdb_kwargs or {}).get("where")
-        hits = self.vdb.retrieval([vector], top_k=top_k, where=where)[0]
+        hits = self.vdb.retrieval([vector], top_k=top_k, where=where, strict=strict)[0]
         return [
             {
                 "text": (hit.get("text") or "").strip(),

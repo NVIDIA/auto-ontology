@@ -551,6 +551,10 @@ def _dispose(engine: PGEngine, timeout: float) -> None:
         logger.debug("dispose_engine: pool dispose did not complete")
 
 
+class VectorSearchError(RuntimeError):
+    """The store could not be searched, which is not the same as no match."""
+
+
 class PostgresVDB:
     """Vector store backed by Postgres + pgvector via LangChain v2.
 
@@ -1249,9 +1253,15 @@ class PostgresVDB:
         self,
         queries: list,
         top_k: int = 10,
+        *,
+        strict: bool = False,
         **kwargs: Any,
     ) -> list[list[dict]]:
         """Cosine-similarity k-NN search for each query vector.
+
+        A search that fails is logged and has no hits. With *strict* it raises
+        :class:`VectorSearchError` instead, for a caller that must not take it
+        for an empty result.
 
         ``kwargs["where"]`` is a langchain-postgres filter dict
         (e.g. ``{"label": "CustomAnalysis", "database_name": "prod"}``)
@@ -1291,6 +1301,8 @@ class PostgresVDB:
                 )
             except Exception as e:
                 logger.error(f"Error in retrieval: {e}")
+                if strict:
+                    raise VectorSearchError(str(e)) from e
                 return [[] for _ in queries]
 
         logger.debug(

@@ -29,6 +29,9 @@ from auto_ontology.semantic.models import (
     FkHitSelection,
     SemanticFkJoinDefaultSelection,
 )
+from auto_ontology.utils.embedding import EmbedParams
+from auto_ontology.utils.retriever import Retriever
+from auto_ontology.vdb.postgres import PostgresVDB
 
 
 @pytest.fixture(autouse=True)
@@ -1670,6 +1673,10 @@ def test_llm_chooses_only_among_declared_fks_when_several_are_declared() -> None
 def test_resolution_always_normalizes_join_defaults() -> None:
     with (
         patch(
+            "auto_ontology.semantic.semantic_fk.find_unlinked_fk_columns",
+            return_value=[],
+        ),
+        patch(
             "auto_ontology.semantic.semantic_fk._resolve_semantic_fks",
             return_value=3,
         ),
@@ -1683,13 +1690,14 @@ def test_resolution_always_normalizes_join_defaults() -> None:
 
 
 def test_a_deferral_is_stored_even_if_choosing_join_defaults_fails() -> None:
-    def defer(_database: str, _excluded: frozenset[str], deferred: set[str]) -> int:
+    def defer(_database: str, _candidates: list[dict], deferred: set[str]) -> int:
         deferred.add("unchecked")
         return 0
 
     module = "auto_ontology.semantic.semantic_fk"
-    excluded = frozenset({"failed-table"})
+    candidates = [{"id": "unchecked"}, {"id": "decided"}]
     with (
+        patch(f"{module}.find_unlinked_fk_columns", return_value=candidates),
         patch(f"{module}._resolve_semantic_fks", side_effect=defer),
         patch(f"{module}.set_pending_fk_checks") as store_pending,
         patch(
@@ -1698,11 +1706,9 @@ def test_a_deferral_is_stored_even_if_choosing_join_defaults_fails() -> None:
         ),
         pytest.raises(RuntimeError, match="store unavailable"),
     ):
-        semantic_fk.resolve_semantic_fks("database", excluded_table_ids=excluded)
+        semantic_fk.resolve_semantic_fks("database")
 
-    store_pending.assert_called_once_with(
-        "database", {"unchecked"}, excluded_table_ids=excluded
-    )
+    store_pending.assert_called_once_with({"unchecked", "decided"}, {"unchecked"})
 
 
 def _run_inferred_resolution(
@@ -2203,6 +2209,20 @@ def _source(count: Callable[[str], pd.DataFrame], *, joins: bool = True) -> Magi
 
 
 _REAL_PICK = semantic_fk._llm_pick_hit
+_REAL_HITS = semantic_fk._vector_hits
+
+
+def _vector_store_down() -> AbstractContextManager[Any]:
+    """The real search, up to a vector store that lost its connection."""
+    vdb = PostgresVDB(connection_string="postgresql://unused")
+    search = MagicMock(side_effect=OSError("connection lost"))
+    store = SimpleNamespace(similarity_search_with_score_by_vector=search)
+    vdb._get_store = lambda: store  # type: ignore[method-assign]
+    retriever = Retriever(vdb, EmbedParams("model", "http://unused"))
+    retriever._embed_query = lambda _text: [0.1]  # type: ignore[method-assign]
+    return patch.multiple(
+        semantic_fk, _build_retriever=lambda _db: retriever, _vector_hits=_REAL_HITS
+    )
 
 
 def _failing(error: Exception) -> Callable[[str], pd.DataFrame]:
@@ -2370,7 +2390,8 @@ def test_a_low_capped_share_defers_only_a_pick_the_chance_check_could_take(
 
 @pytest.mark.parametrize("was_pending", [True, False])
 @pytest.mark.parametrize(
-    "outage", ["no-embedding-key", "embedding", "model", "meaning-check"]
+    "outage",
+    ["no-embedding-key", "embedding", "vector-search", "model", "meaning-check"],
 )
 def test_a_pending_check_stays_pending_until_it_has_run(
     outage: str, was_pending: bool
@@ -2385,6 +2406,7 @@ def test_a_pending_check_stays_pending_until_it_has_run(
     down = {
         "no-embedding-key": patch(f"{module}._build_retriever", return_value=None),
         "embedding": patch(f"{module}._vector_hits", side_effect=ValueError("503")),
+        "vector-search": _vector_store_down(),
         "model": patch(f"{module}._llm_pick_hit", _REAL_PICK),
         "meaning-check": patch(f"{module}._dense_key_share", return_value=1.0),
     }[outage]
@@ -2401,6 +2423,24 @@ def test_a_pending_check_stays_pending_until_it_has_run(
 
     assert links == set()
     assert deferred == ({"source-column"} if was_pending else set())
+
+
+@pytest.mark.parametrize("was_pending", [True, False])
+def test_the_values_still_find_a_link_when_the_vector_search_fails(
+    was_pending: bool,
+) -> None:
+    links, deferred = _compile_fks(
+        _source(MagicMock(return_value=_held(100))),
+        columns=[
+            _fk_column([1000, 1003], name="customer_id")
+            | {"fk_check_pending": was_pending}
+        ],
+        keys=[_customer_key(first=1000)],
+        outage=_vector_store_down(),
+    )
+
+    assert links == {("source-column", "customers-id")}
+    assert deferred == set()
 
 
 def test_a_pending_check_that_ran_is_decided() -> None:

@@ -163,7 +163,7 @@ def test_fk_stages_skip_tables_that_failed_compilation(
     excluded = frozenset({"failed"})
     resolve_candidates.assert_called_once_with("wwi", excluded_table_ids=excluded)
     attach_candidates.assert_called_once_with("wwi", excluded_table_ids=excluded)
-    store_pending.assert_called_once_with("wwi", set(), excluded_table_ids=excluded)
+    store_pending.assert_called_once_with({"healthy"}, set())
     write_edge.assert_called_once_with(
         "healthy", "attr", SemanticFkEvidence(method="declared")
     )

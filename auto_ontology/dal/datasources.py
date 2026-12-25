@@ -782,33 +782,25 @@ def set_not_useful_columns(table_id: str, names: set[str]) -> None:
 
 
 def set_pending_fk_checks(
-    database_name: str,
-    column_ids: Collection[str],
-    *,
-    excluded_table_ids: Collection[str] = (),
+    column_ids: Collection[str], pending: Collection[str]
 ) -> None:
-    """Flag exactly *column_ids* among the database's columns as ``fk_check_pending``.
+    """Flag exactly *pending* among *column_ids* as ``fk_check_pending``.
 
-    Columns of *excluded_table_ids*, which FK resolution did not look at, keep
-    the flag they have.
+    *column_ids* are the columns FK resolution looked at. Any other keeps the
+    flag it has, such as one whose table, or a table it refers to, failed.
     """
 
     def one_of(ids: Collection[str]) -> ColumnElement:
         return any_(literal(sorted(ids), ARRAY(Text)))
 
-    pending = s.catalog_column.c.id == one_of(column_ids)
+    is_pending = s.catalog_column.c.id == one_of(pending)
     store().query_write(
         update(s.catalog_column)
         .where(
-            s.catalog_column.c.table_id.in_(
-                select(s.catalog_table.c.id)
-                .select_from(_table_join())
-                .where(s.catalog_database.c.name == database_name)
-            ),
-            ~(s.catalog_column.c.table_id == one_of(excluded_table_ids)),
-            s.catalog_column.c.fk_check_pending != pending,
+            s.catalog_column.c.id == one_of(column_ids),
+            s.catalog_column.c.fk_check_pending != is_pending,
         )
-        .values(fk_check_pending=pending)
+        .values(fk_check_pending=is_pending)
     )
 
 
