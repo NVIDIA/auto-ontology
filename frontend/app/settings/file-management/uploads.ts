@@ -1,0 +1,82 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES.
+// All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+/** Which files the upload dialog takes, and what it says about the ones it or the backend refuses. */
+
+import type { ApiError } from '@/api/types';
+
+const SUPPORTED_EXTENSIONS = ['docx', 'pptx', 'html', 'pdf', 'txt', 'md', 'json'];
+
+/** The name's extension in lower case; a file named just "json" has none. */
+const extensionOf = (fileName: string): string => {
+	const dot = fileName.lastIndexOf('.');
+	return dot < 0 ? '' : fileName.slice(dot + 1).toLowerCase();
+};
+
+/** The backend names unavailable types in upper case, as the File type column does. */
+const isUnavailable = (extension: string, unavailableTypes: string[]): boolean =>
+	unavailableTypes.includes(extension.toUpperCase());
+
+export const acceptedExtensions = (unavailableTypes: string[]): string[] =>
+	SUPPORTED_EXTENSIONS.filter((extension) => !isUnavailable(extension, unavailableTypes));
+
+export const isAccepted = (fileName: string, unavailableTypes: string[]): boolean =>
+	acceptedExtensions(unavailableTypes).includes(extensionOf(fileName));
+
+const formatNames = (extensions: string[]): string =>
+	extensions.map((extension) => extension.toUpperCase()).join(', ');
+
+/** The supported types that are off, as "PDF is unavailable: …"; empty when none is. */
+const unavailableNote = (unavailableTypes: string[]): string => {
+	const off = SUPPORTED_EXTENSIONS.filter((extension) =>
+		isUnavailable(extension, unavailableTypes),
+	);
+	if (off.length === 0) return '';
+	return `${formatNames(off)} ${off.length === 1 ? 'is' : 'are'} unavailable: document parsing is not configured.`;
+};
+
+/** The line under the file picker. */
+export const formatsNote = (unavailableTypes: string[], maxFiles: number): string =>
+	[
+		`${formatNames(acceptedExtensions(unavailableTypes))} (Max. ${maxFiles} files).`,
+		unavailableNote(unavailableTypes),
+	]
+		.filter(Boolean)
+		.join(' ');
+
+/** Why some chosen files were not added; null when all were. */
+export const rejectedMessage = (
+	refusedNames: string[],
+	overLimit: number,
+	maxFiles: number,
+	unavailableTypes: string[],
+): string | null => {
+	const count = refusedNames.length + overLimit;
+	if (count === 0) return null;
+	const added = `${count} ${count === 1 ? 'file was' : 'files were'} not added.`;
+	if (refusedNames.length === 0) return `${added} The limit is ${maxFiles} files at a time.`;
+	// Every refused file is of a type that would work with parsing set up.
+	if (refusedNames.every((name) => isUnavailable(extensionOf(name), unavailableTypes)))
+		return `${added} ${unavailableNote(unavailableTypes)}`;
+	return `${added} Supported types: ${formatNames(acceptedExtensions(unavailableTypes))}.`;
+};
+
+/** What axios says when the answer carried no reason, as from a gateway's own error page. */
+const NO_REASON = /^Request failed with status code \d+$/;
+
+/** Why an upload was refused, in words the uploader can act on. */
+export const uploadErrorMessage = ({ status, message }: Partial<ApiError>): string => {
+	const reason = message != null && !NO_REASON.test(message) ? message : undefined;
+	switch (status) {
+		case 413:
+			// The reason names the limit: a transcript's is lower than a document's.
+			return reason ?? 'The file is too large. Split it into smaller files and upload them.';
+		case 422:
+			return reason ?? 'The file is not valid, or its type is not supported.';
+		case 503:
+			return 'File processing is not available right now, so the file was not uploaded. Try again in a few minutes.';
+		default:
+			return reason ?? 'The file could not be uploaded.';
+	}
+};

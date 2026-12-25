@@ -2,35 +2,40 @@
 // All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { ConversationUploadStatus } from '@/enums/conversationUploads';
-import { ingestLapsed, isProcessing } from '@/lib/queries/conversationUploads';
+import { ConversationUploadStatus, UploadKind } from '@/enums/documents';
+import { ingestLapsed, isProcessing } from '@/lib/queries/documents';
 import type {
-	ConversationUpload,
-	ConversationUploadSort,
-	ConversationUploadState,
-} from '@/types/conversationUploads';
+	UploadedConversation,
+	UploadedFile,
+	UploadedFileSort,
+	UploadedFileState,
+} from '@/types/documents';
 
 export type FileSortField = 'name' | 'type' | 'status' | 'size' | 'uploadedBy' | 'uploadedAt';
 
 /** What an upload's uploader renders as; no account reads as the rest of the app's authors do. */
-export const uploaderName = (upload: ConversationUpload): string =>
+export const uploaderName = (upload: UploadedFile): string =>
 	upload.uploaded_by_user?.name || upload.uploaded_by_user?.email || 'Auto Generated';
 
 /** Its turns are in, so its graph can be built again: a ready one, or one whose build failed. */
-export const canRebuild = (upload: ConversationUpload): boolean =>
-	upload.turns > 0 &&
+export const canRebuild = (upload: UploadedConversation): boolean =>
+	upload.conversation.turns > 0 &&
 	(upload.status === ConversationUploadStatus.Ready ||
 		upload.status === ConversationUploadStatus.Failed);
 
 /** The Status filter's options are these states, which the backend filters by. */
-export const STATE_LABEL: Record<ConversationUploadState, string> = {
+export const STATE_LABEL: Record<UploadedFileState, string> = {
 	ingesting: 'Ingesting',
 	ingest_stalled: 'Ingest stalled',
 	ingested: 'Waiting for graph',
 	building: 'Building graph',
+	queued: 'Queued',
+	parsing: 'Reading file',
+	embedding: 'Indexing',
 	ready: 'Ready',
 	build_failed: 'Graph build failed',
 	ingest_failed: 'Ingest failed',
+	failed: 'Failed',
 	deleting: 'Deleting',
 	delete_failed: 'Delete failed',
 };
@@ -39,31 +44,61 @@ export const STATE_LABEL: Record<ConversationUploadState, string> = {
  * The upload's state as the backend reads it. A failed build kept its turns; a
  * failed ingest has none. A failed delete stays deleting.
  */
-export const uploadState = (upload: ConversationUpload): ConversationUploadState => {
-	if (upload.status === ConversationUploadStatus.Deleting && upload.error) return 'delete_failed';
+export const uploadState = (upload: UploadedFile): UploadedFileState => {
+	if (upload.status === 'deleting' && upload.error) return 'delete_failed';
+	if (upload.kind === UploadKind.Document) return upload.status;
 	// An ingest that outlived its lease is not coming back by itself.
 	if (upload.status === ConversationUploadStatus.Ingesting && ingestLapsed(upload, Date.now()))
 		return 'ingest_stalled';
 	if (upload.status !== ConversationUploadStatus.Failed) return upload.status;
-	return upload.turns > 0 ? 'build_failed' : 'ingest_failed';
+	return upload.conversation.turns > 0 ? 'build_failed' : 'ingest_failed';
 };
 
-export const statusLabel = (upload: ConversationUpload): string => STATE_LABEL[uploadState(upload)];
+export const statusLabel = (upload: UploadedFile): string => STATE_LABEL[uploadState(upload)];
+
+/** What the status pill's tooltip adds; undefined when the label says it all. */
+export const statusDetail = (upload: UploadedFile): string | undefined => {
+	if (upload.kind === UploadKind.Document && upload.document.replaces_id != null) {
+		// An update is listed beside the version it is to replace until it is ready.
+		if (isProcessing(upload) && upload.status !== 'deleting')
+			return 'This is an update. The version it replaces is kept until it is ready.';
+		if (upload.status === 'failed')
+			return `${upload.error ?? 'The update failed.'} The version it was to replace is kept.`;
+	}
+	if (upload.error) return upload.error;
+	return uploadState(upload) === 'ingest_stalled'
+		? 'This ingest has run for over an hour and will not finish. Delete the file and upload it again.'
+		: undefined;
+};
+
+/** Who can find the file's content: a transcript is its uploader's memory, a document everyone's. */
+export const visibilityLabel = (upload: UploadedFile): string =>
+	upload.kind === UploadKind.Conversation ? 'Private to uploader' : 'Shared in this database';
+
+export const deleteMessage = (upload: UploadedFile): string => {
+	const ask = `Are you sure you want to delete "${upload.file_name}"?`;
+	const undo = 'This action cannot be undone.';
+	if (upload.kind === UploadKind.Conversation)
+		return `${ask} Its turns and graph are removed with it. ${undo}`;
+	if (upload.document.replaces_id != null)
+		return `${ask} Only this update is removed; the previous version stays. ${undo}`;
+	return `${ask} Its content will no longer be searchable. ${undo}`;
+};
 
 /** Why Rebuild Graph is unavailable for an upload; undefined when it is available. */
-export const rebuildBlockedReason = (upload: ConversationUpload): string | undefined => {
+export const rebuildBlockedReason = (upload: UploadedConversation): string | undefined => {
 	if (canRebuild(upload)) return undefined;
 	if (uploadState(upload) === 'delete_failed')
 		return 'The delete stopped with an error. Delete the file again.';
 	// An ingest still running has no turns yet either; it is waited for, not redone.
 	if (isProcessing(upload)) return 'Available once the current step has finished.';
-	if (upload.turns === 0)
+	if (upload.conversation.turns === 0)
 		return 'Nothing to rebuild: no turns were ingested from this file. Delete it and upload it again.';
 	return 'Available once the current step has finished.';
 };
 
 /** How the backend names each order the Sort menu offers. */
-export const SORT_PARAM: Record<FileSortField, ConversationUploadSort> = {
+export const SORT_PARAM: Record<FileSortField, UploadedFileSort> = {
 	name: 'name',
 	type: 'type',
 	status: 'status',
@@ -97,11 +132,8 @@ export const baseName = (fileName: string): string => {
 	return dot === -1 ? fileName : fileName.slice(0, dot);
 };
 
-/** The extension as shown in the File type column ("CSV"); empty when the name has none. */
-export const fileType = (fileName: string): string => {
-	const dot = extensionDot(fileName);
-	return dot === -1 ? '' : fileName.slice(dot + 1).toUpperCase();
-};
+/** The File type column's extension, so the filter matches what the table shows. */
+export const typeLabel = (upload: UploadedFile): string => upload.file_type || '—';
 
 /**
  * What the File name column shows per upload id: the name without its extension,
@@ -109,18 +141,21 @@ export const fileType = (fileName: string): string => {
  * case-sensitively, so "report.csv" and "report.CSV" are two files that both read
  * "report" and "CSV".
  */
-export const shownNames = (uploads: ConversationUpload[]): Map<string, string> => {
-	const looks = (fileName: string) => `${baseName(fileName)}\u0000${fileType(fileName)}`;
+export const shownNames = (uploads: UploadedFile[]): Map<string, string> => {
+	const looks = (upload: UploadedFile) =>
+		`${baseName(upload.file_name)}\u0000${upload.file_type}`;
 	const namesByLook = new Map<string, Set<string>>();
-	for (const { file_name } of uploads) {
-		const names = namesByLook.get(looks(file_name)) ?? new Set<string>();
-		names.add(file_name);
-		namesByLook.set(looks(file_name), names);
+	for (const upload of uploads) {
+		const names = namesByLook.get(looks(upload)) ?? new Set<string>();
+		names.add(upload.file_name);
+		namesByLook.set(looks(upload), names);
 	}
 	return new Map(
-		uploads.map(({ id, file_name }) => [
-			id,
-			(namesByLook.get(looks(file_name))?.size ?? 0) > 1 ? file_name : baseName(file_name),
+		uploads.map((upload) => [
+			upload.id,
+			(namesByLook.get(looks(upload))?.size ?? 0) > 1
+				? upload.file_name
+				: baseName(upload.file_name),
 		]),
 	);
 };
