@@ -1576,7 +1576,18 @@ class PostgresVDB:
         batch_size: int,
         *,
         keep_placement_rows: bool,
+        live_placements_sql: str | None = None,
     ) -> int:
+        live_guard = (
+            sql.SQL(
+                "AND NOT EXISTS ("
+                "SELECT 1 FROM ({live_sql}) AS live(id, db) "
+                "WHERE live.id = p.id AND live.db = p.db"
+                ")"
+            ).format(live_sql=sql.SQL(live_placements_sql))
+            if live_placements_sql is not None
+            else sql.SQL("")
+        )
         deleted = 0
         for start in range(0, len(placements), batch_size):
             batch = placements[start : start + batch_size]
@@ -1589,10 +1600,12 @@ class PostgresVDB:
                     WHERE t.langchain_metadata ->> 'id' = p.id
                       AND COALESCE(t.{database}, '') = p.db
                       AND t.langchain_id::text IS DISTINCT FROM p.keep
+                      {live_guard}
                     """
                 ).format(
                     table=sql.Identifier(self.schema_name, self.collection_name),
                     database=sql.Identifier(_DATABASE_METADATA_COLUMN),
+                    live_guard=live_guard,
                 ),
                 (
                     [i for i, _ in batch],
@@ -1639,12 +1652,18 @@ class PostgresVDB:
         confirm_removed: Callable[[set[tuple[str, str]]], set[tuple[str, str]]]
         | None = None,
         batch_size: int = 5000,
+        *,
+        advisory_locks: tuple[int, ...] = (),
+        live_placements_sql: str | None = None,
     ) -> int:
         """Lock the collection before re-confirming and pruning *placements*.
 
-        Acquires ``SHARE ROW EXCLUSIVE MODE`` first so any concurrent ``SHARE``
-        lock or write finishes before *confirm_removed* reads live state,
-        preventing a delayed delete from removing a restored placement.
+        Acquires any transaction-scoped *advisory_locks* first (matching the
+        model-import lock hierarchy), then acquires ``SHARE ROW EXCLUSIVE MODE``
+        on the VDB table so any concurrent ``SHARE`` lock or VDB write
+        finishes before *confirm_removed* reads live state. When
+        *live_placements_sql* is provided, the ``DELETE`` itself re-checks
+        ``NOT EXISTS`` against live committed rows in the same statement.
         """
         if not placements or not self._table_exists():
             return 0
@@ -1652,6 +1671,8 @@ class PostgresVDB:
         target = sql.Identifier(self.schema_name, self.collection_name)
         with psycopg.connect(self.connection_string) as conn:
             with conn.cursor() as cur:
+                for lock_id in advisory_locks:
+                    cur.execute("SELECT pg_advisory_xact_lock(%s)", (lock_id,))
                 cur.execute(
                     sql.SQL("LOCK TABLE {table} IN SHARE ROW EXCLUSIVE MODE").format(
                         table=target
@@ -1665,7 +1686,11 @@ class PostgresVDB:
                 if not confirmed:
                     return 0
                 return self._delete_placements_with_cursor(
-                    cur, confirmed, batch_size, keep_placement_rows=False
+                    cur,
+                    confirmed,
+                    batch_size,
+                    keep_placement_rows=False,
+                    live_placements_sql=live_placements_sql,
                 )
 
     def publish_placements(

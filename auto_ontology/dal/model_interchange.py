@@ -22,7 +22,19 @@ from collections import Counter
 from collections.abc import Callable, Iterable
 from typing import Any
 
-from sqlalchemy import Table, and_, any_, case, func, literal, select, tuple_, update
+from sqlalchemy import (
+    Table,
+    and_,
+    any_,
+    case,
+    func,
+    literal,
+    select,
+    tuple_,
+    union_all,
+    update,
+)
+from sqlalchemy.dialects import postgresql
 from sqlalchemy.dialects.postgresql import ARRAY, insert
 
 from auto_ontology.catalog.constants import Props
@@ -41,6 +53,7 @@ from auto_ontology.dal.session import store, write_transaction
 from auto_ontology.dal.sql_attributes import (
     detach_existing_sql_edges,
     fetch_sql_attribute_docs_by_id,
+    has_stored_sql,
     link_to_term,
 )
 from auto_ontology.dal.term_families import attribute_family_prefix
@@ -2463,40 +2476,171 @@ def build_semantic_rows(ids: list[str]) -> list[dict[str, Any]]:
     return _committed_semantic_rows(ids)[0]
 
 
-def build_all_semantic_rows(database_name: str | None = None) -> list[dict[str, Any]]:
+#: Session advisory lock shared between model import and semantic VDB pruning.
+MODEL_IMPORT_ADVISORY_LOCK = 0x414F494D  # AOIM: Auto-Ontology import model.
+
+
+def live_semantic_placements_sql() -> str:
+    """Compiled SQL yielding every live semantic ``(id, database_name)`` pair.
+
+    Embedded directly inside ``prune_placements``'s ``DELETE ... WHERE NOT
+    EXISTS`` statement so membership verification and VDB deletion evaluate
+    against live committed catalog tables in the same guarded step.
+    """
+    term_q = select(
+        s.term.c.id.label("id"),
+        func.coalesce(s.catalog_database.c.name, literal("")).label("db"),
+    ).select_from(
+        s.term.outerjoin(s.table__term, s.table__term.c.term_id == s.term.c.id)
+        .outerjoin(s.catalog_table, s.catalog_table.c.id == s.table__term.c.table_id)
+        .outerjoin(
+            s.catalog_schema, s.catalog_schema.c.id == s.catalog_table.c.schema_id
+        )
+        .outerjoin(
+            s.catalog_database,
+            s.catalog_database.c.id == s.catalog_schema.c.database_id,
+        )
+    )
+    col_attr_q = (
+        select(
+            s.column_attribute.c.id.label("id"),
+            s.catalog_database.c.name.label("db"),
+        )
+        .select_from(
+            s.column_attribute.join(
+                s.column__has_attribute,
+                s.column__has_attribute.c.attribute_id == s.column_attribute.c.id,
+            )
+            .join(
+                s.catalog_column,
+                s.catalog_column.c.id == s.column__has_attribute.c.column_id,
+            )
+            .join(s.catalog_table, s.catalog_table.c.id == s.catalog_column.c.table_id)
+            .join(
+                s.catalog_schema, s.catalog_schema.c.id == s.catalog_table.c.schema_id
+            )
+            .join(
+                s.catalog_database,
+                s.catalog_database.c.id == s.catalog_schema.c.database_id,
+            )
+        )
+        .where(s.column_attribute.c.source == SEMANTIC_SOURCE)
+    )
+    sql_attr_q = (
+        select(
+            s.sql_attribute.c.id.label("id"),
+            func.coalesce(s.catalog_database.c.name, literal("")).label("db"),
+        )
+        .select_from(
+            s.sql_attribute.join(
+                s.sql_attribute__term,
+                s.sql_attribute__term.c.attribute_id == s.sql_attribute.c.id,
+            )
+            .join(s.term, s.term.c.id == s.sql_attribute__term.c.term_id)
+            .outerjoin(s.table__term, s.table__term.c.term_id == s.term.c.id)
+            .outerjoin(
+                s.catalog_table, s.catalog_table.c.id == s.table__term.c.table_id
+            )
+            .outerjoin(
+                s.catalog_schema, s.catalog_schema.c.id == s.catalog_table.c.schema_id
+            )
+            .outerjoin(
+                s.catalog_database,
+                s.catalog_database.c.id == s.catalog_schema.c.database_id,
+            )
+        )
+        .where(has_stored_sql(s.sql_attribute.c.id))
+    )
+    ca_has_sql = (
+        select(literal(1))
+        .where(s.custom_analysis__sql.c.analysis_id == s.custom_analysis.c.id)
+        .correlate(s.custom_analysis)
+        .exists()
+    )
+    ca_q = (
+        select(
+            s.custom_analysis.c.id.label("id"),
+            func.coalesce(func.min(s.catalog_database.c.name), literal("")).label("db"),
+        )
+        .select_from(
+            s.custom_analysis.outerjoin(
+                s.custom_analysis__sql,
+                s.custom_analysis__sql.c.analysis_id == s.custom_analysis.c.id,
+            )
+            .outerjoin(
+                s.sql_query__table,
+                s.sql_query__table.c.sql_query_id
+                == s.custom_analysis__sql.c.sql_query_id,
+            )
+            .outerjoin(
+                s.catalog_table, s.catalog_table.c.id == s.sql_query__table.c.table_id
+            )
+            .outerjoin(
+                s.catalog_schema, s.catalog_schema.c.id == s.catalog_table.c.schema_id
+            )
+            .outerjoin(
+                s.catalog_database,
+                s.catalog_database.c.id == s.catalog_schema.c.database_id,
+            )
+        )
+        .where(ca_has_sql)
+        .group_by(s.custom_analysis.c.id)
+    )
+    pql_q = select(s.pql_analysis.c.id.label("id"), literal("").label("db"))
+    combined = union_all(term_q, col_attr_q, sql_attr_q, ca_q, pql_q)
+    return str(
+        combined.compile(
+            dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}
+        )
+    )
+
+
+def build_all_semantic_rows(
+    database_name: str | None = None,
+    ids: list[str] | None = None,
+) -> list[dict[str, Any]]:
     """All committed semantic VDB rows across every entity type.
 
     Covers ``Term``, ``ColumnAttribute``, ``SqlAttribute``,
-    ``CustomAnalysis``, and ``PqlAnalysis``. When *database_name* is given,
-    returns only rows placed in that database (where ``""`` selects rows
-    with no owning database).
+    ``CustomAnalysis``, and ``PqlAnalysis``. When *ids* is provided, only reads
+    committed rows for those entity ids instead of scanning the catalog. When
+    *database_name* is given, returns only rows placed in that database (where
+    ``""`` selects rows with no owning database).
     """
     from auto_ontology.dal.custom_analyses import fetch_all_custom_analysis_embed_rows
     from auto_ontology.dal.pql_analyses import fetch_all_pql_analysis_embed_rows
 
-    term_ids = [
-        r["id"] for r in store().query_read(select(s.term.c.id).order_by(s.term.c.id))
-    ]
-    attr_ids = [
-        r["id"]
-        for r in store().query_read(
-            select(s.column_attribute.c.id)
-            .where(s.column_attribute.c.source == SEMANTIC_SOURCE)
-            .order_by(s.column_attribute.c.id)
-        )
-    ]
-    sql_attr_ids = [
-        r["id"]
-        for r in store().query_read(
-            select(s.sql_attribute.c.id).order_by(s.sql_attribute.c.id)
-        )
-    ]
+    if ids is not None and not ids:
+        return []
+
     rows: list[dict[str, Any]] = []
-    all_ids = [*term_ids, *attr_ids, *sql_attr_ids]
+    if ids is None:
+        term_ids = [
+            r["id"]
+            for r in store().query_read(select(s.term.c.id).order_by(s.term.c.id))
+        ]
+        attr_ids = [
+            r["id"]
+            for r in store().query_read(
+                select(s.column_attribute.c.id)
+                .where(s.column_attribute.c.source == SEMANTIC_SOURCE)
+                .order_by(s.column_attribute.c.id)
+            )
+        ]
+        sql_attr_ids = [
+            r["id"]
+            for r in store().query_read(
+                select(s.sql_attribute.c.id).order_by(s.sql_attribute.c.id)
+            )
+        ]
+        all_ids = [*term_ids, *attr_ids, *sql_attr_ids]
+    else:
+        all_ids = list(ids)
+
     if all_ids:
         rows.extend(_committed_semantic_rows(all_ids)[0])
-    rows.extend(fetch_all_custom_analysis_embed_rows())
-    rows.extend(fetch_all_pql_analysis_embed_rows())
+    rows.extend(fetch_all_custom_analysis_embed_rows(analysis_ids=ids))
+    rows.extend(fetch_all_pql_analysis_embed_rows(analysis_ids=ids))
     if database_name is not None:
         rows = [
             row

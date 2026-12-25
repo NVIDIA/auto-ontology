@@ -333,10 +333,12 @@ def test_prune_placements_acquires_lock_before_rechecking_and_deleting(
 
         def execute(self, query: object, params: tuple = ()) -> None:
             sql_text = str(query)
-            if "LOCK TABLE" in sql_text:
+            if "pg_advisory_xact_lock" in sql_text:
+                events.append(("advisory_lock", params))
+            elif "LOCK TABLE" in sql_text:
                 events.append(("lock", sql_text))
             elif "DELETE FROM" in sql_text:
-                events.append(("delete", params[:2]))
+                events.append(("delete", (sql_text, params[:2])))
 
         def __enter__(self) -> FakeCursor:
             return self
@@ -366,13 +368,22 @@ def test_prune_placements_acquires_lock_before_rechecking_and_deleting(
         events.append(("confirm", sorted(candidates)))
         return {("gone", "db_a")}
 
-    deleted = vdb.prune_placements([("t1", "db_b"), ("gone", "db_a")], confirm)
+    deleted = vdb.prune_placements(
+        [("t1", "db_b"), ("gone", "db_a")],
+        confirm,
+        advisory_locks=(12345,),
+        live_placements_sql="SELECT id, db FROM live",
+    )
 
     assert deleted == 1
-    assert events[0][0] == "lock"
-    assert "SHARE ROW EXCLUSIVE MODE" in events[0][1]
-    assert events[1] == ("confirm", [("gone", "db_a"), ("t1", "db_b")])
-    assert events[2] == ("delete", (["gone"], ["db_a"]))
+    assert events[0] == ("advisory_lock", (12345,))
+    assert events[1][0] == "lock"
+    assert "SHARE ROW EXCLUSIVE MODE" in events[1][1]
+    assert events[2] == ("confirm", [("gone", "db_a"), ("t1", "db_b")])
+    assert events[3][0] == "delete"
+    assert "NOT EXISTS" in events[3][1][0]
+    assert "SELECT id, db FROM live" in events[3][1][0]
+    assert events[3][1][1] == (["gone"], ["db_a"])
 
 
 def test_publish_placements_locks_filters_upserts_and_deletes_superseded(
@@ -518,7 +529,7 @@ def test_two_session_delayed_prune_keeps_reattached_placement() -> None:
 
             deadline = time.monotonic() + 5.0
             blocked = False
-            with psycopg.connect(dsn) as observer:
+            with psycopg.connect(dsn, autocommit=True) as observer:
                 while time.monotonic() < deadline:
                     row_wait = observer.execute(
                         "SELECT 1 FROM pg_stat_activity "

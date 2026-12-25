@@ -43,6 +43,8 @@ class _FakeSemanticVDB:
         self.written: list[tuple[str, str]] = []
         self.deleted_placements: list[list[tuple[str, str]]] = []
         self.superseded: list[dict[tuple[str, str], list[str]]] = []
+        self.advisory_locks: list[tuple[int, ...]] = []
+        self.live_sql_seen: list[str | None] = []
 
     def fetch_placement_rows_for_diff(
         self, labels: list[str], *, database_name: str | None = None
@@ -57,8 +59,13 @@ class _FakeSemanticVDB:
         self,
         placements: list[tuple[str, str]],
         confirm_removed: Any = None,
+        *,
+        advisory_locks: tuple[int, ...] = (),
+        live_placements_sql: str | None = None,
     ) -> int:
         self.calls.append("prune_placements")
+        self.advisory_locks.append(advisory_locks)
+        self.live_sql_seen.append(live_placements_sql)
         target = (
             sorted(confirm_removed(set(placements)))
             if confirm_removed is not None
@@ -383,12 +390,16 @@ def test_build_all_semantic_rows_collects_all_five_labels(
     monkeypatch.setattr(
         ca_dal,
         "fetch_all_custom_analysis_embed_rows",
-        lambda: [_row("ca1", "db_a", "custom_analysis: CA1", label="CustomAnalysis")],
+        lambda analysis_ids=None: [
+            _row("ca1", "db_a", "custom_analysis: CA1", label="CustomAnalysis")
+        ],
     )
     monkeypatch.setattr(
         pql_dal,
         "fetch_all_pql_analysis_embed_rows",
-        lambda: [_row("pql1", None, "pql_analysis: PQL1", label="PqlAnalysis")],
+        lambda analysis_ids=None: [
+            _row("pql1", None, "pql_analysis: PQL1", label="PqlAnalysis")
+        ],
     )
 
     all_rows = mi.build_all_semantic_rows()
@@ -413,7 +424,7 @@ def test_fetch_all_analysis_embed_rows_batched(
     monkeypatch.setattr(
         ca_dal,
         "_custom_analysis_docs",
-        lambda analysis_id: [
+        lambda analysis_id=None, analysis_ids=None: [
             {
                 "id": "ca-1",
                 "name": "CA1",
@@ -443,7 +454,7 @@ def test_fetch_all_analysis_embed_rows_batched(
     monkeypatch.setattr(
         pql_dal,
         "_pql_analysis_docs",
-        lambda analysis_id: [
+        lambda analysis_id=None, analysis_ids=None: [
             {"id": "pql-1", "name": "Churn", "text": "pql_analysis: Churn"}
         ],
     )
@@ -626,3 +637,125 @@ def test_concurrent_edit_or_delete_during_embed_skips_stale_publish(
     assert written == 1
     assert vdb.written == [("t3", "db_a")]
     assert vdb.superseded == [{("t3", "db_a"): ["r3"]}]
+
+
+def test_filter_current_loads_only_chunk_ids(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import auto_ontology.utils.semantic_embed_sync as mod
+
+    vdb = _FakeSemanticVDB({})
+    calls: list[tuple[str | None, list[str] | None]] = []
+
+    def build_rows(
+        database_name: str | None = None, ids: list[str] | None = None
+    ) -> list[dict[str, Any]]:
+        calls.append((database_name, ids))
+        all_rows = [
+            _row("t1", "db_a", "Term: T1."),
+            _row("t2", "db_a", "Term: T2."),
+        ]
+        if ids is None:
+            return all_rows
+        return [r for r in all_rows if r["metadata"]["id"] in ids]
+
+    monkeypatch.setattr(mod, "get_semantic_vdb", lambda: vdb)
+    monkeypatch.setattr(mod, "build_all_semantic_rows", build_rows)
+
+    def chunked(rows: Any, params: Any, label: str = "") -> Any:
+        items = list(rows)
+        for item in items:
+            yield pd.DataFrame(
+                [{**item, "metadata": {**item["metadata"], "embedding": [0.1]}}]
+            )
+
+    monkeypatch.setattr(mod, "batch_embed_chunks", chunked)
+
+    written = mod.sync_semantic_embeddings(_params(), database_name="db_a")
+
+    assert written == 2
+    assert calls == [("db_a", None), ("db_a", ["t1"]), ("db_a", ["t2"])]
+
+
+def test_prune_passes_advisory_lock_and_live_sql(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import auto_ontology.utils.semantic_embed_sync as mod
+    from auto_ontology.dal.model_interchange import MODEL_IMPORT_ADVISORY_LOCK
+
+    vdb = _FakeSemanticVDB(
+        {
+            ("t1", "db_a"): [("Term: T1.", "embed-v1", "r1")],
+            ("gone", "db_a"): [("Term: Gone.", "embed-v1", "r2")],
+        }
+    )
+    monkeypatch.setattr(mod, "get_semantic_vdb", lambda: vdb)
+    monkeypatch.setattr(
+        mod, "build_all_semantic_rows", lambda **kw: [_row("t1", "db_a", "Term: T1.")]
+    )
+    monkeypatch.setattr(
+        mod, "live_semantic_placements_sql", lambda: "SELECT 't1', 'db_a'"
+    )
+    _install_embed_ok(monkeypatch, mod)
+
+    mod.sync_semantic_embeddings(_params(), prune=True)
+
+    assert vdb.advisory_locks == [(MODEL_IMPORT_ADVISORY_LOCK,)]
+    assert vdb.live_sql_seen == ["SELECT 't1', 'db_a'"]
+
+
+def test_build_all_semantic_rows_and_analysis_fetches_accept_ids(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import auto_ontology.dal.custom_analyses as ca_dal
+    import auto_ontology.dal.model_interchange as mi
+    import auto_ontology.dal.pql_analyses as pql_dal
+
+    seen_ids: list[list[str]] = []
+
+    assert ca_dal.fetch_all_custom_analysis_embed_rows(analysis_ids=[]) == []
+    assert pql_dal.fetch_all_pql_analysis_embed_rows(analysis_ids=[]) == []
+
+    monkeypatch.setattr(mi, "store", lambda: pytest.fail("must not scan all ids"))
+    monkeypatch.setattr(
+        mi,
+        "_committed_semantic_rows",
+        lambda ids: (
+            seen_ids.append(list(ids)) or [_row("t1", "db_a", "Term: T1.")],
+            {"t1"},
+        ),
+    )
+    monkeypatch.setattr(
+        ca_dal,
+        "fetch_all_custom_analysis_embed_rows",
+        lambda analysis_ids=None: (
+            seen_ids.append(list(analysis_ids or []))
+            or [_row("ca1", "db_a", "custom_analysis: CA1", label="CustomAnalysis")]
+        ),
+    )
+    monkeypatch.setattr(
+        pql_dal,
+        "fetch_all_pql_analysis_embed_rows",
+        lambda analysis_ids=None: seen_ids.append(list(analysis_ids or [])) or [],
+    )
+
+    rows = mi.build_all_semantic_rows(ids=["t1", "ca1"])
+    assert [r["metadata"]["id"] for r in rows] == ["t1", "ca1"]
+    assert seen_ids == [["t1", "ca1"], ["t1", "ca1"], ["t1", "ca1"]]
+    assert mi.build_all_semantic_rows(ids=[]) == []
+
+
+def test_live_semantic_placements_sql_compiles_for_all_labels() -> None:
+    from auto_ontology.dal.model_interchange import live_semantic_placements_sql
+
+    compiled = live_semantic_placements_sql()
+    for table in (
+        "term",
+        "column_attribute",
+        "sql_attribute",
+        "custom_analysis",
+        "pql_analysis",
+    ):
+        assert table in compiled
+    assert "%s" not in compiled
+    assert ":" not in compiled

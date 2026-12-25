@@ -262,7 +262,10 @@ def delete_pql_analysis_node(analysis_id: str) -> bool:
 # ---------------------------------------------------------------------------
 
 
-def _pql_analysis_docs(analysis_id: str | None) -> list[dict[str, Any]]:
+def _pql_analysis_docs(
+    analysis_id: str | None = None,
+    analysis_ids: list[str] | None = None,
+) -> list[dict[str, Any]]:
     """Embedding-ready docs — **the question text only**.
 
     The PQL body is deliberately not embedded. Retrieval here is
@@ -270,11 +273,15 @@ def _pql_analysis_docs(analysis_id: str | None) -> list[dict[str, Any]]:
     match is found. Embedding it would push the vector toward query syntax and
     away from the question a user actually asks.
     """
+    if analysis_ids is not None and not analysis_ids:
+        return []
     statement = select(
         s.pql_analysis.c.id, s.pql_analysis.c.name, s.pql_analysis.c.description
     )
     if analysis_id is not None:
         statement = statement.where(s.pql_analysis.c.id == analysis_id)
+    if analysis_ids is not None:
+        statement = statement.where(s.pql_analysis.c.id.in_(list(analysis_ids)))
 
     docs: list[dict[str, Any]] = []
     for row in store().query_read(statement.order_by(s.pql_analysis.c.id)):
@@ -307,11 +314,15 @@ def embed_pql_analyses(
     embed_rows_into_vdb(rows, embed_params, vdb, what="PqlAnalysis")
 
 
-def fetch_all_pql_analysis_embed_rows() -> list[dict[str, Any]]:
-    """Every committed ``PqlAnalysis`` shaped for the semantic VDB."""
+def fetch_all_pql_analysis_embed_rows(
+    analysis_ids: list[str] | None = None,
+) -> list[dict[str, Any]]:
+    """Committed ``PqlAnalysis`` rows shaped for the semantic VDB."""
     from auto_ontology.utils.embedding import docs_to_embed_rows
 
-    docs = _pql_analysis_docs(None)
+    if analysis_ids is not None and not analysis_ids:
+        return []
+    docs = _pql_analysis_docs(analysis_ids=analysis_ids)
     if not docs:
         return []
     return docs_to_embed_rows(docs, database_name=None, default_label=_LABEL)

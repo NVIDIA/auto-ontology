@@ -516,7 +516,10 @@ def delete_custom_analysis_node(analysis_id: str) -> None:
 # ---------------------------------------------------------------------------
 
 
-def _custom_analysis_docs(analysis_id: str | None) -> list[dict[str, Any]]:
+def _custom_analysis_docs(
+    analysis_id: str | None = None,
+    analysis_ids: list[str] | None = None,
+) -> list[dict[str, Any]]:
     """Embedding-ready docs.
 
     The text format is what gets embedded, so a changed separator silently
@@ -524,6 +527,8 @@ def _custom_analysis_docs(analysis_id: str | None) -> list[dict[str, Any]]:
     fails — retrieval just quietly degrades. Reproduced literally, including a
     blank description being omitted rather than rendered as an empty clause.
     """
+    if analysis_ids is not None and not analysis_ids:
+        return []
     statement = (
         select(
             s.custom_analysis.c.id,
@@ -536,6 +541,8 @@ def _custom_analysis_docs(analysis_id: str | None) -> list[dict[str, Any]]:
     )
     if analysis_id is not None:
         statement = statement.where(s.custom_analysis.c.id == analysis_id)
+    if analysis_ids is not None:
+        statement = statement.where(s.custom_analysis.c.id.in_(list(analysis_ids)))
 
     docs: list[dict[str, Any]] = []
     for row in store().query_read(statement):
@@ -577,15 +584,19 @@ def embed_custom_analyses(
     embed_rows_into_vdb(rows, embed_params, vdb, what="CustomAnalysis")
 
 
-def fetch_all_custom_analysis_embed_rows() -> list[dict[str, Any]]:
-    """Every committed ``CustomAnalysis`` shaped for the semantic VDB, batched."""
+def fetch_all_custom_analysis_embed_rows(
+    analysis_ids: list[str] | None = None,
+) -> list[dict[str, Any]]:
+    """Committed ``CustomAnalysis`` rows shaped for the semantic VDB, batched."""
     from auto_ontology.utils.embedding import docs_to_embed_rows
 
-    docs = _custom_analysis_docs(None)
+    if analysis_ids is not None and not analysis_ids:
+        return []
+    docs = _custom_analysis_docs(analysis_ids=analysis_ids)
     if not docs:
         return []
 
-    db_rows = store().query_read(
+    stmt = (
         select(
             s.custom_analysis__sql.c.analysis_id,
             func.min(s.catalog_database.c.name).label("database_name"),
@@ -611,6 +622,9 @@ def fetch_all_custom_analysis_embed_rows() -> list[dict[str, Any]]:
         )
         .group_by(s.custom_analysis__sql.c.analysis_id)
     )
+    if analysis_ids is not None:
+        stmt = stmt.where(s.custom_analysis__sql.c.analysis_id.in_(list(analysis_ids)))
+    db_rows = store().query_read(stmt)
     db_by_id = {row["analysis_id"]: str(row["database_name"]) for row in db_rows}
     rows: list[dict[str, Any]] = []
     for doc in docs:

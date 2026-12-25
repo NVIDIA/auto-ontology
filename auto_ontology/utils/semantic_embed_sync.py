@@ -21,7 +21,11 @@ import shlex
 from typing import Any
 
 from auto_ontology.catalog.constants import Labels
-from auto_ontology.dal.model_interchange import build_all_semantic_rows
+from auto_ontology.dal.model_interchange import (
+    MODEL_IMPORT_ADVISORY_LOCK,
+    build_all_semantic_rows,
+    live_semantic_placements_sql,
+)
 from auto_ontology.semantic.constants import (
     LABEL_COLUMN_ATTRIBUTE,
     LABEL_PQL_ANALYSIS,
@@ -69,9 +73,16 @@ def _metadata_key(row: dict[str, Any]) -> dict[str, Any]:
 
 def _build_placement_map(
     database_name: str | None,
+    *,
+    ids: list[str] | None = None,
 ) -> dict[tuple[str, str], dict[str, Any]]:
     deduped: dict[tuple[str, str], dict[str, Any]] = {}
-    for row in build_all_semantic_rows(database_name=database_name):
+    rows = (
+        build_all_semantic_rows(database_name=database_name)
+        if ids is None
+        else build_all_semantic_rows(database_name=database_name, ids=ids)
+    )
+    for row in rows:
         key = _placement_key(row)
         if key is not None:
             deduped[key] = row
@@ -157,7 +168,12 @@ def sync_semantic_embeddings(
 
     if diff.removed:
         if prune:
-            vdb.prune_placements(sorted(diff.removed), _confirm_removed)
+            vdb.prune_placements(
+                sorted(diff.removed),
+                _confirm_removed,
+                advisory_locks=(MODEL_IMPORT_ADVISORY_LOCK,),
+                live_placements_sql=live_semantic_placements_sql(),
+            )
         else:
             logger.info(
                 "Semantic embeddings (%s): %d orphaned placement(s) kept "
@@ -167,7 +183,14 @@ def sync_semantic_embeddings(
             )
 
     def _filter_current(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        live_map = _build_placement_map(database_name)
+        chunk_ids = sorted(
+            {
+                str(node_id)
+                for item in items
+                if (node_id := (item.get("metadata") or {}).get("id"))
+            }
+        )
+        live_map = _build_placement_map(database_name, ids=chunk_ids)
         current: list[dict[str, Any]] = []
         for item in items:
             key = _placement_key(item)
