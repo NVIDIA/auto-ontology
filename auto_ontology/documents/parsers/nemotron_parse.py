@@ -121,6 +121,16 @@ def parsing_available() -> bool:
     return not host.endswith(".nvidia.com") or bool(resolve("PARSE", "API_KEY"))
 
 
+def _setting(name: str, default: int) -> int:
+    try:
+        return _positive(name, default)
+    except ValueError:
+        raise ParserUnavailableError(
+            "The page reader's settings are not valid. An administrator should "
+            f"set {name} to a whole number above 0."
+        ) from None
+
+
 def fit_image(image: Image.Image) -> Image.Image:
     """*image* as opaque RGB, shrunk if needed to the size the model reads."""
     if image.mode.startswith("I;16"):
@@ -202,6 +212,8 @@ class ParseClient:
         else:
             self._url = f"{endpoint}/chat/completions"
         self._model = parse_model()
+        timeout = _setting("PARSE_TIMEOUT_SECONDS", 120)
+        self._concurrency = _setting("PARSE_MAX_CONCURRENCY", 4)
         api_key = resolve("PARSE", "API_KEY")
         headers = {"Accept": "application/json"}
         if api_key:
@@ -209,7 +221,7 @@ class ParseClient:
         try:
             self._http = httpx.Client(
                 headers=headers,
-                timeout=_positive("PARSE_TIMEOUT_SECONDS", 120),
+                timeout=timeout,
                 transport=transport,
             )
         except (ValueError, OSError, httpx.InvalidURL) as exc:
@@ -220,7 +232,6 @@ class ParseClient:
                 "should check PARSE_API_KEY and the proxy and certificate "
                 f"settings ({type(exc).__name__})."
             ) from None
-        self._concurrency = _positive("PARSE_MAX_CONCURRENCY", 4)
         self._pool = ThreadPoolExecutor(max_workers=self._concurrency)
         self._closing = threading.Event()
 
@@ -486,7 +497,8 @@ _BREAK = re.compile(r"\\newline\b|<br\s*/?>|\s+", re.IGNORECASE)
 # The model writes the spans, so a page can ask for any number: a wider table
 # than this is a misreading, not a table.
 _MAX_COLUMNS = 512
-# The same for HTML, where a row can be repeated without being written out.
+# The most a table may grow to, by the text its merged cells repeat or by the
+# cells its short rows are padded with.
 _MAX_TABLE_CHARS = 4_000_000
 
 #: A piece of a region: whether it is a table, and its text or markdown.
@@ -541,9 +553,12 @@ def _outermost(edge: re.Pattern[str], text: str) -> Iterator[tuple[int, int]]:
 
 
 def _markdown(rows: list[list[str]]) -> list[Piece]:
+    """*rows* as a table. ``ValueError`` if short rows make it far too large."""
     if not rows:
         return []
     width = max(len(row) for row in rows)
+    if width * len(rows) > _MAX_TABLE_CHARS:
+        raise ValueError("too large")
     lines = ["| " + " | ".join(row + [""] * (width - len(row))) + " |" for row in rows]
     lines.insert(1, "|" + " --- |" * width)
     return [(True, "\n".join(lines))]
@@ -596,6 +611,7 @@ def _rows(body: str) -> list[list[str]]:
     rows: list[list[str]] = []
     # Column -> (rows still covered, text) for merged cells above.
     covered: dict[int, tuple[int, str]] = {}
+    size = 0
     for source in _split_rows(body):
         if not source.strip():
             continue
@@ -615,6 +631,9 @@ def _rows(body: str) -> list[list[str]]:
                 else:
                     row.append(text)
                     below[column] = (row_span - 1, text)
+                size += len(row[-1]) + 1
+                if size > _MAX_TABLE_CHARS:
+                    raise ValueError("too large")
         covered = below
         if any(row):
             rows.append(row)

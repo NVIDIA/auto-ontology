@@ -23,14 +23,17 @@ __all__ = ["SectionStack", "TextParser", "markdown_table"]
 
 _HEADING = re.compile(r" {0,3}(#{1,6})(?=[ \t]|$)")
 _UNDERLINE = re.compile(r" {0,3}(=+|-+)")
-#: Backticks after opening ones make the line inline code, not a fence.
-_FENCE = re.compile(r" {0,3}(`{3,}(?!.*`)|~{3,})")
+#: Backticks after opening ones make the line inline code, not a fence. The
+#: run is possessive: giving backticks back only to scan the rest of the line
+#: again would take minutes on a long run.
+_FENCE = re.compile(r" {0,3}(`{3,}+(?!.*`)|~{3,})")
 _TABLE_RULE_CELL = re.compile(r":?-+:?")
 #: A line that opens a list item, a quote or a table row: a rule under it is a
 #: divider, not a heading's underline.
 _BLOCK_START = re.compile(r" {0,3}(?:[-*+>|]|\d+[.)])(?:\s|$)| {4}|\t")
-#: A line that starts a value in YAML front matter.
-_YAML_KEY = re.compile(r"""["']?\w[\w .-]*["']?:(?:\s|$)""")
+#: A line that starts a value in YAML front matter. The key may have a colon in
+#: it, as ``og:title`` does: only one before a space ends it.
+_YAML_KEY = re.compile(r"""(?:"[^"]*"|'[^']*'|[\w$][\w .:/$@+-]*):(?:\s|$)""")
 
 
 class SectionStack:
@@ -168,19 +171,24 @@ def _front_matter_end(lines: list[str]) -> int:
 
     0 when there is none: a file can also open with a divider, and then what
     follows, up to the next divider, is its text.
+
+    A ``#`` line with a blank one after it can be a comment or a heading. The
+    end tells them apart: a divider needs a blank line before it, or it would
+    underline the text above.
     """
     if lines[0].rstrip() != "---" or not "".join(lines[1:2]).strip():
         return 0
-    has_key = False
+    has_key = has_heading = False
     for at, line in enumerate(lines[1:], start=1):
         if line.rstrip() == "---":
+            if has_heading and not lines[at - 1].strip():
+                return 0
             return at + 1 if has_key else 0
         if _YAML_KEY.match(line):
             has_key = True
         elif line.startswith("#"):
-            # A comment sits on what it describes; a heading has a line to itself.
             if not "".join(lines[at + 1 : at + 2]).strip():
-                return 0
+                has_heading = True
         elif line.strip() and not line.startswith((" ", "\t", "- ", "]", "}")):
             return 0
     return 0

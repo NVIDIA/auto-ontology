@@ -10,6 +10,7 @@ import io
 import struct
 import zlib
 from collections.abc import Callable
+from dataclasses import replace
 
 import httpx
 import pytest
@@ -70,7 +71,7 @@ def _bomb(width: int, height: int) -> bytes:
     )
 
 
-def _deck(*images: bytes, caption: str = "") -> ParsedDocument:
+def _deck(*images: bytes | None, caption: str = "") -> ParsedDocument:
     return ParsedDocument(
         file_type=FileType.PPTX,
         elements=(
@@ -169,6 +170,21 @@ def test_pictures_over_the_cap_are_skipped(
     assert _counts(document) == (4, 2, 2)
 
 
+@pytest.mark.parametrize("counted", [0, 4])
+def test_a_picture_without_bytes_is_counted_as_skipped(
+    reader: Install, counted: int
+) -> None:
+    """Also one the parser counted that left no element: 4 pictures, 3 figures."""
+    reader(lambda _: _answer("text"))
+    deck = _deck(_picture(), None, b"", caption="Figure")
+
+    document = read_pictures(replace(deck, picture_count=counted))
+
+    count = max(counted, 3)
+    assert _counts(document) == (count, 1, count - 1)
+    assert all(element.image is None for element in document.elements)
+
+
 def test_a_failed_picture_does_not_fail_the_document(reader: Install) -> None:
     answers = iter([httpx.Response(422), _answer("second")])
     reader(lambda _: next(answers))
@@ -214,9 +230,11 @@ def test_an_invalid_address_does_not_fail_the_document(
         ("PARSE_ENDPOINT", "http://parse..internal/v1"),
         ("PARSE_ENDPOINT", f"http://{'a' * 64}.internal/v1"),
         ("PARSE_API_KEY", "nvapi-t\u00e9st"),
+        ("PARSE_TIMEOUT_SECONDS", "2m"),
+        ("PARSE_MAX_CONCURRENCY", "many"),
         ("HTTPS_PROXY", "unknown://proxy"),
     ],
-    ids=["empty label", "long label", "key", "proxy"],
+    ids=["empty label", "long label", "key", "timeout", "concurrency", "proxy"],
 )
 def test_a_setting_that_cannot_be_used_does_not_fail_the_document(
     reader: Install, monkeypatch: pytest.MonkeyPatch, name: str, value: str

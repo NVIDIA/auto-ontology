@@ -92,6 +92,11 @@ class PdfParser:
                     raise ParseFailedError(
                         f"Page {number} could not be read. {exc}"
                     ) from exc
+        if not elements:
+            raise ParseFailedError(
+                "No text was found in this pdf. Its pages are blank, or have "
+                "nothing on them that can be read."
+            )
         return ParsedDocument(
             file_type=self._file_type,
             elements=tuple(elements),
