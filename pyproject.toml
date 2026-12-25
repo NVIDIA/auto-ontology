@@ -67,6 +67,9 @@ dependencies = [
     "regex>=2026.7.19",
     "google-cloud-bigquery>=3.30.0",
     "oracledb>=26.1.0",
+    "docling-slim[convert-core,format-html,format-office]>=2.159.2",
+    "pypdfium2>=5.16.0",
+    "pillow>=13.0.0",
 ]
 
 [project.optional-dependencies]
