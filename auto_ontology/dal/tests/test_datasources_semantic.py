@@ -640,7 +640,7 @@ def test_columns_whose_count_could_not_run_are_linked_by_a_later_compile(
     monkeypatch.setattr(
         semantic_fk,
         "_vector_hits",
-        lambda _col, _retriever, db: [
+        lambda _col, _retriever, db, **_k: [
             {"metadata": {"id": keys[db], "table_id": "accounts"}}
         ],
     )

@@ -2212,12 +2212,25 @@ _REAL_PICK = semantic_fk._llm_pick_hit
 _REAL_HITS = semantic_fk._vector_hits
 
 
-def _vector_store_down() -> AbstractContextManager[Any]:
-    """The real search, up to a vector store that lost its connection."""
+_STORE_DOWN = OSError("connection lost")
+_STORED_HIT = [
+    (
+        SimpleNamespace(
+            page_content="customers.customer_id",
+            metadata={"id": "customers-id", "table_id": "customers-table"},
+        ),
+        0.1,
+    )
+]
+
+
+def _vector_store(*answers: Exception | list) -> AbstractContextManager[Any]:
+    """The real search, up to a store that gives each of its two queries an answer."""
     vdb = PostgresVDB(connection_string="postgresql://unused")
-    search = MagicMock(side_effect=OSError("connection lost"))
+    search = MagicMock(side_effect=answers)
     store = SimpleNamespace(similarity_search_with_score_by_vector=search)
     vdb._get_store = lambda: store  # type: ignore[method-assign]
+    vdb._get_engine = lambda: None  # type: ignore[method-assign]
     retriever = Retriever(vdb, EmbedParams("model", "http://unused"))
     retriever._embed_query = lambda _text: [0.1]  # type: ignore[method-assign]
     return patch.multiple(
@@ -2406,7 +2419,7 @@ def test_a_pending_check_stays_pending_until_it_has_run(
     down = {
         "no-embedding-key": patch(f"{module}._build_retriever", return_value=None),
         "embedding": patch(f"{module}._vector_hits", side_effect=ValueError("503")),
-        "vector-search": _vector_store_down(),
+        "vector-search": _vector_store(_STORE_DOWN, _STORE_DOWN),
         "model": patch(f"{module}._llm_pick_hit", _REAL_PICK),
         "meaning-check": patch(f"{module}._dense_key_share", return_value=1.0),
     }[outage]
@@ -2436,11 +2449,41 @@ def test_the_values_still_find_a_link_when_the_vector_search_fails(
             | {"fk_check_pending": was_pending}
         ],
         keys=[_customer_key(first=1000)],
-        outage=_vector_store_down(),
+        outage=_vector_store(_STORE_DOWN, _STORE_DOWN),
     )
 
     assert links == {("source-column", "customers-id")}
     assert deferred == set()
+
+
+@pytest.mark.parametrize("was_pending", [True, False])
+@pytest.mark.parametrize("is_picked", [True, False])
+@pytest.mark.parametrize(
+    "answers",
+    [
+        pytest.param((_STORED_HIT, _STORE_DOWN), id="name-search-fails"),
+        pytest.param((_STORE_DOWN, _STORED_HIT), id="first-search-fails"),
+    ],
+)
+def test_one_failed_vector_search_keeps_the_hits_of_the_other(
+    answers: tuple, is_picked: bool, was_pending: bool
+) -> None:
+    """A hit that is picked links the column; without one, a retry is still owed."""
+    links, deferred = _compile_fks(
+        None,
+        columns=[
+            _fk_column([1000, 1003], name="customer_id")
+            | {"fk_check_pending": was_pending}
+        ],
+        pick=lambda _col, hits, **_kwargs: (
+            hits[0]["metadata"]["id"] if is_picked else None
+        ),
+        validate=False,
+        outage=_vector_store(*answers),
+    )
+
+    assert links == ({("source-column", "customers-id")} if is_picked else set())
+    assert deferred == ({"source-column"} if was_pending and not is_picked else set())
 
 
 def test_a_pending_check_that_ran_is_decided() -> None:

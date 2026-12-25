@@ -860,16 +860,9 @@ def _resolve_via_vdb(
     *trace*, when given, records which of these paths chose the result and
     what it measured.
     """
-    try:
-        found = _vector_hits(col, retriever, database_name)
-    except VectorSearchError:
-        # The values may still show the target, so the search goes on without.
-        found = []
-        if trace is not None:
-            trace.no_answer()
     hits = [
         hit
-        for hit in found
+        for hit in _vector_hits(col, retriever, database_name, trace=trace)
         if not families.crosses(
             col.get("table_id"), (hit.get("metadata") or {}).get("table_id")
         )
@@ -898,6 +891,8 @@ def _vector_hits(
     col: dict[str, Any],
     retriever: Retriever,
     database_name: str,
+    *,
+    trace: _Trace | None = None,
 ) -> list[dict[str, Any]]:
     """Up to 6 unique ColumnAttribute hits resembling *col*.
 
@@ -906,8 +901,8 @@ def _vector_hits(
     description. The FK column itself is excluded, and so are candidates whose
     owning column is not unique, which cannot be the referenced key; another
     key of its own table stays, as a possible self-reference. The hit's
-    ``metadata["id"]`` is the ColumnAttribute id. Raises ``VectorSearchError``
-    when the store cannot be searched.
+    ``metadata["id"]`` is the ColumnAttribute id. A query the store cannot run
+    adds no hits, and *trace* records that it went unanswered.
     """
     vdb_kwargs = {
         "where": {
@@ -916,15 +911,20 @@ def _vector_hits(
             "is_unique": True,
         }
     }
-    full_query = _build_query_text(col)
-    name_query = f"column_name: {col.get('name', '')}"
 
-    full_hits = (
-        retriever.query(full_query, top_k=3, vdb_kwargs=vdb_kwargs, strict=True) or []
-    )
-    name_hits = (
-        retriever.query(name_query, top_k=3, vdb_kwargs=vdb_kwargs, strict=True) or []
-    )
+    def search(query: str) -> list[dict[str, Any]]:
+        try:
+            return (
+                retriever.query(query, top_k=3, vdb_kwargs=vdb_kwargs, strict=True)
+                or []
+            )
+        except VectorSearchError:
+            if trace is not None:
+                trace.no_answer()
+            return []
+
+    full_hits = search(_build_query_text(col))
+    name_hits = search(f"column_name: {col.get('name', '')}")
 
     seen_ids: set[str] = set()
     merged: list[dict[str, Any]] = []
