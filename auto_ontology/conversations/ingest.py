@@ -64,7 +64,10 @@ TURN_COLUMNS = [
 
 
 def ingest_conversation(
-    conversation: Conversation, *, database_name: str
+    conversation: Conversation,
+    *,
+    database_name: str,
+    write_guard: Callable[[], AbstractContextManager[object]] = nullcontext,
 ) -> pd.DataFrame:
     """Write *conversation*'s turns to the store, return what landed.
 
@@ -92,7 +95,7 @@ def ingest_conversation(
         )
 
     rows: list[dict[str, object]] = []
-    with write_transaction():
+    with write_guard(), write_transaction():
         database_id = upsert_row(
             Labels.DB, {"name": database_name}, {"name": database_name}
         )
@@ -139,7 +142,10 @@ def ingest_conversation(
     # After the commit: a rolled-back write still has these turns, and their
     # vectors with them.
     if removed:
-        _forget_turn_vectors(database_name=database_name, turn_ids=removed)
+        # The vector store commits separately. Recheck the reservation after
+        # the turn deletion commits, never while it can still roll back.
+        with write_guard():
+            _forget_turn_vectors(database_name=database_name, turn_ids=removed)
     return pd.DataFrame(rows, columns=TURN_COLUMNS)
 
 
@@ -286,8 +292,9 @@ def run_conversation_ingest(
 
     # A replaced upload must not publish turns or vectors, even if its final
     # status update would be refused. Never keep the guard over model calls.
-    with write_guard():
-        turns_df = ingest_conversation(conversation, database_name=database_name)
+    turns_df = ingest_conversation(
+        conversation, database_name=database_name, write_guard=write_guard
+    )
     embed_rows = ConversationEmbeddingRowsOp(database_name=database_name)(turns_df)
 
     vdb = None

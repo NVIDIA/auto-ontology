@@ -332,6 +332,8 @@ def _set_cutoff(
             ctx.cutoff_admits_nothing = (
                 admits_nothing(ctx.recorded_cutoff, ctx.recorded_bounds) or ""
             )
+            if not ctx.cutoff_admits_nothing:
+                ctx.cutoff_can_change = False
         return (purpose == "conversation" and ctx.cutoff_admits_nothing) or None
     if purpose != "conversation":
         return (
@@ -344,7 +346,7 @@ def _set_cutoff(
     if (
         ctx.recorded_cutoff is not None
         and cutoff != ctx.recorded_cutoff
-        and not ctx.cutoff_admits_nothing
+        and not ctx.cutoff_can_change
     ):
         return (
             f"Error: this question is already limited to evidence "
@@ -355,10 +357,12 @@ def _set_cutoff(
         return "No database selected, so there are no conversations to search."
     ctx.recorded_anchors = turn_anchors(ctx.memory_scope, owner=ctx.memory_owner)
     ctx.recorded_bounds = recorded_by(ctx.recorded_anchors)
-    # Kept even when it holds nothing; only then may a restated date replace
-    # it, which is how a misread year is corrected.
-    ctx.recorded_cutoff = cutoff
+    # Correcting a transcript cannot unlock an already accepted limit.
     ctx.cutoff_admits_nothing = admits_nothing(cutoff, ctx.recorded_bounds) or ""
+    ctx.cutoff_can_change = bool(ctx.cutoff_admits_nothing) and (
+        ctx.recorded_cutoff is None or ctx.cutoff_can_change
+    )
+    ctx.recorded_cutoff = cutoff
     return ctx.cutoff_admits_nothing or None
 
 

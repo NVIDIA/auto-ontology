@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from typing import Any
 from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace
@@ -18,12 +19,12 @@ import psycopg
 import pytest
 from auto_ontology.conversations import ingest
 from auto_ontology.conversations.model import Conversation, Turn
-from auto_ontology.dal.session import store
+from auto_ontology.dal.session import store, write_transaction
 from auto_ontology.infra.postgres import get_postgres_connection_string
 from auto_ontology.retrieval.conversation import search
 from auto_ontology.retrieval.conversation import semantic_search as sem
 from auto_ontology.retrieval.conversation.cutoff import RecordedCutoff
-from auto_ontology.retrieval.text_to_sql.react import conversation as cv
+from auto_ontology.retrieval.text_to_sql.react import conversation as cv, loop
 from auto_ontology.retrieval.text_to_sql.react.context import ToolContext
 from auto_ontology.server.conversation_uploads import service
 from auto_ontology.vdb.postgres import PostgresVDB
@@ -124,6 +125,82 @@ def lookup(request: pytest.FixtureRequest) -> Callable[[ToolContext], str]:
     if request.param == "named":
         return lambda ctx: cv.read_turn(ctx, KEY, 1)
     return lambda ctx: cv.conversation(ctx, "meeting")
+
+
+def test_accepted_limit_cannot_change_after_last_eligible_turn_moves(
+    demo: SimpleNamespace,
+) -> None:
+    demo.write(ORIGINAL, JAN)
+    demo.allow()
+    ctx = demo.context(limited=False)
+    assert loop._set_cutoff(ctx, "conversation", "2025-01-15", None) is None
+    demo.write(UPDATED, FEB)
+    assert loop._set_cutoff(ctx, "conversation", "2025-01-15", None)
+    refused = loop._set_cutoff(ctx, "conversation", "2025-03-01", None)
+    assert refused and "already limited" in refused
+    assert UPDATED not in cv.read_turn(ctx, KEY, 1)
+
+
+@pytest.mark.parametrize("original_date", [JAN, FEB])
+def test_changed_cited_turn_needs_a_new_read(
+    demo: SimpleNamespace, lookup: Callable[[ToolContext], str], original_date: str
+) -> None:
+    demo.write(ORIGINAL, original_date)
+    demo.allow()
+    ctx = demo.context(limited=False)
+    assert ORIGINAL in lookup(ctx)
+    ctx.recorded_cutoff = RecordedCutoff(date(2025, 1, 15), True)
+    demo.write(UPDATED, JAN)
+    cited = [KEY + "#1"]
+    ctx.citations = cv.citations(ctx, cited)
+    assert cv.cutoff_refusal(ctx)
+    assert not cv.citations(ctx, cited).read
+    ctx.last_answer_attempt = True
+    assert cv.cutoff_refusal(ctx)
+    ctx.last_answer_attempt = False
+    assert UPDATED in lookup(ctx)
+    ctx.citations = cv.citations(ctx, cited)
+    assert ctx.citations.read == tuple(cited)
+    assert cv.cutoff_refusal(ctx) is None
+
+
+def test_unchanged_cited_turn_survives_later_limit(
+    demo: SimpleNamespace, lookup: Callable[[ToolContext], str]
+) -> None:
+    demo.write(ORIGINAL, JAN)
+    demo.allow()
+    ctx = demo.context(limited=False)
+    assert ORIGINAL in lookup(ctx)
+    assert loop._set_cutoff(ctx, "conversation", "2025-01-15", None) is None
+    ctx.citations = cv.citations(ctx, [KEY + "#1"])
+    assert cv.cutoff_refusal(ctx) is None
+    assert ctx.citations.read == (KEY + "#1",)
+
+
+def test_rollback_keeps_tail_vector(demo: SimpleNamespace) -> None:
+    first = Turn("Where?", ORIGINAL, 1, session_index=1, time_anchor=JAN)
+    tail = Turn("Where next?", UPDATED, 2, session_index=1, time_anchor=JAN)
+    long = Conversation(KEY, (first, tail), source="chat")
+    short = Conversation(KEY, (first,), source="chat")
+    assert ingest.run_conversation_ingest(long, database_name=demo.name) == 2
+    demo.allow()
+
+    @contextmanager
+    def interrupted() -> Iterator[None]:
+        with write_transaction():
+            yield
+            raise RuntimeError("interrupt before commit")
+
+    vdb = ingest.get_conversation_vdb()
+    with patch.object(vdb, "delete_by_id", wraps=vdb.delete_by_id) as drop:
+        with pytest.raises(RuntimeError, match="interrupt before commit"):
+            ingest.run_conversation_ingest(
+                short, database_name=demo.name, write_guard=interrupted
+            )
+        assert UPDATED in cv.read_turn(demo.context(), KEY, 2)
+        drop.assert_not_called()
+        assert ingest.run_conversation_ingest(short, database_name=demo.name) == 1
+        drop.assert_called_once()
 
 
 def test_later_correction_excluded(
