@@ -550,6 +550,96 @@ def test_not_knowing_how_far_the_turns_go_costs_no_notes(
     assert digest._not_yet_noted("db", "u1", DATED) == ""
 
 
+@pytest.fixture
+def written(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """A build of two sessions of two turns: the spans asked for, the notes stored."""
+    seen: dict[str, Any] = {"asked": [], "stored": [], "before": []}
+
+    def write(span: digest.Span) -> Digest:
+        seen["asked"].append((span.first_turn, span.last_turn))
+        return Digest(
+            "c1",
+            span.session_index,
+            span.first_turn,
+            span.last_turn,
+            span.time_anchor,
+            "new",
+        )
+
+    def store(_id: str, _name: str, digests: Sequence[Digest], **_: Any) -> bool:
+        seen["stored"] = list(digests)
+        return True
+
+    monkeypatch.setattr(digest, "_database_id", lambda _: "db-1")
+    monkeypatch.setattr(digest, "_others_size", lambda *_: 0)
+    turns = [{**_turn(i, i // 2), "time_anchor": None} for i in range(4)]
+    monkeypatch.setattr(digest, "fetch_turns", lambda *_, **__: turns)
+    monkeypatch.setattr(digest, "fetch_digests", lambda *_, **__: seen["before"])
+    monkeypatch.setattr(digest, "_write_note", write)
+    monkeypatch.setattr(digest, "_store", store)
+    return seen
+
+
+def test_a_note_on_the_same_turns_is_kept_when_asked(written: dict[str, Any]) -> None:
+    kept = Digest("c1", 0, 0, 1, None, "[0] as it was")
+    written["before"] = [kept]
+
+    assert digest.build_digests("db", conversation_ids=["c1"], reuse_notes=True) == 2
+
+    assert written["asked"] == [(2, 3)]
+    assert written["stored"][0] is kept
+    assert [d.first_turn for d in written["stored"]] == [0, 2]
+
+
+def test_every_note_is_written_again_unless_asked(written: dict[str, Any]) -> None:
+    written["before"] = [Digest("c1", 0, 0, 1, None, "[0] as it was")]
+
+    digest.build_digests("db", conversation_ids=["c1"])
+
+    assert sorted(written["asked"]) == [(0, 1), (2, 3)]
+
+
+@pytest.mark.parametrize(
+    "stored",
+    [
+        Digest("c2", 0, 0, 1, None, "another transcript's"),
+        Digest("c1", 1, 0, 1, None, "another session's"),
+        Digest("c1", 0, 0, 0, None, "on fewer turns"),
+        Digest("c1", 0, 0, 1, "March-15-2024", "dated otherwise"),
+        Digest("c1", 0, 0, 1, None, "ending otherwise", until_anchor="March-16-2024"),
+        Digest("c1", 0, 0, 1, None, "condensed", level=1),
+        Digest("c1", 0, 0, 1, None, ""),
+    ],
+)
+def test_a_note_on_anything_else_is_not_kept(
+    written: dict[str, Any], stored: Digest
+) -> None:
+    written["before"] = [stored]
+
+    digest.build_digests("db", conversation_ids=["c1"], reuse_notes=True)
+
+    assert sorted(written["asked"]) == [(0, 1), (2, 3)]
+
+
+def test_the_levels_above_kept_notes_are_condensed_again(
+    written: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    kept = Digest("c1", 0, 0, 1, None, "[0] as it was")
+    written["before"] = [kept, Digest("c1", None, 0, 3, None, "old", level=1)]
+    condensed: list[list[Digest]] = []
+
+    def condense(notes: Sequence[Digest], **_: Any) -> list[Digest]:
+        condensed.append(list(notes))
+        return [Digest("c1", None, 0, 3, None, "again", level=1)]
+
+    monkeypatch.setattr(digest, "levels_above", condense)
+
+    digest.build_digests("db", conversation_ids=["c1"], reuse_notes=True)
+
+    assert [d.note for d in condensed[0]] == ["[0] as it was", "new"]
+    assert [d.note for d in written["stored"]] == ["[0] as it was", "new", "again"]
+
+
 def test_a_reversed_range_is_an_error(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(digest, "fetch_digests", lambda *_, **__: DATED)
 

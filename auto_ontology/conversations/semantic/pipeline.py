@@ -201,6 +201,7 @@ def populate_conversation_graph(
     check_against_turns: bool | None = None,
     subject_agent: bool = False,
     still_ours: StillOurs | None = None,
+    reuse_notes: bool = False,
 ) -> GraphResult:
     """Extract, relate, store and embed one transcript's graph.
 
@@ -253,6 +254,10 @@ def populate_conversation_graph(
     the answer holds for those writes (see
     :func:`~auto_ontology.dal.conversation_uploads.holds_build`); the vector
     store is not transactional, and is asked just before.
+
+    *reuse_notes* keeps the stored notes whose turns are unchanged, as
+    :func:`~auto_ontology.conversations.semantic.digest.build_digests` does.
+    The graph is extracted from every turn either way.
     """
     started = time.monotonic()
     if check_against_turns is None:
@@ -346,7 +351,7 @@ def populate_conversation_graph(
         found=f"{vectors} node vector(s), {paths} path vector(s)"
         + (f"; {' and '.join(index_failed)} not written" if index_failed else ""),
     )
-    _write_notes(database_name, conversation_id, ledger, still_ours)
+    _write_notes(database_name, conversation_id, ledger, still_ours, reuse_notes)
     ledger.summarise()
 
     elapsed = time.monotonic() - started
@@ -385,6 +390,7 @@ def _write_notes(
     conversation_id: str,
     ledger: _Ledger,
     still_ours: StillOurs | None,
+    reuse_notes: bool,
 ) -> None:
     """Write the transcript's dated notes, read by the agent's ``notes`` tool.
 
@@ -399,7 +405,10 @@ def _write_notes(
         return
     try:
         written = build_digests(
-            database_name, conversation_ids=[conversation_id], still_ours=still_ours
+            database_name,
+            conversation_ids=[conversation_id],
+            still_ours=still_ours,
+            reuse_notes=reuse_notes,
         )
     except Exception:
         logger.exception(

@@ -19,7 +19,7 @@ import threading
 import time
 from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import pytest
@@ -498,6 +498,35 @@ def test_the_build_route_starts_or_nudges_the_worker(
 
     assert response.status_code == 202
     assert scheduler.events == events
+
+
+@pytest.mark.parametrize(
+    ("graph_built_at", "reuse"),
+    [(None, True), (datetime(2026, 12, 1, tzinfo=timezone.utc), False)],
+)
+def test_only_a_graph_not_built_since_its_upload_reuses_notes(
+    monkeypatch: pytest.MonkeyPatch, graph_built_at: datetime | None, reuse: bool
+) -> None:
+    """One that was is being built again because someone asked for it."""
+    from auto_ontology.conversations.semantic import pipeline
+
+    asked: dict[str, Any] = {}
+
+    def populate(**kwargs: Any) -> pipeline.GraphResult:
+        asked.update(kwargs)
+        return pipeline.GraphResult("c1", 0, 0, 0, 0, 0, 0, 0, 0, 0.0)
+
+    monkeypatch.setattr(pipeline, "populate_conversation_graph", populate)
+
+    mod.build_graph(
+        {
+            "database_name": "scope",
+            "conversation_id": "c1",
+            "graph_built_at": graph_built_at,
+        }
+    )
+
+    assert asked["reuse_notes"] is reuse
 
 
 @pytest.mark.parametrize(

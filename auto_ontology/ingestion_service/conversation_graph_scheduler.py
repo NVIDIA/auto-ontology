@@ -139,6 +139,9 @@ def build_graph(upload: Mapping[str, Any]) -> None:
         # starting from none is what makes this one complete.
         reset_vectors=True,
         still_ours=lambda: uploads_dal.holds_build(upload),
+        # Uploading clears the time and asking for a rebuild keeps it, so a
+        # graph built before is one asked to be built again, notes included.
+        reuse_notes=upload.get("graph_built_at") is None,
     )
     if result.index_failed:
         raise GraphNotIndexedError(

@@ -16,8 +16,8 @@ These notes do. A model reads a span of turns in order and writes what
 happened in it, as dated lines that keep the concrete facts -- figures,
 versions, names, dates, what changed and why. It is the idea behind Mastra's
 Observational Memory, built once per span instead of rewritten as the
-conversation grows. A transcript that grew is built again, and until then its
-notes stop short of the new turns.
+conversation grows. A transcript that grew is built again, and a note on turns
+that did not change can be kept (*reuse_notes* of :func:`build_digests`).
 
 A span is a slice of one session rather than a whole one. A BEAM session runs
 to 290,000 characters, past where a model reads every turn with equal care,
@@ -382,6 +382,7 @@ def build_digests(
     conversation_ids: Sequence[str] | None = None,
     workers: int = 4,
     still_ours: Callable[[], bool] | None = None,
+    reuse_notes: bool = False,
 ) -> int:
     """Write the notes for *database_name*'s transcripts, replacing any before.
 
@@ -397,6 +398,14 @@ def build_digests(
 
     *still_ours*, when given, is asked inside that transaction and the write
     is skipped, returning 0, once it answers ``False``.
+
+    *reuse_notes* keeps a stored note on exactly the turns and days of a span,
+    and asks the model only for the rest. Its turns are the ones it was written
+    from: ingest deletes the notes of a transcript whose stored turns changed,
+    and notes on turns that changed while they were written are not stored.
+    What wrote a note is not recorded, so a kept one may be an older model's or
+    prompt's until the notes are built without it. The levels above are always
+    condensed again, since one more note can change every group of them.
     """
     database_id = _database_id(database_name)
     windows = (
@@ -410,8 +419,11 @@ def build_digests(
 
     turns = read()
     spans = spans_of(turns)
+    stored = _notes_on_turns(database_name) if reuse_notes else {}
+    kept = [stored.get(_covers(span)) for span in spans]
     with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
-        digests = list(pool.map(_write_note, spans))
+        fresh = pool.map(_write_note, [x for x, note in zip(spans, kept) if not note])
+        digests = [note or next(fresh) for note in kept]
     others = 0 if conversation_ids is None else _others_size(database_name, windows)
     digests += levels_above(digests, workers=workers, others=others)
     changed: set[str] = set()
@@ -432,8 +444,34 @@ def build_digests(
     if not written:
         return 0
     digests = [d for d in digests if d.conversation_id not in changed]
-    logger.info("Wrote %d notes for %s", len(digests), database_name)
+    logger.info(
+        "Wrote %d notes for %s, %d of them kept from before",
+        len(digests),
+        database_name,
+        sum(n is not None and n.conversation_id not in changed for n in kept),
+    )
     return len(digests)
+
+
+def _covers(of: Span | Digest) -> tuple[object, ...]:
+    """Which turns *of* is on, and the rest of what the model is told of them."""
+    return (
+        of.conversation_id,
+        of.session_index,
+        of.first_turn,
+        of.last_turn,
+        of.time_anchor,
+        of.until_anchor,
+    )
+
+
+def _notes_on_turns(database_name: str) -> dict[tuple[object, ...], Digest]:
+    """The stored level-0 notes by what they cover, without any left blank."""
+    return {
+        _covers(d): d
+        for d in fetch_digests(database_name, owner=EVERYONE)
+        if d.level == 0 and d.note
+    }
 
 
 def _changed(

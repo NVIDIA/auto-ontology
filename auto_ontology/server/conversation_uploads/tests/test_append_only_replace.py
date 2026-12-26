@@ -4,9 +4,9 @@
 """What replacing a transcript keeps, on Postgres, from the upload to the build.
 
 A transcript that only grew keeps the graph and notes it had until the build
-replaces them. Any other change drops both before the turns are written.
-Either way the build writes every note again, and none is stored on turns that
-changed while it was written.
+replaces them, and that build asks the model only for the notes whose turns
+are new. Any other change drops both before the turns are written, and every
+note is written again.
 
 The store and the queue are real. The model, the embedder and the vector store
 are not: the graph's stages are replaced by one node per build, and a note says
@@ -211,6 +211,46 @@ def test_turns_only_added_keep_the_graph_and_notes_until_the_build(
     assert list(_notes(scope)) == [(0, 1), (2, 3), (4, 5)]
 
 
+def test_a_build_after_an_append_asks_only_for_notes_on_new_turns(
+    scope: str, noted: list[tuple[int, int]]
+) -> None:
+    _remember(scope, _turns(4))
+    _build(scope)
+    before = _notes(scope)
+    noted.clear()
+
+    _remember(scope, _turns(5))
+    _build(scope)
+
+    assert noted == [(4, 4)]
+    after = _notes(scope)
+    assert {span: after[span] for span in before} == before
+
+    # The last span grew, so its note is on turns it did not have.
+    noted.clear()
+    _remember(scope, _turns(7))
+    _build(scope)
+
+    assert sorted(noted) == [(4, 5), (6, 6)]
+
+
+def test_a_growing_flat_transcript_rewrites_only_its_last_span(
+    scope: str, noted: list[tuple[int, int]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With no sessions, spans are cut by size from the start, so all but the
+    last stay as they were."""
+    monkeypatch.setattr(digest.spans_of, "__defaults__", (8,))
+    _remember(scope, _turns(5, per_session=None))
+    _build(scope)
+    assert sorted(noted) == [(0, 1), (2, 3), (4, 4)]
+    noted.clear()
+
+    _remember(scope, _turns(6, per_session=None))
+    _build(scope)
+
+    assert noted == [(4, 5)]
+
+
 def test_a_growing_app_chat_keeps_its_graph_and_rewrites_its_one_note(
     scope: str, noted: list[tuple[int, int]]
 ) -> None:
@@ -243,7 +283,7 @@ def test_a_growing_app_chat_keeps_its_graph_and_rewrites_its_one_note(
     assert noted == [(0, 5)]
 
 
-def test_the_same_transcript_again_keeps_everything_until_the_build(
+def test_the_same_transcript_again_keeps_everything_and_asks_for_no_note(
     scope: str, noted: list[tuple[int, int]], cleared: list[str]
 ) -> None:
     _remember(scope, _turns(4))
@@ -252,10 +292,11 @@ def test_the_same_transcript_again_keeps_everything_until_the_build(
     noted.clear()
 
     _remember(scope, _turns(4))
-    assert _nodes(scope) == ["build 1"] and _notes(scope) == before
+    assert _nodes(scope) == ["build 1"]
     _build(scope)
 
-    assert sorted(noted) == [(0, 1), (2, 3)] and cleared == []
+    assert noted == [] and cleared == []
+    assert _notes(scope) == before
 
 
 def _edited(turns: list[Turn]) -> list[Turn]:
@@ -304,24 +345,70 @@ def test_any_other_change_drops_the_graph_and_writes_every_note_again(
     assert len(noted) == len(_notes(scope)) == len({t.session_index for t in changed})
 
 
-def test_a_failed_build_after_an_append_leaves_the_old_graph_and_notes(
+def test_a_rebuild_asked_for_writes_every_note_again(
     scope: str, noted: list[tuple[int, int]]
 ) -> None:
-    """They answer until a build succeeds, and a rebuild is how to get one."""
+    """It is how notes from an older model or prompt are replaced."""
+    _remember(scope, _turns(4))
+    ready = _build(scope)
+    noted.clear()
+
+    service.rebuild_conversation_graph(ready["id"])
+    assert _nodes(scope) == ["build 1"]
+    _build(scope)
+
+    assert sorted(noted) == [(0, 1), (2, 3)]
+
+
+def test_a_rebuild_asked_for_after_a_failed_build_keeps_the_notes_that_hold(
+    scope: str, noted: list[tuple[int, int]]
+) -> None:
+    """It retries the append's build: the row has no finished build to redo."""
     _remember(scope, _turns(4))
     _build(scope)
-    before = _notes(scope)
     _remember(scope, _turns(5))
     claimed = dal.claim_next_build()
     assert claimed is not None
     dal.fail_build(claimed, error="model down")
-    assert _nodes(scope) == ["build 1"] and _notes(scope) == before
+    assert _nodes(scope) == ["build 1"]
     noted.clear()
 
     service.rebuild_conversation_graph(claimed["id"])
     _build(scope)
 
-    assert sorted(noted) == [(0, 1), (2, 3), (4, 4)]
+    assert noted == [(4, 4)]
+
+
+def test_a_rebuild_asked_for_again_after_it_failed_writes_every_note_again(
+    scope: str, noted: list[tuple[int, int]]
+) -> None:
+    _remember(scope, _turns(4))
+    ready = _build(scope)
+    service.rebuild_conversation_graph(ready["id"])
+    claimed = dal.claim_next_build()
+    assert claimed is not None
+    dal.fail_build(claimed, error="model down")
+    noted.clear()
+
+    service.rebuild_conversation_graph(ready["id"])
+    _build(scope)
+
+    assert sorted(noted) == [(0, 1), (2, 3)]
+
+
+def test_a_rebuild_asked_for_while_an_append_waits_is_the_appends_build(
+    scope: str, noted: list[tuple[int, int]]
+) -> None:
+    _remember(scope, _turns(4))
+    _build(scope)
+    waiting = _remember(scope, _turns(5))
+    noted.clear()
+
+    asked = service.rebuild_conversation_graph(waiting["id"])
+    _build(scope)
+
+    assert asked is not None and asked["status"] == "ingested"
+    assert noted == [(4, 4)]
 
 
 def test_the_old_vectors_go_with_the_old_graph_and_not_at_the_embed(
@@ -365,7 +452,7 @@ def test_two_appends_before_a_build_are_built_once(
     assert _nodes(scope) == ["build 1"]
     _build(scope)
 
-    assert sorted(noted) == [(0, 1), (2, 3), (4, 5), (6, 7)]
+    assert sorted(noted) == [(4, 5), (6, 7)]
 
 
 def test_an_append_then_an_edit_before_the_build_drops_the_graph(
@@ -461,8 +548,8 @@ def test_notes_on_turns_changed_while_they_were_written_are_not_stored(
     stored: int,
 ) -> None:
     """The digest command line holds no claim on the upload, so a replace can
-    land while it runs. Stored, notes on the old text would be kept by a later
-    append; turns only added leave them true."""
+    land while it runs. Stored, notes on the old text would be reused by every
+    later append; turns only added leave them true."""
     _remember(scope, _turns(4))
     _build(scope)
     write = digest._write_note
@@ -555,8 +642,8 @@ def test_an_edit_not_yet_committed_leaves_no_note_on_the_old_text(
 ) -> None:
     """The check on the turns cannot see it, so the two wait for each other.
 
-    Stored, a note on the old text would outlive the edit, and the next append
-    would keep it.
+    Stored, a note on the old text would be kept by the edit's own build and
+    by every append after it.
     """
     _remember(scope, _turns(4))
     _build(scope)
@@ -616,6 +703,18 @@ def test_notes_a_deleted_transcript_left_are_not_reused(
     assert sorted(noted) == [(0, 1), (2, 3)]
 
 
+def test_the_command_line_writes_every_note_again(
+    scope: str, noted: list[tuple[int, int]]
+) -> None:
+    _remember(scope, _turns(4))
+    _build(scope)
+    noted.clear()
+
+    digest.main([scope])
+
+    assert sorted(noted) == [(0, 1), (2, 3)]
+
+
 def test_an_append_that_died_before_it_was_recorded_is_finished_by_the_next(
     scope: str, noted: list[tuple[int, int]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -644,7 +743,7 @@ def test_an_append_that_died_before_it_was_recorded_is_finished_by_the_next(
     assert _nodes(scope) == ["build 1"]
     _build(scope)
 
-    assert sorted(noted) == [(0, 1), (2, 3), (4, 5)]
+    assert noted == [(4, 5)]
 
 
 def test_a_failed_append_leaves_nothing_of_what_it_kept(
