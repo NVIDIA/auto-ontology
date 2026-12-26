@@ -16,6 +16,28 @@ Authenticate with a session cookie or an API token (see
 [authentication.md](./authentication.md)). The request and response schemas are
 in [`openapi/auto-ontology-api.json`](./openapi/auto-ontology-api.json).
 
+## Generate SQL without running it
+
+Send `{"question": "How many customers?", "execute": false}` to run the SQL
+yourself under the caller's permissions. Execution defaults to enabled. Set
+`TEXT_TO_SQL_REACT_EXECUTE_SQL=false` on the backend to disable it for every
+chat request, even one that sends `"execute": true`.
+
+For a SQL answer, the final event carries `sql_code`, a draft in `response`,
+`assumptions`, `execution_disabled: true` and an empty `sql_response_from_db`.
+The event's `target_db` identifies the database used to check the SQL. Saved
+turns label the draft as unexecuted and record a database only if the caller
+explicitly selected it.
+The agent still checks SQL against the catalog and applies its join and
+question checks. It skips exploratory queries, sibling row counts, predictions,
+result synthesis and charts. Without live results it cannot check values or
+detect an empty answer, so accuracy can be lower.
+
+The agent still needs a configured connector and can see previously ingested
+catalog samples. This setting covers chat queries. It leaves ingestion,
+connector initialization and other APIs unchanged. Upgrade the backend before
+relying on the flag. Older versions can ignore unknown request fields.
+
 ## Response stream
 
 The response is a server-sent event stream. Each event's `data:` line holds one
@@ -25,7 +47,7 @@ JSON.
 | `type`   | Carries |
 | -------- | ------- |
 | `step`   | An agent step starting or ending (`node`, `phase`, and `thought` on end), for showing progress. |
-| `sql`    | A query that passed validation and is about to run. |
+| `sql`    | The submitted query after validation, including when execution is disabled. |
 | `result` | The final `answer`: `response` (prose), `sql_code`, `sql_response_from_db` (rows), `thoughts` (step trace). |
 | `charts` | A chart or table for the result (`content`, `sql_response`). Sent after `result` when the query ran and the request includes a `conversation_id`. |
 | `error`  | A `message` describing why the run failed. |

@@ -37,7 +37,11 @@ from auto_ontology.retrieval.text_to_sql.agents.sql_execution import (
     _deduplicate_result_columns,
     _sanitize_sql_for_dialect,
 )
-from auto_ontology.retrieval.text_to_sql.chat_sql import execute_chat_sql
+from auto_ontology.retrieval.text_to_sql.chat_sql import (
+    ReadOnlyViolation,
+    assert_read_only_sql,
+    execute_chat_sql,
+)
 from auto_ontology.retrieval.text_to_sql.connector_routing import (
     databases_for_sql,
     resolve_connector_for_sql,
@@ -385,6 +389,13 @@ def check_query(ctx: ToolContext, connector: SQLDatabase, sql: str) -> CheckResu
     check = check_sql(sql, getattr(connector, "dialect", None), catalog)
     if check.problems or check.statement is None:
         return check
+    if not ctx.execute_sql:
+        # Preserve the connector's final read-only check even without execution.
+        dialect = getattr(connector, "dialect", None)
+        try:
+            assert_read_only_sql(_sanitize_sql_for_dialect(sql, dialect or ""), dialect)
+        except ReadOnlyViolation as error:
+            return CheckResult([str(error)], check.statement)
     if bound := bound_catalog(connector):
         if problems := foreign_catalogs(check.statement, bound):
             return CheckResult(problems, check.statement)
@@ -521,6 +532,14 @@ def run_sql(ctx: ToolContext, sql: str) -> str:
         return "Not run. Fix these first:\n- " + "\n- ".join(check.problems)
 
     ctx.sql_runs += 1
+    if not ctx.execute_sql:
+        return (
+            "Catalog checks passed. Not run: execution is disabled."
+            + fanout.run_sql_hint(
+                join_fanouts(ctx, connector, check.statement),
+                config.max_observation_chars() // 2,
+            )
+        )
     try:
         frame = execute_chat_sql(
             connector,

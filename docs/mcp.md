@@ -126,7 +126,7 @@ underlying databases.
 
 | Tool | What it is for |
 | --- | --- |
-| `ask_question` | **The primary tool.** Ask a question in plain language; get the answer, the SQL Auto-Ontology ran, and the rows. |
+| `ask_question` | **The primary tool.** Ask in plain language and get the answer, generated SQL and any rows. |
 | `check_readiness` | Whether this deployment can answer anything at all. |
 | `search_terms` | Search the business glossary. |
 | `get_term` | One term: description, synonyms, related terms. |
@@ -155,10 +155,19 @@ parsing prose. Results are capped at 100 rows, with `row_count` and `truncated`
 reporting what was withheld. It emits MCP progress notifications as the agent
 works, mirroring the reasoning trace the web UI shows.
 
+Set `execute=false` to request SQL for your host to run. SQL answers then
+include the draft, `sql`, `assumptions`, `execution_disabled=true`, empty `rows`
+and the resolved `target_db`. Verify the database before executing the draft.
+Upgrade the backend first. An older server can ignore this option and
+execute the query before MCP detects the mismatch. See [the conversation
+API](./conversation-api.md#generate-sql-without-running-it) for the deployment
+override and accuracy trade-off.
+
 ### About `check_readiness`
 
-Answering a question needs two independent things: a compiled semantic layer to
-resolve the question against, and a live database connection to run the SQL on.
+Returning live results requires a compiled semantic layer, a database connection
+and permission to execute chat SQL. A deployment that disables execution reports
+`ready=false` and `can_execute_sql=false` but can still generate SQL drafts.
 Having one without the other is this deployment's most misleading state, because
 everything looks healthy — the glossary reads, terms resolve — and every question
 still fails, expensively and vaguely, after minutes of model calls.

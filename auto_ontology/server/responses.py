@@ -206,6 +206,7 @@ class HealthResponse(_Payload):
 
 class SemanticStatusResponse(_Payload):
     calculated: bool
+    chat_sql_execution_enabled: bool
     running: bool
     last_success_at: str | None
     last_failure_at: str | None

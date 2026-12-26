@@ -52,7 +52,7 @@ _SNAPSHOT = (
 )
 
 
-def _tool_thought(call: dict[str, Any]) -> str:
+def _tool_thought(call: dict[str, Any], *, execute_sql: bool) -> str:
     args = call.get("args") or {}
     name = call.get("name")
     if name == ToolName.RETRIEVE and args.get("purpose") == "information":
@@ -70,6 +70,8 @@ def _tool_thought(call: dict[str, Any]) -> str:
     if name == ToolName.NOTES:
         return "Reading notes on the past conversations."
     if name == ToolName.RUN_SQL and str(args.get("final")).lower() != "true":
+        if not execute_sql:
+            return "Checking the query against the catalog."
         return "Running a query to check the data."
     if name == ToolName.PREDICT:
         return "Predicting with KumoRFM."
@@ -112,6 +114,7 @@ class ReactSQLAgent(BaseAgent):
         sources = resolve_sources(state)
         ctx = ToolContext(
             connectors=list(state.get("connectors") or []),
+            execute_sql=state.get("execute", True),
             database_name=path_state.get("target_db"),
             database_chosen=path_state.get(
                 "target_db_chosen", bool(path_state.get("target_db"))
@@ -143,7 +146,11 @@ class ReactSQLAgent(BaseAgent):
 
         for step in result.trajectory:
             for call in step.get("tool_calls") or []:
-                record_thought(path_state, STEP_NAME, _tool_thought(call))
+                record_thought(
+                    path_state,
+                    STEP_NAME,
+                    _tool_thought(call, execute_sql=ctx.execute_sql),
+                )
         path_state["react_trajectory"] = result.trajectory
         path_state["react_end_reason"] = result.reason
         # What the answer said it rests on, sorted against what was shown.
@@ -219,7 +226,11 @@ class ReactSQLAgent(BaseAgent):
             path_state["target_db"] = ctx.submitted_database
         path_state["sql_code"] = submission.sql
         analyses_used = custom_analyses_used(ctx, submission.sql, dialect)
-        if answer_synthesis_enabled():
+        if not ctx.execute_sql:
+            answer = submission.response
+            if not answer or is_placeholder_string(answer):
+                answer = "The query is ready to run."
+        elif answer_synthesis_enabled():
             # ``state["llm"]`` is the non-reasoning client (``text_to_sql.main``
             # builds it with ``get_non_reasoning_llm_client``); the reasoning model
             # is ``state["reasoning_llm"]`` and stays on the loop. If the

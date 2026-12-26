@@ -143,6 +143,7 @@ def _worker_loop(
             subject_token,
             conversation_history,
             evidence,
+            execute,
             user_id,
         ) = payload
         try:
@@ -190,6 +191,7 @@ def _worker_loop(
                 "question": question,
                 "evidence": evidence or "",
                 "processing_question": processing_question,
+                "execute": execute,
                 "prediction": prediction,
                 "data_retriever": data_retriever,
                 "semantic_retriever": semantic_retriever,
@@ -275,6 +277,7 @@ class PrewarmedWorker:
         conversation_history: list[dict[str, str | None]] | None = None,
         evidence: str | None = None,
         user_id: str | None = None,
+        execute: bool = True,
     ) -> None:
         """Ask *question*, optionally forcing the prediction/SQL branch.
 
@@ -286,6 +289,7 @@ class PrewarmedWorker:
         ones, so SQL executes under that user's own Databricks grants.
         *evidence* is optional authoritative evidence kept separate from
         the question.
+        *execute* lets a host take the generated SQL and run it itself.
         *user_id* is who is asking: conversation memory is read from their
         transcripts alone, and not at all without one.
 
@@ -304,6 +308,7 @@ class PrewarmedWorker:
                     subject_token,
                     conversation_history or [],
                     evidence,
+                    execute,
                     user_id,
                 ),
             )

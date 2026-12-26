@@ -19,7 +19,10 @@ from auto_ontology.retrieval.text_to_sql.connector_routing import (
 )
 from auto_ontology.retrieval.text_to_sql.node_labels import NODE_LABELS
 from auto_ontology.retrieval.text_to_sql.react.agent import STEP_NAME as REACT_STEP
-from auto_ontology.retrieval.text_to_sql.react.config import submit_tool_enabled
+from auto_ontology.retrieval.text_to_sql.react.config import (
+    sql_execution_enabled,
+    submit_tool_enabled,
+)
 from auto_ontology.retrieval.text_to_sql.react.prompts import custom_prompts_section
 from auto_ontology.retrieval.text_to_sql.state import (
     AgentState,
@@ -92,7 +95,9 @@ def _build_state(payload: AgentRequest) -> AgentState:
             "or set calculation=False to answer without querying."
         )
 
-    prediction_override = payload.get("prediction")
+    execute = sql_execution_enabled() and payload.get("execute", True) is True
+    # Prediction also reads warehouse rows, even when no SQL tool is offered.
+    prediction_override = payload.get("prediction") if execute else False
     if prediction_override is True and not feature_flags.is_flag_enabled(
         "kumo_prediction_enabled"
     ):
@@ -145,6 +150,7 @@ def _build_state(payload: AgentRequest) -> AgentState:
         "path_state": initial_path_state,
         "decision": "",
         "prediction_override": prediction_override,
+        "execute": execute,
         "custom_prompts": custom_prompts_section(
             payload.get("custom_prompts"), payload.get("acronyms")
         ),
