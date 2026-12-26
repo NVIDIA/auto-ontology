@@ -10,7 +10,7 @@ import json
 import logging
 import re
 from collections.abc import Callable, Iterator
-from contextlib import AbstractContextManager, nullcontext
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from decimal import Decimal
 from types import SimpleNamespace
 from typing import Any
@@ -2224,18 +2224,23 @@ _STORED_HIT = [
 ]
 
 
-def _vector_store(*answers: Exception | list) -> AbstractContextManager[Any]:
+@contextmanager
+def _vector_store(*answers: Exception | list) -> Iterator[None]:
     """The real search, up to a store that gives each of its two queries an answer."""
     vdb = PostgresVDB(connection_string="postgresql://unused")
     search = MagicMock(side_effect=answers)
     store = SimpleNamespace(similarity_search_with_score_by_vector=search)
     vdb._get_store = lambda: store  # type: ignore[method-assign]
-    vdb._get_engine = lambda: None  # type: ignore[method-assign]
     retriever = Retriever(vdb, EmbedParams("model", "http://unused"))
     retriever._embed_query = lambda _text: [0.1]  # type: ignore[method-assign]
-    return patch.multiple(
-        semantic_fk, _build_retriever=lambda _db: retriever, _vector_hits=_REAL_HITS
-    )
+    with (
+        patch.multiple(
+            semantic_fk, _build_retriever=lambda _db: retriever, _vector_hits=_REAL_HITS
+        ),
+        # A search would open the pool that the whole process shares.
+        patch("auto_ontology.vdb.postgres._engine_in_use", lambda _url: nullcontext()),
+    ):
+        yield
 
 
 def _failing(error: Exception) -> Callable[[str], pd.DataFrame]:

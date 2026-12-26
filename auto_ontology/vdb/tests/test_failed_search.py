@@ -6,11 +6,12 @@
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 from typing import Any
 
 import pytest
 
-from auto_ontology.infra.postgres import get_postgres_connection_string
+import auto_ontology.vdb.postgres as pg
 from auto_ontology.vdb.postgres import PostgresVDB, VectorSearchError
 
 
@@ -22,10 +23,10 @@ class _Unreachable:
 def test_a_failed_search_has_no_hits_unless_strict(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # The real address, though nothing connects to it: a search opens the pool the
-    # whole process shares, and later tests would search the host named here.
-    vdb = PostgresVDB(connection_string=get_postgres_connection_string())
+    vdb = PostgresVDB(connection_string="postgresql://unused")
     monkeypatch.setattr(vdb, "_get_store", _Unreachable)
+    # A search would open the pool that the whole process shares.
+    monkeypatch.setattr(pg, "_engine_in_use", lambda _url: nullcontext())
 
     assert vdb.retrieval([[0.1], [0.2]]) == [[], []]
     with pytest.raises(VectorSearchError, match="connection lost"):
