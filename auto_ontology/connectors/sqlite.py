@@ -169,10 +169,21 @@ class SQLiteDatabase(SQLDatabase):
         cur = self._conn.execute(sql, parameters or [])
         if cur.description is None:
             return pd.DataFrame()
-        rows = cur.fetchall()
-        return pd.DataFrame(
-            [tuple(row) for row in rows], columns=[col[0] for col in cur.description]
-        )
+        rows = [tuple(row) for row in cur.fetchall()]
+        columns = [col[0] for col in cur.description]
+        frame = pd.DataFrame(rows, columns=columns)
+        # pandas turns an integer column that holds a NULL into float64, which
+        # rounds ids above 2**53 and shows the NULL as NaN. SQLite's cursor
+        # description has no type codes, so recover integer columns from the
+        # values: if every non-null value is an int, an object column keeps the
+        # exact integers and the NULL.
+        for position in range(len(columns)):
+            if frame.dtypes.iloc[position] != "float64":
+                continue
+            values = [row[position] for row in rows]
+            if all(value is None or isinstance(value, int) for value in values):
+                frame.isetitem(position, pd.Series(values, dtype=object))
+        return frame
 
     def get_tables(self) -> pd.DataFrame:
         view_type = TableTypes.VIEW
