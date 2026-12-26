@@ -2028,3 +2028,38 @@ def fetch_table_key_profile(table_id: str) -> dict[str, Any] | None:
             if r["name"]
         },
     }
+
+
+def fetch_table_ranking_profile(table_id: str) -> dict[str, Any] | None:
+    """Declared key, profiled uniqueness, and nullability of one catalog table.
+
+    ``{"pk": [...], "columns": {name: (is_unique, distinct_ratio, is_nullable)}}``,
+    names lowercased, or ``None`` when no table has *table_id*. Extends
+    :func:`fetch_table_key_profile` with ``is_nullable`` for the ranked-evidence
+    check without changing callers that expect the 2-tuple shape.
+    """
+    rows = store().query_read(
+        select(s.catalog_table.c.pk).where(s.catalog_table.c.id == table_id)
+    )
+    if not rows:
+        return None
+    column_rows = store().query_read(
+        select(
+            s.catalog_column.c.name,
+            s.catalog_column.c.is_unique,
+            s.catalog_column.c.distinct_ratio,
+            s.catalog_column.c.is_nullable,
+        ).where(s.catalog_column.c.table_id == table_id)
+    )
+    return {
+        "pk": [str(c).lower() for c in (rows[0]["pk"] or [])],
+        "columns": {
+            r["name"].lower(): (
+                r["is_unique"],
+                r["distinct_ratio"],
+                r["is_nullable"],
+            )
+            for r in column_rows
+            if r["name"]
+        },
+    }

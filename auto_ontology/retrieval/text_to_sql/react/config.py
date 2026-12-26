@@ -213,6 +213,15 @@ def fanout_check_enabled() -> bool:
     return _bool_env("TEXT_TO_SQL_REACT_FANOUT_CHECK", True)
 
 
+def ranked_evidence_check_enabled() -> bool:
+    """Whether ranked-evidence NULL/grain checks, refusals and notes are enabled.
+
+    On by default; ``TEXT_TO_SQL_REACT_RANKED_EVIDENCE_CHECK=false`` turns them
+    off so deployments can opt out or compare evaluation arms.
+    """
+    return _bool_env("TEXT_TO_SQL_REACT_RANKED_EVIDENCE_CHECK", True)
+
+
 def empty_result_check_enabled() -> bool:
     """Whether to diagnose empty results and keep their source queries replayable.
 
