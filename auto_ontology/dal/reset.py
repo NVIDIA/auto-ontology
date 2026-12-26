@@ -77,8 +77,8 @@ def _table_ids(database_name: str):
     )
 
 
-def _delete_scoped_semantic(database_name: str) -> int:
-    """Delete the semantic rows belonging to one database.
+def _delete_scoped_semantic(database_name: str) -> tuple[int, list[str]]:
+    """Delete one database's semantic rows, returning the count and deleted Term ids.
 
     "Belonging" is resolved per entity, because each reaches a database by a
     different path:
@@ -140,11 +140,13 @@ def _delete_scoped_semantic(database_name: str) -> int:
     term_ids = select(s.table__term.c.term_id).where(
         only_ours(s.table__term, s.table__term.c.term_id, s.table__term.c.table_id)
     )
-    deleted += len(
-        store().query_write(
+    deleted_term_ids = [
+        row["id"]
+        for row in store().query_write(
             delete(s.term).where(s.term.c.id.in_(term_ids)).returning(s.term.c.id)
         )
-    )
+    ]
+    deleted += len(deleted_term_ids)
 
     # ColumnAttribute: owned outright by exactly one table.
     deleted += len(
@@ -194,7 +196,7 @@ def _delete_scoped_semantic(database_name: str) -> int:
                 .returning(owner_table.c.id)
             )
         )
-    return deleted
+    return deleted, deleted_term_ids
 
 
 def _delete_all_semantic() -> int:
@@ -229,25 +231,28 @@ def delete_semantic_layer(database_name: str | None = None) -> int:
     caller reports it as "embeddings removed". The row count is logged.
     """
     with write_transaction():
-        _delete_semantic_rows(database_name)
-    return _delete_semantic_vectors(database_name)
+        deleted_term_ids = _delete_semantic_rows(database_name)
+    return _delete_semantic_vectors(database_name, deleted_term_ids)
 
 
-def _delete_semantic_rows(database_name: str | None) -> int:
-    """The transactional half: semantic rows only, no embeddings."""
+def _delete_semantic_rows(database_name: str | None) -> list[str]:
+    """Return Term ids needing scoped vector cleanup after commit."""
     if database_name is None:
         deleted = _delete_all_semantic()
+        deleted_term_ids = []
     else:
-        deleted = _delete_scoped_semantic(database_name)
+        deleted, deleted_term_ids = _delete_scoped_semantic(database_name)
     logger.info(
         "delete_semantic_layer: removed %d semantic rows for database %s",
         deleted,
         database_name or "<all>",
     )
-    return deleted
+    return deleted_term_ids
 
 
-def _delete_semantic_vectors(database_name: str | None) -> int:
+def _delete_semantic_vectors(
+    database_name: str | None, deleted_term_ids: list[str]
+) -> int:
     """The non-transactional half.
 
     pgvector lives in its own schema behind ``langchain_postgres``, on its own
@@ -264,14 +269,20 @@ def _delete_semantic_vectors(database_name: str | None) -> int:
         # shared with another database survives, and dropping its only vector
         # here left it unsearchable, since recompiling skips a table that
         # still has its Term (#499).
+        candidates = semantic_vdb.metadata_ids_for_database(database_name)
         surviving = _surviving_semantic_ids(
-            semantic_vdb.metadata_ids_for_database(database_name)
+            list(set(candidates).union(deleted_term_ids))
         )
         semantic_deleted = len(
             semantic_vdb.delete_by_database_keeping(database_name, surviving)
             if surviving
             else semantic_vdb.delete_by_database(database_name)
         )
+        # A previously shared Term may still be tagged with the first database
+        # reset. Once its last table goes, remove any remaining vectors by id.
+        orphaned = [term for term in deleted_term_ids if term not in surviving]
+        if orphaned:
+            semantic_deleted += semantic_vdb.delete_by_ids(orphaned)
 
     logger.info(
         "delete_semantic_layer: removed %d semantic pgvector rows for database %s",
@@ -467,14 +478,14 @@ def delete_all_data(database_name: str | None = None) -> ResetResult:
         # ordering rule exists to avoid, and the ordering alone could not
         # prevent it.
         with write_transaction():
-            _delete_semantic_rows(database_name)
+            deleted_term_ids = _delete_semantic_rows(database_name)
             _delete_data_rows(database_name)
 
         # Outside the transaction on purpose: pgvector is reached over its own
         # connection and cannot be rolled back with the rows. Doing it after
         # the commit means a crash here leaves orphaned vectors, which the next
         # embed pass overwrites -- the tolerable direction of the two.
-        semantic_rows = _delete_semantic_vectors(database_name)
+        semantic_rows = _delete_semantic_vectors(database_name, deleted_term_ids)
         data_rows = _delete_data_vectors(database_name)
 
     result = ResetResult(
