@@ -12,7 +12,7 @@ from contextlib import contextmanager
 from typing import Any, Iterator
 
 from auto_ontology.utils import get_embed_params
-from auto_ontology.utils.catalog_embed_sync import sync_catalog_embeddings
+from auto_ontology.utils.catalog_embed_sync import SyncedRows, sync_catalog_embeddings
 from auto_ontology.connectors.base import SQLDatabase
 
 from auto_ontology.catalog import ingest_catalog
@@ -77,8 +77,14 @@ def _run_pii_detection(columns_df: Any, database_name: str) -> None:
     run_pii_propagation(database_name)
 
 
-def run_ingest(connector: SQLDatabase) -> None:
+def run_ingest(connector: SQLDatabase) -> str | None:
     """Extract, embed, and persist a connector's tabular catalog.
+
+    Returns ``None`` when the run is complete, or why it is not: rows the
+    endpoint did not embed, or a stored catalog with nothing usable in it. That
+    is not an exception, because what the source reported is stored by then and
+    the next ingest tries again -- on every run, for a text the endpoint always
+    refuses.
 
     The connector's lifecycle is owned by the caller — ``run_ingest`` does not
     close it, since scheduled runs reuse cached connectors from
@@ -117,18 +123,35 @@ def run_ingest(connector: SQLDatabase) -> None:
     # Incremental: only rows whose text changed since the last run are embedded,
     # built from the stored catalog so curated descriptions are what get embedded.
     rows_written = sync_catalog_embeddings(database_name, embed_params)
+    # A bare count gives no reason to doubt it, so it is taken as complete.
+    incomplete = (
+        rows_written.incomplete if isinstance(rows_written, SyncedRows) else None
+    )
     if rows_written:
         logger.info("Tabular ingest result: %d rows written to pgvector", rows_written)
-    else:
+    elif not incomplete:
         logger.info(
             "No embedding rows produced for database %s — nothing written to "
             "pgvector (expected when the catalog is unchanged)",
             database_name,
         )
 
-    # Only reached when every step above succeeded: each one raises rather than
-    # returning a failure, and nothing here catches. So this line means the run
-    # is genuinely complete, not merely over.
+    if incomplete:
+        logger.warning(
+            "Data ingestion was incomplete for database %s — %s; "
+            "%d table(s), %d column(s), %d embedding row(s) in %.1fs",
+            database_name,
+            incomplete,
+            _row_count(tables_df),
+            _row_count(columns_df),
+            rows_written,
+            time.monotonic() - started,
+        )
+        return incomplete
+
+    # Only reached when no step raised and the embedding sync left nothing out.
+    # It does not vouch for the extract: a source that returned no tables leaves
+    # an already stored catalog as it was, and the run ends here with 0 table(s).
     logger.info(
         "Data ingestion finished successfully for database %s — "
         "%d table(s), %d column(s), %d embedding row(s) in %.1fs",
@@ -138,6 +161,7 @@ def run_ingest(connector: SQLDatabase) -> None:
         rows_written,
         time.monotonic() - started,
     )
+    return None
 
 
 def trigger_ingest(connection: dict[str, Any]) -> None:

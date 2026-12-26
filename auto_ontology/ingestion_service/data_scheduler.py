@@ -128,11 +128,15 @@ class DataScheduler(IntervalScheduler):
         logger.info("ingest: starting (%s connection(s))", len(connectors))
         started = time.monotonic()
         succeeded = failed = 0
+        incomplete: list[str] = []
         for connector in connectors:
             database_name = getattr(connector, "database_name", "?")
             try:
-                await asyncio.to_thread(run_ingest, connector)
-                succeeded += 1
+                reason = await asyncio.to_thread(run_ingest, connector)
+                if reason:
+                    incomplete.append(reason)
+                else:
+                    succeeded += 1
             except Exception:
                 failed += 1
                 logger.exception("ingest: failed for connection %s", database_name)
@@ -152,7 +156,19 @@ class DataScheduler(IntervalScheduler):
         # Report the tally rather than a bare "finished": the old line was
         # indistinguishable whether all connections ingested or all of them threw.
         elapsed = time.monotonic() - started
-        if failed:
+        if incomplete:
+            logger.warning(
+                "ingest: finished with %s — %d of %d connection(s) succeeded, "
+                "%d incomplete, %d failed in %.1fs: %s",
+                "errors" if failed else "incomplete updates",
+                succeeded,
+                len(connectors),
+                len(incomplete),
+                failed,
+                elapsed,
+                "; ".join(incomplete),
+            )
+        elif failed:
             logger.warning(
                 "ingest: finished with errors — %d of %d connection(s) succeeded, "
                 "%d failed in %.1fs",

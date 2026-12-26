@@ -141,6 +141,23 @@ def diff_rows(
     )
 
 
+class SyncedRows(int):
+    """The number of rows a sync wrote, and why it is incomplete when it is.
+
+    A count alone cannot tell a catalog with nothing to embed from one whose
+    every embed call failed: both are 0. Still an ``int``, for the callers that
+    only want the number.
+    """
+
+    #: Why rows are missing or were not looked at; ``None`` for a complete sync.
+    incomplete: str | None
+
+    def __new__(cls, written: int, *, incomplete: str | None = None) -> SyncedRows:
+        rows = super().__new__(cls, written)
+        rows.incomplete = incomplete
+        return rows
+
+
 class IncompleteSyncError(RuntimeError):
     """Rows that needed embedding were not written, or there was nothing to read.
 
@@ -177,17 +194,17 @@ def _warn_unstamped(
     )
 
 
-def _nothing_to_sync(reason: str, strict: bool) -> int:
+def _nothing_to_sync(reason: str, strict: bool) -> SyncedRows:
     """Leave the embeddings alone because the catalog read is not to be trusted.
 
-    An ordinary sync warns and carries on. A strict one is a request to rebuild
-    something, so rebuilding nothing is a failure: it is also what a misspelt
-    database name looks like.
+    An ordinary sync warns, reports itself incomplete and carries on. A strict
+    one is a request to rebuild something, so rebuilding nothing is a failure: it
+    is also what a misspelt database name looks like.
     """
     if strict:
         raise IncompleteSyncError(f"{reason}; its embeddings were not rebuilt")
     logger.warning("%s; leaving its embeddings untouched", reason)
-    return 0
+    return SyncedRows(0, incomplete=reason)
 
 
 def sync_catalog_embeddings(
@@ -196,11 +213,14 @@ def sync_catalog_embeddings(
     *,
     force: bool = False,
     strict: bool = False,
-) -> int:
+) -> SyncedRows:
     """Embed what changed in *database_name*'s catalog; returns rows written.
 
     With *force*, re-embed every row regardless: the way to rebuild the vectors
     under a new embedding model without touching the catalog.
+
+    The result also says why the sync is incomplete, when it is: see
+    :attr:`SyncedRows.incomplete`.
 
     The embed step skips a chunk it cannot embed rather than failing the run, so
     an ordinary ingest finishes with those rows still to do -- the next one picks
@@ -272,12 +292,13 @@ def sync_catalog_embeddings(
     if written < len(diff.to_embed):
         message = (
             f"{len(diff.to_embed) - written} of {len(diff.to_embed)} row(s) of "
-            f"{database_name} were not embedded"
+            f"{database_name} that needed embedding were not embedded"
         )
         if strict:
             raise IncompleteSyncError(message, retryable=True)
         # New and changed rows come up again on the next sync. A row re-embedded
         # only because of *force* does not: its old vector still matches.
         logger.warning("%s; new or changed rows are retried on the next sync", message)
+        return SyncedRows(written, incomplete=message)
 
-    return written
+    return SyncedRows(written)
