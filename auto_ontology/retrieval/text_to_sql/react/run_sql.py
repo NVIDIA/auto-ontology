@@ -95,7 +95,16 @@ class CatalogNames(Protocol):
         """Column names of *table*, or ``None`` when the catalog has no such table."""
 
     def schemas_with(self, table: str) -> list[str]:
-        """The schemas that have a table named *table*."""
+        """The schemas that have a table named *table*.
+
+        Folded matches count: a schema holding ``"STOCK"`` and ``"sTock"``
+        has a table an unqualified ``stock`` could be mistaken for, even
+        though no exact-or-unique resolution names one there. Dropping it
+        made the remaining schema look like the sole owner.
+        """
+
+    def identities(self, table: str) -> list[tuple[str, str]]:
+        """Exact ``(schema, name)`` of every table *table* folds to."""
 
 
 class SchemaCatalog:
@@ -124,12 +133,16 @@ class SchemaCatalog:
             return None
         return list(dict.fromkeys(c for o in owners for c in _table_columns(o, table)))
 
-    def schemas_with(self, table: str) -> list[str]:
+    def identities(self, table: str) -> list[tuple[str, str]]:
         return [
-            key
+            (key, name)
             for key, candidate in self._schemas.items()
-            if key and candidate.table_exists(table)
+            if key
+            for name in _matching_names(candidate, table)
         ]
+
+    def schemas_with(self, table: str) -> list[str]:
+        return list(dict.fromkeys(schema for schema, _ in self.identities(table)))
 
 
 def _table_columns(owner: Any, table: str) -> list[str]:
@@ -144,12 +157,22 @@ def _table_columns(owner: Any, table: str) -> list[str]:
     node = owner.get_table_node(table)
     return list(owner.tables_to_columns.get(node, []))
 
-    def schemas_with(self, table: str) -> list[str]:
-        return [
-            key
-            for key, candidate in self._schemas.items()
-            if key and candidate.table_exists(table)
-        ]
+
+def _matching_names(owner: Any, table: str) -> list[str]:
+    """Exact stored names in *owner* that *table* folds to, siblings included."""
+    stored: list[str] = []
+    for source in (
+        getattr(owner, "columns_map", None),
+        getattr(owner, "table_nodes", None),
+    ):
+        if source:
+            stored.extend(source)
+    tables_df = getattr(owner, "tables_df", None)
+    if tables_df is not None and "table_name" in getattr(tables_df, "columns", []):
+        stored.extend(str(name) for name in tables_df["table_name"].unique())
+    if not stored:
+        return [table] if owner.table_exists(table) else []
+    return list(dict.fromkeys(name for name in stored if name.lower() == table.lower()))
 
 
 @dataclass
@@ -160,11 +183,40 @@ class CheckResult:
     statement: exp.Expression | None = None
 
 
-def _derived_names(statement: exp.Expression) -> set[str]:
-    """Names that are not catalog tables: CTEs and aliased subqueries."""
-    names = {cte.alias_or_name.lower() for cte in statement.find_all(exp.CTE)}
-    names |= {sq.alias.lower() for sq in statement.find_all(exp.Subquery) if sq.alias}
+def _derived_names(statement: exp.Expression, dialect: str | None = None) -> set[str]:
+    """Names that are not catalog tables: CTEs and aliased subqueries.
+
+    Effective spelling, not lowercased: a CTE named ``"Stock"`` is not the
+    catalog table ``stock``, and folding here let either shadow the other
+    past both checks.
+    """
+    names = set()
+    for node in (*statement.find_all(exp.CTE), *statement.find_all(exp.Subquery)):
+        alias = node.args.get("alias")
+        ident = alias.this if isinstance(alias, exp.TableAlias) else None
+        if name := _effective_name(ident, dialect):
+            names.add(name)
     return names
+
+
+def _is_derived(name: str, derived: set[str], dialect: str | None) -> bool:
+    """Whether *name* (already effective) is a derived name in *dialect*.
+
+    Exact, except on a case-insensitive dialect where the database itself
+    treats ``Stock`` and ``stock`` as one name.
+    """
+    if name in derived:
+        return True
+    if not dialect:
+        return False
+    try:
+        strategy = Dialect.get_or_raise(dialect).normalization_strategy
+    except ValueError:
+        return False
+    return strategy in (
+        NormalizationStrategy.CASE_INSENSITIVE,
+        NormalizationStrategy.CASE_INSENSITIVE_UPPERCASE,
+    ) and any(name.lower() == other.lower() for other in derived)
 
 
 def _suggest(name: str, options: list[str]) -> str:
@@ -203,7 +255,7 @@ def _effective_name(ident: Any, dialect: str | None) -> str:
         return name
     try:
         strategy = Dialect.get_or_raise(dialect).normalization_strategy
-    except Exception:  # noqa: BLE001 — unknown dialect keeps the spelling
+    except ValueError:  # unknown dialect keeps the spelling
         return name
     if strategy is NormalizationStrategy.LOWERCASE:
         return name.lower()
@@ -224,16 +276,29 @@ def find_unknown_names(
     reported, because a false "unknown column" sends the model after a mistake
     it did not make.
     """
-    derived = _derived_names(statement)
+    derived = _derived_names(statement, dialect)
     output_aliases = {a.alias.lower() for a in statement.find_all(exp.Alias) if a.alias}
 
     problems: list[str] = []
-    tables: dict[str, list[str] | None] = {}
+    # Multi-valued: separate scopes may reuse one alias for different
+    # tables, and one written name may read copies in different schemas.
+    # A single list per key let the last scope's columns replace the
+    # first's and refused a valid read; a qualifier is therefore checked
+    # against every candidate list for its key, as the folded fallback
+    # already did.
+    tables: dict[str, list[list[str] | None]] = {}
+
+    def remember(key: str, columns: list[str] | None) -> None:
+        if columns not in tables.setdefault(key, []):
+            tables[key].append(columns)
+
     for table in statement.find_all(exp.Table):
         written = _effective_name(table.args.get("this"), dialect)
-        if not written or written.lower() in derived:
-            continue
         schema = _effective_name(table.args.get("db"), dialect) or None
+        # A derived name is unqualified; shop.stock is the catalog table
+        # even when a CTE is also called stock.
+        if not written or (not schema and _is_derived(written, derived, dialect)):
+            continue
         name = catalog_table(written, schema, catalog)
         columns = catalog.columns(name, schema)
         # Effective spelling is the key: "Stock" and stock in one schema are
@@ -244,14 +309,18 @@ def find_unknown_names(
         alias_name = _effective_name(
             alias.this if isinstance(alias, exp.TableAlias) else None, dialect
         )
-        tables[alias_name or written] = columns
-        tables.setdefault(written, columns)
-        tables.setdefault(name, columns)
+        remember(alias_name or written, columns)
+        remember(written, columns)
+        remember(name, columns)
         if columns is None:
             problems.append(f"Unknown table: {table.sql()}")
 
     known_columns = {
-        c.lower() for columns in tables.values() if columns for c in columns
+        c.lower()
+        for candidates in tables.values()
+        for columns in candidates
+        if columns
+        for c in columns
     }
     for column in statement.find_all(exp.Column):
         name = column.name
@@ -259,20 +328,21 @@ def find_unknown_names(
             continue
         qualifier = column.table or ""
         if qualifier:
-            if qualifier.lower() in derived:
-                continue
             # The qualifier folds the same way the table name did, so an
             # unquoted Stock points at stock and a quoted "Stock" at its
             # sibling. Only when no reference matches that spelling (a
             # case-insensitive dialect) fall back to every folded match.
             effective = _effective_name(column.args.get("table"), dialect)
+            if _is_derived(effective, derived, dialect):
+                continue
             if effective in tables:
-                candidates = [tables[effective]]
+                candidates = tables[effective]
             else:
                 candidates = [
                     cols
-                    for key, cols in tables.items()
+                    for key, lists in tables.items()
                     if key.lower() == effective.lower()
+                    for cols in lists
                 ]
             if not candidates or any(cols is None for cols in candidates):
                 continue
@@ -288,7 +358,11 @@ def find_unknown_names(
             not derived
             and name.lower() not in output_aliases
             and tables
-            and all(cols is not None for cols in tables.values())
+            and all(
+                cols is not None
+                for candidates in tables.values()
+                for cols in candidates
+            )
             and name.lower() not in known_columns
         ):
             problems.append(
@@ -389,17 +463,30 @@ def tables_not_shown(
     copies. A name is matched as the table it resolves to, so neither side can
     stand in for a same-named table in another schema.
     """
-    derived = _derived_names(statement)
+    derived = _derived_names(statement, dialect)
     problems = []
     for table in statement.find_all(exp.Table):
-        if not table.name or table.name.lower() in derived:
-            continue
+        written = _effective_name(table.args.get("this"), dialect)
         schema = _effective_name(table.args.get("db"), dialect) or None
-        name = catalog_table(
-            _effective_name(table.args.get("this"), dialect), schema, catalog
+        if not written or (not schema and _is_derived(written, derived, dialect)):
+            continue
+        name = catalog_table(written, schema, catalog)
+        identities = catalog.identities(name)
+        owners = list(dict.fromkeys(owner for owner, _ in identities))
+        # Where the target schema holds case-distinct siblings, only the
+        # exact spelling shown counts: a shown "Stock" is not evidence the
+        # model saw stock. A unique folded match still passes folded.
+        siblings = {
+            exact
+            for owner, exact in identities
+            if not schema or owner.lower() == schema.lower()
+        }
+        shown = (
+            ctx.was_shown_exact(schema, name, owners)
+            if len(siblings) > 1
+            else ctx.was_shown(schema, name, owners)
         )
-        owners = catalog.schemas_with(name)
-        if ctx.was_shown(schema, name, owners):
+        if shown:
             continue
         if not schema and len(owners) > 1:
             problems.append(

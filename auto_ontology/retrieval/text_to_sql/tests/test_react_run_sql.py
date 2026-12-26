@@ -169,7 +169,11 @@ class _StubSchema:
         self.columns_map = {t: dict.fromkeys(cols) for t, cols in tables.items()}
 
     def table_exists(self, table: str) -> bool:
-        return table.lower() in self.columns_map
+        # As Schema: exact, else a folded match only when it names one table.
+        if table in self.columns_map:
+            return True
+        matches = [t for t in self.columns_map if t.lower() == table.lower()]
+        return len(matches) == 1
 
 
 def test_schema_catalog_guesses_no_copy_for_an_unqualified_name() -> None:
@@ -259,6 +263,92 @@ def test_case_distinct_tables_keep_their_own_qualifiers() -> None:
         ).problems
         == []
     )
+
+
+def test_shown_sibling_does_not_cover_a_case_distinct_read() -> None:
+    """Retrieval evidence is exact where siblings exist, owners folded-wide.
+
+    ``other`` holds only folded matches for ``stock``, so exact-or-unique
+    resolution dropped it and ``shop`` looked like the sole owner; and a
+    shown ``"Stock"`` lowercased to the same entry as ``stock``. Either
+    loss let an unqualified or qualified read of ``stock`` pass on the
+    sibling's evidence alone.
+    """
+    catalog = tool.SchemaCatalog(
+        {
+            "shop": _StubSchema(
+                {"Stock": ["id", "warehouse"], "stock": ["id", "ticker"]}
+            ),
+            "other": _StubSchema({"STOCK": ["id", "x"], "sTock": ["id", "y"]}),
+        }
+    )
+    assert sorted(catalog.schemas_with("stock")) == ["other", "shop"]
+
+    def not_shown(sql: str, shown: tuple[str, str]) -> list[str]:
+        ctx = ToolContext(connectors=[])
+        ctx.show_table(*shown)
+        check = tool.check_sql(sql, "postgres", catalog)
+        assert check.problems == []
+        return tool.tables_not_shown(check.statement, ctx, catalog, "postgres")
+
+    # Sibling shown only: both forms refused.
+    assert not_shown("SELECT ticker FROM stock", ("shop", "Stock"))
+    assert not_shown("SELECT ticker FROM shop.stock", ("shop", "Stock"))
+    # Exact table shown: qualified passes; unqualified still names no schema
+    # while another schema holds folded matches.
+    assert not_shown("SELECT ticker FROM shop.stock", ("shop", "stock")) == []
+    assert not_shown("SELECT ticker FROM stock", ("shop", "stock"))
+
+
+def test_alias_reused_across_scopes_keeps_each_scopes_columns() -> None:
+    """One alias, two scopes, two siblings: neither list replaces the other."""
+    catalog = tool.SchemaCatalog(
+        {"shop": _StubSchema({"Stock": ["id", "warehouse"], "stock": ["id", "ticker"]})}
+    )
+    sql = (
+        "SELECT a.warehouse, b.ticker FROM "
+        '(SELECT s.warehouse FROM shop."Stock" AS s) a '
+        "JOIN (SELECT s.ticker FROM shop.stock AS s) b "
+        "ON a.warehouse = b.ticker"
+    )
+    assert tool.check_sql(sql, "postgres", catalog).problems == []
+    # A column in neither scope's table is still reported.
+    bogus = sql.replace("s.warehouse", "s.nope")
+    problems = tool.check_sql(bogus, "postgres", catalog).problems
+    assert len(problems) == 1 and problems[0].startswith("Unknown column: s.nope")
+
+
+def test_derived_sibling_name_does_not_shadow_the_catalog_table() -> None:
+    """A CTE called ``"Stock"`` is not the table ``stock``, and vice versa."""
+    catalog = tool.SchemaCatalog(
+        {"shop": _StubSchema({"Stock": ["id", "warehouse"], "stock": ["id", "ticker"]})}
+    )
+    for sql in (
+        'WITH "Stock" AS (SELECT 1 AS id) SELECT ticker FROM stock',
+        'WITH stock AS (SELECT 1 AS id) SELECT warehouse FROM shop."Stock"',
+        "WITH stock AS (SELECT 1 AS id) SELECT ticker FROM shop.stock",
+        'SELECT ticker FROM (SELECT 1 AS id) AS "Stock" JOIN stock ON true',
+    ):
+        check = tool.check_sql(sql, "postgres", catalog)
+        assert check.problems == [], sql
+        problems = tool.tables_not_shown(
+            check.statement, ToolContext(connectors=[]), catalog, "postgres"
+        )
+        assert problems, sql
+    # The derived name itself still reads as derived, in either folding.
+    for sql in (
+        "WITH stock AS (SELECT 1 AS id) SELECT id FROM stock",
+        "WITH stock AS (SELECT 1 AS id) SELECT id FROM STOCK",
+        'WITH "Stock" AS (SELECT 1 AS id) SELECT id FROM "Stock"',
+    ):
+        check = tool.check_sql(sql, "postgres", catalog)
+        assert check.problems == [], sql
+        assert (
+            tool.tables_not_shown(
+                check.statement, ToolContext(connectors=[]), catalog, "postgres"
+            )
+            == []
+        ), sql
 
 
 class _ThreeLevelConnector(SQLiteConnector):

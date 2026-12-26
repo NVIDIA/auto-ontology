@@ -27,12 +27,21 @@ class FakeCatalog:
     ):
         self._tables = {name.lower(): cols for name, cols in tables.items()}
         self._owners = {name.lower(): s for name, s in (owners or {}).items()}
+        self._exact_names = list(tables)
 
     def columns(self, table: str, schema: str | None) -> list[str] | None:
         return self._tables.get(table.lower())
 
     def schemas_with(self, table: str) -> list[str]:
         return self._owners.get(table.lower(), [])
+
+    def identities(self, table: str) -> list[tuple[str, str]]:
+        return [
+            (schema, name)
+            for name in self._exact_names
+            if name.lower() == table.lower()
+            for schema in self._owners.get(name.lower(), [])
+        ]
 
 
 class SQLiteConnector:

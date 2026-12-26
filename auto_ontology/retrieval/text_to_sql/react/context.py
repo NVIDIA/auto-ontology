@@ -90,8 +90,10 @@ class ToolContext:
     for, whether it ran or was accepted unrun for lack of budget.
 
     ``shown_tables`` is every table a ``retrieve`` result named — in a table
-    block, a JOIN route, a SIMILAR line or a definition's SQL — as lowercased
-    ``(schema, name)``. It is wider than ``seen_tables`` on purpose: a bridge
+    block, a JOIN route, a SIMILAR line or a definition's SQL — as
+    ``(lowercased schema, exact name)``: ``"Stock"`` and ``stock`` in one
+    schema are two tables, and lowercasing the name let either stand for
+    the other. It is wider than ``seen_tables`` on purpose: a bridge
     table on a join route or the other copy on a SIMILAR line is one the model
     is told to use, though its columns were never listed.
 
@@ -328,7 +330,7 @@ class ToolContext:
 
     def show_table(self, schema: str | None, name: str | None) -> None:
         if name:
-            self.shown_tables.add(((schema or "").lower(), name.lower()))
+            self.shown_tables.add(((schema or "").lower(), name))
 
     def was_shown(
         self, schema: str | None, name: str, owners: Collection[str] = ()
@@ -338,12 +340,27 @@ class ToolContext:
         *owners* are the schemas the catalog has a table *name* in. A name
         without a schema, on either side, stands for its one owner. With more
         than one owner it matches only another name without a schema: the
-        database's search path picks between them, not this check.
+        database's search path picks between them, not this check. The name
+        itself matches folded, so a shown ``Orders`` covers an unquoted
+        ``orders``; where case-distinct siblings make that ambiguous the
+        caller asks :meth:`was_shown_exact` instead.
         """
-        wanted = name.lower()
+        return self._was_shown(schema, name, owners, exact=False)
+
+    def was_shown_exact(
+        self, schema: str | None, name: str, owners: Collection[str] = ()
+    ) -> bool:
+        """As :meth:`was_shown`, but the shown spelling must be *name* itself."""
+        return self._was_shown(schema, name, owners, exact=True)
+
+    def _was_shown(
+        self, schema: str | None, name: str, owners: Collection[str], exact: bool
+    ) -> bool:
         owner_set = {o.lower() for o in owners}
         only = next(iter(owner_set)) if len(owner_set) == 1 else ""
         target = (schema or "").lower() or only
         return any(
-            shown == wanted and (s or only) == target for s, shown in self.shown_tables
+            (shown == name if exact else shown.lower() == name.lower())
+            and (s or only) == target
+            for s, shown in self.shown_tables
         )
