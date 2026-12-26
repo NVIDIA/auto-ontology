@@ -126,7 +126,12 @@ _INCLUDE_MISSING_PATTERNS: tuple[tuple[re.Pattern[str], bool], ...] = (
         False,
     ),
     (
-        re.compile(r"\bwith\s+or\s+without\b", re.IGNORECASE),
+        re.compile(
+            r"\bwith\s+or\s+without\b(?:\s+\w+){0,3}\s+\b"
+            r"(?:measurements?|values?|metrics?|scores?|deltas?|data|readings?|"
+            r"numbers?|amounts?|results?|ranks?|ratings?|nulls?|missing|unmeasured)\b",
+            re.IGNORECASE,
+        ),
         False,
     ),
     (
@@ -310,8 +315,15 @@ def find_ranked_issues(
                 win_orders = _window_order_expressions(bounded_windows, select)
                 if not include_missing:
                     found += _check_null_eligibility(ctx, win_orders, helper_for)
+                all_dense = all(
+                    isinstance(w.this, exp.DenseRank) for w in bounded_windows
+                )
                 found += _check_join_grain(
-                    ctx, helper_for, is_window=True, outer_ctx=None
+                    ctx,
+                    helper_for,
+                    is_window=True,
+                    outer_ctx=None,
+                    all_dense_rank=all_dense,
                 )
 
         # 3. Outer WHERE bounding a window rank column produced by a child Scope
@@ -336,8 +348,15 @@ def find_ranked_issues(
                 )
                 if not include_missing:
                     found += _check_null_eligibility(inner_ctx, win_orders, helper_for)
+                all_dense = all(
+                    isinstance(w.this, exp.DenseRank) for w in bounded_windows
+                )
                 found += _check_join_grain(
-                    inner_ctx, helper_for, is_window=True, outer_ctx=ctx
+                    inner_ctx,
+                    helper_for,
+                    is_window=True,
+                    outer_ctx=ctx,
+                    all_dense_rank=all_dense,
                 )
 
     return list(dict.fromkeys(found))
@@ -346,7 +365,7 @@ def find_ranked_issues(
 class _ScopeContext:
     """Parsed sources, joins, outer-nullable sides, and GROUP BY of one SELECT."""
 
-    def __init__(self, scope: Scope, catalog: _Columns, profile: ProfileLookup):
+    def __init__(self, scope: Scope, catalog: _Columns, profile: ProfileLookup) -> None:
         self.scope = scope
         self.select: exp.Select = scope.expression
         self.catalog = catalog
@@ -539,6 +558,54 @@ class _ScopeContext:
         return table_name, written
 
 
+def _deduplicates_column(
+    select: exp.Select, inner_ctx: _ScopeContext, target_col: str
+) -> bool:
+    """Whether *select*'s DISTINCT or GROUP BY guarantees at most one row per *target_col*."""
+    group = select.args.get("group")
+    if group is not None:
+        outputs = _derived_output_map(select)
+        non_const: list[exp.Expression] = []
+        for item in group.expressions:
+            resolved = _resolve_select_ref(item, select, outputs, inner_ctx.alias_of)
+            if not _is_constant(resolved):
+                non_const.append(_unparen(resolved))
+        if non_const and all(
+            isinstance(e, exp.Column) and e.name.lower() == target_col
+            for e in non_const
+        ):
+            return True
+
+    distinct = select.args.get("distinct")
+    if distinct is not None:
+        distinct_on = (
+            list(distinct.args["on"].expressions)
+            if isinstance(distinct, exp.Distinct) and distinct.args.get("on")
+            else None
+        )
+        exprs = (
+            distinct_on
+            if distinct_on is not None
+            else [e.unalias() for e in select.expressions]
+        )
+        if any(
+            isinstance(_unparen(e), exp.Star)
+            or (
+                isinstance(_unparen(e), exp.Column)
+                and isinstance(_unparen(e).this, exp.Star)
+            )
+            for e in exprs
+        ):
+            return False
+        non_const = [_unparen(e) for e in exprs if not _is_constant(_unparen(e))]
+        if non_const and all(
+            isinstance(e, exp.Column) and e.name.lower() == target_col
+            for e in non_const
+        ):
+            return True
+    return False
+
+
 def _passthrough_source_column(
     source: _Source,
     col_name: str,
@@ -551,8 +618,6 @@ def _passthrough_source_column(
         return None
     inner_select = source.scope.expression
     if not isinstance(inner_select, exp.Select):
-        return None
-    if inner_select.args.get("distinct") or inner_select.args.get("group"):
         return None
     if inner_select.args.get("limit"):
         return None
@@ -572,6 +637,8 @@ def _passthrough_source_column(
         if not isinstance(expr, exp.Column):
             return None
         target_col = expr.name.lower()
+    if _deduplicates_column(inner_select, inner_ctx, target_col):
+        return None
     if only_source.physical:
         return only_source.name, only_source.schema, target_col
     return _passthrough_source_column(only_source, target_col, helper_for, depth + 1)
@@ -939,15 +1006,17 @@ def _expr_key(expr: exp.Expression, ctx: _ScopeContext | None) -> str:
     if isinstance(expr, exp.Column):
         qual = (expr.table or "").lower()
         return f"col:{qual}.{expr.name.lower()}" if qual else f"col:{expr.name.lower()}"
-    # Normalize column qualifiers inside compound expressions when ctx is given.
+    # Normalize identifiers and column qualifiers without altering string literals.
+    copy = expr.copy()
     if ctx is not None:
-        copy = expr.copy()
         for col in copy.find_all(exp.Column):
             if alias := ctx.alias_of(col):
                 col.set("table", exp.to_identifier(alias))
-            col.set("this", exp.to_identifier(col.name.lower()))
-        return copy.sql().lower()
-    return expr.sql().lower()
+    for ident in copy.find_all(exp.Identifier):
+        ident.set("this", ident.name.lower())
+    for anon in copy.find_all(exp.Anonymous):
+        anon.set("this", anon.name.lower())
+    return copy.sql()
 
 
 # -- Check B: Output grain & join-induced duplicate padding ------------------
@@ -959,6 +1028,7 @@ def _check_join_grain(
     *,
     is_window: bool,
     outer_ctx: _ScopeContext | None,
+    all_dense_rank: bool = False,
 ) -> list[RankedFinding]:
     if len(ctx.sources) < 2:
         return []
@@ -988,10 +1058,24 @@ def _check_join_grain(
         if is_window:
             # Window ranking runs after GROUP BY and before DISTINCT (in this
             # SELECT or any outer SELECT). Only GROUP BY in *ctx* covering
-            # every projected owner's identity key deduplicates before ranking.
+            # every projected owner's identity key deduplicates before ranking,
+            # except for DENSE_RANK where duplicate ties do not shift ranks and
+            # an identity-keyed DISTINCT removes duplicates safely.
             if ctx.select.args.get("group"):
                 val_only = _value_only_group_finding(
                     ctx, projected_owners, detail_table, join_key
+                )
+                if val_only is not None:
+                    findings.append(val_only)
+                continue
+            dedup_ctx = outer_ctx if outer_ctx is not None else ctx
+            if all_dense_rank and dedup_ctx.select.args.get("distinct"):
+                val_only = _value_only_distinct_finding(
+                    ctx,
+                    dedup_ctx,
+                    projected_owners,
+                    detail_table,
+                    join_key,
                 )
                 if val_only is not None:
                     findings.append(val_only)
@@ -1116,6 +1200,20 @@ def _has_known_identity(profile: RankingProfile | None) -> bool:
     return profile is not None and (bool(profile.pk) or bool(profile.unique))
 
 
+def _select_has_local_aggregate(select: exp.Select) -> bool:
+    """Whether *select* computes an aggregate in SELECT, HAVING, or ORDER BY."""
+    parts: list[exp.Expression] = list(select.expressions)
+    if having := select.args.get("having"):
+        parts.append(having.this)
+    if order := select.args.get("order"):
+        parts.extend(order.expressions)
+    for part in parts:
+        for agg in part.find_all(exp.AggFunc):
+            if agg.find_ancestor(exp.Select) is select:
+                return True
+    return False
+
+
 def _value_only_group_finding(
     ctx: _ScopeContext,
     projected_owners: list[tuple[str, _Source]],
@@ -1123,7 +1221,16 @@ def _value_only_group_finding(
     join_key: str,
     outer_ctx: _ScopeContext | None = None,
 ) -> RankedFinding | None:
-    """Refuse GROUP BY that omits a projected owner's known identity key."""
+    """Refuse GROUP BY that omits a projected owner's known identity key.
+
+    Skip intentional aggregate-group rankings (e.g. ``SELECT o.label,
+    COUNT(l.link_id) AS n ... GROUP BY o.label ORDER BY n DESC LIMIT 3``) where
+    GROUP BY defines the aggregation grain rather than deduplicating raw rows.
+    """
+    if _select_has_local_aggregate(ctx.select) or (
+        outer_ctx is not None and _select_has_local_aggregate(outer_ctx.select)
+    ):
+        return None
     for alias, owner in projected_owners:
         profile = ctx.profile(owner.name, owner.schema)
         if not _has_known_identity(profile):
@@ -1484,6 +1591,95 @@ def _is_null_value(value: Any) -> bool:
     return value is None or (isinstance(value, float) and math.isnan(value))
 
 
+def _is_star_output(expr: exp.Expression) -> bool:
+    u = _unparen(expr.unalias())
+    return isinstance(u, exp.Star) or (
+        isinstance(u, exp.Column) and isinstance(u.this, exp.Star)
+    )
+
+
+def _result_key_for_output(
+    idx: int,
+    out_name: str | None,
+    outputs: list[exp.Expression],
+    row_keys: list[str],
+    lower_to_actual: dict[str, str],
+) -> str | None:
+    """Resolve output expression *idx* to its key in *row_keys*.
+
+    Prefer positional mapping whenever no ``*`` shifts the index, so duplicate
+    output aliases (e.g. ``score`` and ``score__2``) map to the exact column.
+    """
+    if not any(_is_star_output(e) for e in outputs[: idx + 1]) and 0 <= idx < len(
+        row_keys
+    ):
+        return row_keys[idx]
+    if not any(_is_star_output(e) for e in outputs[idx:]):
+        pos = len(row_keys) - (len(outputs) - idx)
+        if 0 <= pos < len(row_keys):
+            return row_keys[pos]
+    if out_name is not None:
+        return lower_to_actual.get(out_name)
+    return row_keys[idx] if 0 <= idx < len(row_keys) else None
+
+
+def _output_display_name(out: exp.Expression) -> str | None:
+    out_expr = _unparen(out.unalias())
+    if out.alias:
+        return out.alias.lower()
+    if isinstance(out_expr, exp.Column) and not isinstance(out_expr.this, exp.Star):
+        return out_expr.name.lower()
+    return None
+
+
+def _is_non_null_coalesce(expr: exp.Expression) -> bool:
+    return isinstance(expr, exp.Coalesce) and any(
+        isinstance(_unparen(a), exp.Literal)
+        for a in [expr.this, *(expr.expressions or [])]
+        if a is not None
+    )
+
+
+def _match_expr_to_row_key(
+    raw: exp.Expression,
+    outputs: list[exp.Expression],
+    row_keys: list[str],
+    lower_to_actual: dict[str, str],
+) -> str | None:
+    raw_key = _expr_key(raw, None)
+    for idx, out in enumerate(outputs):
+        out_expr = _unparen(out.unalias())
+        out_name = _output_display_name(out)
+        if (
+            isinstance(raw, exp.Column)
+            and not raw.table
+            and out_name == raw.name.lower()
+        ):
+            return _result_key_for_output(
+                idx, out_name, outputs, row_keys, lower_to_actual
+            )
+        if raw_key == _expr_key(out_expr, None):
+            return _result_key_for_output(
+                idx, out_name, outputs, row_keys, lower_to_actual
+            )
+        if (
+            isinstance(raw, exp.Column)
+            and isinstance(out_expr, exp.Column)
+            and raw.name.lower() == out_expr.name.lower()
+            and (
+                not raw.table
+                or not out_expr.table
+                or raw.table.lower() == out_expr.table.lower()
+            )
+        ):
+            return _result_key_for_output(
+                idx, out_name, outputs, row_keys, lower_to_actual
+            )
+    if isinstance(raw, exp.Column):
+        return lower_to_actual.get(raw.name.lower())
+    return None
+
+
 def _top_level_order_keys(statement: exp.Select, row_keys: list[str]) -> list[str]:
     """Output keys in *row_keys* corresponding to top-level bounded ORDER BY."""
     order = statement.args.get("order")
@@ -1497,67 +1693,30 @@ def _top_level_order_keys(statement: exp.Select, row_keys: list[str]) -> list[st
 
     for item in order.expressions:
         raw = _unparen(item.this if isinstance(item, exp.Ordered) else item)
-        if _is_non_null_order_helper(raw):
-            continue
-        if isinstance(raw, exp.Coalesce) and any(
-            isinstance(_unparen(a), exp.Literal)
-            for a in [raw.this, *(raw.expressions or [])]
-            if a is not None
-        ):
-            continue
+        # Resolve ordinal ORDER BY positions (e.g. ORDER BY 2) before skipping literals.
         if isinstance(raw, exp.Literal) and raw.is_int:
             pos = int(raw.this) - 1
-            if 0 <= pos < len(row_keys):
+            if 0 <= pos < len(outputs):
+                target_expr = _unparen(outputs[pos].unalias())
+                if _is_non_null_order_helper(target_expr) or _is_non_null_coalesce(
+                    target_expr
+                ):
+                    continue
+                key = _result_key_for_output(
+                    pos,
+                    _output_display_name(outputs[pos]),
+                    outputs,
+                    row_keys,
+                    lower_to_actual,
+                )
+                if key is not None and key not in matched:
+                    matched.append(key)
+            elif 0 <= pos < len(row_keys) and row_keys[pos] not in matched:
                 matched.append(row_keys[pos])
             continue
-        # Match by output expression equality, alias, or column name.
-        found_key: str | None = None
-        for idx, out in enumerate(outputs):
-            out_expr = _unparen(out.unalias())
-            out_name = (
-                out.alias.lower()
-                if out.alias
-                else (
-                    out_expr.name.lower()
-                    if isinstance(out_expr, exp.Column)
-                    and not isinstance(out_expr.this, exp.Star)
-                    else None
-                )
-            )
-            if (
-                isinstance(raw, exp.Column)
-                and not raw.table
-                and out_name == raw.name.lower()
-            ):
-                found_key = lower_to_actual.get(out_name) or (
-                    row_keys[idx] if idx < len(row_keys) else None
-                )
-                break
-            if raw.sql().lower() == out_expr.sql().lower():
-                found_key = (
-                    lower_to_actual.get(out_name)
-                    if out_name
-                    else (row_keys[idx] if idx < len(row_keys) else None)
-                )
-                break
-            if (
-                isinstance(raw, exp.Column)
-                and isinstance(out_expr, exp.Column)
-                and raw.name.lower() == out_expr.name.lower()
-                and (
-                    not raw.table
-                    or not out_expr.table
-                    or raw.table.lower() == out_expr.table.lower()
-                )
-            ):
-                found_key = (
-                    lower_to_actual.get(out_name)
-                    if out_name
-                    else (row_keys[idx] if idx < len(row_keys) else None)
-                )
-                break
-        if found_key is None and isinstance(raw, exp.Column):
-            found_key = lower_to_actual.get(raw.name.lower())
+        if _is_non_null_order_helper(raw) or _is_non_null_coalesce(raw):
+            continue
+        found_key = _match_expr_to_row_key(raw, outputs, row_keys, lower_to_actual)
         if found_key is not None and found_key not in matched:
             matched.append(found_key)
     return matched
@@ -1568,6 +1727,7 @@ def _top_level_window_order_keys(
 ) -> tuple[bool, list[str]]:
     """``(is_bounded_window, output_keys)`` for a top-level window-ranked query."""
     lower_to_actual = {k.lower(): k for k in row_keys}
+    outputs = list(statement.expressions)
     bounded_windows: list[tuple[exp.Window, exp.Select]] = []
 
     if qualify := statement.args.get("qualify"):
@@ -1577,6 +1737,10 @@ def _top_level_window_order_keys(
         try:
             scopes = traverse_scope(statement)
         except Exception:  # noqa: BLE001
+            logger.debug(
+                "ranked_evidence: could not scope query for window order keys",
+                exc_info=True,
+            )
             return False, []
         root = scopes[-1] if scopes else None
         if root is not None and isinstance(root.expression, exp.Select):
@@ -1590,19 +1754,42 @@ def _top_level_window_order_keys(
     if not bounded_windows:
         return False, []
 
-    order_exprs: list[exp.Expression] = []
-    for win, owner_select in bounded_windows:
-        order_exprs.extend(_window_order_expressions([win], owner_select))
-
     matched: list[str] = []
-    for raw in order_exprs:
-        u = _unparen(raw)
-        if _is_non_null_order_helper(u):
-            continue
-        if isinstance(u, exp.Column):
-            if actual := lower_to_actual.get(u.name.lower()):
-                if actual not in matched:
-                    matched.append(actual)
+    for win, owner_select in bounded_windows:
+        for raw in _window_order_expressions([win], owner_select):
+            u = _unparen(raw)
+            if _is_non_null_order_helper(u) or _is_non_null_coalesce(u):
+                continue
+            if owner_select is statement:
+                key = _match_expr_to_row_key(u, outputs, row_keys, lower_to_actual)
+                if key is not None and key not in matched:
+                    matched.append(key)
+                continue
+            # Map inner ordering expression through inner projection names, then
+            # through the outer SELECT's output aliases (e.g. measured_delta AS delta).
+            inner_names: list[str] = []
+            u_key = _expr_key(u, None)
+            for out in owner_select.expressions:
+                out_expr = _unparen(out.unalias())
+                out_name = _output_display_name(out)
+                if out_name is None:
+                    continue
+                if _expr_key(out_expr, None) == u_key or (
+                    isinstance(u, exp.Column)
+                    and isinstance(out_expr, exp.Column)
+                    and u.name.lower() == out_expr.name.lower()
+                ):
+                    if out_name not in inner_names:
+                        inner_names.append(out_name)
+            if not inner_names and isinstance(u, exp.Column):
+                inner_names.append(u.name.lower())
+            for inner_name in inner_names:
+                probe_col = exp.Column(this=exp.to_identifier(inner_name))
+                key = _match_expr_to_row_key(
+                    probe_col, outputs, row_keys, lower_to_actual
+                )
+                if key is not None and key not in matched:
+                    matched.append(key)
     return True, matched
 
 
@@ -1618,6 +1805,10 @@ def _observed_duplicate_identity(
     try:
         scopes = traverse_scope(statement)
     except Exception:  # noqa: BLE001
+        logger.debug(
+            "ranked_evidence: could not scope query for duplicate identity check",
+            exc_info=True,
+        )
         return None
     if not scopes:
         return None
@@ -1661,16 +1852,17 @@ def _observed_duplicate_identity(
     # Map owner columns -> output column names in rows[0].
     row_keys = list(rows[0].keys())
     lower_to_actual = {k.lower(): k for k in row_keys}
+    outputs = list(statement.expressions)
     col_to_row_key: dict[str, str] = {}
     inner_outputs = (
         _derived_output_map(join_ctx.select) if join_ctx is not root_ctx else {}
     )
-    for idx, item in enumerate(statement.expressions):
+    for idx, item in enumerate(outputs):
         u = _unparen(item.unalias())
         if isinstance(u, exp.Column) and not isinstance(u.this, exp.Star):
             out_name = item.alias.lower() if item.alias else u.name.lower()
-            actual = lower_to_actual.get(out_name) or (
-                row_keys[idx] if idx < len(row_keys) else None
+            actual = _result_key_for_output(
+                idx, out_name, outputs, row_keys, lower_to_actual
             )
             if actual is None:
                 continue
@@ -1807,7 +1999,7 @@ def result_rejection(
 class CatalogRankingProfiles:
     """:data:`ProfileLookup` over the catalog the episode's SQL checks loaded."""
 
-    def __init__(self, schemas: dict[str, Any]):
+    def __init__(self, schemas: dict[str, Any]) -> None:
         self._schemas = schemas
 
     def __call__(self, table: str, schema: str | None) -> RankingProfile | None:

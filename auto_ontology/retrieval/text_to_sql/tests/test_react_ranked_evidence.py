@@ -299,7 +299,17 @@ def test_ranking_profile_accepts_two_tuple_key_shape() -> None:
             True,
         ),
         (
+            "Show the 3 worst measured observations with or without evidence links.",
+            "",
+            False,
+        ),
+        (
             "Top 3 observations with or without measurements.",
+            "",
+            True,
+        ),
+        (
+            "Top 3 observations with or without a measured delta.",
             "",
             True,
         ),
@@ -1014,3 +1024,163 @@ def test_failing_profile_lookup_fails_open(monkeypatch: pytest.MonkeyPatch) -> N
 
     ctx = ToolContext(connectors=[])
     assert ranked_evidence.safe_find_ranked_issues(statement, CATALOG, ctx, None) == []
+
+
+# -- Regression tests for narrow SQL edge cases ------------------------------
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        (
+            "WITH links AS (SELECT DISTINCT link_id, obs_id FROM evidence_links) "
+            "SELECT o.label, o.measured_delta FROM observations o "
+            "JOIN links l ON l.obs_id = o.obs_id "
+            "WHERE o.measured_delta IS NOT NULL "
+            "ORDER BY o.measured_delta ASC LIMIT 3"
+        ),
+        (
+            "WITH links AS ("
+            "  SELECT link_id, obs_id FROM evidence_links GROUP BY link_id, obs_id"
+            ") SELECT o.label, o.measured_delta FROM observations o "
+            "JOIN links l ON l.obs_id = o.obs_id "
+            "WHERE o.measured_delta IS NOT NULL "
+            "ORDER BY o.measured_delta ASC LIMIT 3"
+        ),
+    ],
+)
+def test_derived_cte_deduping_wrong_columns_still_caught(
+    duplicate_db: sqlite3.Connection,
+    duplicate_profiles: dict[str, RankingProfile],
+    sql: str,
+) -> None:
+    rows = duplicate_db.execute(sql).fetchall()
+    assert [r[0] for r in rows] == ["obs_1", "obs_1", "obs_2"]
+    assert any(f.kind == "join_fanout_limit" for f in _issues(sql, duplicate_profiles))
+
+
+def test_case_expression_guard_preserves_string_literal_case(
+    sparse_profiles: dict[str, RankingProfile],
+) -> None:
+    mismatched_literal_sql = (
+        "SELECT o.obs_id, "
+        "  CASE WHEN o.label = 'NA' THEN NULL ELSE o.measured_delta END AS d "
+        "FROM observations o "
+        "WHERE CASE WHEN o.label = 'na' THEN NULL ELSE o.measured_delta END IS NOT NULL "
+        "ORDER BY d ASC NULLS LAST LIMIT 3"
+    )
+    assert any(
+        f.kind == "null_eligibility"
+        for f in _issues(mismatched_literal_sql, sparse_profiles)
+    )
+
+    matching_literal_sql = (
+        "SELECT o.obs_id, "
+        "  CASE WHEN o.label = 'NA' THEN NULL ELSE o.measured_delta END AS d "
+        "FROM observations o "
+        "WHERE CASE WHEN o.label = 'NA' THEN NULL ELSE o.measured_delta END IS NOT NULL "
+        "ORDER BY d ASC LIMIT 3"
+    )
+    assert _issues(matching_literal_sql, sparse_profiles) == []
+
+
+def test_dense_rank_with_outer_identity_distinct_is_accepted(
+    duplicate_db: sqlite3.Connection,
+    duplicate_profiles: dict[str, RankingProfile],
+) -> None:
+    safe_dense_rank = (
+        "WITH r AS ("
+        "  SELECT o.obs_id, o.measured_delta, "
+        "         DENSE_RANK() OVER (ORDER BY o.measured_delta ASC) AS dr "
+        "  FROM observations o JOIN evidence_links l ON l.obs_id = o.obs_id "
+        "  WHERE o.measured_delta IS NOT NULL"
+        ") SELECT DISTINCT obs_id, measured_delta FROM r WHERE dr <= 3"
+    )
+    rows = duplicate_db.execute(safe_dense_rank).fetchall()
+    assert [r[0] for r in rows] == [1, 2, 3]
+    assert _issues(safe_dense_rank, duplicate_profiles) == []
+
+    # Without outer DISTINCT, duplicate links still emit duplicate rows.
+    raw_dense_rank = (
+        "WITH r AS ("
+        "  SELECT o.obs_id, o.measured_delta, "
+        "         DENSE_RANK() OVER (ORDER BY o.measured_delta ASC) AS dr "
+        "  FROM observations o JOIN evidence_links l ON l.obs_id = o.obs_id "
+        "  WHERE o.measured_delta IS NOT NULL"
+        ") SELECT obs_id, measured_delta FROM r WHERE dr <= 3"
+    )
+    assert any(
+        f.kind == "join_fanout_window"
+        for f in _issues(raw_dense_rank, duplicate_profiles)
+    )
+
+    # Outer value-only DISTINCT still collapses tied observations.
+    value_only_dense_rank = (
+        "WITH r AS ("
+        "  SELECT o.obs_id, o.measured_delta, "
+        "         DENSE_RANK() OVER (ORDER BY o.measured_delta ASC) AS dr "
+        "  FROM observations o JOIN evidence_links l ON l.obs_id = o.obs_id "
+        "  WHERE o.measured_delta IS NOT NULL"
+        ") SELECT DISTINCT measured_delta FROM r WHERE dr <= 3"
+    )
+    assert any(
+        f.kind == "value_only_dedup"
+        for f in _issues(value_only_dense_rank, duplicate_profiles)
+    )
+
+
+def test_intentional_aggregate_group_ranking_is_accepted(
+    duplicate_db: sqlite3.Connection,
+    duplicate_profiles: dict[str, RankingProfile],
+) -> None:
+    agg_group_sql = (
+        "SELECT o.label, COUNT(l.link_id) AS n "
+        "FROM observations o JOIN evidence_links l ON l.obs_id = o.obs_id "
+        "GROUP BY o.label ORDER BY n DESC LIMIT 3"
+    )
+    rows = duplicate_db.execute(agg_group_sql).fetchall()
+    assert rows[0] == ("obs_1", 2)
+    assert _issues(agg_group_sql, duplicate_profiles) == []
+
+
+def test_post_exec_backstop_handles_ordinal_duplicate_aliases_and_window_alias(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    unprofiled = _unprofiled_profiles()
+
+    # 1. Ordinal ORDER BY 2 LIMIT 3 catches returned NULLs in column 2.
+    ctx1, _ = _make_ctx(monkeypatch, SPARSE_SCRIPT, unprofiled)
+    ordinal_sql = (
+        "SELECT o.obs_id, o.measured_delta FROM observations o "
+        "WHERE EXISTS (SELECT 1 FROM evidence_links l WHERE l.obs_id = o.obs_id) "
+        "ORDER BY 2 ASC NULLS LAST LIMIT 3"
+    )
+    obs1, sub1 = loop.submit(ctx1, ordinal_sql, "draft")
+    assert sub1 is None
+    assert "NULL in ordering column measured_delta" in obs1
+
+    # 2. Duplicate output aliases (score, score__2): inspects measured_delta (score__2),
+    #    not flag (score).
+    ctx2, _ = _make_ctx(monkeypatch, SPARSE_SCRIPT, unprofiled)
+    dup_alias_sql = (
+        "SELECT o.flag AS score, o.measured_delta AS score FROM observations o "
+        "WHERE EXISTS (SELECT 1 FROM evidence_links l WHERE l.obs_id = o.obs_id) "
+        "ORDER BY o.measured_delta ASC NULLS LAST LIMIT 3"
+    )
+    obs2, sub2 = loop.submit(ctx2, dup_alias_sql, "draft")
+    assert sub2 is None
+    assert "NULL in ordering column score__2" in obs2
+
+    # 3. Window ordering column renamed in outer SELECT (measured_delta AS delta).
+    ctx3, _ = _make_ctx(monkeypatch, SPARSE_SCRIPT, unprofiled)
+    window_alias_sql = (
+        "WITH r AS ("
+        "  SELECT o.obs_id, o.measured_delta, "
+        "         ROW_NUMBER() OVER (ORDER BY o.measured_delta ASC NULLS LAST) AS rn "
+        "  FROM observations o "
+        "  WHERE EXISTS (SELECT 1 FROM evidence_links l WHERE l.obs_id = o.obs_id)"
+        ") SELECT obs_id, measured_delta AS delta FROM r WHERE rn <= 3"
+    )
+    obs3, sub3 = loop.submit(ctx3, window_alias_sql, "draft")
+    assert sub3 is None
+    assert "NULL in ordering column delta" in obs3
