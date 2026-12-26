@@ -962,7 +962,18 @@ def run_episode(
                 made.add(key)
                 calls += 1
                 follow_ups = ctx.follow_ups
+                reads = ctx.received.copy() if name == ToolName.SUBMIT else set()
                 observation, answer = _dispatch(ctx, name, args, offered)
+                # A refused citation can invalidate a successful read. Reopen
+                # just that turn, not every earlier call or the call budget.
+                for ref in reads - ctx.received:
+                    for turn in (int(ref.locator), ref.locator):
+                        made.discard(
+                            _call_key(
+                                ToolName.READ_TURN,
+                                {"conversation": ref.source_id, "turn": turn},
+                            )
+                        )
                 if (
                     name in (ToolName.READ_TURN, ToolName.RETRIEVE)
                     and observation == _CHANGED

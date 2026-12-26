@@ -17,6 +17,7 @@ from unittest.mock import patch
 import pandas as pd
 import psycopg
 import pytest
+from langchain_core.messages import AIMessage
 from auto_ontology.conversations import ingest
 from auto_ontology.conversations.model import Conversation, Turn
 from auto_ontology.dal.session import store, write_transaction
@@ -26,6 +27,7 @@ from auto_ontology.retrieval.conversation import semantic_search as sem
 from auto_ontology.retrieval.conversation.cutoff import RecordedCutoff
 from auto_ontology.retrieval.text_to_sql.react import conversation as cv, loop
 from auto_ontology.retrieval.text_to_sql.react.context import ToolContext
+from auto_ontology.retrieval.text_to_sql.tests.react_fakes import ScriptedModel, call
 from auto_ontology.server.conversation_uploads import service
 from auto_ontology.vdb.postgres import PostgresVDB
 
@@ -162,6 +164,46 @@ def test_changed_cited_turn_needs_a_new_read(
     ctx.citations = cv.citations(ctx, cited)
     assert ctx.citations.read == tuple(cited)
     assert cv.cutoff_refusal(ctx) is None
+
+
+def test_episode_can_reread_a_turn_invalidated_at_submit(
+    demo: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_CITATIONS", "true")
+    demo.write(ORIGINAL, JAN)
+    demo.allow()
+    ctx = demo.context()
+    read = dict(conversation=KEY, turn=1)
+    cited = [KEY + "#1"]
+    model = ScriptedModel(
+        [
+            AIMessage(content="", tool_calls=[request])
+            for request in [
+                call("read_turn", "1", **read),
+                call("submit", "2", response=ORIGINAL, cited=cited),
+                call("read_turn", "3", **read),
+                call("read_turn", "4", **read),
+                call("submit", "5", response=UPDATED, cited=cited),
+            ]
+        ]
+    )
+
+    def read_then_correct(ctx: ToolContext, conversation: str, turn: int) -> str:
+        text = cv.read_turn(ctx, conversation, turn)
+        if ORIGINAL in text:
+            demo.write(UPDATED, JAN)
+        return text
+
+    monkeypatch.setattr(loop, "read_turn", read_then_correct)
+    result = loop.run_episode(model, ctx, "Which room?")
+    observations = [t["content"] for t in result.trajectory if t["role"] == "tool"]
+    assert ORIGINAL in observations[0]
+    assert "Read it again" in observations[1]
+    assert UPDATED in observations[2]
+    assert observations[3].startswith("You already made this exact call")
+    assert result.reason == "submitted"
+    assert result.tool_calls == 5
+    assert ctx.citations and ctx.citations.read == tuple(cited)
 
 
 def test_unchanged_cited_turn_survives_later_limit(
