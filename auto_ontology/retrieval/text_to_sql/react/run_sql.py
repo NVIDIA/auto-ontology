@@ -207,8 +207,12 @@ def find_unknown_names(statement: exp.Expression, catalog: CatalogNames) -> list
             continue
         name = catalog_table(name, table.db or None, catalog)
         columns = catalog.columns(name, table.db or None)
-        tables[table.alias_or_name.lower()] = columns
-        tables.setdefault(name.lower(), columns)
+        # Exact spelling is the key: "Stock" and stock in one schema are two
+        # tables, and a lowercased key let the second one's columns replace
+        # the first's. A differently-cased qualifier still resolves below,
+        # but only when it names one reference.
+        tables[table.alias_or_name] = columns
+        tables.setdefault(name, columns)
         if columns is None:
             problems.append(f"Unknown table: {table.sql()}")
 
@@ -219,12 +223,35 @@ def find_unknown_names(statement: exp.Expression, catalog: CatalogNames) -> list
         name = column.name
         if not name or isinstance(column.this, exp.Star):
             continue
-        qualifier = (column.table or "").lower()
+        qualifier = column.table or ""
         if qualifier:
-            if qualifier in derived or qualifier not in tables:
+            if qualifier.lower() in derived:
                 continue
-            columns = tables[qualifier]
-            if columns is not None and name.lower() not in {c.lower() for c in columns}:
+            # Only a quoted qualifier is exact: unquoted Stock folds to
+            # stock in Postgres, so matching it against "Stock" alone would
+            # reject a valid column. An unquoted qualifier is checked
+            # against every reference it could fold to, and reported only
+            # when the column is in none of them.
+            ident = column.args.get("table")
+            if (
+                isinstance(ident, exp.Identifier)
+                and ident.quoted
+                and qualifier in tables
+            ):
+                candidates = [tables[qualifier]]
+            else:
+                candidates = [
+                    cols
+                    for key, cols in tables.items()
+                    if key.lower() == qualifier.lower()
+                ]
+            if not candidates or any(cols is None for cols in candidates):
+                continue
+            columns = list(dict.fromkeys(c for cols in candidates for c in cols or []))
+            if all(
+                name.lower() not in {c.lower() for c in cols or []}
+                for cols in candidates
+            ):
                 problems.append(
                     f"Unknown column: {column.table}.{name}{_suggest(name, columns)}"
                 )

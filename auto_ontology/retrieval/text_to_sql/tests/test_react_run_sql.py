@@ -188,6 +188,55 @@ def test_schema_catalog_guesses_no_copy_for_an_unqualified_name() -> None:
     assert sorted(catalog.schemas_with("orders")) == ["archive", "sales"]
 
 
+def test_case_distinct_tables_keep_their_own_qualifiers() -> None:
+    """``"Stock"`` and ``stock`` in one schema are two tables in the check too.
+
+    Keying the reference map on the lowercased name let the second table's
+    columns replace the first's, so a valid query reading both was refused
+    with a false unknown column.
+    """
+    catalog = tool.SchemaCatalog(
+        {"shop": _StubSchema({"Stock": ["id", "warehouse"], "stock": ["id", "ticker"]})}
+    )
+    sql = (
+        'SELECT "Stock".warehouse, stock.ticker FROM shop."Stock" CROSS JOIN shop.stock'
+    )
+    assert tool.check_sql(sql, "postgres", catalog).problems == []
+    # Each qualifier still checks against its own table only.
+    wrong = tool.check_sql(
+        'SELECT "Stock".ticker FROM shop."Stock"', "postgres", catalog
+    ).problems
+    assert len(wrong) == 1 and wrong[0].startswith("Unknown column: Stock.ticker")
+    # A folded qualifier still resolves when it names one reference.
+    assert (
+        tool.check_sql(
+            "SELECT STOCK.ticker FROM shop.stock", "postgres", catalog
+        ).problems
+        == []
+    )
+    folded_wrong = tool.check_sql(
+        "SELECT STOCK.nope FROM shop.stock", "postgres", catalog
+    ).problems
+    assert len(folded_wrong) == 1
+    assert folded_wrong[0].startswith("Unknown column: STOCK.nope")
+    # Unquoted Stock folds to stock, so it must not be pinned to "Stock".
+    assert (
+        tool.check_sql(
+            'SELECT Stock.ticker FROM shop."Stock" CROSS JOIN shop.stock',
+            "postgres",
+            catalog,
+        ).problems
+        == []
+    )
+    # A column in neither candidate is still reported.
+    neither = tool.check_sql(
+        'SELECT STOCK.nope FROM shop."Stock" CROSS JOIN shop.stock',
+        "postgres",
+        catalog,
+    ).problems
+    assert len(neither) == 1 and neither[0].startswith("Unknown column: STOCK.nope")
+
+
 class _ThreeLevelConnector(SQLiteConnector):
     """A Trino-like engine: names are ``catalog.schema.table``, bound to ``lake``."""
 
