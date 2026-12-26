@@ -684,11 +684,11 @@ def store_profiled_key(table_id: str, names: list[str] | None) -> None:
                 [str(row["id"]) for row in members]
             ):
                 names = None
-        store().query_write(
-            update(s.catalog_table)
-            .where(s.catalog_table.c.id == table_id)
-            .values(profiled_key=names)
-        )
+        statement = update(s.catalog_table).where(s.catalog_table.c.id == table_id)
+        if not names:
+            # A profile without a key is common. Don't rewrite an empty row.
+            statement = statement.where(s.catalog_table.c.profiled_key.is_not(None))
+        store().query_write(statement.values(profiled_key=names))
 
 
 def store_column_uniqueness(table_id: str, uniqueness: dict[str, bool]) -> None:

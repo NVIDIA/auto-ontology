@@ -1382,7 +1382,7 @@ def _profile_columns(
         _sampling_breaker.record_success(connector)
 
         if df is None or df.empty:
-            if profile_uniqueness and table.get("profiled_key"):
+            if profile_uniqueness and "profiled_key" in table:
                 store_profiled_key(table["id"], None)
             return {}
     # A sample shorter than the cap is the whole table. A percentage sample can
@@ -1795,7 +1795,9 @@ def _profile_columns(
         ):
             key = _confirmed_composite_key(connector, qualified, key_samples)
         with write_transaction():
-            if key or table.get("profiled_key"):
+            # The catalog snapshot can predate another profiling pass. A null
+            # hint in that snapshot does not mean there is nothing to clear.
+            if key or "profiled_key" in table:
                 store_profiled_key(table_id, key)
             store_column_uniqueness(table_id, uniqueness)
             store_column_distinct_ratios(table_id, distinct_ratios)
