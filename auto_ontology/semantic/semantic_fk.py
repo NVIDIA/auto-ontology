@@ -507,7 +507,12 @@ def link_same_named_text_keys(
             f"{col['table_name']}.{col['name']} -> "
             f"{target['table_name']}.{target['column_name']}"
         )
-        counts = _full_counts(keys, col, attribute_id, capped=False)
+        trace = _Trace()
+        counts = _full_counts(keys, col, attribute_id, capped=False, trace=trace)
+        if trace.unchecked:
+            if deferred_column_ids is not None:
+                deferred_column_ids.add(str(col["id"]))
+            continue
         if counts is None or counts.matched != counts.total:
             logger.info("resolve_semantic_fks [same name]: %s values not held", label)
             continue
@@ -977,6 +982,7 @@ class _Trace:
     vector_distance: float | None = None
     join_verified: bool | None = None
     rationale: str | None = None
+    unchecked: bool = False  # An unavailable count is not a negative result.
 
     def evidence(self) -> SemanticFkEvidence | None:
         if self.method is None:
@@ -1721,6 +1727,7 @@ def _full_counts(
     trim: bool = False,
     offset: int = 0,
     capped: bool = True,
+    trace: _Trace | None = None,
 ) -> _Counts | None:
     """*col*'s distinct non-null values held by the attribute's column, and all of them.
 
@@ -1768,6 +1775,8 @@ def _full_counts(
                 if not _timed_out(exc, sql):
                     break
                 if not capped:
+                    if trace is not None:
+                        trace.unchecked = True
                     return None
                 continue
             if df is None or len(df) == 0:

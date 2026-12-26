@@ -78,3 +78,45 @@ def test_master_key_requires_confirmed_reverse_noncontainment(
     with patch.object(semantic_fk, "_full_counts", side_effect=counts):
         master = semantic_fk._master_key(MagicMock(), rows)
     assert (master["attribute_id"] if master else None) == expected
+
+
+@pytest.mark.parametrize("outcome", ["timeout", "empty", "mismatch"])
+def test_only_unavailable_containment_defers_a_same_name_key(outcome: str) -> None:
+    import pandas as pd
+
+    keys = MagicMock()
+    keys.targets.return_value = [_zone_key("zones", "ZoneName", "attr")]
+    first = {
+        "timeout": TimeoutError("warehouse"),
+        "empty": pd.DataFrame([[0, 0]]),
+        "mismatch": pd.DataFrame([[2, 1]]),
+    }[outcome]
+    with (
+        patch.object(semantic_fk, "fetch_table_families", return_value=[]),
+        patch.object(
+            semantic_fk,
+            "find_named_columns_without_semantic_fk",
+            return_value=[_zone_source("sessions")],
+        ),
+        patch.object(semantic_fk, "_containment_sql", return_value="SELECT 1"),
+        patch.object(
+            semantic_fk, "execute_capped", side_effect=[first, pd.DataFrame([[2, 2]])]
+        ),
+        patch.object(semantic_fk, "_join_returns_rows", return_value=True),
+        patch.object(semantic_fk, "_judge_by_meaning", return_value=(True, "zones")),
+        patch.object(semantic_fk, "merge_semantic_fk", return_value=True) as merge,
+    ):
+        deferred: set[str] = set()
+        assert (
+            semantic_fk.link_same_named_text_keys(
+                "db", keys, deferred_column_ids=deferred
+            )
+            == 0
+        )
+        merge.assert_not_called()
+        assert deferred == ({"sessions.ZoneName"} if outcome == "timeout" else set())
+        assert (
+            semantic_fk.link_same_named_text_keys("db", keys, deferred_column_ids=set())
+            == 1
+        )
+        merge.assert_called_once()
