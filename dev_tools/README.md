@@ -13,6 +13,7 @@ Local development helpers: environment setup, database seeding, and ingest.
 | Path | What it is |
 |---|---|
 | `setup_env.sh` | Brings the docker-compose stack up. Human-invoked. |
+| [`route_reviewed_turns.py`](#routing-reviewed-turns) | Routes manually reviewed turn references offline. |
 | `local_ingest.py` | Ingests the local Postgres source into the pgvector store. |
 | `generate_backend_openapi.py` | Dumps the FastAPI OpenAPI specs to `docs/openapi/`. Run by `ci-openapi.yml`. |
 | `release_helm_chart.py` | Packages the chart and publishes it to the NGC Helm registry. Run by `release-helm.yml`. |
@@ -32,6 +33,48 @@ uv run --no-sync alembic upgrade head
 uv run --no-sync python -m dev_tools.fixtures.seed_graph_fixture --reset
 uv run --no-sync pytest auto_ontology dev_tools -q
 ```
+
+## Routing reviewed turns
+
+Run from the repository root with a JSON array on stdin. This example emits
+a regression candidate and an uncertified proposal for the same turn.
+
+```bash
+uv run python -m dev_tools.route_reviewed_turns --project books <<'JSON'
+[{
+  "project": "books", "turn_ref": "chat1:turn2", "decision": "approved",
+  "review_ref": "review4", "reviewer_ref": "reader1", "reason_ref": "reason7",
+  "verified_replay": {
+    "basis": "fixture", "expected": "result", "reference": "titles-v2"
+  },
+  "confirmed_gap": {
+    "owner_ref": "editor1", "definition_ref": "recent-v2", "binding_ref": "year"
+  }
+}]
+JSON
+```
+
+Use only opaque IDs from an authorized review. The review record should retain
+the source and revisions, clarifications, requested unit, precision and entity
+identity. A turn ID must be unique within its project. Resolve permissions and
+redaction **before** preparing the batch. This tool trusts the review, cannot
+verify IDs or grant access, and never reads the underlying chat or writes a model.
+
+- Include `verified_replay` only for a `result` or `abstention` independently
+  established by a `fixture` or `trusted_reference`. Feedback and traces alone
+  cannot establish an expected answer. Omit `confirmed_gap` for an execution
+  error against a correct definition.
+- Include `confirmed_gap` only when the owner confirms a source-backed
+  definition and its binding. Omit `verified_replay` if replay cannot be graded.
+- Without either check, nothing is emitted. Only `approved` reviews in the
+  requested project qualify. Mark other decisions `duplicate`, `rejected` or
+  `unresolved`. All occurrences of a repeated in-project turn are withheld.
+  An invalid record or a repeated JSON field, including in nested evidence,
+  fails the whole batch before any output.
+
+Keep the output under the same access and retention controls. These are
+candidate references for review. Reserve separate task families for holdout
+scoring and never treat a proposal as certified.
 
 ## Running locally
 
