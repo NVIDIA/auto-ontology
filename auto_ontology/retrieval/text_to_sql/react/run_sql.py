@@ -134,7 +134,12 @@ class SchemaCatalog:
 def _table_columns(owner: Any, table: str) -> list[str]:
     columns_map = getattr(owner, "columns_map", None)
     if columns_map is not None:
-        return list(columns_map.get(table.lower(), {}))
+        if table in columns_map:
+            return list(columns_map[table])
+        # Exact names are the keys, so "Stock" and "stock" stay apart. A
+        # differently-cased lookup is honoured only when it names one table.
+        matches = [name for name in columns_map if name.lower() == table.lower()]
+        return list(columns_map[matches[0]]) if len(matches) == 1 else []
     node = owner.get_table_node(table)
     return list(owner.tables_to_columns.get(node, []))
 

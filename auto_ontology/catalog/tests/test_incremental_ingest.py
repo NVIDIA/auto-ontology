@@ -325,3 +325,103 @@ def test_case_distinct_schemas_survive_reingestion(source_db: str) -> None:
     assert after["sales"] == both["sales"]
     assert "upper_orders" not in catalog.tables(source_db)
     assert "lower_orders" in catalog.tables(source_db)
+
+
+@pytest.mark.parametrize("add_on_refresh", [False, True])
+def test_case_distinct_tables_keep_their_own_columns(
+    source_db: str, add_on_refresh: bool
+) -> None:
+    """``shop."Stock"`` and ``shop.stock`` are two tables, not one.
+
+    Keying table lookups on the lowercased name merged them: whichever table
+    the lookup found first collected both tables' columns, so the catalog
+    offered ``ticker`` as a column of ``"Stock"``.
+    """
+    _mutate(source_db, 'CREATE TABLE shop."Stock" (id integer, warehouse text)')
+    if add_on_refresh:
+        _ingest(source_db)
+        stock_id = catalog.column_property(source_db, "Stock", "warehouse", "id")
+    _mutate(source_db, "CREATE TABLE shop.stock (id integer, ticker text)")
+    _ingest(source_db)
+
+    assert {"Stock", "stock"} <= catalog.tables(source_db)
+    assert catalog.columns(source_db, "Stock") == {"id", "warehouse"}
+    assert catalog.columns(source_db, "stock") == {"id", "ticker"}
+    if add_on_refresh:
+        assert (
+            catalog.column_property(source_db, "Stock", "warehouse", "id") == stock_id
+        )
+
+
+def test_schema_lookups_resolve_exact_case_before_folding() -> None:
+    """A folded lookup is a fallback for a unique table, never a merge.
+
+    SQL-derived names arrive lowercased, so a unique ``Customers`` must
+    still resolve from ``customers``. With ``"Stock"`` and ``stock`` both
+    present, ``STOCK`` names neither and must not pick one.
+    """
+    import pandas as pd
+
+    from auto_ontology.catalog.model.schema import Schema
+
+    tables = pd.DataFrame(
+        [
+            {
+                "table_schema": "shop",
+                "table_name": name,
+                "table_type": "base table",
+                "created": None,
+                "description": None,
+                "id": f"table-{name}",
+            }
+            for name in ("Stock", "stock", "Customers", "People")
+        ]
+    )
+    columns = pd.DataFrame(
+        [
+            {
+                "table_schema": "shop",
+                "table_name": table,
+                "column_name": column,
+                "data_type": "integer",
+                "is_nullable": True,
+                "ordinal_position": position,
+                "description": None,
+                "id": f"column-{table}-{column}",
+            }
+            for table, column, position in [
+                ("Stock", "warehouse", 1),
+                ("stock", "ticker", 1),
+                ("Customers", "Name", 1),
+                ("People", "Name", 1),
+                ("People", "name", 2),
+            ]
+        ]
+    )
+    schema = Schema(None, tables, columns)
+
+    edges = {
+        edge[0]["vid"]: {item["uid"] for item in edge}
+        for edge in schema.get_edges_per_table()
+        if edge
+    }
+    assert edges["table-Stock"] == {"column-Stock-warehouse"}
+    assert edges["table-stock"] == {"column-stock-ticker"}
+    assert schema.get_table_node("Stock").get_id() == "table-Stock"
+    assert schema.get_table_node("stock").get_id() == "table-stock"
+    assert schema.get_table_node("customers").get_id() == "table-Customers"
+    assert schema.get_column_node("name", "customers").get_id() == (
+        "column-Customers-Name"
+    )
+    assert not schema.table_exists("STOCK")
+    with pytest.raises(ValueError, match="STOCK"):
+        schema.get_table_node("STOCK")
+    assert not schema.is_column_in_table(schema.get_table_node("Stock"), "ticker")
+    assert schema.columns_map["Stock"] == {"warehouse": True}
+    assert schema.columns_map["stock"] == {"ticker": True}
+    assert set(schema.get_table_columns_by_table_name("Stock")) == {"warehouse"}
+    assert set(schema.get_table_columns_by_table_name("stock")) == {"ticker"}
+    assert schema.get_column_node("Name", "People").get_id() == "column-People-Name"
+    assert schema.get_column_node("name", "People").get_id() == "column-People-name"
+    with pytest.raises(ValueError, match="NAME"):
+        schema.get_column_node("NAME", "People")
