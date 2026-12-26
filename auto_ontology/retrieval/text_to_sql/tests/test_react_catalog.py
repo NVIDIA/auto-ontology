@@ -489,6 +489,26 @@ def test_an_owner_format_does_not_hide_the_scale_direction(
     assert len(shown) <= 160
 
 
+@pytest.mark.parametrize("format_marker", ["", "Format of metrics.score: 000. "])
+def test_referenced_scale_keeps_owner_and_direction_under_clipping(
+    monkeypatch: pytest.MonkeyPatch, format_marker: str
+) -> None:
+    marker = format_marker + "Scale of metrics.score: "
+    text = (
+        marker + "Delay risk is High below 30, Medium from 30 through 69, and Low "
+        "at 70 or above. Timeliness and delay risk use the same cutoffs in opposite directions."
+    )
+    expected = (
+        marker + "Delay risk is High <30, Medium 30–69, and Low ≥70. "
+        "Timeliness and delay risk use the same cutoffs in opposite directions."
+    )
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_CLIP_CATALOG", "true")
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_MAX_DESCRIPTION_CHARS", str(len(expected)))
+    assert tool._described(text, False, data_type="INT") == expected
+    # Don't abbreviate a rule if even the compact form would be incomplete.
+    assert tool._compact_scale(text, len(expected) - 1) == text
+
+
 def test_a_separate_comparison_after_or_above_keeps_its_operand(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

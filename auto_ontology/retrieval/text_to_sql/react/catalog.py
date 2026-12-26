@@ -599,8 +599,10 @@ def _compact_scale(text: str, limit: int) -> str:
     direction = re.search(r"\b(?:same|opposite) directions?\b", text, re.I)
     if not direction or direction.end() < limit:
         return text
-    # Keep the owner's format verbatim, outside the prose being abbreviated.
-    marker = re.match(r"Format of \w+\.\w+: [\w./%-]+\. ", text)
+    # Preserve the exact ownership markers and charge both to the same budget.
+    marker = re.match(
+        r"(?:Format of \w+\.\w+: [\w./%-]+\. )?(?:Scale of \w+\.\w+: )?", text
+    )
     prefix = marker.group() if marker else ""
     prose = text[len(prefix) :]
     # Limit this to plain prose with labeled bands. Quotes can delimit an
