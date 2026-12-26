@@ -1022,12 +1022,16 @@ def _sql_tables(
             effective_name(table.args.get("this"), dialect),
             table.db or None,
             table.name,
-            bool(table.args.get("db") and table.args["db"].quoted),
-            bool(table.args.get("this") and table.args["this"].quoted),
+            isinstance(table.args.get("db"), exp.Identifier)
+            and table.args["db"].quoted,
+            table.args["this"].quoted,
         )
         for statement in statements
         if statement is not None
         for table in statement.find_all(exp.Table)
+        # A table function (generate_series(...) g(n)) wraps the call in
+        # Table.this; only a real identifier names a table.
+        if isinstance(table.args.get("this"), exp.Identifier)
     }
 
 
