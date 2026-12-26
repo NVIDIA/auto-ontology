@@ -50,6 +50,7 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
     )
     from auto_ontology.conversations.ingest import (
         ingest_conversation,
+        only_adds_turns,
         run_conversation_ingest,
     )
 
@@ -61,6 +62,7 @@ __all__ = [
     "USER_ROLES",
     "build_turn_text",
     "ingest_conversation",
+    "only_adds_turns",
     "run_conversation_ingest",
     "turns_from_messages",
     "turns_from_sessions",
@@ -70,6 +72,7 @@ _LAZY = {
     "ConversationEmbeddingRowsOp": "auto_ontology.conversations.embedding_rows",
     "build_turn_text": "auto_ontology.conversations.embedding_rows",
     "ingest_conversation": "auto_ontology.conversations.ingest",
+    "only_adds_turns": "auto_ontology.conversations.ingest",
     "run_conversation_ingest": "auto_ontology.conversations.ingest",
 }
 

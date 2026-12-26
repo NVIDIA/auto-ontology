@@ -53,6 +53,7 @@ __all__ = [
     "Owner",
     "fetch_turns",
     "in_memory",
+    "last_turns",
     "matches_transcript",
     "owned_by",
     "owned_transcripts",
@@ -296,3 +297,17 @@ def turn_count(database_name: str | None, *, owner: Owner) -> int:
         _joined(database_name, owner, func.count().label("turns"))
     )
     return int(rows[0]["turns"]) if rows else 0
+
+
+def last_turns(database_name: str | None, *, owner: Owner) -> dict[str, int]:
+    """The index of the last turn of each of *owner*'s transcripts."""
+    turn = s.conversation.c
+    rows = store().query_read(
+        _joined(
+            database_name,
+            owner,
+            transcript_column(database_name, turn.conversation_id).label("transcript"),
+            func.max(turn.turn_index).label("last_turn"),
+        ).group_by(s.catalog_database.c.name, turn.conversation_id)
+    )
+    return {str(row["transcript"]): int(row["last_turn"]) for row in rows}

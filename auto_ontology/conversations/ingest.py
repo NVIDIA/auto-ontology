@@ -30,13 +30,15 @@ from __future__ import annotations
 
 import logging
 import time
+from collections.abc import Sequence
+from typing import Any
 
 import pandas as pd
 
 from auto_ontology.catalog.constants import Labels
-from auto_ontology.catalog.store.rows import upsert_row
+from auto_ontology.catalog.store.rows import resolve_id, upsert_row
 from auto_ontology.conversations.embedding_rows import ConversationEmbeddingRowsOp
-from auto_ontology.conversations.model import Conversation
+from auto_ontology.conversations.model import Conversation, Turn
 from auto_ontology.dal.session import write_transaction
 from auto_ontology.utils import get_embed_params
 from auto_ontology.utils.embedding import batch_embed_chunks
@@ -45,7 +47,7 @@ from auto_ontology.vdb.records import to_vdb_records
 
 logger = logging.getLogger(__name__)
 
-__all__ = ["ingest_conversation", "run_conversation_ingest"]
+__all__ = ["ingest_conversation", "only_adds_turns", "run_conversation_ingest"]
 
 #: Columns on the DataFrame :func:`ingest_conversation` returns. Named once so
 #: the empty case has the same shape as the populated one -- a caller that
@@ -129,9 +131,9 @@ def ingest_conversation(
         )
         # The notes cite turns by index and quote what they said, so notes on
         # a transcript whose stored turns changed would describe turns it no
-        # longer has. Turns only appended leave every note true.
-        after = _as_stored(rows)
-        if any(after.get(index) != turn for index, turn in before.items()):
+        # longer has. Turns only appended leave every note true. Notes found
+        # where no turn is stored are a deleted transcript's.
+        if not _only_adds(before, _as_stored(rows)):
             _delete_notes(database_id, conversation.conversation_id)
 
     # After the commit: a rolled-back write still has these turns, and their
@@ -144,13 +146,58 @@ def ingest_conversation(
 _COMPARED = ("turn_index", "session_index", "question", "answer", "time_anchor")
 
 
-def _as_stored(rows: list[dict[str, object]]) -> dict[object, tuple[object, ...]]:
+def _as_stored(rows: Sequence[dict[str, Any]]) -> dict[int, tuple[object, ...]]:
     return {row["turn_index"]: tuple(row[c] for c in _COMPARED) for row in rows}
+
+
+def _only_adds(
+    before: dict[int, tuple[object, ...]], after: dict[int, tuple[object, ...]]
+) -> bool:
+    """Whether *after* is *before*, unchanged, with any new turns past its last.
+
+    Past its last, not only absent from it: a turn put between two stored ones
+    leaves both as they were and still changes the stretch a note covers.
+    ``False`` when *before* is empty: nothing says what was built on it.
+    """
+    last = max(before, default=-1)
+    return (
+        bool(before)
+        and all(after.get(index) == turn for index, turn in before.items())
+        and all(index in before or index > last for index in after)
+    )
+
+
+def only_adds_turns(
+    database_name: str, conversation_id: str, turns: Sequence[Turn]
+) -> bool:
+    """Whether writing *turns* would leave every stored turn as it is.
+
+    What was built on the stored turns then still cites the right ones, and is
+    only behind. An exact replay adds none and counts. ``False`` for a
+    transcript with no stored turns.
+    """
+    database_id = resolve_id(Labels.DB, {"name": database_name})
+    if database_id is None:
+        return False
+    before = _stored_turns(database_id, conversation_id)
+    after = _as_stored(
+        [
+            {
+                "turn_index": turn.index,
+                "session_index": turn.session_index,
+                "question": turn.question,
+                "answer": turn.answer,
+                "time_anchor": turn.time_anchor,
+            }
+            for turn in turns
+        ]
+    )
+    return _only_adds(before, after)
 
 
 def _stored_turns(
     database_id: str, conversation_id: str
-) -> dict[object, tuple[object, ...]]:
+) -> dict[int, tuple[object, ...]]:
     """The conversation's turns as stored, keyed by index, to tell an edit."""
     from sqlalchemy import select
 
@@ -167,12 +214,24 @@ def _stored_turns(
 
 
 def _delete_notes(database_id: str, conversation_id: str) -> None:
-    from sqlalchemy import delete
+    """Delete the conversation's notes, in the transaction that changes its turns.
+
+    The database row is locked first, as storing notes locks it: notes being
+    stored on the old turns are then either in place to be deleted here, or
+    checked against the turns once these are committed.
+    """
+    from sqlalchemy import delete, select
 
     from auto_ontology.dal import schema as s
     from auto_ontology.dal.session import store
 
-    d = s.conversation_digest
+    d, database = s.conversation_digest, s.catalog_database
+    # The lock inserting a turn takes, so an edit waits for no more than that.
+    store().query_read(
+        select(database.c.id)
+        .where(database.c.id == database_id)
+        .with_for_update(read=True, key_share=True)
+    )
     store().query_write(
         delete(d).where(
             d.c.database_id == database_id, d.c.conversation_id == conversation_id
