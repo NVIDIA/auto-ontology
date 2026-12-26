@@ -43,7 +43,7 @@ from auto_ontology.utils.embedding import (
     stamp_embed_model,
 )
 from auto_ontology.vdb import get_semantic_vdb
-from auto_ontology.vdb.postgres import domain_metadata
+from auto_ontology.vdb.postgres import PlacementModelConflict, domain_metadata
 from auto_ontology.vdb.records import to_vdb_records
 
 logger = logging.getLogger(__name__)
@@ -124,9 +124,9 @@ def sync_semantic_embeddings(
 ) -> int:
     """Reconcile semantic VDB placements with committed state; return rows written.
 
-    Stored VDB rows are read *before* committed rows, and both pruning and
-    chunk publication re-verify live committed state under a table lock so
-    concurrent edits, deletions, or reattachments cannot be clobbered.
+    Stored VDB rows are read *before* committed rows. The vector table lock
+    serializes competing rebuilds during publication, not catalog edits that
+    commit after the live source check.
     """
     vdb = get_semantic_vdb()
     stored = vdb.fetch_placement_rows_for_diff(_LABELS, database_name=database_name)
@@ -227,11 +227,21 @@ def sync_semantic_embeddings(
             if (placement := _placement_key(record)) is not None
             and placement in diff.replaced
         }
-        written += vdb.publish_placements(
-            records,
-            chunk_replaced,
-            filter_current=_filter_current,
-        )
+        expected_models = {
+            row[2]: row[1] for placement in chunk_replaced for row in stored[placement]
+        }
+        try:
+            written += vdb.publish_placements(
+                records,
+                chunk_replaced,
+                expected_models=expected_models,
+                filter_current=_filter_current,
+            )
+        except PlacementModelConflict as exc:
+            # Blindly retrying this job could undo the other model switch.
+            raise IncompleteSyncError(
+                f"{exc} ({scope}); verify the intended model before rebuilding"
+            ) from exc
 
     if embedded_count < len(diff.to_embed):
         message = (

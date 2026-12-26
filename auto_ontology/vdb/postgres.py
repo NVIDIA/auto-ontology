@@ -58,6 +58,10 @@ _ENVELOPE_METADATA_KEYS = frozenset(
 )
 
 
+class PlacementModelConflict(RuntimeError):
+    """A concurrent rebuild published a different model for this placement."""
+
+
 def domain_metadata(
     metadata: dict[str, Any] | None, *, label: str | None = None
 ) -> dict[str, Any]:
@@ -1698,11 +1702,16 @@ class PostgresVDB:
         records: list[list[dict[str, Any]]],
         superseded: dict[tuple[str, str], list[str]],
         *,
+        expected_models: dict[str, str | None] | None = None,
         filter_current: Callable[[list[dict[str, Any]]], list[dict[str, Any]]]
         | None = None,
         batch_size: int = 500,
     ) -> int:
-        """Atomically verify currency under a table lock, upsert, and clean superseded rows."""
+        """Serialize vector publication and cleanup; the lock does not cover source edits.
+
+        When provided, expected_models maps stored row IDs to the stamps seen
+        before embedding. An absent key means the placement row did not exist.
+        """
         flat = [r for batch in records for r in batch]
         if not flat:
             return 0
@@ -1730,6 +1739,31 @@ class PostgresVDB:
                 if not rows:
                     return 0
                 rows, _ = _dedupe_copy_rows(rows)
+                if expected_models is not None:
+                    # Placement IDs survive model switches. Check their stamps
+                    # under the writer lock, not on the pre-embedding snapshot.
+                    incoming = {
+                        placement_row_id(
+                            str(meta["id"]), meta.get(_DATABASE_METADATA_COLUMN)
+                        ): meta.get("embed_model")
+                        for item in current
+                        if (meta := item.get("metadata")) and meta.get("id")
+                    }
+                    cur.execute(
+                        sql.SQL(
+                            "SELECT langchain_id::text, langchain_metadata ->> 'embed_model' "
+                            "FROM {table} WHERE langchain_id = ANY(%s::uuid[])"
+                        ).format(table=target),
+                        (list(incoming),),
+                    )
+                    for row_id, model in cur.fetchall():
+                        if model != incoming[row_id] and (
+                            row_id not in expected_models
+                            or expected_models[row_id] != model
+                        ):
+                            raise PlacementModelConflict(
+                                "Embedding model changed during rebuild"
+                            )
                 self._upsert_copy_with_cursor(cur, target, rows, batch_size)
                 written_placements = {
                     (

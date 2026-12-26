@@ -84,6 +84,7 @@ class _FakeSemanticVDB:
         superseded: dict[tuple[str, str], list[str]],
         *,
         filter_current: Any = None,
+        expected_models: dict[str, str | None] | None = None,
     ) -> int:
         self.calls.append("publish_placements")
         flat = [r for batch in records for r in batch]
@@ -114,6 +115,64 @@ def _install_embed_ok(monkeypatch: pytest.MonkeyPatch, mod: Any) -> None:
             )
 
     monkeypatch.setattr(mod, "batch_embed_chunks", fake_chunks)
+
+
+@pytest.mark.parametrize("seed", [None, "old", "initial"])
+def test_delayed_rebuild_cannot_revert_a_concurrent_model_switch(
+    monkeypatch: pytest.MonkeyPatch, seed: str | None
+) -> None:
+    """The winner commits on another connection while the first call embeds."""
+    import uuid
+
+    import psycopg
+    from psycopg import sql
+
+    import auto_ontology.utils.semantic_embed_sync as mod
+    from auto_ontology.infra.postgres import get_postgres_connection_string
+    from auto_ontology.vdb.postgres import PostgresVDB
+
+    try:
+        dsn = get_postgres_connection_string()
+        psycopg.connect(dsn, connect_timeout=3).close()
+    except psycopg.OperationalError as exc:
+        pytest.skip(f"postgres not reachable: {exc}")
+    name = f"model_race_{uuid.uuid4().hex[:10]}"
+    vdb = PostgresVDB(connection_string=dsn, collection_name=name, schema_name="vdb")
+    monkeypatch.setattr(mod, "get_semantic_vdb", lambda: vdb)
+    monkeypatch.setattr(
+        mod, "build_all_semantic_rows", lambda **kw: [_row("t1", "shop", "same text")]
+    )
+    switch = False
+
+    def chunks(rows: list[dict], params: Any, **kwargs: Any) -> Any:
+        if not rows:
+            return
+        if switch and params.model_name == "old":
+            assert mod.sync_semantic_embeddings(_params("new"), strict=True) == 1
+        for row in rows:
+            row["metadata"]["embedding"] = [0.001] * 2048
+        yield pd.DataFrame(rows)
+
+    monkeypatch.setattr(mod, "batch_embed_chunks", chunks)
+    try:
+        if seed:
+            assert mod.sync_semantic_embeddings(_params(seed), strict=True) == 1
+        switch = True
+        with pytest.raises(mod.IncompleteSyncError, match="model") as error:
+            mod.sync_semantic_embeddings(
+                _params("old"), force=seed == "old", strict=True
+            )
+        # Do not advise rerunning the old configuration.
+        assert not error.value.retryable
+        stored = vdb.fetch_placement_rows_for_diff(["Term"])
+        assert [r[1] for r in stored[("t1", "shop")]] == ["new"]
+        assert mod.sync_semantic_embeddings(_params("new"), strict=True) == 0
+    finally:
+        vdb.close()
+        with psycopg.connect(dsn) as conn:
+            conn.execute(
+                sql.SQL("DROP TABLE IF EXISTS vdb.{}").format(sql.Identifier(name))
+            )
 
 
 def test_unchanged_and_changed_multi_db_placements(
