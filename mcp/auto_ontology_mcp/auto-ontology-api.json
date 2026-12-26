@@ -13220,6 +13220,10 @@
             "title": "Calculated",
             "type": "boolean"
           },
+          "chat_sql_execution_enabled": {
+            "title": "Chat Sql Execution Enabled",
+            "type": "boolean"
+          },
           "last_failure_at": {
             "anyOf": [
               {
@@ -13249,6 +13253,7 @@
         },
         "required": [
           "calculated",
+          "chat_sql_execution_enabled",
           "running",
           "last_success_at",
           "last_failure_at"

@@ -48,6 +48,10 @@ class DataAnswer(BaseModel):
 
     answer: str = Field(description="Natural-language answer to the question.")
     sql: str = Field(default="", description="The generated SQL, if any.")
+    target_db: str | None = Field(
+        default=None,
+        description="Catalog database used to check an unexecuted SQL draft.",
+    )
     execution_disabled: bool = Field(
         default=False,
         description="True when the server returned SQL without running it.",
@@ -94,15 +98,17 @@ def _parse_rows(raw: Any) -> list[dict[str, Any]]:
     return [row for row in raw if isinstance(row, dict)]
 
 
-def _build_answer(payload: dict[str, Any]) -> DataAnswer:
+def _build_answer(payload: dict[str, Any], target_db: str | None = None) -> DataAnswer:
     # A successful run reports rows under `sql_response_from_db`. `result` is
     # only present in the failure shape `_extract_answer` falls back to, where
     # it is None — so reading it first would discard every real answer.
     rows = _parse_rows(payload.get("sql_response_from_db") or payload.get("result"))
+    disabled = payload.get("execution_disabled") is True
     return DataAnswer(
         answer=str(payload.get("response") or ""),
         sql=str(payload.get("sql_code") or ""),
-        execution_disabled=payload.get("execution_disabled") is True,
+        target_db=target_db if disabled else None,
+        execution_disabled=disabled,
         assumptions=str(payload.get("assumptions") or ""),
         rows=rows[:MAX_ROWS],
         row_count=len(rows),
@@ -232,7 +238,9 @@ def register(mcp: FastMCP, settings: Settings, client: httpx.AsyncClient) -> Non
                             message=f"{label}: {thought}" if thought else str(label),
                         )
                     elif kind == "result":
-                        answer = _build_answer(event.get("answer") or {})
+                        answer = _build_answer(
+                            event.get("answer") or {}, event.get("target_db")
+                        )
                     elif kind == "error":
                         raise ToolError(
                             f"Auto Ontology agent failed: {event.get('message') or 'unknown'}"

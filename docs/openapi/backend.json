@@ -4419,6 +4419,10 @@
             "title": "Calculated",
             "type": "boolean"
           },
+          "chat_sql_execution_enabled": {
+            "title": "Chat Sql Execution Enabled",
+            "type": "boolean"
+          },
           "last_failure_at": {
             "anyOf": [
               {
@@ -4448,6 +4452,7 @@
         },
         "required": [
           "calculated",
+          "chat_sql_execution_enabled",
           "running",
           "last_success_at",
           "last_failure_at"
@@ -10271,7 +10276,7 @@
     },
     "/api/semantic-compilation/status": {
       "get": {
-        "description": "Report whether the semantic layer has been calculated (any Term exists),\nwhether the ingestion service is compiling it right now, when the last\npass completed successfully, and when it last failed.\n\n``running`` needs the live ingestion process, so it goes through the HTTP\nproxy and degrades to ``False`` if that's unreachable. ``last_success_at``\nand ``last_failure_at`` are read straight from the ``semantic_compilation_history``\ntable instead \u2014 a temporarily unreachable ingestion service has no bearing\non Postgres, so history stays visible even while it's down (see\n``auto_ontology/server/ingestion/proxy.py``).",
+        "description": "Report whether the semantic layer has been calculated (any Term exists),\nwhether the ingestion service is compiling it right now, when the last\npass completed successfully, and when it last failed. Chat readiness\nalso needs to know whether this backend allows SQL execution.\n\n``running`` needs the live ingestion process, so it goes through the HTTP\nproxy and degrades to ``False`` if that's unreachable. ``last_success_at``\nand ``last_failure_at`` are read straight from the ``semantic_compilation_history``\ntable instead \u2014 a temporarily unreachable ingestion service has no bearing\non Postgres, so history stays visible even while it's down (see\n``auto_ontology/server/ingestion/proxy.py``).",
         "operationId": "semantic_status_api_semantic_compilation_status_get",
         "responses": {
           "200": {

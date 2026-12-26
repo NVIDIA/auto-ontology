@@ -5,10 +5,9 @@
 """``check_readiness`` — whether this deployment can answer questions yet.
 
 Hand-written rather than generated, because the answer is not any one endpoint.
-A deployment can only answer a question when a catalog has been ingested, a live
-database connection exists to run the SQL against, *and* the semantic layer has
-been compiled to resolve the question with. Those three facts come from
-unrelated routes, and no one of them is sufficient alone.
+Live results require an ingested catalog, a database connection, a compiled
+semantic layer and a backend that allows chat SQL execution. The status probe
+reports the last two together.
 
 The combination is worth a tool of its own because its failure is silent. A
 compiled glossary over no connection reads perfectly: ``search_terms`` returns
@@ -67,7 +66,7 @@ class Readiness(BaseModel):
     can_execute_sql: bool | None = Field(
         default=False,
         description=(
-            "Whether a live database connection exists to run SQL against. "
+            "Whether chat permits SQL execution and a connection is configured. "
             "Null when the caller is not permitted to see it, which is normal "
             "for non-admins: reading connections is often admin-only."
         ),
@@ -200,6 +199,13 @@ def _summarise(status: Any, connections: Any, databases: Any) -> Readiness:
                 "connection in the Auto Ontology UI."
             )
 
+    if isinstance(status, dict) and status.get("chat_sql_execution_enabled") is False:
+        can_execute = False
+        blockers.append(
+            "The deployment disables chat SQL execution. Use ask_question with "
+            "execute=false for a draft to run under your own permissions."
+        )
+
     if databases is FORBIDDEN:
         unverified.append(
             "Whether any database has been ingested could not be checked: this "
@@ -250,8 +256,8 @@ def register(mcp: FastMCP, settings: Settings, client: httpx.AsyncClient) -> Non
         description=(
             "Report whether this Auto Ontology deployment can answer questions at all: "
             "whether a catalog has been ingested, whether a live database "
-            "connection exists to run SQL against, and whether the semantic "
-            "layer has been compiled. All three are required.\n\n"
+            "connection exists, whether chat permits SQL execution, and whether the semantic "
+            "layer has been compiled. All are required for live results.\n\n"
             "Use it before the first question against an unfamiliar "
             "deployment, and whenever ask_question returns an empty answer. It is "
             "three cheap reads, and it separates 'this deployment is not set "

@@ -334,11 +334,14 @@ def test_requests_sql_without_execution() -> None:
             "question": "How many?",
             "execute": False,
         }
-        return _stream(_sse({"type": "result", "answer": draft}))(request)
+        return _stream(_sse({"type": "result", "answer": draft, "target_db": "shop"}))(
+            request
+        )
 
     result = _call(_server(handler), {"question": "How many?", "execute": False})
 
     assert result.data.execution_disabled is True
+    assert result.data.target_db == "shop"
     assert result.data.sql == draft["sql_code"]
     assert result.data.assumptions == draft["assumptions"]
     assert result.data.answer == draft["response"]

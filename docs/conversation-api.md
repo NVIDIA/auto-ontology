@@ -25,6 +25,9 @@ chat request, even one that sends `"execute": true`.
 
 For a SQL answer, the final event carries `sql_code`, a draft in `response`,
 `assumptions`, `execution_disabled: true` and an empty `sql_response_from_db`.
+The event's `target_db` identifies the database used to check the SQL. Saved
+turns label the draft as unexecuted and record a database only if the caller
+explicitly selected it.
 The agent still checks SQL against the catalog and applies its join and
 question checks. It skips exploratory queries, sibling row counts, predictions,
 result synthesis and charts. Without live results it cannot check values or

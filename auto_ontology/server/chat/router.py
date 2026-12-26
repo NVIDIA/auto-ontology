@@ -217,6 +217,7 @@ class _Slot:
     # Latches the moment any path (watchdog or pump) has called back into
     # the pool, so the second path doesn't double-release.
     released: threading.Event
+    requested_target_db: str | None = None
     # Append-only log of every SSE event this run has produced so far,
     # filled by ``_pump`` independently of any HTTP connection. Any number
     # of ``_stream_slot`` consumers (the original submitter, plus any
@@ -414,6 +415,11 @@ def _pump(slot: _Slot) -> None:
             # in history, matching what the user watched live.
             sql_code = answer.get("sql_code") or slot.last_sql
             target_db = event.get("target_db") or None
+            if answer.get("execution_disabled"):
+                # A host needs the resolved database on the wire, but only an
+                # explicit choice should file a draft in database memory.
+                target_db = slot.requested_target_db
+                response = f"SQL draft (not executed).\n\n{response}"
         elif event_type == "error":
             response = str(event.get("message") or "")
             sql_code = slot.last_sql
@@ -602,6 +608,7 @@ async def chat_completions(
         user_id=user_id,
         conversation_id=request.conversation_id,
         analytics_id=None,
+        requested_target_db=target_db,
         question=request.question,
         client_alive=threading.Event(),
         cancelled=threading.Event(),

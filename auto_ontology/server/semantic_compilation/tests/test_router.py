@@ -39,6 +39,20 @@ def client() -> TestClient:
     return TestClient(app)
 
 
+@pytest.mark.parametrize("enabled", [True, False])
+def test_status_reports_chat_execution_policy(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, enabled: bool
+) -> None:
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_EXECUTE_SQL", str(enabled))
+    monkeypatch.setattr(module, "semantic_layer_calculated", lambda: True)
+    monkeypatch.setattr(module, "is_semantic_compilation_running", lambda: False)
+    monkeypatch.setattr(module, "get_last_successful_run", lambda: None)
+    monkeypatch.setattr(module, "get_last_failure_if_most_recent", lambda: None)
+
+    response = client.get("/api/semantic-compilation/status")
+    assert response.json()["chat_sql_execution_enabled"] is enabled
+
+
 def test_scoped_reset_forwards_the_database(
     client: TestClient, resets: list[str | None]
 ) -> None:

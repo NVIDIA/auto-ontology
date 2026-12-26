@@ -11,6 +11,7 @@ import pytest
 from langchain_core.messages import AIMessage, ToolMessage
 
 from auto_ontology.retrieval.text_to_sql.react import loop, run_sql
+from auto_ontology.retrieval.text_to_sql.react.context import ToolContext
 from auto_ontology.retrieval.text_to_sql.state import TextToSQLPayload
 from auto_ontology.retrieval.text_to_sql.tests.react_fakes import (
     SHOP_CATALOG,
@@ -130,7 +131,7 @@ def test_generate_sql_without_reading_rows(
     monkeypatch.setenv("TEXT_TO_SQL_REACT_ANSWER_SYNTHESIS", "true")
     monkeypatch.setattr(run_sql, "catalog_for", lambda *_: FakeCatalog(SHOP_CATALOG))
 
-    def retrieve(ctx, query, kinds=None):
+    def retrieve(ctx: ToolContext, query: str, kinds: list[str] | None = None) -> str:
         show_shop_tables(ctx)
         return "TABLE customers"
 
@@ -172,6 +173,7 @@ def test_generate_sql_without_reading_rows(
     assert "execution is disabled" in observations[1]
     assert "missing" in observations[2]
     assert events[-1]["type"] == "result"
+    assert events[-1]["target_db"] == "shop"
     answer = events[-1]["answer"]
     assert answer["sql_code"] == sql
     assert answer["execution_disabled"] is True
