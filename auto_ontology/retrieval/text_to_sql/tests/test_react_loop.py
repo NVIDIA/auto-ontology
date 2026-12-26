@@ -191,6 +191,37 @@ def test_rejected_submission_lets_the_model_fix_it(ctx: ToolContext) -> None:
     assert "Unknown column: revenue" in rejection
 
 
+def test_changed_read_can_retry_but_a_successful_read_is_not_repeated(
+    conversation_ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    outcomes = iter(
+        [
+            "The conversation changed during this read. Search again before using it.",
+            "Room Oak",
+        ]
+    )
+
+    def read(ctx: ToolContext, conversation: str, turn: int) -> str:
+        ctx.conversation_retrieved = True
+        return next(outcomes)
+
+    monkeypatch.setattr(loop, "read_turn", read)
+    model = ScriptedModel(
+        [
+            *[
+                _reply(call("read_turn", str(i), conversation="booking", turn=1))
+                for i in range(3)
+            ],
+            _reply(call("submit", "4", response="Room Oak")),
+        ]
+    )
+    result = loop.run_episode(model, conversation_ctx, "q")
+    observations = [t["content"] for t in result.trajectory if t["role"] == "tool"]
+    assert observations[1] == "Room Oak"
+    assert observations[2].startswith("You already made this exact call")
+    assert result.tool_calls == 4
+
+
 def test_repeated_call_is_not_run_again(ctx: ToolContext) -> None:
     same = dict(query="orders")
     model = ScriptedModel(

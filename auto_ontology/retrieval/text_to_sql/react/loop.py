@@ -57,6 +57,7 @@ from auto_ontology.retrieval.text_to_sql.react import (
 )
 from auto_ontology.retrieval.text_to_sql.react.context import SubmitStatus, ToolContext
 from auto_ontology.retrieval.text_to_sql.react.conversation import (
+    _CHANGED,
     citations,
     conversation,
     cutoff_refusal,
@@ -962,6 +963,12 @@ def run_episode(
                 calls += 1
                 follow_ups = ctx.follow_ups
                 observation, answer = _dispatch(ctx, name, args, offered)
+                if (
+                    name in (ToolName.READ_TURN, ToolName.RETRIEVE)
+                    and observation == _CHANGED
+                ):
+                    # No evidence was returned. Charge the call but allow a retry.
+                    made.discard(key)
                 if ctx.follow_ups != follow_ups:
                     # The draft answered the question before; submitted for
                     # the follow-up when the budget ends, it would be wrong.

@@ -177,6 +177,57 @@ def test_unchanged_cited_turn_survives_later_limit(
     assert ctx.citations.read == (KEY + "#1",)
 
 
+def test_direct_read_locks_a_previously_empty_limit(demo: SimpleNamespace) -> None:
+    demo.write(ORIGINAL, FEB)
+    demo.allow()
+    ctx = demo.context(limited=False)
+    assert loop._set_cutoff(ctx, "conversation", "2025-01-15", None)
+    demo.write(UPDATED, JAN)
+    assert UPDATED in cv.read_turn(ctx, KEY, 1)
+    refused = loop._set_cutoff(ctx, "conversation", "2025-03-01", None)
+    assert refused and "already limited" in refused
+
+
+@pytest.mark.parametrize("limited", [True, False])
+def test_note_cannot_support_a_replacement(
+    demo: SimpleNamespace, limited: bool
+) -> None:
+    demo.write(ORIGINAL, JAN if limited else FEB)
+    demo.allow()
+    ctx = demo.context(limited=limited)
+    note = sem.SemanticHits(
+        note=f"{ORIGINAL} (turn 1)", nodes=[{"conversation_id": KEY}]
+    )
+    with patch.object(cv, "search_semantic", return_value=note):
+        assert ORIGINAL in cv.conversation(ctx, "meeting")
+    cited = [KEY + "#1"]
+    ctx.citations = cv.citations(ctx, cited)
+    assert ctx.citations.noted == tuple(cited)
+    if limited:
+        assert cv.cutoff_refusal(ctx) is None
+    else:
+        assert loop._set_cutoff(ctx, "conversation", "2025-01-15", None)
+    demo.write(UPDATED, JAN)
+    assert cv.cutoff_refusal(ctx)
+    assert UPDATED in cv.read_turn(ctx, KEY, 1)
+    ctx.citations = cv.citations(ctx, cited)
+    assert cv.cutoff_refusal(ctx) is None
+
+
+@pytest.mark.parametrize("direct", [True, False])
+def test_compare_only_the_excerpt_shown(demo: SimpleNamespace, direct: bool) -> None:
+    prefix = "booking " * 110
+    demo.write(prefix + ORIGINAL, JAN)
+    demo.allow()
+    ctx = demo.context()
+    text = cv.read_turn(ctx, KEY, 1) if direct else cv.conversation(ctx, "meeting")
+    assert (ORIGINAL in text) is direct
+    ctx.citations = cv.citations(ctx, [KEY + "#1"])
+    assert ctx.citations.read
+    demo.write(prefix + UPDATED, JAN)
+    assert bool(cv.cutoff_refusal(ctx)) is direct
+
+
 def test_rollback_keeps_tail_vector(demo: SimpleNamespace) -> None:
     first = Turn("Where?", ORIGINAL, 1, session_index=1, time_anchor=JAN)
     tail = Turn("Where next?", UPDATED, 2, session_index=1, time_anchor=JAN)

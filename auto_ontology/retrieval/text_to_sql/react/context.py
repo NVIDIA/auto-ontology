@@ -310,7 +310,13 @@ class ToolContext:
     recorded_bounds: dict[tuple[str, int], date | None] = field(default_factory=dict)
     cutoff_admits_nothing: str = ""
     cutoff_can_change: bool = False
-    read_fingerprints: dict[Reference, bytes] = field(default_factory=dict, repr=False)
+    # (search rendering rather than named read, digest of the observed text)
+    read_fingerprints: dict[Reference, tuple[bool, bytes]] = field(
+        default_factory=dict, repr=False
+    )
+    noted_versions: dict[Reference, tuple[str, str]] = field(
+        default_factory=dict, repr=False
+    )
     cutoff_refused: tuple[str, ...] = ()
     note_within_cutoff: bool = False
 
