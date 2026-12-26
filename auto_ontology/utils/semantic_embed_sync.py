@@ -215,12 +215,14 @@ def sync_semantic_embeddings(
         return current
 
     written = 0
-    embedded_count = 0
     for chunk in batch_embed_chunks(diff.to_embed, params, label=f"semantic:{scope}"):
         records = to_vdb_records(chunk)
         if not records:
             continue
-        embedded_count += len(records[0])
+        # A zero vector is unusable for cosine search. Keep its old placement.
+        records[0] = [r for r in records[0] if any(r["metadata"]["embedding"])]
+        if not records[0]:
+            continue
         chunk_replaced = {
             placement: diff.replaced[placement]
             for record in records[0]
@@ -243,10 +245,11 @@ def sync_semantic_embeddings(
                 f"{exc} ({scope}); verify the intended model before rebuilding"
             ) from exc
 
-    if embedded_count < len(diff.to_embed):
+    # Publication can skip placements that changed or disappeared during embedding.
+    if written < len(diff.to_embed):
         message = (
-            f"{len(diff.to_embed) - embedded_count} of {len(diff.to_embed)} semantic "
-            f"row(s) ({scope}) were not embedded"
+            f"{len(diff.to_embed) - written} of {len(diff.to_embed)} semantic "
+            f"row(s) ({scope}) were not embedded or published"
         )
         if strict:
             raise IncompleteSyncError(message, retryable=True)

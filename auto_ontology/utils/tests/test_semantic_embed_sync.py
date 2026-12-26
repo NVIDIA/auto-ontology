@@ -679,8 +679,11 @@ def test_prune_rechecks_committed_state_and_skips_reattached_placement(
     assert vdb.deleted_placements == []
 
 
+@pytest.mark.parametrize("strict", [False, True])
 def test_concurrent_edit_or_delete_during_embed_skips_stale_publish(
     monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    strict: bool,
 ) -> None:
     import auto_ontology.utils.semantic_embed_sync as mod
 
@@ -709,11 +712,72 @@ def test_concurrent_edit_or_delete_during_embed_skips_stale_publish(
     monkeypatch.setattr(mod, "build_all_semantic_rows", lambda **kw: next(snapshots))
     _install_embed_ok(monkeypatch, mod)
 
-    written = mod.sync_semantic_embeddings(_params(), strict=True)
-
-    assert written == 1
+    if strict:
+        with pytest.raises(mod.IncompleteSyncError, match="2 of 3") as error:
+            mod.sync_semantic_embeddings(_params(), strict=True)
+        assert error.value.retryable
+    else:
+        assert mod.sync_semantic_embeddings(_params()) == 1
+        assert "2 of 3" in caplog.text
     assert vdb.written == [("t3", "db_a")]
     assert vdb.superseded == [{("t3", "db_a"): ["r3"]}]
+
+    # Reflect the successful write in the fake and retry against stable sources.
+    vdb.stored[("t3", "db_a")] = [("Term: T3. v1", "embed-v1", "new3")]
+    live = [_row("t1", "db_a", "Term: T1. v2"), _row("t3", "db_a", "Term: T3. v1")]
+    monkeypatch.setattr(mod, "build_all_semantic_rows", lambda **kw: live)
+    assert mod.sync_semantic_embeddings(_params(), strict=True) == 1
+    assert vdb.written == [("t3", "db_a"), ("t1", "db_a")]
+    assert vdb.superseded[-1] == {("t1", "db_a"): ["r1"]}
+    assert vdb.deleted_placements == []
+
+
+def test_strict_reports_fully_filtered_chunk_and_publishes_next_chunk(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import auto_ontology.utils.semantic_embed_sync as mod
+
+    vdb = _FakeSemanticVDB({("t1", "db_a"): [("old", "embed-v1", "r1")]})
+    first = _row("t1", "db_a", "new")
+    sibling = _row("t1", "db_b", "new")
+    snapshots = iter([[first, sibling], [sibling], [sibling]])
+    monkeypatch.setattr(mod, "get_semantic_vdb", lambda: vdb)
+    monkeypatch.setattr(mod, "build_all_semantic_rows", lambda **kw: next(snapshots))
+
+    def chunks(rows: list[dict], params: Any, **kwargs: Any) -> Any:
+        for row in rows:
+            row["metadata"]["embedding"] = [0.0, -0.2]
+            yield pd.DataFrame([row])
+
+    monkeypatch.setattr(mod, "batch_embed_chunks", chunks)
+    with pytest.raises(mod.IncompleteSyncError, match="1 of 2") as error:
+        mod.sync_semantic_embeddings(_params(), strict=True)
+    assert error.value.retryable
+    assert vdb.written == [("t1", "db_b")]
+    assert vdb.superseded == []
+
+
+def test_zero_vector_does_not_replace_old_placement(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import auto_ontology.utils.semantic_embed_sync as mod
+
+    vdb = _FakeSemanticVDB({("t1", "db_a"): [("old", "embed-v1", "r1")]})
+    wanted = [_row("t1", "db_a", "new"), _row("t2", "db_a", "valid")]
+    monkeypatch.setattr(mod, "get_semantic_vdb", lambda: vdb)
+    monkeypatch.setattr(mod, "build_all_semantic_rows", lambda **kw: wanted)
+
+    def chunks(rows: list[dict], params: Any, **kwargs: Any) -> Any:
+        rows[0]["metadata"]["embedding"] = [0.0, -0.0]
+        rows[1]["metadata"]["embedding"] = [0.0, 0.1]
+        yield pd.DataFrame(rows)
+
+    monkeypatch.setattr(mod, "batch_embed_chunks", chunks)
+    with pytest.raises(mod.IncompleteSyncError, match="1 of 2") as error:
+        mod.sync_semantic_embeddings(_params(), strict=True)
+    assert error.value.retryable
+    assert vdb.written == [("t2", "db_a")]
+    assert vdb.superseded == []
 
 
 def test_filter_current_loads_only_chunk_ids(
