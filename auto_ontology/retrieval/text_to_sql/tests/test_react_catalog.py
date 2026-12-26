@@ -1451,6 +1451,12 @@ def test_a_quoted_table_name_ending_in_punctuation_is_in_view(
     assert not ctx.was_shown("finance", "refunds")
 
 
+def test_a_table_function_in_a_definition_is_not_a_table_in_view() -> None:
+    sql = "SELECT o.id FROM shop.orders o CROSS JOIN generate_series(1, 3) g(n)"
+
+    assert tool._tables_in_view(sql) == {("shop", "orders")}
+
+
 def test_a_table_named_only_past_the_clipped_sql_is_not_in_view(
     calls: dict, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -26,7 +26,9 @@ from typing import Any, Protocol
 
 import sqlglot
 from sqlglot import exp
+from sqlglot.dialects.dialect import Dialect, NormalizationStrategy
 
+from auto_ontology.catalog.parsers.identifiers import effective_name
 from auto_ontology.connectors.base import SQLDatabase
 from auto_ontology.dal.datasources import (
     fetch_all_schema_ids,
@@ -94,7 +96,16 @@ class CatalogNames(Protocol):
         """Column names of *table*, or ``None`` when the catalog has no such table."""
 
     def schemas_with(self, table: str) -> list[str]:
-        """The schemas that have a table named *table*."""
+        """The schemas that have a table named *table*.
+
+        Folded matches count: a schema holding ``"STOCK"`` and ``"sTock"``
+        has a table an unqualified ``stock`` could be mistaken for, even
+        though no exact-or-unique resolution names one there. Dropping it
+        made the remaining schema look like the sole owner.
+        """
+
+    def identities(self, table: str) -> list[tuple[str, str]]:
+        """Exact ``(schema, name)`` of every table *table* folds to."""
 
 
 class SchemaCatalog:
@@ -123,27 +134,46 @@ class SchemaCatalog:
             return None
         return list(dict.fromkeys(c for o in owners for c in _table_columns(o, table)))
 
-    def schemas_with(self, table: str) -> list[str]:
+    def identities(self, table: str) -> list[tuple[str, str]]:
         return [
-            key
+            (key, name)
             for key, candidate in self._schemas.items()
-            if key and candidate.table_exists(table)
+            if key
+            for name in _matching_names(candidate, table)
         ]
+
+    def schemas_with(self, table: str) -> list[str]:
+        return list(dict.fromkeys(schema for schema, _ in self.identities(table)))
 
 
 def _table_columns(owner: Any, table: str) -> list[str]:
     columns_map = getattr(owner, "columns_map", None)
     if columns_map is not None:
-        return list(columns_map.get(table.lower(), {}))
+        if table in columns_map:
+            return list(columns_map[table])
+        # Exact names are the keys, so "Stock" and "stock" stay apart. A
+        # differently-cased lookup is honoured only when it names one table.
+        matches = [name for name in columns_map if name.lower() == table.lower()]
+        return list(columns_map[matches[0]]) if len(matches) == 1 else []
     node = owner.get_table_node(table)
     return list(owner.tables_to_columns.get(node, []))
 
-    def schemas_with(self, table: str) -> list[str]:
-        return [
-            key
-            for key, candidate in self._schemas.items()
-            if key and candidate.table_exists(table)
-        ]
+
+def _matching_names(owner: Any, table: str) -> list[str]:
+    """Exact stored names in *owner* that *table* folds to, siblings included."""
+    stored: list[str] = []
+    for source in (
+        getattr(owner, "columns_map", None),
+        getattr(owner, "table_nodes", None),
+    ):
+        if source:
+            stored.extend(source)
+    tables_df = getattr(owner, "tables_df", None)
+    if tables_df is not None and "table_name" in getattr(tables_df, "columns", []):
+        stored.extend(str(name) for name in tables_df["table_name"].unique())
+    if not stored:
+        return [table] if owner.table_exists(table) else []
+    return list(dict.fromkeys(name for name in stored if name.lower() == table.lower()))
 
 
 @dataclass
@@ -154,11 +184,40 @@ class CheckResult:
     statement: exp.Expression | None = None
 
 
-def _derived_names(statement: exp.Expression) -> set[str]:
-    """Names that are not catalog tables: CTEs and aliased subqueries."""
-    names = {cte.alias_or_name.lower() for cte in statement.find_all(exp.CTE)}
-    names |= {sq.alias.lower() for sq in statement.find_all(exp.Subquery) if sq.alias}
+def _derived_names(statement: exp.Expression, dialect: str | None = None) -> set[str]:
+    """Names that are not catalog tables: CTEs and aliased subqueries.
+
+    Effective spelling, not lowercased: a CTE named ``"Stock"`` is not the
+    catalog table ``stock``, and folding here let either shadow the other
+    past both checks.
+    """
+    names = set()
+    for node in (*statement.find_all(exp.CTE), *statement.find_all(exp.Subquery)):
+        alias = node.args.get("alias")
+        ident = alias.this if isinstance(alias, exp.TableAlias) else None
+        if name := _effective_name(ident, dialect):
+            names.add(name)
     return names
+
+
+def _is_derived(name: str, derived: set[str], dialect: str | None) -> bool:
+    """Whether *name* (already effective) is a derived name in *dialect*.
+
+    Exact, except on a case-insensitive dialect where the database itself
+    treats ``Stock`` and ``stock`` as one name.
+    """
+    if name in derived:
+        return True
+    if not dialect:
+        return False
+    try:
+        strategy = Dialect.get_or_raise(dialect).normalization_strategy
+    except ValueError:
+        return False
+    return strategy in (
+        NormalizationStrategy.CASE_INSENSITIVE,
+        NormalizationStrategy.CASE_INSENSITIVE_UPPERCASE,
+    ) and any(name.lower() == other.lower() for other in derived)
 
 
 def _suggest(name: str, options: list[str]) -> str:
@@ -181,7 +240,14 @@ def catalog_table(name: str, schema: str | None, catalog: CatalogNames) -> str:
     return name
 
 
-def find_unknown_names(statement: exp.Expression, catalog: CatalogNames) -> list[str]:
+def _effective_name(ident: Any, dialect: str | None) -> str:
+    """The name *ident* reads as in *dialect* (shared rule, identifiers.py)."""
+    return effective_name(ident, dialect)
+
+
+def find_unknown_names(
+    statement: exp.Expression, catalog: CatalogNames, dialect: str | None = None
+) -> list[str]:
     """Tables and columns *statement* names that the catalog does not have.
 
     Qualified columns are checked against the table their qualifier points at.
@@ -191,35 +257,81 @@ def find_unknown_names(statement: exp.Expression, catalog: CatalogNames) -> list
     reported, because a false "unknown column" sends the model after a mistake
     it did not make.
     """
-    derived = _derived_names(statement)
+    derived = _derived_names(statement, dialect)
     output_aliases = {a.alias.lower() for a in statement.find_all(exp.Alias) if a.alias}
 
     problems: list[str] = []
-    tables: dict[str, list[str] | None] = {}
+    # Multi-valued: separate scopes may reuse one alias for different
+    # tables, and one written name may read copies in different schemas.
+    # A single list per key let the last scope's columns replace the
+    # first's and refused a valid read; a qualifier is therefore checked
+    # against every candidate list for its key, as the folded fallback
+    # already did.
+    tables: dict[str, list[list[str] | None]] = {}
+
+    def remember(key: str, columns: list[str] | None) -> None:
+        if columns not in tables.setdefault(key, []):
+            tables[key].append(columns)
+
     for table in statement.find_all(exp.Table):
-        name = table.name
-        if not name or name.lower() in derived:
+        written = _effective_name(table.args.get("this"), dialect)
+        schema = _effective_name(table.args.get("db"), dialect) or None
+        # A derived name is unqualified; shop.stock is the catalog table
+        # even when a CTE is also called stock.
+        if not written or (not schema and _is_derived(written, derived, dialect)):
             continue
-        name = catalog_table(name, table.db or None, catalog)
-        columns = catalog.columns(name, table.db or None)
-        tables[table.alias_or_name.lower()] = columns
-        tables.setdefault(name.lower(), columns)
+        name = catalog_table(written, schema, catalog)
+        columns = catalog.columns(name, schema)
+        # Effective spelling is the key: "Stock" and stock in one schema are
+        # two tables, and a lowercased key let the second one's columns
+        # replace the first's. An unquoted Stock already folded to stock
+        # above, so it keys with the table it actually reads.
+        alias = table.args.get("alias")
+        alias_name = _effective_name(
+            alias.this if isinstance(alias, exp.TableAlias) else None, dialect
+        )
+        remember(alias_name or written, columns)
+        remember(written, columns)
+        remember(name, columns)
         if columns is None:
             problems.append(f"Unknown table: {table.sql()}")
 
     known_columns = {
-        c.lower() for columns in tables.values() if columns for c in columns
+        c.lower()
+        for candidates in tables.values()
+        for columns in candidates
+        if columns
+        for c in columns
     }
     for column in statement.find_all(exp.Column):
         name = column.name
         if not name or isinstance(column.this, exp.Star):
             continue
-        qualifier = (column.table or "").lower()
+        qualifier = column.table or ""
         if qualifier:
-            if qualifier in derived or qualifier not in tables:
+            # The qualifier folds the same way the table name did, so an
+            # unquoted Stock points at stock and a quoted "Stock" at its
+            # sibling. Only when no reference matches that spelling (a
+            # case-insensitive dialect) fall back to every folded match.
+            effective = _effective_name(column.args.get("table"), dialect)
+            if _is_derived(effective, derived, dialect):
                 continue
-            columns = tables[qualifier]
-            if columns is not None and name.lower() not in {c.lower() for c in columns}:
+            if effective in tables:
+                candidates = tables[effective]
+            else:
+                candidates = [
+                    cols
+                    for key, lists in tables.items()
+                    if key.lower() == effective.lower()
+                    for cols in lists
+                ]
+            if not candidates or any(cols is None for cols in candidates):
+                continue
+            columns = list(dict.fromkeys(c for cols in candidates for c in cols or []))
+            if all(
+                name.lower() not in {c.lower() for c in cols or []}
+                for cols in candidates
+            ):
                 problems.append(
                     f"Unknown column: {column.table}.{name}{_suggest(name, columns)}"
                 )
@@ -227,7 +339,11 @@ def find_unknown_names(statement: exp.Expression, catalog: CatalogNames) -> list
             not derived
             and name.lower() not in output_aliases
             and tables
-            and all(cols is not None for cols in tables.values())
+            and all(
+                cols is not None
+                for candidates in tables.values()
+                for cols in candidates
+            )
             and name.lower() not in known_columns
         ):
             problems.append(
@@ -288,7 +404,9 @@ def check_sql(sql: str, dialect: str | None, catalog: CatalogNames) -> CheckResu
     check = check_read_query(sql, dialect)
     if check.problems:
         return CheckResult(check.problems)
-    return CheckResult(find_unknown_names(check.statement, catalog), check.statement)
+    return CheckResult(
+        find_unknown_names(check.statement, catalog, dialect), check.statement
+    )
 
 
 def catalog_for(ctx: ToolContext, connector: SQLDatabase) -> CatalogNames:
@@ -313,7 +431,10 @@ def catalog_for(ctx: ToolContext, connector: SQLDatabase) -> CatalogNames:
 
 
 def tables_not_shown(
-    statement: exp.Expression, ctx: ToolContext, catalog: CatalogNames
+    statement: exp.Expression,
+    ctx: ToolContext,
+    catalog: CatalogNames,
+    dialect: str | None = None,
 ) -> list[str]:
     """Catalog tables *statement* reads that no ``retrieve`` result named.
 
@@ -323,16 +444,32 @@ def tables_not_shown(
     copies. A name is matched as the table it resolves to, so neither side can
     stand in for a same-named table in another schema.
     """
-    derived = _derived_names(statement)
+    derived = _derived_names(statement, dialect)
     problems = []
     for table in statement.find_all(exp.Table):
-        if not table.name or table.name.lower() in derived:
+        written = _effective_name(table.args.get("this"), dialect)
+        schema = _effective_name(table.args.get("db"), dialect) or None
+        if not written or (not schema and _is_derived(written, derived, dialect)):
             continue
-        name = catalog_table(table.name, table.db or None, catalog)
-        owners = catalog.schemas_with(name)
-        if ctx.was_shown(table.db or None, name, owners):
+        name = catalog_table(written, schema, catalog)
+        identities = catalog.identities(name)
+        owners = list(dict.fromkeys(owner for owner, _ in identities))
+        # Where the target schema holds case-distinct siblings, only the
+        # exact spelling shown counts: a shown "Stock" is not evidence the
+        # model saw stock. A unique folded match still passes folded.
+        siblings = {
+            exact
+            for owner, exact in identities
+            if not schema or owner.lower() == schema.lower()
+        }
+        shown = (
+            ctx.was_shown_exact(schema, name, owners)
+            if len(siblings) > 1
+            else ctx.was_shown(schema, name, owners)
+        )
+        if shown:
             continue
-        if not table.db and len(owners) > 1:
+        if not schema and len(owners) > 1:
             problems.append(
                 f"Ambiguous: {table.name} is in {', '.join(sorted(owners))}. "
                 "Name its schema."
@@ -390,7 +527,12 @@ def check_query(ctx: ToolContext, connector: SQLDatabase, sql: str) -> CheckResu
             return CheckResult(problems, check.statement)
     if problems := _stale_reviewed_sql(ctx, connector, sql):
         return CheckResult(problems, check.statement)
-    return CheckResult(tables_not_shown(check.statement, ctx, catalog), check.statement)
+    return CheckResult(
+        tables_not_shown(
+            check.statement, ctx, catalog, getattr(connector, "dialect", None)
+        ),
+        check.statement,
+    )
 
 
 def _stale_reviewed_sql(

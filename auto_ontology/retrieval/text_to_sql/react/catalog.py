@@ -57,6 +57,7 @@ import sqlglot
 from sqlglot import exp
 
 from auto_ontology.catalog.constants import Labels
+from auto_ontology.catalog.parsers.identifiers import effective_name
 from auto_ontology.dal.attributes import (
     fetch_attr_column_contexts,
     find_join_path,
@@ -996,33 +997,116 @@ def _hop_tables(hops: list[dict]) -> set[tuple[str | None, str | None]]:
     }
 
 
-def _sql_tables(sql: str | None) -> set[tuple[str | None, str | None]]:
-    """Tables a definition's SQL names; none when it does not parse."""
+def _sql_tables(
+    sql: str | None, dialect: str | None = None
+) -> set[tuple[str | None, str | None, str | None, str, bool, bool]]:
+    """Tables a definition's SQL names, as (schema, table, written pair).
+
+    Schema and table are effective names in *dialect*: an unquoted
+    ``shop.Stock`` on PostgreSQL reads ``shop.stock``, so recording the
+    written spelling made the gate refuse that read as not in view (and
+    let the quoted sibling pass). Quoted names stay exact. The written
+    spelling and its quote state ride along for the display-clip check:
+    ``shop."Stock"`` and ``shop.Stock`` share a written pair but are
+    different tables, so the clip check must tell them apart.
+    """
     if not sql:
         return set()
     try:
-        statements = sqlglot.parse(sql)
-    except sqlglot.errors.SqlglotError:
+        statements = sqlglot.parse(sql, read=dialect or None)
+    except (sqlglot.errors.SqlglotError, ValueError):
         return set()
     return {
-        (table.db or None, table.name)
+        (
+            effective_name(table.args.get("db"), dialect) or None,
+            effective_name(table.args.get("this"), dialect),
+            table.db or None,
+            table.name,
+            isinstance(table.args.get("db"), exp.Identifier)
+            and table.args["db"].quoted,
+            table.args["this"].quoted,
+        )
         for statement in statements
         if statement is not None
         for table in statement.find_all(exp.Table)
+        # A table function (generate_series(...) g(n)) wraps the call in
+        # Table.this; only a real identifier names a table.
+        if isinstance(table.args.get("this"), exp.Identifier)
     }
 
 
-def _tables_in_view(sql: str | None) -> set[tuple[str | None, str | None]]:
+def _tables_in_view(
+    sql: str | None, dialect: str | None = None
+) -> set[tuple[str | None, str | None]]:
     """The tables a definition's SQL names *and* the model is shown.
 
     The SQL may be clipped for display (see :func:`_definition_block`), so a
     table named only past the cut was never seen and must not count as in view.
     """
-    shown = _clip(sql, _MAX_DEFINITION_CHARS).lower()
+    # The clip is verbatim SQL: search the written spelling case-sensitively
+    # and qualified, or a shown lowercase sibling (or same-named table in
+    # another schema) satisfies a clipped-out quoted table.
+    shown = _clip(sql, _MAX_DEFINITION_CHARS)
+
+    def was_shown(
+        written_schema: str | None,
+        written: str,
+        schema_quoted: bool,
+        table_quoted: bool,
+    ) -> bool:
+        # Quote state is part of the identity: a quoted occurrence must
+        # be shown quoted and an unquoted one shown unquoted, or one
+        # displayed ``shop."Stock"`` vouches for a clipped-out
+        # ``shop.Stock`` sibling (and the reverse).
+        open_quote = r'["`\[]'
+        close_quote = r'["`\]]'
+
+        def part(name: str, quoted: bool) -> str:
+            if quoted:
+                return rf"{open_quote}{re.escape(name)}{close_quote}"
+            return rf"(?<![\w$\"`\[]){re.escape(name)}(?![\w$\"`\]])"
+
+        table = part(written, table_quoted)
+        if not written_schema:
+            pattern = rf"(?<![\w$]){table}(?![\w$])"
+            return re.search(pattern, shown) is not None
+        pattern = (
+            rf"(?<![\w$]){part(written_schema, schema_quoted)}"
+            rf"\s*\.\s*{table}(?![\w$])"
+        )
+        alternatives = [pattern]
+        # Joint quoting is a BigQuery backtick convention only: on
+        # PostgreSQL ``"shop.Stock"`` is one table name and
+        # ``"proj.shop"`` one schema name, so accepting the joint form
+        # there lets a shown namesake vouch for a clipped-out sibling.
+        if schema_quoted and (dialect or "").lower() == "bigquery":
+            # A catalog can share the schema's quotes: `` `proj.shop`.Stock ``.
+            alternatives.append(
+                rf"`(?:[^\s.`]+\.)?"
+                rf"{re.escape(written_schema)}`"
+                rf"\s*\.\s*{table}(?![\w$])"
+            )
+            if table_quoted:
+                # Or the whole path shares one pair: `` `shop.Stock` ``,
+                # catalog included: `` `proj.shop.Stock` ``.
+                alternatives.append(
+                    rf"`(?:[^\s.`]+\.)?"
+                    rf"{re.escape(written_schema)}\s*\.\s*{re.escape(written)}"
+                    rf"`(?![\w$])"
+                )
+        return re.search("|".join(alternatives), shown) is not None
+
     return {
         (schema, name)
-        for schema, name in _sql_tables(sql)
-        if name and re.search(rf"(?<![\w$]){re.escape(name.lower())}(?![\w$])", shown)
+        for (
+            schema,
+            name,
+            written_schema,
+            written,
+            schema_quoted,
+            table_quoted,
+        ) in _sql_tables(sql, dialect)
+        if name and was_shown(written_schema, written, schema_quoted, table_quoted)
     }
 
 
@@ -1225,7 +1309,13 @@ def retrieve(ctx: ToolContext, query: str, kinds: list[str] | None = None) -> st
     certified: list[tuple[str, set[tuple[str | None, str | None]]]] = []
     for hit in hits:
         if (block := _definition_block(hit)) is not None:
-            entry = (block, _tables_in_view(hit.get("sql")))
+            entry = (
+                block,
+                _tables_in_view(
+                    hit.get("sql"),
+                    _dialect(ctx, hit.get("database_name") or ctx.database_name),
+                ),
+            )
             (certified if hit.get("certified") else definitions).append(entry)
     named: list[tuple[str, set[tuple[str | None, str | None]]]] = list(certified)
     named += [(new_blocks[str(t["id"])], own(t)) for t in new_tables]
