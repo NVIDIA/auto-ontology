@@ -35,6 +35,7 @@ from auto_ontology.connectors.registry import (
 )
 from auto_ontology.connectors.vault import (
     delete_secrets,
+    has_secret,
     is_vault_configured,
     write_secret,
 )
@@ -42,6 +43,7 @@ from auto_ontology.server.ingestion.proxy import trigger_ingest, trigger_reset
 from auto_ontology.server.chat.worker import refresh_chat_workers
 from auto_ontology.dal.connections import (
     clear_connection,
+    connection_rows,
     insert_connection,
     list_connections,
 )
@@ -643,4 +645,65 @@ def delete_connection(database_name: str) -> dict[str, str] | None:
 
     trigger_reset(database_name)
 
+    return {"database_name": database_name}
+
+
+def _saved_names(database_name: str) -> list[str]:
+    """The names a connection for *database_name* is saved under; usually one.
+
+    Every lookup here ignores the spaces around a name, so names that differ
+    only in those are one connection. They are the names of the rows, because
+    a row and its secret are removed by that name.
+
+    Raises when Vault cannot be asked, where the stored connections read an
+    outage as "no secret".
+    """
+    name = database_name.strip()
+    rows = {row: held for row, held in connection_rows().items() if row.strip() == name}
+    # A secret can be left without a row.
+    for spelling in (database_name, name):
+        rows.setdefault(spelling, False)
+    # No secret has an empty name, and ``delete_secrets`` takes one for "all".
+    return [row for row, held in rows.items() if held or (row and has_secret(row))]
+
+
+def detach_connection(database_name: str) -> dict[str, str] | None:
+    """Forget a saved connection and keep everything ingested from it.
+
+    For stepping back to a release that cannot load the connection: one it
+    cannot build leaves it with none at all, and :func:`delete_connection`
+    would take the user-authored definitions with the catalog. Saving a
+    connection under the same name again picks the kept rows up.
+
+    ``None`` when no connection carries that name, which the route turns into a
+    404.
+    """
+    name = database_name.strip()
+    names = _saved_names(database_name)
+    if not names and _stored_connection(name) is None:
+        return None
+
+    try:
+        for saved_name in names:
+            # Vault first, as in ``delete_connection``.
+            if saved_name and is_vault_configured():
+                delete_secrets(saved_name)
+            clear_connection(database_name=saved_name)
+    finally:
+        # Even when a write fails: a secret may be gone by then, so a retry may
+        # find nothing to detach and would not get here.
+        _refresh_connection_caches()
+
+    # An edit saved meanwhile puts the connection back, and one can be listed
+    # under a name that is not its row's. A downgrade must not proceed on either.
+    if _saved_names(database_name) or _stored_connection(name) is not None:
+        raise RuntimeError(
+            f"a connection for database {database_name!r} is still saved: it was "
+            "edited at the same time, or is stored under another name"
+        )
+
+    logger.info(
+        "Detached the connection for database %r; its ingested data was kept",
+        database_name,
+    )
     return {"database_name": database_name}

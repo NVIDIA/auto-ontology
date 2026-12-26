@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import json
+from typing import Any
 from unittest.mock import patch
 
 import pytest
@@ -717,6 +718,213 @@ def test_delete_connection_reports_an_unknown_database_as_missing() -> None:
 
     clear_connection.assert_not_called()
     trigger_reset.assert_not_called()
+
+
+class _Saved:
+    """The rows and Vault secrets a detach works on, kept in memory.
+
+    ``secrets`` is ``None`` without Vault. A secret of ``None`` is one that
+    cannot be read. Deleting the secret with no name deletes them all, as the
+    real function does.
+    """
+
+    def __init__(self) -> None:
+        self.rows: dict[str, dict[str, Any] | None] = {}
+        self.secrets: dict[str, dict[str, Any] | None] | None = None
+        self.refreshes = 0
+        self.resets: list[str] = []
+
+    def list_connections(self) -> list[dict[str, Any]]:
+        found = [(self.secrets or {}).get(row) or c for row, c in self.rows.items()]
+        return [connection for connection in found if connection]
+
+    def connection_rows(self) -> dict[str, bool]:
+        return {row: bool(connection) for row, connection in self.rows.items()}
+
+    def is_vault_configured(self) -> bool:
+        return self.secrets is not None
+
+    def has_secret(self, name: str) -> bool:
+        return name in (self.secrets or {})
+
+    def delete_secrets(self, name: str | None = None) -> None:
+        assert self.secrets is not None
+        for secret in [name] if name else list(self.secrets):
+            self.secrets.pop(secret, None)
+
+    def clear_connection(self, *, database_name: str) -> None:
+        if database_name in self.rows:
+            self.rows[database_name] = None
+
+    def refresh(self) -> None:
+        self.refreshes += 1
+
+
+@pytest.fixture
+def saved(monkeypatch: pytest.MonkeyPatch) -> _Saved:
+    store = _Saved()
+    for name in (
+        "list_connections",
+        "connection_rows",
+        "is_vault_configured",
+        "has_secret",
+        "delete_secrets",
+        "clear_connection",
+    ):
+        monkeypatch.setattr(service, name, getattr(store, name))
+    monkeypatch.setattr(service, "_refresh_connection_caches", store.refresh)
+    monkeypatch.setattr(service, "trigger_reset", store.resets.append)
+    return store
+
+
+def _down(*_args: Any, **_kwargs: Any) -> None:
+    raise ConnectionError("vault down")
+
+
+def test_detach_connection_removes_the_record_without_a_reset(
+    saved: _Saved, caplog: pytest.LogCaptureFixture
+) -> None:
+    stored = {**_snowflake_connection(), "password": "not-for-the-log"}
+    # Both copies: one saved before Vault was configured is still on the row.
+    saved.rows = {"database": stored, "other": None}
+    saved.secrets = {"database": stored, "other": {"database": "other"}}
+
+    with caplog.at_level("DEBUG"):
+        result = service.detach_connection("database")
+
+    assert result == {"database_name": "database"}
+    assert saved.rows == {"database": None, "other": None}
+    assert list(saved.secrets) == ["other"]
+    assert (saved.refreshes, saved.resets) == (1, [])
+    assert "Detached the connection for database 'database'" in caplog.text
+    assert "not-for-the-log" not in caplog.text
+
+
+@pytest.mark.parametrize("path", ["", " "])
+def test_detach_connection_with_a_blank_name_removes_no_other_secret(
+    saved: _Saved, path: str
+) -> None:
+    """Asked to delete the secret with no name, Vault's helper deletes them all."""
+    saved.rows = {"": {"database": ""}, "sales": None, "odd": None}
+    saved.secrets = {"sales": {"database": "sales"}, "odd": {"database": ""}}
+
+    # ``odd`` is listed with a blank name too, and is not this row's to remove.
+    with pytest.raises(RuntimeError, match="under another name"):
+        service.detach_connection(path)
+
+    assert list(saved.secrets) == ["sales", "odd"]
+    assert saved.rows[""] is None
+
+
+def test_detach_connection_goes_by_the_name_of_the_row(saved: _Saved) -> None:
+    """A connection posted without a ``database`` is saved under ``None``."""
+    saved.rows = {"None": {"type": "postgres"}}
+
+    assert service.detach_connection("None") == {"database_name": "None"}
+    assert saved.rows == {"None": None}
+
+
+def test_detach_connection_takes_every_spelling_of_the_name(saved: _Saved) -> None:
+    """The settings can say ``sales `` on both rows: switching SSO on writes a
+    second row under the name without the space."""
+    settings = {"database": "sales "}
+    saved.rows = {"sales": settings, "sales ": settings, "sales2": {"database": "x"}}
+    # Unreadable, so only its own name finds it.
+    saved.secrets = {"sales ": None}
+
+    assert service.detach_connection("sales") == {"database_name": "sales"}
+    assert saved.rows == {"sales": None, "sales ": None, "sales2": {"database": "x"}}
+    assert saved.secrets == {}
+
+
+def test_detach_connection_refreshes_the_caches_when_the_row_write_fails(
+    saved: _Saved, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The secret is gone by then, so a retry finds nothing left to detach and
+    would leave the connectors that still hold it in place."""
+    saved.rows, saved.secrets = {"database": None}, {"database": {"database": "x"}}
+
+    def store_down(**_kwargs: Any) -> None:
+        raise OSError("store down")
+
+    monkeypatch.setattr(service, "clear_connection", store_down)
+    with pytest.raises(OSError, match="store down"):
+        service.detach_connection("database")
+
+    assert saved.secrets == {}
+    assert saved.refreshes == 1
+
+
+def test_detach_connection_keeps_the_row_when_vault_refuses_the_delete(
+    saved: _Saved, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The secret goes first and its failure stops the detach, so the caller
+    can retry against a connection that is still whole."""
+    stored = _snowflake_connection()
+    saved.rows, saved.secrets = {"database": stored}, {}
+    monkeypatch.setattr(service, "delete_secrets", _down)
+
+    with pytest.raises(ConnectionError):
+        service.detach_connection("database")
+
+    assert saved.rows == {"database": stored}
+
+
+def test_detach_connection_does_not_read_a_vault_outage_as_missing(
+    saved: _Saved, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`list_connections` reads an outage as "no secret". Answering "not found"
+    then would send the operator into a downgrade with the secret still there."""
+    saved.rows, saved.secrets = {"database": None}, {}
+    monkeypatch.setattr(service, "has_secret", _down)
+
+    with pytest.raises(ConnectionError):
+        service.detach_connection("database")
+
+
+def test_detach_connection_is_no_success_when_vault_goes_down_during_it(
+    saved: _Saved, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An edit may have written the secret back, and Vault cannot say so."""
+    saved.rows = {"database": None}
+    saved.secrets = {"database": {"database": "database"}}
+    delete = saved.delete_secrets
+
+    def delete_then_down(name: str) -> None:
+        delete(name)
+        monkeypatch.setattr(service, "has_secret", _down)
+
+    monkeypatch.setattr(service, "delete_secrets", delete_then_down)
+    with pytest.raises(ConnectionError):
+        service.detach_connection("database")
+
+
+@pytest.mark.parametrize("path", ["database", "database "])
+@pytest.mark.parametrize("rows", [{}, {"database": None}], ids=["no row", "row"])
+def test_detach_connection_removes_a_secret_that_cannot_be_read(
+    saved: _Saved, rows: dict[str, dict[str, Any] | None], path: str
+) -> None:
+    """A secret whose content this release cannot parse is not listed, but an
+    older one may still load it."""
+    saved.rows, saved.secrets = dict(rows), {"database": None}
+
+    assert service.detach_connection(path) == {"database_name": path}
+    assert saved.secrets == {}
+
+
+def test_detach_connection_reports_an_unknown_database_as_missing(
+    saved: _Saved,
+) -> None:
+    """``ingested`` has a catalog and no connection, as after a detach."""
+    others = {"sales": {"database": "sales"}, "ingested": None}
+    saved.rows, saved.secrets = dict(others), {"sales": {"database": "sales"}}
+
+    assert service.detach_connection("ghost") is None
+    assert service.detach_connection("ingested") is None
+
+    assert saved.rows == others
+    assert list(saved.secrets) == ["sales"]
+    assert saved.refreshes == 0
 
 
 def test_create_connection_drops_the_schema_shorthand() -> None:

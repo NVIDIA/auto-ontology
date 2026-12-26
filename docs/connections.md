@@ -33,6 +33,51 @@ Where the credentials live depends on whether Vault is configured:
 - **With Vault.** Credentials are written to Vault, keyed by database name, and
   the catalog row stores none. The database name is the lookup key.
 
+### Detaching a connection
+
+`POST /api/connections/{database_name}/detach` (permission `connection:manage`)
+deletes the saved settings and the credentials, in Vault too, and keeps the
+catalog, semantic layer and uploaded conversations.
+`DELETE /api/connections/{database_name}` asks for those to be deleted as well.
+Detach is for stepping back to a release that cannot load the connection. The UI
+has no control for it.
+
+Before detaching:
+
+- Note the settings from `GET /api/connections`. They are not kept, and the
+  credentials have to be typed again.
+- If the data should go too, use `DELETE` instead. Once detached, `DELETE`
+  answers 404 and removes nothing; the connection has to be created again first.
+- If Vault is used, all of its variables must be set. With one missing, Vault is
+  ignored and the secret stays there.
+- If the name was deleted and added again earlier, check that the cleanup of that
+  `DELETE` is over, because detaching does not cancel it. The ingestion service
+  logs `delete_all_data: removed ... for database <name>`.
+
+Only a 200 confirms the detach. After a 422, try again; a 404 with the JSON
+detail `Connection not found` then means that nothing is left to detach. Any
+other 404 comes from a release without this route, where `DELETE` is not a
+substitute, or from a name that contains `/`, which these routes cannot reach. An
+edit saved at the same moment can still put the connection back, so check that
+`GET /api/connections` no longer lists it before downgrading.
+
+While a database is detached:
+
+- It stays in the catalog and in search, but questions about it cannot run SQL.
+  No new pass ingests or compiles it, though an entry for it in
+  `CONNECTION_STRINGS` can still cause either. If it was the last saved
+  connection, questions use `CONNECTION_STRINGS` when that is set.
+- An ingestion or compilation pass that had already started finishes, including
+  databases it has not reached yet, and updates the kept data.
+- Do not edit its SQL definitions. They may be checked against another database.
+- Do not reset its semantic layer, or that of every database. Nothing rebuilds it
+  until it is attached again.
+
+To attach it again, create a connection to the same source with the same database
+name. The next ingestion removes tables it does not find, with their
+descriptions, whether the source is another one or the schema and table filters
+are narrower. Tables of the same name keep the old definitions.
+
 ## `CONNECTION_STRINGS`
 
 A comma- or newline-separated list of connection URLs supplied at deploy time
@@ -100,12 +145,13 @@ A release without the BigQuery connector cannot load a `bigquery` connection,
 and one connection it cannot load leaves it with none at all. Before
 downgrading:
 
-1. Delete every BigQuery connection saved through the API with
-   `DELETE /api/connections/{database_name}`. This also removes the catalog
-   ingested from it.
+1. [Detach](#detaching-a-connection) every BigQuery connection saved through the API
+   with `POST /api/connections/{database_name}/detach`. The catalog ingested
+   from it and the definitions written on it are kept.
 2. Remove any `bigquery://` entries from `CONNECTION_STRINGS`.
 
-After upgrading again, recreate the connections and re-ingest them.
+After upgrading again, create the connections again with the same database names.
+That ingests them again.
 
 ### Microsoft Fabric
 
@@ -249,12 +295,13 @@ inside a query. Only the account's grants rule that out.
 A release without the Oracle connector cannot load an `oracle` connection, and
 one connection it cannot load leaves it with none at all. Before downgrading:
 
-1. Delete every Oracle connection saved through the API with
-   `DELETE /api/connections/{database_name}`. This also removes the catalog
-   ingested from it.
+1. [Detach](#detaching-a-connection) every Oracle connection saved through the API
+   with `POST /api/connections/{database_name}/detach`. The catalog ingested
+   from it and the definitions written on it are kept.
 2. Remove any `oracle://` entries from `CONNECTION_STRINGS`.
 
-After upgrading again, recreate the connections and re-ingest them.
+After upgrading again, create the connections again with the same database names.
+That ingests them again.
 
 ### ODBC (any driver)
 

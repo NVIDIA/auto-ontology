@@ -7698,6 +7698,51 @@
         ]
       }
     },
+    "/api/connections/{database_name}/detach": {
+      "post": {
+        "description": "Remove a connection but keep the data ingested from it.\n\nThe saved settings and credentials are deleted; the catalog, semantic layer\nand uploaded conversations stay. Creating a connection to the same source\nunder the same ``database_name`` attaches it to them again. To remove the\ndata as well, call ``DELETE /connections/{database_name}`` instead, not\nafterwards: it answers 404 once the connection is detached.\n\n404 when no connection carries that ``database_name``.",
+        "operationId": "detach_connection_api_connections__database_name__detach_post",
+        "parameters": [
+          {
+            "description": "Catalog database name, which doubles as the connection's identity.",
+            "in": "path",
+            "name": "database_name",
+            "required": true,
+            "schema": {
+              "description": "Catalog database name, which doubles as the connection's identity.",
+              "title": "Database Name",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DataResponse_PublicConnection_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Detach Connection",
+        "tags": [
+          "connections"
+        ]
+      }
+    },
     "/api/connections/{database_name}/sso-federation": {
       "patch": {
         "description": "Toggle whether chat runs this connection's SQL as the signed-in user.",

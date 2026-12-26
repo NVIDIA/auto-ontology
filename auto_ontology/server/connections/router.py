@@ -235,3 +235,37 @@ def delete_connection(
         raise HTTPException(status_code=404, detail="Connection not found")
 
     return {"data": row}
+
+
+@router.post("/connections/{database_name}/detach", response_model=ConnectionResponse)
+def detach_connection(
+    request: Request,
+    database_name: str = Path(
+        description=(
+            "Catalog database name, which doubles as the connection's identity."
+        )
+    ),
+) -> dict:
+    """Remove a connection but keep the data ingested from it.
+
+    The saved settings and credentials are deleted; the catalog, semantic layer
+    and uploaded conversations stay. Creating a connection to the same source
+    under the same ``database_name`` attaches it to them again. To remove the
+    data as well, call ``DELETE /connections/{database_name}`` instead, not
+    afterwards: it answers 404 once the connection is detached.
+
+    404 when no connection carries that ``database_name``.
+    """
+    require_admin(request)
+    try:
+        row = service.detach_connection(database_name)
+    except Exception as exc:
+        raise HTTPException(
+            status_code=422,
+            detail=f"Failed to detach connection: {exc}",
+        ) from exc
+
+    if row is None:
+        raise HTTPException(status_code=404, detail="Connection not found")
+
+    return {"data": row}
