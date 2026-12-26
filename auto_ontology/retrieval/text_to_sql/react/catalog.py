@@ -57,6 +57,7 @@ import sqlglot
 from sqlglot import exp
 
 from auto_ontology.catalog.constants import Labels
+from auto_ontology.catalog.parsers.identifiers import effective_name
 from auto_ontology.dal.attributes import (
     fetch_attr_column_contexts,
     find_join_path,
@@ -996,33 +997,65 @@ def _hop_tables(hops: list[dict]) -> set[tuple[str | None, str | None]]:
     }
 
 
-def _sql_tables(sql: str | None) -> set[tuple[str | None, str | None]]:
-    """Tables a definition's SQL names; none when it does not parse."""
+def _sql_tables(
+    sql: str | None, dialect: str | None = None
+) -> set[tuple[str | None, str | None, str | None, str]]:
+    """Tables a definition's SQL names, as (schema, table, written pair).
+
+    Schema and table are effective names in *dialect*: an unquoted
+    ``shop.Stock`` on PostgreSQL reads ``shop.stock``, so recording the
+    written spelling made the gate refuse that read as not in view (and
+    let the quoted sibling pass). Quoted names stay exact. The written
+    spelling rides along for the display-clip check.
+    """
     if not sql:
         return set()
     try:
-        statements = sqlglot.parse(sql)
-    except sqlglot.errors.SqlglotError:
+        statements = sqlglot.parse(sql, read=dialect or None)
+    except (sqlglot.errors.SqlglotError, ValueError):
         return set()
     return {
-        (table.db or None, table.name)
+        (
+            effective_name(table.args.get("db"), dialect) or None,
+            effective_name(table.args.get("this"), dialect),
+            table.db or None,
+            table.name,
+        )
         for statement in statements
         if statement is not None
         for table in statement.find_all(exp.Table)
     }
 
 
-def _tables_in_view(sql: str | None) -> set[tuple[str | None, str | None]]:
+def _tables_in_view(
+    sql: str | None, dialect: str | None = None
+) -> set[tuple[str | None, str | None]]:
     """The tables a definition's SQL names *and* the model is shown.
 
     The SQL may be clipped for display (see :func:`_definition_block`), so a
     table named only past the cut was never seen and must not count as in view.
     """
-    shown = _clip(sql, _MAX_DEFINITION_CHARS).lower()
+    # The clip is verbatim SQL: search the written spelling case-sensitively
+    # and qualified, or a shown lowercase sibling (or same-named table in
+    # another schema) satisfies a clipped-out quoted table.
+    shown = _clip(sql, _MAX_DEFINITION_CHARS)
+
+    def was_shown(written_schema: str | None, written: str) -> bool:
+        quote = r'["`\[]?'
+        end_quote = r'["`\]]?'
+        table = rf"{quote}{re.escape(written)}{end_quote}"
+        pattern = (
+            rf"(?<![\w$]){quote}{re.escape(written_schema)}{end_quote}"
+            rf"\s*\.\s*{table}(?![\w$])"
+            if written_schema
+            else rf"(?<![\w$]){table}(?![\w$])"
+        )
+        return re.search(pattern, shown) is not None
+
     return {
         (schema, name)
-        for schema, name in _sql_tables(sql)
-        if name and re.search(rf"(?<![\w$]){re.escape(name.lower())}(?![\w$])", shown)
+        for schema, name, written_schema, written in _sql_tables(sql, dialect)
+        if name and was_shown(written_schema, written)
     }
 
 
@@ -1225,7 +1258,13 @@ def retrieve(ctx: ToolContext, query: str, kinds: list[str] | None = None) -> st
     certified: list[tuple[str, set[tuple[str | None, str | None]]]] = []
     for hit in hits:
         if (block := _definition_block(hit)) is not None:
-            entry = (block, _tables_in_view(hit.get("sql")))
+            entry = (
+                block,
+                _tables_in_view(
+                    hit.get("sql"),
+                    _dialect(ctx, hit.get("database_name") or ctx.database_name),
+                ),
+            )
             (certified if hit.get("certified") else definitions).append(entry)
     named: list[tuple[str, set[tuple[str | None, str | None]]]] = list(certified)
     named += [(new_blocks[str(t["id"])], own(t)) for t in new_tables]

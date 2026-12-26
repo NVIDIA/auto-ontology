@@ -28,6 +28,7 @@ import sqlglot
 from sqlglot import exp
 from sqlglot.dialects.dialect import Dialect, NormalizationStrategy
 
+from auto_ontology.catalog.parsers.identifiers import effective_name
 from auto_ontology.connectors.base import SQLDatabase
 from auto_ontology.dal.datasources import (
     fetch_all_schema_ids,
@@ -240,28 +241,8 @@ def catalog_table(name: str, schema: str | None, catalog: CatalogNames) -> str:
 
 
 def _effective_name(ident: Any, dialect: str | None) -> str:
-    """The name *ident* reads as in *dialect*: quoted exact, unquoted folded.
-
-    PostgreSQL folds an unquoted ``Stock`` to ``stock``, so looking it up
-    exact finds the quoted sibling ``"Stock"`` and checks the wrong columns.
-    Snowflake and Oracle fold the other way. Case-insensitive and
-    case-sensitive dialects keep the spelling; the catalog's unique-fold
-    fallback resolves those.
-    """
-    if not isinstance(ident, exp.Identifier):
-        return ""
-    name = ident.name
-    if not name or ident.quoted or not dialect:
-        return name
-    try:
-        strategy = Dialect.get_or_raise(dialect).normalization_strategy
-    except ValueError:  # unknown dialect keeps the spelling
-        return name
-    if strategy is NormalizationStrategy.LOWERCASE:
-        return name.lower()
-    if strategy is NormalizationStrategy.UPPERCASE:
-        return name.upper()
-    return name
+    """The name *ident* reads as in *dialect* (shared rule, identifiers.py)."""
+    return effective_name(ident, dialect)
 
 
 def find_unknown_names(

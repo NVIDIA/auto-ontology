@@ -32,6 +32,10 @@ import logging
 import sqlglot
 from sqlglot import exp
 from sqlglot.errors import OptimizeError, ParseError, TokenError
+from sqlglot.schema import MappingSchema
+from sqlglot.optimizer.normalize_identifiers import (
+    normalize_identifiers as _sqlglot_normalize,
+)
 from sqlglot.optimizer.qualify import qualify
 from sqlglot.optimizer.scope import traverse_scope, walk_in_scope
 
@@ -128,8 +132,8 @@ class ExtractionResult:
 def _qualified_table_name(table: exp.Table) -> str:
     """Return the fully-qualified table name as ``schema.table`` when a schema is
     present in the AST, or just ``table`` otherwise."""
-    schema = table.meta.get("catalog_schema", table.db.lower())
-    return ".".join(part for part in (schema, table.name.lower()) if part)
+    schema = table.meta.get("catalog_schema", table.db)
+    return ".".join(part for part in (schema, table.name) if part)
 
 
 # Marker used in the per-scope alias maps for sources that are not real
@@ -198,14 +202,12 @@ def _alias_to_table_map(
     """
     mapping: dict[str, str] = {}
     for table in statement.find_all(exp.Table):
-        if table.name.lower() in cte_names:
+        if table.name in cte_names:
             continue
         qualified = _qualified_table_name(table)
-        alias = table.alias.lower() if table.alias else table.name.lower()
+        alias = table.alias if table.alias else table.name
         mapping[alias] = qualified
-        mapping[table.name.lower()] = (
-            qualified  # fallback for unaliased bare references
-        )
+        mapping[table.name] = qualified  # fallback for unaliased bare references
     return mapping
 
 
@@ -240,12 +242,12 @@ def _build_scoped_alias_maps(
                 # owns this alias in its scope and shadows a same-named alias
                 # in enclosing scopes: skipping it let the walk below climb
                 # out and attribute the reference to the outer table.
-                local[name.lower()] = _DERIVED_SHADOW
+                local[name] = _DERIVED_SHADOW
                 continue
-            if source.name.lower() in cte_names:
-                local[name.lower()] = _DERIVED_SHADOW
+            if source.name in cte_names:
+                local[name] = _DERIVED_SHADOW
                 continue
-            local[name.lower()] = _qualified_table_name(source)
+            local[name] = _qualified_table_name(source)
         local_maps[id(scope)] = local
 
     select_sources: dict[int, dict[str, str]] = {}
@@ -262,7 +264,7 @@ def _build_scoped_alias_maps(
             # Nested subquery columns resolve in their own scope.
             if col.find_ancestor(exp.Select) is not query:
                 continue
-            ref = col.table.lower() if col.table else None
+            ref = col.table if col.table else None
             if not ref:
                 continue
             current = scope
@@ -295,9 +297,20 @@ def _build_schema_dict(all_schemas: dict) -> dict[str, dict[str, str]]:
         if df is None or df.empty:
             continue
         for _, row in df.iterrows():
-            tbl = str(row["table_name"]).lower()
-            col = str(row["column_name"]).lower()
+            tbl = str(row["table_name"])
+            col = str(row["column_name"])
             schema.setdefault(tbl, {})[col] = "TEXT"
+    # A unique folded spelling still resolves through qualify (SQL reads
+    # ``stock``, catalog holds only ``Stock``); case-distinct siblings keep
+    # their exact keys and get no folded alias.
+    folded: dict[str, list[str]] = {}
+    for tbl in schema:
+        folded.setdefault(tbl.casefold(), []).append(tbl)
+    for key, tables in folded.items():
+        if len(tables) == 1:
+            for alias in (key, tables[0].upper()):
+                if alias not in schema:
+                    schema[alias] = schema[tables[0]]
     return schema
 
 
@@ -353,7 +366,7 @@ def _build_derived_col_map(
         col_map: dict[str, tuple[str, str]] = {}
         for expr in inner_select.expressions:
             if isinstance(expr, exp.Alias):
-                output_name = expr.alias.lower()
+                output_name = expr.alias
                 source_expr = expr.this
             else:
                 source_expr = expr
@@ -364,12 +377,12 @@ def _build_derived_col_map(
             if not isinstance(source_expr, exp.Column):
                 continue
             if output_name is None:
-                output_name = source_expr.name.lower() if source_expr.name else None
+                output_name = source_expr.name if source_expr.name else None
             if not output_name:
                 continue
             # Resolve through the column's own scope first (an alias reused
             # across scopes points at different tables), then the alias map.
-            tbl_ref = source_expr.table.lower() if source_expr.table else None
+            tbl_ref = source_expr.table if source_expr.table else None
             real_table = (column_tables or {}).get(id(source_expr))
             if real_table == _DERIVED_SHADOW:
                 # A derived table or CTE owns this alias in the column's
@@ -379,12 +392,12 @@ def _build_derived_col_map(
             elif real_table is None:
                 real_table = alias_map.get(tbl_ref) if tbl_ref else None
             if real_table and real_table in source_table_names:
-                col_map[output_name] = (real_table, source_expr.name.lower())
+                col_map[output_name] = (real_table, source_expr.name)
         return col_map
 
     # Inline derived tables: (SELECT ...) AS d
     for subq in qualified.find_all(exp.Subquery):
-        alias = subq.alias.lower() if subq.alias else None
+        alias = subq.alias if subq.alias else None
         if not alias:
             continue
         inner_select = subq.find(exp.Select)
@@ -396,7 +409,7 @@ def _build_derived_col_map(
 
     # CTEs: WITH cte_name AS (SELECT ...)
     for cte in qualified.find_all(exp.CTE):
-        cte_name = cte.alias.lower() if cte.alias else None
+        cte_name = cte.alias if cte.alias else None
         if not cte_name:
             continue
         inner_select = (
@@ -410,9 +423,9 @@ def _build_derived_col_map(
 
     # Register outer-query aliases that reference CTEs (e.g. JOIN stats AS s → "s")
     for table in qualified.find_all(exp.Table):
-        name = table.name.lower()
+        name = table.name
         if name in cte_names and table.alias:
-            tbl_alias = table.alias.lower()
+            tbl_alias = table.alias
             if name in derived and tbl_alias != name:
                 derived[tbl_alias] = derived[name]
 
@@ -449,8 +462,8 @@ def _extract_join_pairs(
 
     def _resolve_col(col: exp.Column) -> tuple[str | None, str]:
         """Resolve a column to (real_table, col_name), using derived_map as fallback."""
-        col_name = col.name.lower()
-        tbl_ref = col.table.lower() if col.table else None
+        col_name = col.name
+        tbl_ref = col.table if col.table else None
         real_table = (column_tables or {}).get(id(col))
         if real_table == _DERIVED_SHADOW:
             # A derived table or CTE owns this alias in the column's scope;
@@ -503,7 +516,7 @@ def _extract_join_pairs(
         if from_clause:
             ft = from_clause.this
             if isinstance(ft, exp.Table):
-                resolved = scope_map.get((ft.alias or ft.name).lower())
+                resolved = scope_map.get((ft.alias or ft.name))
                 if resolved and resolved != _DERIVED_SHADOW:
                     chain.append(resolved)
 
@@ -511,9 +524,7 @@ def _extract_join_pairs(
             right_ast = join_node.this
             right_resolved = None
             if isinstance(right_ast, exp.Table):
-                right_resolved = scope_map.get(
-                    (right_ast.alias or right_ast.name).lower()
-                )
+                right_resolved = scope_map.get((right_ast.alias or right_ast.name))
                 if right_resolved == _DERIVED_SHADOW:
                     right_resolved = None
 
@@ -540,7 +551,7 @@ def _extract_join_pairs(
                 if using_cols and chain and right_resolved:
                     left_table = chain[-1]
                     for col_ident in using_cols:
-                        col_name = col_ident.name.lower()
+                        col_name = col_ident.name
                         if (
                             left_table in source_table_names
                             and right_resolved in source_table_names
@@ -602,8 +613,8 @@ def _extract_union_pairs(
             source_expr = expr
         if not isinstance(source_expr, exp.Column):
             return None, None
-        col_name = source_expr.name.lower()
-        tbl_ref = source_expr.table.lower() if source_expr.table else None
+        col_name = source_expr.name
+        tbl_ref = source_expr.table if source_expr.table else None
         real_table = (column_tables or {}).get(id(source_expr))
         if real_table == _DERIVED_SHADOW:
             real_table = None
@@ -733,6 +744,13 @@ def extract_tables_and_columns(
 
     dialect = dialect_used
 
+    # Identity once, with the same rule qualify() applies in place:
+    # quoted exact and unquoted folded on PostgreSQL/Snowflake, lowercased
+    # on case-insensitive dialects where Stock and stock are one table.
+    # Everything below compares names exactly instead of lowercasing
+    # case-distinct tables and columns into one.
+    _sqlglot_normalize(statement, dialect=dialect)
+
     for table in statement.find_all(exp.Table):
         if not table.db:
             continue
@@ -749,7 +767,7 @@ def extract_tables_and_columns(
     ast_node_count = sum(1 for _ in statement.walk())
 
     # CTE names are virtual — not real source tables.
-    cte_names: set[str] = {cte.alias.lower() for cte in statement.find_all(exp.CTE)}
+    cte_names: set[str] = {cte.alias for cte in statement.find_all(exp.CTE)}
 
     # Real (non-CTE) table names referenced anywhere in the query.
     # Uses qualified names (``schema.table``) when the SQL includes a schema prefix,
@@ -757,7 +775,7 @@ def extract_tables_and_columns(
     source_table_names: set[str] = {
         _qualified_table_name(t)
         for t in statement.find_all(exp.Table)
-        if t.name.lower() not in cte_names
+        if t.name not in cte_names
     }
 
     if not source_table_names:
@@ -780,8 +798,13 @@ def extract_tables_and_columns(
     for tbl_key in source_table_names:
         if "." in tbl_key:
             schema_part, _ = tbl_key.split(".", 1)
-            if schema_part in all_schemas:
-                table_to_schema[tbl_key] = schema_part
+            owners = (
+                [schema_part]
+                if schema_part in all_schemas
+                else [k for k in all_schemas if k.casefold() == schema_part.casefold()]
+            )
+            if len(owners) == 1:
+                table_to_schema[tbl_key] = owners[0]
         else:
             bare_tables.add(tbl_key)
 
@@ -814,22 +837,20 @@ def extract_tables_and_columns(
         chain: list[str] = []
         ft = from_clause.this
         if isinstance(ft, exp.Table):
-            n = alias_map.get((ft.alias or ft.name).lower())
+            n = alias_map.get((ft.alias or ft.name))
             if n:
                 chain.append(n)
         for join in joins:
             right = join.this
             right_name = None
             if isinstance(right, exp.Table):
-                right_name = alias_map.get((right.alias or right.name).lower())
+                right_name = alias_map.get((right.alias or right.name))
 
             # Collect join-key column names from USING or equivalent ON conditions.
             # Some dialects (or sqlglot itself) convert USING to ON during parsing,
             # so we check both: USING args first, then ON equalities where both sides
             # share the same column name (t1.col = t2.col ≡ USING (col)).
-            key_cols: list[str] = [
-                c.name.lower() for c in (join.args.get("using") or [])
-            ]
+            key_cols: list[str] = [c.name for c in (join.args.get("using") or [])]
             if not key_cols:
                 on_expr = join.args.get("on")
                 if on_expr:
@@ -838,9 +859,9 @@ def extract_tables_and_columns(
                         if (
                             isinstance(lc, exp.Column)
                             and isinstance(rc, exp.Column)
-                            and lc.name.lower() == rc.name.lower()
+                            and lc.name == rc.name
                         ):
-                            key_cols.append(lc.name.lower())
+                            key_cols.append(lc.name)
 
             for col_name in key_cols:
                 participants = {t for t in chain if t in source_table_names}
@@ -855,10 +876,15 @@ def extract_tables_and_columns(
     # qualify() annotates every Column node with its resolved source table.
     schema_dict = _build_schema_dict(all_schemas) if all_schemas else {}
     try:
+        # qualify() mutates in place and can raise halfway (case-distinct
+        # unaliased tables trip its alias check); fall back to the
+        # unmutated statement, not the half-rewritten one.
         qualified = qualify(
-            statement,
+            statement.copy(),
             dialect=dialect,
-            schema=schema_dict,
+            # normalize=False: catalog keys are exact identities; folding
+            # them merges case-distinct siblings before qualify sees them.
+            schema=MappingSchema(schema_dict, dialect=dialect, normalize=False),
             qualify_columns=True,
             validate_qualify_columns=False,
             expand_stars=bool(schema_dict),
@@ -888,10 +914,10 @@ def extract_tables_and_columns(
 
     # Walk every Column node; after qualify, col.table names the resolved table/alias.
     for col in qualified.find_all(exp.Column):
-        col_name = col.name.lower() if col.name else None
+        col_name = col.name if col.name else None
         if not col_name:
             continue
-        table_ref = col.table.lower() if col.table else None
+        table_ref = col.table if col.table else None
         real_table = column_tables.get(id(col))
         if real_table == _DERIVED_SHADOW:
             # Column of a derived table / CTE; join extraction traces it to a
@@ -912,34 +938,43 @@ def extract_tables_and_columns(
 
     # Schema-assisted resolution for columns not attributed by qualify.
     if unresolved and all_schemas:
-        col_to_tables: dict[str, list[str]] = {}
+        # (catalog column, source table) pairs, exact identity kept: a
+        # quoted "Warehouse" must not land on the warehouse sibling.
+        col_entries: list[tuple[str, str]] = []
         for schema_name, s in all_schemas.items():
             df = s.columns_df
             if df is None or df.empty:
                 continue
-            skey = schema_name
             for _, row in df.iterrows():
-                col_n = str(row["column_name"]).lower()
-                tbl_n = str(row["table_name"]).lower()
-                # Try the qualified name first (schema.table); fall back to bare
-                # table name for SQL that doesn't prefix tables with a schema.
-                qualified_name = f"{skey}.{tbl_n}"
+                col_n = str(row["column_name"])
+                tbl_n = str(row["table_name"])
+                qualified_name = f"{schema_name}.{tbl_n}"
                 matched = (
                     qualified_name
                     if qualified_name in source_table_names
                     else (tbl_n if tbl_n in source_table_names else None)
                 )
-                if matched and matched not in col_to_tables.get(col_n, []):
-                    col_to_tables.setdefault(col_n, []).append(matched)
+                if matched is None:
+                    folded = [
+                        t
+                        for t in source_table_names
+                        if t.split(".")[-1].casefold() == tbl_n.casefold()
+                    ]
+                    matched = folded[0] if len(folded) == 1 else None
+                if matched and (col_n, matched) not in col_entries:
+                    col_entries.append((col_n, matched))
 
         for col_name in unresolved:
-            candidates = col_to_tables.get(col_name, [])
+            entries = [e for e in col_entries if e[0] == col_name] or [
+                e for e in col_entries if e[0].casefold() == col_name.casefold()
+            ]
+            candidates = [tbl for _, tbl in entries]
             if len(candidates) == 1:
-                result[candidates[0]].columns.add(col_name)
+                result[candidates[0]].columns.add(entries[0][0])
             elif len(candidates) > 1 and col_name in join_keys:
-                matched = [t for t in candidates if t in join_keys[col_name]]
-                for tbl in matched or candidates:
-                    result[tbl].columns.add(col_name)
+                matched = [e for e in entries if e[1] in join_keys[col_name]]
+                for exact_col, tbl in matched or entries:
+                    result[tbl].columns.add(exact_col)
             # else: ambiguous — omit rather than guess.
 
     join_pairs = _extract_join_pairs(

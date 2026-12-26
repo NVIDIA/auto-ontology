@@ -6,6 +6,7 @@ import pandas as pd
 import pytest
 
 from auto_ontology.retrieval.text_to_sql.react import run_sql as tool
+from auto_ontology.retrieval.text_to_sql.react.catalog import _tables_in_view
 from auto_ontology.retrieval.text_to_sql.react.context import ToolContext
 from auto_ontology.retrieval.text_to_sql.tests.react_fakes import (
     SHOP_CATALOG,
@@ -687,3 +688,37 @@ def test_an_unshown_wildcard_is_not_in_view_by_its_shard_name() -> None:
         "Not in view: ga.ga_sessions_20170801. Retrieve it (its exact name works) "
         "before using it."
     ]
+
+
+def test_definition_sql_records_the_effective_table_name() -> None:
+    """Definition evidence folds unquoted names, keeps quoted exact.
+
+    Recording the written ``Stock`` made the gate refuse a valid
+    ``shop.stock`` read as not in view, and let ``shop."Stock"`` pass
+    on evidence that only ever read the lowercase sibling.
+    """
+    assert _tables_in_view("SELECT ticker FROM shop.Stock", "postgres") == {
+        ("shop", "stock")
+    }
+    assert _tables_in_view('SELECT warehouse FROM shop."Stock"', "postgres") == {
+        ("shop", "Stock")
+    }
+    assert _tables_in_view("SELECT ticker FROM Shop.STOCK", "postgres") == {
+        ("shop", "stock")
+    }
+
+
+def test_definition_clip_check_does_not_merge_siblings() -> None:
+    """A shown sibling must not satisfy a clipped-out quoted table."""
+    from auto_ontology.retrieval.text_to_sql.react.catalog import (
+        _MAX_DEFINITION_CHARS,
+    )
+
+    pad = "x" * _MAX_DEFINITION_CHARS
+    sql = (
+        'SELECT * FROM shop."stock" WHERE note = \''
+        + pad
+        + '\' UNION ALL SELECT * FROM shop."Stock"'
+    )
+    assert _tables_in_view(sql, "postgres") == {("shop", "stock")}
+    assert _tables_in_view("SELECT * FROM shop.stock", "postgresql") == set()
