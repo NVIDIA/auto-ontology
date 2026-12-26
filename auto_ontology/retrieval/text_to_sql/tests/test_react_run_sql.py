@@ -722,3 +722,61 @@ def test_definition_clip_check_does_not_merge_siblings() -> None:
     )
     assert _tables_in_view(sql, "postgres") == {("shop", "stock")}
     assert _tables_in_view("SELECT * FROM shop.stock", "postgresql") == set()
+
+
+def test_definition_clip_check_keeps_quote_state() -> None:
+    """One displayed spelling must not satisfy two effective identities.
+
+    ``shop."Stock"`` and unquoted ``shop.Stock`` share the written pair
+    but read as different tables on PostgreSQL; optional quotes in the
+    display check let whichever side of the clip was shown vouch for
+    the clipped-out sibling too. Same for a quoted schema.
+    """
+    from auto_ontology.retrieval.text_to_sql.react.catalog import (
+        _MAX_DEFINITION_CHARS,
+    )
+
+    pad = "x" * _MAX_DEFINITION_CHARS
+    quoted_shown = (
+        'SELECT * FROM shop."Stock" WHERE note = \''
+        + pad
+        + "' UNION ALL SELECT * FROM shop.Stock"
+    )
+    assert _tables_in_view(quoted_shown, "postgres") == {("shop", "Stock")}
+    unquoted_shown = (
+        "SELECT * FROM shop.Stock WHERE note = '"
+        + pad
+        + '\' UNION ALL SELECT * FROM shop."Stock"'
+    )
+    assert _tables_in_view(unquoted_shown, "postgres") == {("shop", "stock")}
+    schema_quoted_shown = (
+        'SELECT * FROM "Shop".stock WHERE note = \''
+        + pad
+        + "' UNION ALL SELECT * FROM Shop.stock"
+    )
+    assert _tables_in_view(schema_quoted_shown, "postgres") == {("Shop", "stock")}
+    # Quoting styles that wrap the pair or each part still count as shown.
+    assert _tables_in_view("SELECT * FROM `shop.Stock`", "bigquery") == {
+        ("shop", "Stock")
+    }
+    assert _tables_in_view("SELECT * FROM `shop`.`Stock`", "mysql") == {
+        ("shop", "Stock")
+    }
+    assert _tables_in_view("SELECT * FROM [shop].[Stock]", "tsql") == {
+        ("shop", "Stock")
+    }
+    # Joint quoting is a BigQuery backtick convention only. On
+    # PostgreSQL ``"shop.Stock"`` is one table name, and ``"proj.shop"``
+    # is one schema name; neither vouches for a clipped-out sibling.
+    joint_shown = (
+        'SELECT * FROM "shop.Stock" WHERE note = \''
+        + pad
+        + '\' UNION ALL SELECT * FROM "shop"."Stock"'
+    )
+    assert _tables_in_view(joint_shown, "postgres") == {(None, "shop.Stock")}
+    catalog_shown = (
+        'SELECT * FROM "proj.shop".Stock WHERE note = \''
+        + pad
+        + '\' UNION ALL SELECT * FROM "shop".Stock'
+    )
+    assert _tables_in_view(catalog_shown, "postgres") == {("proj.shop", "stock")}

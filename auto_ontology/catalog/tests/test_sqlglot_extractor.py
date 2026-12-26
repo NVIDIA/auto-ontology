@@ -467,3 +467,48 @@ def test_snowflake_star_expansion_unique_fold() -> None:
         "SELECT * FROM shop.Stock", ["snowflake"], {"shop": schema}
     )
     assert result.tables["shop.STOCK"].columns == {"Warehouse", "Id"}
+
+
+def test_duckdb_using_join_matches_mixed_case_catalog_columns() -> None:
+    """Case-insensitive qualification must match unquoted identifiers.
+
+    The catalog holds ``left_table.Id``; the query's unquoted ``id`` is
+    the same column on DuckDB. Exact schema keys made qualify() fail in
+    USING expansion, and the fallback statement has no Column node for
+    ``*`` or the USING name, so both tables recorded no columns.
+    """
+    schema = MagicMock()
+    schema.columns_df = pd.DataFrame(
+        [
+            {"table_name": "left_table", "column_name": "Id"},
+            {"table_name": "left_table", "column_name": "Name"},
+            {"table_name": "right_table", "column_name": "id"},
+            {"table_name": "right_table", "column_name": "value"},
+        ]
+    )
+    schema.table_exists.return_value = True
+    result = extract_tables_and_columns(
+        "SELECT * FROM left_table JOIN right_table USING (id)",
+        ["duckdb"],
+        {"main": schema},
+    )
+    assert result.tables["left_table"].columns == {"id", "name"}
+    assert result.tables["right_table"].columns == {"id", "value"}
+    assert len(result.joins) == 1
+
+    # Case-distinct sibling columns in one table keep their exact keys:
+    # folding must not merge ``Id`` into ``id`` when both are catalogued.
+    schema.columns_df = pd.DataFrame(
+        [
+            {"table_name": "left_table", "column_name": "Id"},
+            {"table_name": "left_table", "column_name": "id"},
+            {"table_name": "right_table", "column_name": "id"},
+        ]
+    )
+    siblings = extract_tables_and_columns(
+        "SELECT * FROM left_table JOIN right_table USING (id)",
+        ["duckdb"],
+        {"main": schema},
+    )
+    assert siblings.tables["left_table"].columns == {"Id", "id"}
+    assert siblings.tables["right_table"].columns == {"id"}

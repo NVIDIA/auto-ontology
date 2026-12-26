@@ -999,14 +999,16 @@ def _hop_tables(hops: list[dict]) -> set[tuple[str | None, str | None]]:
 
 def _sql_tables(
     sql: str | None, dialect: str | None = None
-) -> set[tuple[str | None, str | None, str | None, str]]:
+) -> set[tuple[str | None, str | None, str | None, str, bool, bool]]:
     """Tables a definition's SQL names, as (schema, table, written pair).
 
     Schema and table are effective names in *dialect*: an unquoted
     ``shop.Stock`` on PostgreSQL reads ``shop.stock``, so recording the
     written spelling made the gate refuse that read as not in view (and
     let the quoted sibling pass). Quoted names stay exact. The written
-    spelling rides along for the display-clip check.
+    spelling and its quote state ride along for the display-clip check:
+    ``shop."Stock"`` and ``shop.Stock`` share a written pair but are
+    different tables, so the clip check must tell them apart.
     """
     if not sql:
         return set()
@@ -1020,6 +1022,8 @@ def _sql_tables(
             effective_name(table.args.get("this"), dialect),
             table.db or None,
             table.name,
+            bool(table.args.get("db") and table.args["db"].quoted),
+            bool(table.args.get("this") and table.args["this"].quoted),
         )
         for statement in statements
         if statement is not None
@@ -1040,22 +1044,65 @@ def _tables_in_view(
     # another schema) satisfies a clipped-out quoted table.
     shown = _clip(sql, _MAX_DEFINITION_CHARS)
 
-    def was_shown(written_schema: str | None, written: str) -> bool:
-        quote = r'["`\[]?'
-        end_quote = r'["`\]]?'
-        table = rf"{quote}{re.escape(written)}{end_quote}"
+    def was_shown(
+        written_schema: str | None,
+        written: str,
+        schema_quoted: bool,
+        table_quoted: bool,
+    ) -> bool:
+        # Quote state is part of the identity: a quoted occurrence must
+        # be shown quoted and an unquoted one shown unquoted, or one
+        # displayed ``shop."Stock"`` vouches for a clipped-out
+        # ``shop.Stock`` sibling (and the reverse).
+        open_quote = r'["`\[]'
+        close_quote = r'["`\]]'
+
+        def part(name: str, quoted: bool) -> str:
+            if quoted:
+                return rf"{open_quote}{re.escape(name)}{close_quote}"
+            return rf"(?<![\w$\"`\[]){re.escape(name)}(?![\w$\"`\]])"
+
+        table = part(written, table_quoted)
+        if not written_schema:
+            pattern = rf"(?<![\w$]){table}(?![\w$])"
+            return re.search(pattern, shown) is not None
         pattern = (
-            rf"(?<![\w$]){quote}{re.escape(written_schema)}{end_quote}"
+            rf"(?<![\w$]){part(written_schema, schema_quoted)}"
             rf"\s*\.\s*{table}(?![\w$])"
-            if written_schema
-            else rf"(?<![\w$]){table}(?![\w$])"
         )
-        return re.search(pattern, shown) is not None
+        alternatives = [pattern]
+        # Joint quoting is a BigQuery backtick convention only: on
+        # PostgreSQL ``"shop.Stock"`` is one table name and
+        # ``"proj.shop"`` one schema name, so accepting the joint form
+        # there lets a shown namesake vouch for a clipped-out sibling.
+        if schema_quoted and (dialect or "").lower() == "bigquery":
+            # A catalog can share the schema's quotes: `` `proj.shop`.Stock ``.
+            alternatives.append(
+                rf"`(?:[^\s.`]+\.)?"
+                rf"{re.escape(written_schema)}`"
+                rf"\s*\.\s*{table}(?![\w$])"
+            )
+            if table_quoted:
+                # Or the whole path shares one pair: `` `shop.Stock` ``,
+                # catalog included: `` `proj.shop.Stock` ``.
+                alternatives.append(
+                    rf"`(?:[^\s.`]+\.)?"
+                    rf"{re.escape(written_schema)}\s*\.\s*{re.escape(written)}"
+                    rf"`(?![\w$])"
+                )
+        return re.search("|".join(alternatives), shown) is not None
 
     return {
         (schema, name)
-        for schema, name, written_schema, written in _sql_tables(sql, dialect)
-        if name and was_shown(written_schema, written)
+        for (
+            schema,
+            name,
+            written_schema,
+            written,
+            schema_quoted,
+            table_quoted,
+        ) in _sql_tables(sql, dialect)
+        if name and was_shown(written_schema, written, schema_quoted, table_quoted)
     }
 
 

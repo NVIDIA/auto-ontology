@@ -31,6 +31,7 @@ import logging
 
 import sqlglot
 from sqlglot import exp
+from sqlglot.dialects.dialect import Dialect, NormalizationStrategy
 from sqlglot.errors import OptimizeError, ParseError, TokenError
 from sqlglot.schema import MappingSchema
 from sqlglot.optimizer.normalize_identifiers import (
@@ -281,7 +282,9 @@ def _build_scoped_alias_maps(
     return column_tables, select_sources
 
 
-def _build_schema_dict(all_schemas: dict) -> dict[str, dict[str, str]]:
+def _build_schema_dict(
+    all_schemas: dict, dialect: str | None = None
+) -> dict[str, dict[str, str]]:
     """Build a flat ``{table: {col: "TEXT"}}`` dict for sqlglot's qualify pass.
 
     qualify() resolves bare column references using this flat mapping.  A flat
@@ -300,6 +303,41 @@ def _build_schema_dict(all_schemas: dict) -> dict[str, dict[str, str]]:
             tbl = str(row["table_name"])
             col = str(row["column_name"])
             schema.setdefault(tbl, {})[col] = "TEXT"
+    # On case-insensitive dialects the statement was normalized to the
+    # folded spelling (DuckDB reads catalog ``Id`` as ``id``), so a
+    # uniquely-folded column must be keyed that way or qualify() cannot
+    # match it: USING expansion then fails and the fallback statement,
+    # which has no Column node for ``*`` or the USING name, records no
+    # columns at all. Replace rather than alias, or star expansion
+    # emits the column under both spellings. Case-distinct sibling
+    # columns keep their exact keys, and folding dialects (PostgreSQL,
+    # Snowflake) keep exact keys throughout: there quoted ``"Id"`` and
+    # unquoted ``id`` are different columns.
+    strategy = None
+    if dialect:
+        try:
+            strategy = Dialect.get_or_raise(dialect).normalization_strategy
+        except ValueError:  # unknown dialect keeps exact keys
+            strategy = None
+    if strategy in (
+        NormalizationStrategy.CASE_INSENSITIVE,
+        NormalizationStrategy.CASE_INSENSITIVE_UPPERCASE,
+    ):
+        fold = (
+            str.upper
+            if strategy is NormalizationStrategy.CASE_INSENSITIVE_UPPERCASE
+            else str.lower
+        )
+        for columns in schema.values():
+            folded_cols: dict[str, list[str]] = {}
+            for col in columns:
+                folded_cols.setdefault(fold(col), []).append(col)
+            rebuilt = {
+                (fold(col) if len(folded_cols[fold(col)]) == 1 else col): col_type
+                for col, col_type in columns.items()
+            }
+            columns.clear()
+            columns.update(rebuilt)
     # A unique folded spelling still resolves through qualify (SQL reads
     # ``stock``, catalog holds only ``Stock``); case-distinct siblings keep
     # their exact keys and get no folded alias.
@@ -874,7 +912,7 @@ def extract_tables_and_columns(
                 chain.append(right_name)
 
     # qualify() annotates every Column node with its resolved source table.
-    schema_dict = _build_schema_dict(all_schemas) if all_schemas else {}
+    schema_dict = _build_schema_dict(all_schemas, dialect) if all_schemas else {}
     try:
         # qualify() mutates in place and can raise halfway (case-distinct
         # unaliased tables trip its alias check); fall back to the
