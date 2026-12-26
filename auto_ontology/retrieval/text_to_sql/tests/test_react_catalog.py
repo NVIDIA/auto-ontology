@@ -604,33 +604,6 @@ def test_a_composite_foreign_key_is_named_as_a_whole() -> None:
     assert line in short
 
 
-def test_a_hop_over_a_composite_key_joins_on_every_column() -> None:
-    hop = {
-        "source_schema": "public",
-        "source_table": "orders",
-        "source_column": "product_id",
-        "source_type": "TEXT",
-        "target_schema": "public",
-        "target_table": "product",
-        "target_column": "product_id",
-        "target_type": "TEXT",
-        "method": "declared",
-        "also": [
-            {
-                "source_column": "region",
-                "source_type": "TEXT",
-                "target_column": "region",
-                "target_type": "TEXT",
-            }
-        ],
-    }
-
-    assert tool._hop_text(hop) == (
-        "public.orders.product_id = public.product.product_id "
-        "AND public.orders.region = public.product.region"
-    )
-
-
 def test_the_emitted_composite_predicate_survives_crossed_values() -> None:
     """Run the rendered predicate rather than read it, as #1114's declared-key
     control asks. ``airports.code`` repeats once per region and ``region`` is
@@ -680,6 +653,33 @@ def test_the_emitted_composite_predicate_survives_crossed_values() -> None:
     # Drop the key's other column and every flight matches both regions.
     partial = query.replace(condition, condition.split(" AND ")[0])
     assert len(db.execute(partial).fetchall()) == 4
+
+
+def test_a_hop_over_a_composite_key_joins_on_every_column() -> None:
+    hop = {
+        "source_schema": "public",
+        "source_table": "orders",
+        "source_column": "product_id",
+        "source_type": "TEXT",
+        "target_schema": "public",
+        "target_table": "product",
+        "target_column": "product_id",
+        "target_type": "TEXT",
+        "method": "declared",
+        "also": [
+            {
+                "source_column": "region",
+                "source_type": "TEXT",
+                "target_column": "region",
+                "target_type": "TEXT",
+            }
+        ],
+    }
+
+    assert tool._hop_text(hop) == (
+        "public.orders.product_id = public.product.product_id "
+        "AND public.orders.region = public.product.region"
+    )
 
 
 def test_names_that_need_quoting_are_quoted_in_join_text() -> None:
