@@ -21,7 +21,11 @@ from auto_ontology.utils.embedding_rows import (
 from auto_ontology.semantic.constants import LABEL_SQL_ATTRIBUTE
 from auto_ontology.semantic.embed import _build_rows
 from auto_ontology.utils import get_embed_params
-from auto_ontology.utils.embedding import embed_rows, stamp_embed_model
+from auto_ontology.utils.embedding import (
+    docs_to_embed_rows,
+    embed_rows,
+    stamp_embed_model,
+)
 from auto_ontology.utils.model_config import resolve
 from auto_ontology.vdb import get_data_vdb, get_semantic_vdb
 from auto_ontology.vdb.records import to_vdb_records, write_embedded_rows
@@ -154,11 +158,14 @@ def build_column_attribute_semantic_rows(
     is_unique: bool,
     sample_values: list[Any] | None,
     schema_name: str | None = None,
+    term_synonyms: list[str] | None = None,
+    family_prefix: str | None = None,
+    datatype: str | None = None,
 ) -> list[dict[str, Any]]:
     """Build semantic-layer embed rows for a ColumnAttribute."""
     return _build_rows(
         database_name,
-        {},
+        {"synonyms": term_synonyms or []},
         [
             {
                 "name": name,
@@ -172,6 +179,8 @@ def build_column_attribute_semantic_rows(
                 "sample_values": sample_values,
                 "id": live_id,
                 "schema_name": schema_name,
+                "family_prefix": family_prefix,
+                "datatype": datatype,
             },
         ],
     )
@@ -240,23 +249,7 @@ def _doc_to_embed_row(
     item: dict[str, Any],
     database_name: str | None,
 ) -> dict[str, Any]:
-    node_id = item.get("id")
-    path = (
-        f"auto_ontology:{node_id}" if node_id is not None else "auto_ontology:unknown"
-    )
-    tabular_fields = {
-        "id": node_id,
-        "label": item.get("label", ""),
-        "name": item.get("name", ""),
-        "source_path": path,
-        "database_name": database_name,
-    }
-    return {
-        "text": (item.get("text") or "").strip(),
-        "path": path,
-        "page_number": -1,
-        "metadata": {**tabular_fields, "content_metadata": dict(tabular_fields)},
-    }
+    return docs_to_embed_rows([item], database_name)[0]
 
 
 def _embed_and_ingest_rows(rows: list[dict[str, Any]], vdb: Any) -> int:
@@ -309,10 +302,12 @@ def flush_import_embeddings(buffer: ImportEmbedBuffer) -> dict[str, Any]:
     result["backfill_failed"] = buffer.backfill_failed
     if buffer.semantic_rows:
         semantic_vdb = get_semantic_vdb()
+        params = get_embed_params()
+        stamp_embed_model(buffer.semantic_rows, params)
         # Embed first: if the endpoint fails, the replaced rows keep their old
         # vectors, still searchable, instead of none. Deletes run after the
         # import committed, so a rolled-back import never loses a vector.
-        embedded = embed_rows(buffer.semantic_rows, get_embed_params(), what="imported")
+        embedded = embed_rows(buffer.semantic_rows, params, what="imported")
         for live_id in sorted(buffer.replaced_semantic_ids):
             semantic_vdb.delete_by_id(live_id)
         write_embedded_rows(semantic_vdb, embedded)

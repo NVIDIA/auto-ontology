@@ -22,7 +22,19 @@ from collections import Counter
 from collections.abc import Callable, Iterable
 from typing import Any
 
-from sqlalchemy import Table, and_, any_, case, func, literal, select, tuple_, update
+from sqlalchemy import (
+    Table,
+    and_,
+    any_,
+    case,
+    func,
+    literal,
+    select,
+    tuple_,
+    union_all,
+    update,
+)
+from sqlalchemy.dialects import postgresql
 from sqlalchemy.dialects.postgresql import ARRAY, insert
 
 from auto_ontology.catalog.constants import Props
@@ -41,8 +53,10 @@ from auto_ontology.dal.session import store, write_transaction
 from auto_ontology.dal.sql_attributes import (
     detach_existing_sql_edges,
     fetch_sql_attribute_docs_by_id,
+    has_stored_sql,
     link_to_term,
 )
+from auto_ontology.dal.term_families import attribute_family_prefix
 from auto_ontology.semantic.constants import (
     SEMANTIC_SOURCE,
     SQL_ATTR_SOURCE_BRIDGE,
@@ -1383,15 +1397,19 @@ def _term_tables(term_ids: list[str]) -> dict[str, set[str]]:
     return tables
 
 
-def _term_database_names(term_ids: list[str]) -> dict[str, list[str]]:
-    """Every database each Term represents a table in, ordered by database id."""
+def _term_placements_and_schemas(
+    term_ids: list[str],
+) -> tuple[dict[str, list[str]], dict[tuple[str, str], list[str]]]:
+    """Every database and per-database schema each Term represents a table in."""
     if not term_ids:
-        return {}
+        return {}, {}
     names: dict[str, list[str]] = {}
+    schemas: dict[tuple[str, str], list[str]] = {}
     for row in store().query_read(
         select(
             s.table__term.c.term_id,
             s.catalog_database.c.name.label("database_name"),
+            s.catalog_schema.c.name.label("schema_name"),
         )
         .select_from(
             s.table__term.join(
@@ -1406,12 +1424,23 @@ def _term_database_names(term_ids: list[str]) -> dict[str, list[str]]:
             )
         )
         .where(s.table__term.c.term_id.in_(term_ids))
-        .order_by(s.catalog_database.c.id)
+        .order_by(s.catalog_database.c.id, s.catalog_schema.c.name)
     ):
+        db_name = row["database_name"]
         found = names.setdefault(row["term_id"], [])
-        if row["database_name"] not in found:
-            found.append(row["database_name"])
-    return names
+        if db_name not in found:
+            found.append(db_name)
+        schema_name = row.get("schema_name")
+        if schema_name:
+            schema_list = schemas.setdefault((row["term_id"], db_name), [])
+            if schema_name not in schema_list:
+                schema_list.append(schema_name)
+    return names, schemas
+
+
+def _term_database_names(term_ids: list[str]) -> dict[str, list[str]]:
+    """Every database each Term represents a table in, ordered by database id."""
+    return _term_placements_and_schemas(term_ids)[0]
 
 
 def _database_names_for_columns(column_ids: list[str]) -> dict[str, str]:
@@ -2447,6 +2476,180 @@ def build_semantic_rows(ids: list[str]) -> list[dict[str, Any]]:
     return _committed_semantic_rows(ids)[0]
 
 
+#: Session advisory lock shared between model import and semantic VDB pruning.
+MODEL_IMPORT_ADVISORY_LOCK = 0x414F494D  # AOIM: Auto-Ontology import model.
+
+
+def live_semantic_placements_sql() -> str:
+    """Compiled SQL yielding every live semantic ``(id, database_name)`` pair.
+
+    Embedded directly inside ``prune_placements``'s ``DELETE ... WHERE NOT
+    EXISTS`` statement so membership verification and VDB deletion evaluate
+    against live committed catalog tables in the same guarded step.
+    """
+    term_q = select(
+        s.term.c.id.label("id"),
+        func.coalesce(s.catalog_database.c.name, literal("")).label("db"),
+    ).select_from(
+        s.term.outerjoin(s.table__term, s.table__term.c.term_id == s.term.c.id)
+        .outerjoin(s.catalog_table, s.catalog_table.c.id == s.table__term.c.table_id)
+        .outerjoin(
+            s.catalog_schema, s.catalog_schema.c.id == s.catalog_table.c.schema_id
+        )
+        .outerjoin(
+            s.catalog_database,
+            s.catalog_database.c.id == s.catalog_schema.c.database_id,
+        )
+    )
+    col_attr_q = (
+        select(
+            s.column_attribute.c.id.label("id"),
+            s.catalog_database.c.name.label("db"),
+        )
+        .select_from(
+            s.column_attribute.join(
+                s.column__has_attribute,
+                s.column__has_attribute.c.attribute_id == s.column_attribute.c.id,
+            )
+            .join(
+                s.catalog_column,
+                s.catalog_column.c.id == s.column__has_attribute.c.column_id,
+            )
+            .join(s.catalog_table, s.catalog_table.c.id == s.catalog_column.c.table_id)
+            .join(
+                s.catalog_schema, s.catalog_schema.c.id == s.catalog_table.c.schema_id
+            )
+            .join(
+                s.catalog_database,
+                s.catalog_database.c.id == s.catalog_schema.c.database_id,
+            )
+        )
+        .where(s.column_attribute.c.source == SEMANTIC_SOURCE)
+    )
+    sql_attr_q = (
+        select(
+            s.sql_attribute.c.id.label("id"),
+            func.coalesce(s.catalog_database.c.name, literal("")).label("db"),
+        )
+        .select_from(
+            s.sql_attribute.join(
+                s.sql_attribute__term,
+                s.sql_attribute__term.c.attribute_id == s.sql_attribute.c.id,
+            )
+            .join(s.term, s.term.c.id == s.sql_attribute__term.c.term_id)
+            .outerjoin(s.table__term, s.table__term.c.term_id == s.term.c.id)
+            .outerjoin(
+                s.catalog_table, s.catalog_table.c.id == s.table__term.c.table_id
+            )
+            .outerjoin(
+                s.catalog_schema, s.catalog_schema.c.id == s.catalog_table.c.schema_id
+            )
+            .outerjoin(
+                s.catalog_database,
+                s.catalog_database.c.id == s.catalog_schema.c.database_id,
+            )
+        )
+        .where(has_stored_sql(s.sql_attribute.c.id))
+    )
+    ca_has_sql = (
+        select(literal(1))
+        .where(s.custom_analysis__sql.c.analysis_id == s.custom_analysis.c.id)
+        .correlate(s.custom_analysis)
+        .exists()
+    )
+    ca_q = (
+        select(
+            s.custom_analysis.c.id.label("id"),
+            func.coalesce(func.min(s.catalog_database.c.name), literal("")).label("db"),
+        )
+        .select_from(
+            s.custom_analysis.outerjoin(
+                s.custom_analysis__sql,
+                s.custom_analysis__sql.c.analysis_id == s.custom_analysis.c.id,
+            )
+            .outerjoin(
+                s.sql_query__table,
+                s.sql_query__table.c.sql_query_id
+                == s.custom_analysis__sql.c.sql_query_id,
+            )
+            .outerjoin(
+                s.catalog_table, s.catalog_table.c.id == s.sql_query__table.c.table_id
+            )
+            .outerjoin(
+                s.catalog_schema, s.catalog_schema.c.id == s.catalog_table.c.schema_id
+            )
+            .outerjoin(
+                s.catalog_database,
+                s.catalog_database.c.id == s.catalog_schema.c.database_id,
+            )
+        )
+        .where(ca_has_sql)
+        .group_by(s.custom_analysis.c.id)
+    )
+    pql_q = select(s.pql_analysis.c.id.label("id"), literal("").label("db"))
+    combined = union_all(term_q, col_attr_q, sql_attr_q, ca_q, pql_q)
+    return str(
+        combined.compile(
+            dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}
+        )
+    )
+
+
+def build_all_semantic_rows(
+    database_name: str | None = None,
+    ids: list[str] | None = None,
+) -> list[dict[str, Any]]:
+    """All committed semantic VDB rows across every entity type.
+
+    Covers ``Term``, ``ColumnAttribute``, ``SqlAttribute``,
+    ``CustomAnalysis``, and ``PqlAnalysis``. When *ids* is provided, only reads
+    committed rows for those entity ids instead of scanning the catalog. When
+    *database_name* is given, returns only rows placed in that database (where
+    ``""`` selects rows with no owning database).
+    """
+    from auto_ontology.dal.custom_analyses import fetch_all_custom_analysis_embed_rows
+    from auto_ontology.dal.pql_analyses import fetch_all_pql_analysis_embed_rows
+
+    if ids is not None and not ids:
+        return []
+
+    rows: list[dict[str, Any]] = []
+    if ids is None:
+        term_ids = [
+            r["id"]
+            for r in store().query_read(select(s.term.c.id).order_by(s.term.c.id))
+        ]
+        attr_ids = [
+            r["id"]
+            for r in store().query_read(
+                select(s.column_attribute.c.id)
+                .where(s.column_attribute.c.source == SEMANTIC_SOURCE)
+                .order_by(s.column_attribute.c.id)
+            )
+        ]
+        sql_attr_ids = [
+            r["id"]
+            for r in store().query_read(
+                select(s.sql_attribute.c.id).order_by(s.sql_attribute.c.id)
+            )
+        ]
+        all_ids = [*term_ids, *attr_ids, *sql_attr_ids]
+    else:
+        all_ids = list(ids)
+
+    if all_ids:
+        rows.extend(_committed_semantic_rows(all_ids)[0])
+    rows.extend(fetch_all_custom_analysis_embed_rows(analysis_ids=ids))
+    rows.extend(fetch_all_pql_analysis_embed_rows(analysis_ids=ids))
+    if database_name is not None:
+        rows = [
+            row
+            for row in rows
+            if ((row.get("metadata") or {}).get("database_name") or "") == database_name
+        ]
+    return rows
+
+
 def fetch_catalog_placements(table_ids: list[str]) -> dict[tuple[str, str], str]:
     """The ``(id, database)`` placement of each table and its columns, to its table.
 
@@ -2553,7 +2756,7 @@ def _committed_semantic_batch(
             s.term.c.id.in_(ids)
         )
     )
-    term_places = _term_database_names([t["id"] for t in terms])
+    term_places, term_schemas = _term_placements_and_schemas([t["id"] for t in terms])
     for term in terms:
         for database_name in term_places.get(term["id"]) or [""]:
             new = build_term_semantic_rows(
@@ -2561,6 +2764,7 @@ def _committed_semantic_batch(
                 live_id=term["id"],
                 name=term["name"],
                 description=term["description"] or "",
+                schema_names=term_schemas.get((term["id"], database_name)),
             )
             rows.extend(new)
             if new:
@@ -2577,9 +2781,13 @@ def _committed_semantic_batch(
             attribute.c.term_name,
             attribute.c.source_column,
             attribute.c.table_id.label("own_table_id"),
+            attribute.c.datatype,
+            attribute_family_prefix(attribute.c.id).label("family_prefix"),
+            s.term.c.synonyms.label("term_synonyms"),
             column.c.id.label("column_id"),
             column.c.name.label("column_name"),
             column.c.description.label("column_description"),
+            column.c.data_type.label("column_data_type"),
             column.c.sample_values,
             column.c.is_unique,
             table.c.id.label("table_id"),
@@ -2599,6 +2807,11 @@ def _committed_semantic_batch(
                 s.catalog_database,
                 s.catalog_database.c.id == s.catalog_schema.c.database_id,
             )
+            .outerjoin(
+                s.column_attribute__term,
+                s.column_attribute__term.c.attribute_id == attribute.c.id,
+            )
+            .outerjoin(s.term, s.term.c.id == s.column_attribute__term.c.term_id)
         )
         .where(attribute.c.id.in_(ids))
     )
@@ -2623,6 +2836,9 @@ def _committed_semantic_batch(
             description=ctx["description"] or "",
             column_description=ctx["column_description"] or "",
             term_name=ctx["term_name"],
+            term_synonyms=ctx.get("term_synonyms"),
+            family_prefix=ctx.get("family_prefix"),
+            datatype=ctx.get("datatype") or ctx.get("column_data_type"),
             source_column=ctx["column_name"],
             table_id=ctx["table_id"],
             table_name=ctx["table_name"],
@@ -2915,6 +3131,7 @@ def _import_column_attributes(
                     description=attr.description,
                     column_description=col_ctx.description,
                     term_name=ctx["term_name"],
+                    datatype=col_ctx.data_type,
                     source_column=col_ctx.name,
                     table_id=ctx["live_table_id"],
                     table_name=col_ctx.table_name,

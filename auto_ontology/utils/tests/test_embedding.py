@@ -673,3 +673,40 @@ def test_embed_settings_are_read_when_asked_for_not_when_the_module_loads(
     assert params.model_name == "a-model-set-after-import"
     assert params.embed_invoke_url == "https://embed.example/v1"
     assert params.api_key == "a-key"
+
+
+def test_embed_rows_and_embed_docs_into_vdb_stamp_embed_model(
+    endpoint: Callable[[Handler], list[httpx.Request]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from auto_ontology.utils.embedding import EMBED_MODEL_KEY, embed_docs_into_vdb
+
+    endpoint(_ok)
+    params = _params(model_name="embed-v2")
+
+    rows = [{"text": "sql_attribute: rev, sql: SELECT 1", "metadata": {"id": "s1"}}]
+    embedded = embed_rows(rows, params, what="SqlAttribute")
+    assert embedded[0]["metadata"].get(EMBED_MODEL_KEY) == "embed-v2"
+
+    written: list[dict[str, Any]] = []
+    monkeypatch.setattr(
+        embedding,
+        "write_embedded_rows",
+        lambda vdb, out: written.extend(out) or len(out),
+    )
+    count = embed_docs_into_vdb(
+        [
+            {
+                "id": "s1",
+                "name": "rev",
+                "label": "SqlAttribute",
+                "text": "sql_attribute: rev, sql: SELECT 1",
+            }
+        ],
+        params,
+        object(),  # type: ignore[arg-type]
+        database_name="shop",
+    )
+
+    assert count == 1
+    assert written[0]["metadata"].get(EMBED_MODEL_KEY) == "embed-v2"

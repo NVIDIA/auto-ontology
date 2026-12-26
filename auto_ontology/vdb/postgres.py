@@ -23,7 +23,7 @@ import re
 import threading
 import time
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from typing import Any, Iterable, Optional
 
@@ -43,6 +43,43 @@ _CONTENT_COLUMN = "content"
 #: Namespace for row ids derived from a record's own ``id``. Fixed, so the same
 #: record maps to the same row on every run.
 _ROW_ID_NAMESPACE = uuid.UUID("6f1d3c52-8e0a-4b7e-9a51-2c4f0d7b9e13")
+
+# VDB transport / envelope fields excluded when checking whether domain metadata drifted.
+_ENVELOPE_METADATA_KEYS = frozenset(
+    {
+        "embedding",
+        "content",
+        "content_metadata",
+        "source_metadata",
+        "document_type",
+        "embed_model",
+        _DATABASE_METADATA_COLUMN,
+    }
+)
+
+
+class PlacementModelConflict(RuntimeError):
+    """A concurrent rebuild published a different model for this placement."""
+
+
+def domain_metadata(
+    metadata: dict[str, Any] | None, *, label: str | None = None
+) -> dict[str, Any]:
+    """Normalize stored or built metadata down to comparable domain fields."""
+    cleaned: dict[str, Any] = {}
+    for key, value in (metadata or {}).items():
+        if key in _ENVELOPE_METADATA_KEYS or value is None:
+            continue
+        if key == "schema_names" and isinstance(value, list):
+            normalized = sorted(str(item) for item in value if item)
+            if normalized:
+                cleaned[key] = normalized
+            continue
+        cleaned[key] = value
+    if label:
+        cleaned[_LABEL_METADATA_COLUMN] = label
+    return cleaned
+
 
 #: Width of the embedding column, which must equal the embedding model's output
 #: size. 2048 is what the default NVIDIA embedding models emit.
@@ -908,10 +945,19 @@ class PostgresVDB:
                 _copy_rows(cur, target, rows, batch_size)
             conn.commit()
 
+    def _upsert_copy_with_cursor(
+        self, cur: Any, target: Any, rows: list[_CopyRow], batch_size: int
+    ) -> None:
+        stage = sql.Identifier(f"_vdb_stage_{uuid.uuid4().hex}")
+        cur.execute(_CREATE_STAGE_SQL.format(stage, target))
+        _copy_rows(cur, stage, rows, batch_size)
+        cur.execute(
+            _UPSERT_SQL.format(target, _COPY_COLUMNS, _COPY_SELECT_COLUMNS, stage)
+        )
+
     def _upsert_copy(self, rows: list[_CopyRow], batch_size: int) -> None:
         """COPY rows to a temporary table, then upsert them into the target."""
         target = sql.Identifier(self.schema_name, self.collection_name)
-        stage = sql.Identifier(f"_vdb_stage_{uuid.uuid4().hex}")
         with psycopg.connect(
             self.connection_string,
             connect_timeout=int(
@@ -919,13 +965,7 @@ class PostgresVDB:
             ),
         ) as conn:
             with conn.cursor() as cur:
-                cur.execute(_CREATE_STAGE_SQL.format(stage, target))
-                _copy_rows(cur, stage, rows, batch_size)
-                cur.execute(
-                    _UPSERT_SQL.format(
-                        target, _COPY_COLUMNS, _COPY_SELECT_COLUMNS, stage
-                    )
-                )
+                self._upsert_copy_with_cursor(cur, target, rows, batch_size)
             conn.commit()
 
     @_holds_engine
@@ -1081,6 +1121,84 @@ class PostgresVDB:
                         )
                 return rows
 
+    def fetch_placement_rows_for_diff(
+        self,
+        labels: list[str],
+        *,
+        database_name: str | None = None,
+    ) -> dict[tuple[str, str], list[tuple[str, str | None, str, dict[str, Any]]]]:
+        """``{(metadata id, database_name): [(content, embed_model, row id, domain_metadata), ...]}``.
+
+        Placement-keyed twin of :meth:`fetch_rows_for_diff`: a ``NULL`` database
+        reads as ``""``, matching :meth:`stored_placements` and
+        :func:`placement_row_id`. When *database_name* is given, returns only
+        rows placed in that database; otherwise returns every placement of
+        *labels*.
+        """
+        if not labels or not self._table_exists():
+            return {}
+
+        db_filter = (
+            sql.SQL("AND COALESCE({database}, '') = %s").format(
+                database=sql.Identifier(_DATABASE_METADATA_COLUMN)
+            )
+            if database_name is not None
+            else sql.SQL("")
+        )
+        params: tuple[Any, ...] = (
+            (list(labels), database_name)
+            if database_name is not None
+            else (list(labels),)
+        )
+        with psycopg.connect(self.connection_string) as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    sql.SQL(
+                        """
+                        SELECT langchain_metadata ->> 'id',
+                               COALESCE({database}, ''),
+                               {content},
+                               langchain_metadata ->> 'embed_model',
+                               langchain_id::text,
+                               {label},
+                               langchain_metadata
+                        FROM {table}
+                        WHERE {label} = ANY(%s)
+                          {db_filter}
+                        """
+                    ).format(
+                        table=sql.Identifier(self.schema_name, self.collection_name),
+                        content=sql.Identifier(_CONTENT_COLUMN),
+                        database=sql.Identifier(_DATABASE_METADATA_COLUMN),
+                        label=sql.Identifier(_LABEL_METADATA_COLUMN),
+                        db_filter=db_filter,
+                    ),
+                    params,
+                )
+                rows: dict[
+                    tuple[str, str], list[tuple[str, str | None, str, dict[str, Any]]]
+                ] = {}
+                for (
+                    node_id,
+                    db_name,
+                    content,
+                    embed_model,
+                    row_id,
+                    row_label,
+                    raw_meta,
+                ) in cur.fetchall():
+                    if node_id is not None:
+                        meta = raw_meta if isinstance(raw_meta, dict) else {}
+                        rows.setdefault((node_id, db_name), []).append(
+                            (
+                                content,
+                                embed_model,
+                                row_id,
+                                domain_metadata(meta, label=row_label),
+                            )
+                        )
+                return rows
+
     def delete_by_ids(self, node_ids: list[str], batch_size: int = 1000) -> int:
         """Delete every row whose metadata ``id`` is among *node_ids*.
 
@@ -1114,6 +1232,38 @@ class PostgresVDB:
         )
         return deleted
 
+    def _delete_superseded_pairs_with_cursor(
+        self, cur: Any, pairs: list[tuple[str, str]], batch_size: int
+    ) -> int:
+        deleted = 0
+        for start in range(0, len(pairs), batch_size):
+            batch = pairs[start : start + batch_size]
+            old = [row_id for row_id, _ in batch]
+            keep = [keep_id for _, keep_id in batch]
+            cur.execute(
+                sql.SQL(
+                    """
+                    DELETE FROM {table}
+                    WHERE langchain_id::text = ANY(%s)
+                      AND langchain_id::text <> ALL(%s)
+                    """
+                ).format(table=sql.Identifier(self.schema_name, self.collection_name)),
+                (old, keep),
+            )
+            deleted += cur.rowcount
+        return deleted
+
+    def _delete_superseded_pairs(
+        self, pairs: list[tuple[str, str]], batch_size: int
+    ) -> int:
+        """Delete exact ``old_row_id`` values while sparing each paired ``keep_id``."""
+        if not pairs or not self._table_exists():
+            return 0
+
+        with psycopg.connect(self.connection_string) as conn:
+            with conn.cursor() as cur:
+                return self._delete_superseded_pairs_with_cursor(cur, pairs, batch_size)
+
     def delete_superseded(
         self, old_rows: dict[str, list[str]], batch_size: int = 1000
     ) -> int:
@@ -1130,37 +1280,42 @@ class PostgresVDB:
         it is among the rows read.
         """
         pairs = [
-            (node_id, row_id) for node_id, rows in old_rows.items() for row_id in rows
+            (row_id, str(_row_id({"id": node_id})))
+            for node_id, rows in old_rows.items()
+            for row_id in rows
         ]
-        if not pairs or not self._table_exists():
-            return 0
+        deleted = self._delete_superseded_pairs(pairs, batch_size)
+        if pairs:
+            logger.info(
+                "PostgresVDB.delete_superseded: deleted %d old rows from %s for %d node(s)",
+                deleted,
+                self.collection_name,
+                len(old_rows),
+            )
+        return deleted
 
-        deleted = 0
-        with psycopg.connect(self.connection_string) as conn:
-            with conn.cursor() as cur:
-                for start in range(0, len(pairs), batch_size):
-                    batch = pairs[start : start + batch_size]
-                    old = [row_id for _, row_id in batch]
-                    keep = [str(_row_id({"id": node_id})) for node_id, _ in batch]
-                    cur.execute(
-                        sql.SQL(
-                            """
-                            DELETE FROM {table}
-                            WHERE langchain_id::text = ANY(%s)
-                              AND langchain_id::text <> ALL(%s)
-                            """
-                        ).format(
-                            table=sql.Identifier(self.schema_name, self.collection_name)
-                        ),
-                        (old, keep),
-                    )
-                    deleted += cur.rowcount
-        logger.info(
-            "PostgresVDB.delete_superseded: deleted %d old rows from %s for %d node(s)",
-            deleted,
-            self.collection_name,
-            len(old_rows),
-        )
+    def delete_superseded_placements(
+        self, old_rows: dict[tuple[str, str], list[str]], batch_size: int = 1000
+    ) -> int:
+        """Placement-keyed twin of :meth:`delete_superseded`.
+
+        *old_rows* maps ``(metadata id, database_name)`` to the row ids read
+        before the placement replacement was written. Spares each placement's
+        own deterministic :func:`placement_row_id` rather than :func:`_row_id`.
+        """
+        pairs = [
+            (row_id, placement_row_id(node_id, database_name))
+            for (node_id, database_name), rows in old_rows.items()
+            for row_id in rows
+        ]
+        deleted = self._delete_superseded_pairs(pairs, batch_size)
+        if pairs:
+            logger.info(
+                "PostgresVDB.delete_superseded_placements: deleted %d old rows from %s for %d placement(s)",
+                deleted,
+                self.collection_name,
+                len(old_rows),
+            )
         return deleted
 
     def delete_by_conversation(
@@ -1418,6 +1573,56 @@ class PostgresVDB:
                     found.update(cur.fetchall())
         return found
 
+    def _delete_placements_with_cursor(
+        self,
+        cur: Any,
+        placements: list[tuple[str, str]],
+        batch_size: int,
+        *,
+        keep_placement_rows: bool,
+        live_placements_sql: str | None = None,
+    ) -> int:
+        live_guard = (
+            sql.SQL(
+                "AND NOT EXISTS ("
+                "SELECT 1 FROM ({live_sql}) AS live(id, db) "
+                "WHERE live.id = p.id AND live.db = p.db"
+                ")"
+            ).format(live_sql=sql.SQL(live_placements_sql))
+            if live_placements_sql is not None
+            else sql.SQL("")
+        )
+        deleted = 0
+        for start in range(0, len(placements), batch_size):
+            batch = placements[start : start + batch_size]
+            cur.execute(
+                sql.SQL(
+                    """
+                    DELETE FROM {table} t
+                    USING unnest(%s::text[], %s::text[], %s::text[])
+                        AS p(id, db, keep)
+                    WHERE t.langchain_metadata ->> 'id' = p.id
+                      AND COALESCE(t.{database}, '') = p.db
+                      AND t.langchain_id::text IS DISTINCT FROM p.keep
+                      {live_guard}
+                    """
+                ).format(
+                    table=sql.Identifier(self.schema_name, self.collection_name),
+                    database=sql.Identifier(_DATABASE_METADATA_COLUMN),
+                    live_guard=live_guard,
+                ),
+                (
+                    [i for i, _ in batch],
+                    [d for _, d in batch],
+                    [
+                        placement_row_id(i, d) if keep_placement_rows else None
+                        for i, d in batch
+                    ],
+                ),
+            )
+            deleted += cur.rowcount
+        return deleted
+
     def delete_placements(
         self,
         placements: list[tuple[str, str]],
@@ -1436,38 +1641,149 @@ class PostgresVDB:
         if not placements or not self._table_exists():
             return 0
 
-        deleted = 0
         with psycopg.connect(self.connection_string) as conn:
             with conn.cursor() as cur:
-                for start in range(0, len(placements), batch_size):
-                    batch = placements[start : start + batch_size]
+                return self._delete_placements_with_cursor(
+                    cur,
+                    placements,
+                    batch_size,
+                    keep_placement_rows=keep_placement_rows,
+                )
+
+    def prune_placements(
+        self,
+        placements: list[tuple[str, str]],
+        confirm_removed: Callable[[set[tuple[str, str]]], set[tuple[str, str]]]
+        | None = None,
+        batch_size: int = 5000,
+        *,
+        advisory_locks: tuple[int, ...] = (),
+        live_placements_sql: str | None = None,
+    ) -> int:
+        """Lock the collection before re-confirming and pruning *placements*.
+
+        Acquires any transaction-scoped *advisory_locks* first (matching the
+        model-import lock hierarchy), then acquires ``SHARE ROW EXCLUSIVE MODE``
+        on the VDB table so any concurrent ``SHARE`` lock or VDB write
+        finishes before *confirm_removed* reads live state. When
+        *live_placements_sql* is provided, the ``DELETE`` itself re-checks
+        ``NOT EXISTS`` against live committed rows in the same statement.
+        """
+        if not placements or not self._table_exists():
+            return 0
+
+        target = sql.Identifier(self.schema_name, self.collection_name)
+        with psycopg.connect(self.connection_string) as conn:
+            with conn.cursor() as cur:
+                for lock_id in advisory_locks:
+                    cur.execute("SELECT pg_advisory_xact_lock(%s)", (lock_id,))
+                cur.execute(
+                    sql.SQL("LOCK TABLE {table} IN SHARE ROW EXCLUSIVE MODE").format(
+                        table=target
+                    )
+                )
+                confirmed = (
+                    sorted(confirm_removed(set(placements)))
+                    if confirm_removed is not None
+                    else list(placements)
+                )
+                if not confirmed:
+                    return 0
+                return self._delete_placements_with_cursor(
+                    cur,
+                    confirmed,
+                    batch_size,
+                    keep_placement_rows=False,
+                    live_placements_sql=live_placements_sql,
+                )
+
+    def publish_placements(
+        self,
+        records: list[list[dict[str, Any]]],
+        superseded: dict[tuple[str, str], list[str]],
+        *,
+        expected_models: dict[str, str | None] | None = None,
+        filter_current: Callable[[list[dict[str, Any]]], list[dict[str, Any]]]
+        | None = None,
+        batch_size: int = 500,
+    ) -> int:
+        """Serialize vector publication and cleanup; the lock does not cover source edits.
+
+        When provided, expected_models maps stored row IDs to the stamps seen
+        before embedding. An absent key means the placement row did not exist.
+        """
+        flat = [r for batch in records for r in batch]
+        if not flat:
+            return 0
+
+        self.create_index()
+        target = sql.Identifier(self.schema_name, self.collection_name)
+        with psycopg.connect(
+            self.connection_string,
+            connect_timeout=int(
+                os.environ.get("AUTO_ONTOLOGY_VDB_WRITE_CONNECT_TIMEOUT", "3")
+            ),
+        ) as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    sql.SQL("LOCK TABLE {table} IN SHARE ROW EXCLUSIVE MODE").format(
+                        table=target
+                    )
+                )
+                current = filter_current(flat) if filter_current is not None else flat
+                if not current:
+                    return 0
+                rows, _, _ = _build_copy_rows(
+                    [current], upsert=False, by_placement=True
+                )
+                if not rows:
+                    return 0
+                rows, _ = _dedupe_copy_rows(rows)
+                if expected_models is not None:
+                    # Placement IDs survive model switches. Check their stamps
+                    # under the writer lock, not on the pre-embedding snapshot.
+                    incoming = {
+                        placement_row_id(
+                            str(meta["id"]), meta.get(_DATABASE_METADATA_COLUMN)
+                        ): meta.get("embed_model")
+                        for item in current
+                        if (meta := item.get("metadata")) and meta.get("id")
+                    }
                     cur.execute(
                         sql.SQL(
-                            """
-                            DELETE FROM {table} t
-                            USING unnest(%s::text[], %s::text[], %s::text[])
-                                AS p(id, db, keep)
-                            WHERE t.langchain_metadata ->> 'id' = p.id
-                              AND COALESCE(t.{database}, '') = p.db
-                              AND t.langchain_id::text IS DISTINCT FROM p.keep
-                            """
-                        ).format(
-                            table=sql.Identifier(
-                                self.schema_name, self.collection_name
-                            ),
-                            database=sql.Identifier(_DATABASE_METADATA_COLUMN),
-                        ),
-                        (
-                            [i for i, _ in batch],
-                            [d for _, d in batch],
-                            [
-                                placement_row_id(i, d) if keep_placement_rows else None
-                                for i, d in batch
-                            ],
-                        ),
+                            "SELECT langchain_id::text, langchain_metadata ->> 'embed_model' "
+                            "FROM {table} WHERE langchain_id = ANY(%s::uuid[])"
+                        ).format(table=target),
+                        (list(incoming),),
                     )
-                    deleted += cur.rowcount
-        return deleted
+                    for row_id, model in cur.fetchall():
+                        if model != incoming[row_id] and (
+                            row_id not in expected_models
+                            or expected_models[row_id] != model
+                        ):
+                            raise PlacementModelConflict(
+                                "Embedding model changed during rebuild"
+                            )
+                self._upsert_copy_with_cursor(cur, target, rows, batch_size)
+                written_placements = {
+                    (
+                        str((r.get("metadata") or {}).get("id") or ""),
+                        (r.get("metadata") or {}).get(_DATABASE_METADATA_COLUMN) or "",
+                    )
+                    for r in current
+                }
+                pairs = [
+                    (row_id, placement_row_id(node_id, db_name))
+                    for (node_id, db_name), old_ids in superseded.items()
+                    if (node_id, db_name) in written_placements
+                    for row_id in old_ids
+                ]
+                if pairs:
+                    self._delete_superseded_pairs_with_cursor(
+                        cur, pairs, batch_size=1000
+                    )
+            conn.commit()
+        return len(rows)
 
     def run(
         self, records: list, *, upsert: bool = False, by_placement: bool = False
