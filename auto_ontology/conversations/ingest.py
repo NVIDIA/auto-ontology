@@ -30,6 +30,8 @@ from __future__ import annotations
 
 import logging
 import time
+from collections.abc import Callable
+from contextlib import AbstractContextManager, nullcontext
 
 import pandas as pd
 
@@ -260,6 +262,7 @@ def run_conversation_ingest(
     *,
     database_name: str,
     reset: bool = True,
+    write_guard: Callable[[], AbstractContextManager[object]] = nullcontext,
 ) -> int:
     """Write, embed and index one conversation. Returns the rows written.
 
@@ -281,7 +284,10 @@ def run_conversation_ingest(
         database_name,
     )
 
-    turns_df = ingest_conversation(conversation, database_name=database_name)
+    # A replaced upload must not publish turns or vectors, even if its final
+    # status update would be refused. Never keep the guard over model calls.
+    with write_guard():
+        turns_df = ingest_conversation(conversation, database_name=database_name)
     embed_rows = ConversationEmbeddingRowsOp(database_name=database_name)(turns_df)
 
     vdb = None
@@ -296,7 +302,8 @@ def run_conversation_ingest(
             continue
         if vdb is None:
             vdb = get_conversation_vdb()
-        rows_written += vdb.run(records, upsert=True)
+        with write_guard():
+            rows_written += vdb.run(records, upsert=True)
 
     if reset and vdb is not None:
         # After the writes, and only of ids that are not current turns. Clearing
@@ -314,11 +321,12 @@ def run_conversation_ingest(
         # upload whose transcript is already searchable.
         conversation_id = str(conversation.conversation_id)
         try:
-            vdb.delete_by_conversation(
-                database_name,
-                conversation_id,
-                keep_ids=_indexable_turn_ids(database_name, conversation_id),
-            )
+            with write_guard():
+                vdb.delete_by_conversation(
+                    database_name,
+                    conversation_id,
+                    keep_ids=_indexable_turn_ids(database_name, conversation_id),
+                )
         except Exception:
             logger.exception(
                 "Could not prune the stale vectors of conversation %s "

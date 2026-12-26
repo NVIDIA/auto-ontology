@@ -28,7 +28,7 @@ from collections.abc import Sequence
 from dataclasses import replace
 from datetime import date
 
-from auto_ontology.conversations.store import fetch_turns, turn_anchors
+from auto_ontology.conversations.store import fetch_turns, turn_anchors, turn_versions
 from auto_ontology.retrieval.conversation import SemanticHits, TurnHit, search_semantic
 from auto_ontology.retrieval.conversation.cutoff import (
     RecordedCutoff,
@@ -184,20 +184,13 @@ def _full_turns(hits: SemanticHits) -> set[tuple[str, int]]:
 def _cutoff_dates(
     ctx: ToolContext,
 ) -> tuple[dict[tuple[str, int], str | None], dict[tuple[str, int], date | None]]:
-    """The memory's stored dates and their bounds, read once an episode.
-
-    ``_set_cutoff`` stores them when it accepts the cutoff; read here when it
-    was not the one that set it.
-    """
-    if (
-        not ctx.recorded_dates_read
-        and not ctx.recorded_anchors
-        and ctx.memory_scope != ""
-    ):
-        ctx.recorded_anchors = turn_anchors(ctx.memory_scope, owner=ctx.memory_owner)
-        ctx.recorded_bounds = recorded_by(ctx.recorded_anchors)
-    ctx.recorded_dates_read = True
+    """Refresh the dates; the user's cutoff is fixed but the turns are not."""
+    ctx.recorded_anchors = turn_anchors(ctx.memory_scope, owner=ctx.memory_owner)
+    ctx.recorded_bounds = recorded_by(ctx.recorded_anchors)
     return ctx.recorded_anchors, ctx.recorded_bounds
+
+
+_CHANGED = "The conversation changed during this read. Search again before using it."
 
 
 def _within_cutoff(
@@ -286,6 +279,7 @@ def conversation(ctx: ToolContext, query: str) -> str:
             cutoff=None,
         )
     else:
+        before = turn_versions(ctx.memory_scope, owner=ctx.memory_owner)
         anchors, bounds = _cutoff_dates(ctx)
         hits = search_semantic(
             query,
@@ -294,6 +288,8 @@ def conversation(ctx: ToolContext, query: str) -> str:
             cutoff=ctx.recorded_cutoff,
             bounds=bounds,
         )
+        if before != turn_versions(ctx.memory_scope, owner=ctx.memory_owner):
+            return _CHANGED
     ctx.conversation_retrieved = True
     limited = ""
     if ctx.recorded_cutoff is not None:
@@ -509,7 +505,7 @@ def _outside_cutoff(ctx: ToolContext, conversation_id: str, index: int) -> str |
     cutoff = ctx.recorded_cutoff
     if cutoff is None:
         return None
-    anchors, bounds = _cutoff_dates(ctx)
+    anchors, bounds = ctx.recorded_anchors, ctx.recorded_bounds
     key = (str(conversation_id), int(index))
     if cutoff.admits(bounds.get(key)):
         return None
@@ -549,6 +545,9 @@ def read_turn(ctx: ToolContext, conversation: str, turn: int) -> str:
     except (TypeError, ValueError):
         return f"Error: turn is a turn number, and {turn!r} is not one."
 
+    if ctx.recorded_cutoff is not None:
+        before = turn_versions(ctx.memory_scope, owner=ctx.memory_owner)
+        _cutoff_dates(ctx)
     if (outside := _outside_cutoff(ctx, str(conversation), index)) is not None:
         limit = ctx.recorded_cutoff.phrase()  # type: ignore[union-attr]
         return (
@@ -557,6 +556,10 @@ def read_turn(ctx: ToolContext, conversation: str, turn: int) -> str:
         )
     reference = Reference(TURNS, str(conversation), str(index))
     excerpt = resolve(reference, ctx.memory_scope, ctx.memory_owner)
+    if ctx.recorded_cutoff is not None and before != turn_versions(
+        ctx.memory_scope, owner=ctx.memory_owner
+    ):
+        return _CHANGED
     if excerpt is None:
         return (
             f"No turn {index} in {str(conversation)[:_LINE_CHARS]!r}. The "
@@ -663,6 +666,7 @@ def cutoff_refusal(ctx: ToolContext) -> str | None:
         return None
     outside: list[str] = []
     reasons: list[str] = []
+    _cutoff_dates(ctx)
     for text in record.cited:
         reference = _cited_reference(ctx, text)
         if reference is None:

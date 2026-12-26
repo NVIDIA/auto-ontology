@@ -320,6 +320,18 @@ def _set_cutoff(
         # Leaving the date out does not lift a limit that holds nothing: the
         # user may have meant it, and a search without it would show them
         # the turns they excluded.
+        if (
+            purpose == "conversation"
+            and ctx.cutoff_admits_nothing
+            and ctx.recorded_cutoff
+        ):
+            ctx.recorded_anchors = turn_anchors(
+                ctx.memory_scope, owner=ctx.memory_owner
+            )
+            ctx.recorded_bounds = recorded_by(ctx.recorded_anchors)
+            ctx.cutoff_admits_nothing = (
+                admits_nothing(ctx.recorded_cutoff, ctx.recorded_bounds) or ""
+            )
         return (purpose == "conversation" and ctx.cutoff_admits_nothing) or None
     if purpose != "conversation":
         return (
@@ -339,14 +351,10 @@ def _set_cutoff(
             f"{ctx.recorded_cutoff.phrase()}, and that limit holds for every "
             "search. Search again without a different one."
         )
-    if ctx.recorded_cutoff == cutoff:
-        return ctx.cutoff_admits_nothing or None
     if ctx.memory_scope == "":
         return "No database selected, so there are no conversations to search."
-    if not ctx.recorded_dates_read and not ctx.recorded_anchors:
-        ctx.recorded_anchors = turn_anchors(ctx.memory_scope, owner=ctx.memory_owner)
-        ctx.recorded_bounds = recorded_by(ctx.recorded_anchors)
-    ctx.recorded_dates_read = True
+    ctx.recorded_anchors = turn_anchors(ctx.memory_scope, owner=ctx.memory_owner)
+    ctx.recorded_bounds = recorded_by(ctx.recorded_anchors)
     # Kept even when it holds nothing; only then may a restated date replace
     # it, which is how a misread year is corrected.
     ctx.recorded_cutoff = cutoff

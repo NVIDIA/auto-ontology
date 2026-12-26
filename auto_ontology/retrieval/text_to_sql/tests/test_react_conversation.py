@@ -1192,7 +1192,7 @@ def test_citations_inside_the_cutoff_or_without_one_pass(
     assert conv_module.cutoff_refusal(limited) is None
 
 
-def test_the_memory_s_dates_are_read_once_under_a_cutoff(
+def test_cutoff_refreshes_dates_for_each_tool_and_submission(
     limited: ToolContext, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _found(monkeypatch, FakeHits())
@@ -1210,10 +1210,10 @@ def test_the_memory_s_dates_are_read_once_under_a_cutoff(
     limited.citations = citations(limited, ["h2h#1", "h2h#3"])
     conv_module.cutoff_refusal(limited)
 
-    assert reads == ["shop"]
+    assert reads == ["shop"] * 4
 
 
-def test_a_memory_with_no_dates_is_read_once_too(
+def test_a_memory_with_no_dates_can_gain_turns(
     limited: ToolContext, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _found(monkeypatch, FakeHits())
@@ -1228,7 +1228,7 @@ def test_a_memory_with_no_dates_is_read_once_too(
     conversation(limited, "reservations")
     conversation(limited, "hotel")
 
-    assert reads == ["shop"]
+    assert reads == ["shop"] * 2
 
 
 def _note_search(ctx: ToolContext, monkeypatch: pytest.MonkeyPatch) -> None:
