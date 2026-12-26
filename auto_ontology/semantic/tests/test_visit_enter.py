@@ -3070,6 +3070,7 @@ class _UniquenessConnector(_CappedConnector):
                 raise self.check_error
             names = re.findall(r"COUNT\(DISTINCT `((?:[^`]|``)+)`\)", sql)
             row = [count for name in names for count in self.table_counts[name]]
+            row.append(max((n for n in row[::2] if isinstance(n, int)), default=0))
             labels = [f"_col{i}" for i in range(len(row))]
             return pd.DataFrame([row], columns=labels, dtype=object)
         return self.sample
@@ -3149,7 +3150,7 @@ def test_only_the_sample_unique_candidates_are_checked_in_one_statement(
 
     assert connector.checks == [
         "SELECT COUNT(`product_id`) AS ao_n0, COUNT(DISTINCT `product_id`) AS ao_d0, "
-        "COUNT(`order_id`) AS ao_n1, COUNT(DISTINCT `order_id`) AS ao_d1 "
+        "COUNT(`order_id`) AS ao_n1, COUNT(DISTINCT `order_id`) AS ao_d1, COUNT(*) AS ao_rows "
         "FROM `raw`.`elk_log`"
     ]
     assert {name: profile["is_unique"] for name, profile in result.items()} == {
@@ -3289,6 +3290,53 @@ def test_three_columns_are_needed_to_identify_a_row(
         )
     store_key.assert_called_once_with("s", ["item", "site", "bin"])
     assert connector.execute.call_count == 2
+
+
+def test_sample_unique_pairs_can_still_need_a_third_column() -> None:
+    from auto_ontology.semantic.visit_enter import _confirmed_composite_key
+
+    duckdb = pytest.importorskip("duckdb")
+    with duckdb.connect() as db:
+        db.execute(
+            "CREATE TABLE stock AS SELECT a.i AS item, b.i AS site, c.i AS bin "
+            "FROM range(2) a(i), range(2) b(i), range(2) c(i)"
+        )
+        connector = _mock_connector("duckdb")
+        connector.execute.side_effect = lambda sql: db.execute(sql).df()
+        # The four even-parity rows make every pair look unique.
+        sample = {"item": list("0011"), "site": list("0101"), "bin": list("0110")}
+        assert _confirmed_composite_key(connector, "stock", sample) == [
+            "item",
+            "site",
+            "bin",
+        ]
+        assert connector.execute.call_count == 3
+
+
+@patch("auto_ontology.semantic.visit_enter.store_profiled_key")
+@patch("auto_ontology.semantic.visit_enter.store_column_uniqueness")
+def test_a_null_beyond_the_sample_disqualifies_a_single_key_and_anchor(
+    unique: MagicMock, store_key: MagicMock
+) -> None:
+    duckdb = pytest.importorskip("duckdb")
+    with duckdb.connect() as db:
+        db.execute(
+            "CREATE TABLE stock AS SELECT i AS serial_no, i AS item, i % 2 AS site "
+            "FROM range(1000) t(i) UNION ALL SELECT NULL, 0, 1"
+        )
+        connector = _mock_connector("duckdb")
+        connector.execute.side_effect = lambda sql: db.execute(sql).df()
+        _profile(
+            {"name": "stock", "id": "s"},
+            _typed("serial_no", "item", "site"),
+            connector,
+            pii_columns=set(),
+            capture_sample_values=False,
+            detect_date_formats=False,
+        )
+    assert unique.call_args.args[1]["serial_no"] is True
+    store_key.assert_called_once_with("s", ["item", "site"])
+    assert connector.execute.call_count == 3
 
 
 def test_a_sample_only_pair_gives_way_to_the_next_verified_pair() -> None:

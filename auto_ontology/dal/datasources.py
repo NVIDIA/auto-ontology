@@ -662,11 +662,31 @@ def replace_column_descriptions(
 
 def store_profiled_key(table_id: str, names: list[str] | None) -> None:
     """Replace the last verified composite key without changing declared keys."""
-    store().query_write(
-        update(s.catalog_table)
-        .where(s.catalog_table.c.id == table_id)
-        .values(profiled_key=names)
-    )
+    from auto_ontology.dal.pii import pii_tagged_column_ids
+
+    with write_transaction():
+        if names:
+            # Serialize with PII cleanup, then recheck eligibility in a fresh
+            # statement. A tag may have been applied while the probe ran.
+            members = store().query_read(
+                select(s.catalog_column.c.id)
+                .join(
+                    s.catalog_table, s.catalog_column.c.table_id == s.catalog_table.c.id
+                )
+                .where(
+                    s.catalog_table.c.id == table_id, s.catalog_column.c.name.in_(names)
+                )
+                .with_for_update(of=s.catalog_table, key_share=True)
+            )
+            if len(members) != len(names) or pii_tagged_column_ids(
+                [str(row["id"]) for row in members]
+            ):
+                names = None
+        store().query_write(
+            update(s.catalog_table)
+            .where(s.catalog_table.c.id == table_id)
+            .values(profiled_key=names)
+        )
 
 
 def store_column_uniqueness(table_id: str, uniqueness: dict[str, bool]) -> None:

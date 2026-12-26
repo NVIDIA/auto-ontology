@@ -800,8 +800,8 @@ def _table_distinct_ratios(
     table_name: str,
     qualified: str,
     candidates: list[str],
-) -> dict[str, float]:
-    """The share of distinct non-null values each candidate holds in the table.
+) -> dict[str, tuple[float, bool]]:
+    """Each candidate's distinct ratio and whether it is present in every row.
 
     A first-rows sample cannot see a repeat past its prefix, so a column that
     looked unique there is measured once more over the whole table: one
@@ -829,7 +829,10 @@ def _table_distinct_ratios(
         if (quoted := quoted_identifier(name, dialect))
     )
     try:
-        df = execute_capped(connector, f"SELECT {counts} FROM {qualified}")
+        df = execute_capped(
+            connector, f"SELECT {counts}, COUNT(*) AS ao_rows FROM {qualified}"
+        )
+        rows = _read_count(df.iat[0, 2 * len(candidates)])
         measured = [
             (_read_count(df.iat[0, 2 * i]), _read_count(df.iat[0, 2 * i + 1]))
             for i in range(len(candidates))
@@ -846,7 +849,7 @@ def _table_distinct_ratios(
         return {}
     _sampling_breaker.record_uniqueness_success(connector)
     return {
-        name: distinct / non_null
+        name: (distinct / non_null, non_null == rows)
         for name, (non_null, distinct) in zip(candidates, measured)
         if non_null and distinct is not None
     }
@@ -873,8 +876,6 @@ def _composite_candidates(samples: dict[str, list[str]]) -> Iterator[list[str]]:
     varying = [name for name in companions if counts[name] > 1]
     for left, right in combinations(varying[:_MAX_TRIPLE_COMPANIONS], 2):
         if counts[anchor] * counts[left] * counts[right] < size:
-            continue
-        if len(set(zip(samples[left], samples[right]))) == size:
             continue
         if len(set(zip(samples[anchor], samples[left], samples[right]))) == size:
             yield [anchor, left, right]
@@ -1774,9 +1775,14 @@ def _profile_columns(
                 for name, unique in uniqueness.items()
                 if unique and _is_distinct_countable(type_by_column.get(name))
             ]
-            for name, ratio in _table_distinct_ratios(
+            for name, (ratio, present) in _table_distinct_ratios(
                 connector, table_name, qualified, candidates
             ).items():
+                # Uniqueness is measured among non-NULL values. A key, unlike
+                # that ratio, has to cover every row.
+                if not present:
+                    non_null_columns.discard(name)
+                    key_samples.pop(name, None)
                 uniqueness[name] = ratio >= _UNIQUE_RATIO
                 distinct_ratios[name] = ratio
                 profiling[name]["is_unique"] = uniqueness[name]
