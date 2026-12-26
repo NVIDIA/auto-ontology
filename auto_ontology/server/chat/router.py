@@ -241,10 +241,17 @@ class _Slot:
     # replaced rather than returned to the pool: whatever failed may have left
     # it in a state the next question, possibly another user's, would inherit.
     worker_failed: bool = False
+    # Generation UUID of the conversation at the time this slot was created.
+    # Changes when the conversation is deleted and recreated. Used by
+    # ``persist_assistant_result`` and ``persist_result_message`` to reject
+    # stale assistant answers from a previous chat generation.
+    generation: uuid.UUID | None = None
 
 
 # Keyed by authenticated user + conversation_id (or a per-request unique key
 # for stateless calls), so distinct users and conversations never contend.
+# Each slot carries the conversation's generation UUID so that persistence
+# can reject stale assistant answers from a deleted/recreated chat generation.
 _active_slots: dict[str, _Slot] = {}
 _slot_lock = threading.Lock()
 
@@ -379,6 +386,7 @@ def _build_charts_event(slot: _Slot, answer: dict[str, Any]) -> dict[str, Any] |
             user_id=slot.user_id,
             content=content,
             sql_response=sql_response,
+            generation=slot.generation,
         )
     except Exception:  # noqa: BLE001 — persistence must not break SSE
         logger.exception("Failed to persist chart/result message")
@@ -432,6 +440,7 @@ def _pump(slot: _Slot) -> None:
                     response=response,
                     sql_code=sql_code,
                     target_db=target_db,
+                    generation=slot.generation,
                 )
             else:
                 persist_analytics_result(
@@ -646,6 +655,7 @@ async def chat_completions(
             ) from exc
 
         slot.analytics_id = prepared.analytics_id
+        slot.generation = prepared.generation
         conversation_history = [
             {
                 "question": turn.question,

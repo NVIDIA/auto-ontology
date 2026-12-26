@@ -19,6 +19,14 @@
 # every deploy after the column has been added. It touches only the `frontend`
 # schema -- as the SQL above shows -- matching the scope `db push` operates on,
 # which is the one schema Prisma's datasource lists.
+#
+# The second guarded upgrade backfills `frontend.conversations.generation`.
+# Prisma owns that table and declares the column as a required UUID with a
+# `gen_random_uuid()` database default. For conversations created before the
+# column existed, we add it nullable, assign each existing row a fresh UUID,
+# then set the default and NOT NULL constraint to match schema.prisma. Nothing
+# is deleted. Like the cleanup above, this is a no-op on fresh installs (table
+# absent) and on every later deploy.
 set -eu
 
 # Both subcommands read the schema path and datasource url from
@@ -52,6 +60,47 @@ BEGIN
     RAISE NOTICE 'conversation_analytics is missing user_id; truncating % pre-feature row(s) so the required column can be added', stale_rows;
     TRUNCATE TABLE frontend.conversation_analytics;
   END IF;
+END $$;
+SQL
+
+echo "migrate: checking conversations for the generation column..."
+$PRISMA db execute --stdin <<'SQL'
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM information_schema.tables
+    WHERE table_schema = 'frontend' AND table_name = 'conversations'
+  ) THEN
+    -- Fresh install: `db push` creates the table from schema.prisma.
+    RETURN;
+  END IF;
+
+  IF EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema = 'frontend'
+      AND table_name = 'conversations'
+      AND column_name = 'generation'
+      AND data_type <> 'uuid'
+  ) THEN
+    RAISE EXCEPTION 'frontend.conversations.generation has an unexpected type; refusing to alter it';
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema = 'frontend'
+      AND table_name = 'conversations'
+      AND column_name = 'generation'
+  ) THEN
+    -- Add nullable first so existing rows can be backfilled without violating NOT NULL.
+    ALTER TABLE frontend.conversations ADD COLUMN generation UUID;
+  END IF;
+
+  -- Non-destructive backfill: every existing conversation receives its own UUID.
+  UPDATE frontend.conversations SET generation = gen_random_uuid() WHERE generation IS NULL;
+
+  -- Keep the database default and NOT NULL constraint in sync with schema.prisma.
+  ALTER TABLE frontend.conversations ALTER COLUMN generation SET DEFAULT gen_random_uuid();
+  ALTER TABLE frontend.conversations ALTER COLUMN generation SET NOT NULL;
 END $$;
 SQL
 
