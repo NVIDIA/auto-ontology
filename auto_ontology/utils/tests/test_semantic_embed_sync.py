@@ -117,9 +117,12 @@ def _install_embed_ok(monkeypatch: pytest.MonkeyPatch, mod: Any) -> None:
     monkeypatch.setattr(mod, "batch_embed_chunks", fake_chunks)
 
 
-@pytest.mark.parametrize("seed", [None, "old", "initial"])
+@pytest.mark.parametrize(
+    ("seed", "writer"),
+    [(None, "sync"), ("old", "sync"), ("initial", "sync"), (None, "inline")],
+)
 def test_delayed_rebuild_cannot_revert_a_concurrent_model_switch(
-    monkeypatch: pytest.MonkeyPatch, seed: str | None
+    monkeypatch: pytest.MonkeyPatch, seed: str | None, writer: str
 ) -> None:
     """The winner commits on another connection while the first call embeds."""
     import uuid
@@ -127,6 +130,7 @@ def test_delayed_rebuild_cannot_revert_a_concurrent_model_switch(
     import psycopg
     from psycopg import sql
 
+    import auto_ontology.semantic.embed as inline
     import auto_ontology.utils.semantic_embed_sync as mod
     from auto_ontology.infra.postgres import get_postgres_connection_string
     from auto_ontology.vdb.postgres import PostgresVDB
@@ -139,19 +143,33 @@ def test_delayed_rebuild_cannot_revert_a_concurrent_model_switch(
     name = f"model_race_{uuid.uuid4().hex[:10]}"
     vdb = PostgresVDB(connection_string=dsn, collection_name=name, schema_name="vdb")
     monkeypatch.setattr(mod, "get_semantic_vdb", lambda: vdb)
-    monkeypatch.setattr(
-        mod, "build_all_semantic_rows", lambda **kw: [_row("t1", "shop", "same text")]
-    )
+    term = {"id": "t1", "name": "shop"}
     switch = False
+
+    def source(**kwargs: Any) -> list[dict[str, Any]]:
+        # Same source throughout; only the vector writer and model differ.
+        if writer == "inline":
+            return inline._build_rows("shop", term, [])
+        return [_row("t1", "shop", "same text")]
+
+    def embed(rows: list[dict], params: Any) -> pd.DataFrame:
+        for row in rows:
+            row["metadata"]["embedding"] = [0.001] * 2048
+        return pd.DataFrame(rows)
+
+    monkeypatch.setattr(mod, "build_all_semantic_rows", source)
+    monkeypatch.setattr(inline, "batch_embed", embed)
 
     def chunks(rows: list[dict], params: Any, **kwargs: Any) -> Any:
         if not rows:
             return
         if switch and params.model_name == "old":
-            assert mod.sync_semantic_embeddings(_params("new"), strict=True) == 1
-        for row in rows:
-            row["metadata"]["embedding"] = [0.001] * 2048
-        yield pd.DataFrame(rows)
+            if writer == "inline":
+                embedder = inline.SemanticEmbedder("shop", _params("new"), vdb)
+                assert embedder.embed_term(term, []) == 1
+            else:
+                assert mod.sync_semantic_embeddings(_params("new"), strict=True) == 1
+        yield embed(rows, params)
 
     monkeypatch.setattr(mod, "batch_embed_chunks", chunks)
     try:

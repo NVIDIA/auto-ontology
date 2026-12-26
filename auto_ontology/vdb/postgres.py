@@ -1740,24 +1740,32 @@ class PostgresVDB:
                     return 0
                 rows, _ = _dedupe_copy_rows(rows)
                 if expected_models is not None:
-                    # Placement IDs survive model switches. Check their stamps
-                    # under the writer lock, not on the pre-embedding snapshot.
+                    # Inline writers use random row UUIDs. Check every copy of
+                    # each logical placement under the writer lock.
                     incoming = {
-                        placement_row_id(
-                            str(meta["id"]), meta.get(_DATABASE_METADATA_COLUMN)
+                        (
+                            str(meta["id"]),
+                            meta.get(_DATABASE_METADATA_COLUMN) or "",
                         ): meta.get("embed_model")
                         for item in current
                         if (meta := item.get("metadata")) and meta.get("id")
                     }
                     cur.execute(
                         sql.SQL(
-                            "SELECT langchain_id::text, langchain_metadata ->> 'embed_model' "
-                            "FROM {table} WHERE langchain_id = ANY(%s::uuid[])"
-                        ).format(table=target),
-                        (list(incoming),),
+                            "SELECT langchain_id::text, langchain_metadata ->> 'embed_model', "
+                            "langchain_metadata ->> 'id', COALESCE({database}, '') "
+                            "FROM {table} WHERE langchain_metadata ->> 'id' = ANY(%s)"
+                        ).format(
+                            table=target,
+                            database=sql.Identifier(_DATABASE_METADATA_COLUMN),
+                        ),
+                        (list({node_id for node_id, _ in incoming}),),
                     )
-                    for row_id, model in cur.fetchall():
-                        if model != incoming[row_id] and (
+                    for row_id, model, node_id, db_name in cur.fetchall():
+                        placement = (node_id, db_name)
+                        if placement not in incoming:
+                            continue
+                        if model != incoming[placement] and (
                             row_id not in expected_models
                             or expected_models[row_id] != model
                         ):
