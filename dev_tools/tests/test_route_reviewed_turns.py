@@ -71,6 +71,37 @@ def test_scope_before_deduplication() -> None:
 
 
 @pytest.mark.parametrize(
+    ("key", "conflict"),
+    [
+        ("decision", '"decision": "rejected"'),
+        ("project", '"project": "private"'),
+        ("reference", '"reference": "private"'),
+        ("owner_ref", '"owner_ref": "private"'),
+        ("turn_ref", r'"turn\u005fref": "private"'),
+    ],
+)
+def test_duplicate_json_fields_reject_the_whole_batch(
+    key: str,
+    conflict: str,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    fields = {**REVIEW, "verified_replay": REPLAY, "confirmed_gap": GAP}
+    valid = json.dumps({**fields, "turn_ref": "first"})
+    token = f'"{key}":'
+    ambiguous = json.dumps(fields).replace(token, f"{conflict}, {token}")
+    batch = f"[{valid}, {ambiguous}]"
+    monkeypatch.setattr(sys, "argv", ["route", "--project", "books"])
+    monkeypatch.setattr(sys, "stdin", TextIOWrapper(BytesIO(batch.encode())))
+    with pytest.raises(SystemExit, match="2"):
+        main()
+    out, err = capsys.readouterr()
+    assert not out
+    assert "Invalid project or review batch" in err
+    assert "private" not in err
+
+
+@pytest.mark.parametrize(
     "invalid",
     [
         {"decision": True},

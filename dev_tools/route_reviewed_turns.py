@@ -11,7 +11,7 @@ import sys
 from collections import Counter
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
 Ref = Annotated[str, Field(pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$")]
 
@@ -74,14 +74,25 @@ def route(reviews: list[Review], project: str) -> list[dict[str, object]]:
     return candidates
 
 
+def _unique_fields(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    """Reject ambiguous reviews before a JSON decoder can pick the last decision."""
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("Repeated JSON field")
+    return fields
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--project", required=True, help="Only route this project")
     args = parser.parse_args()
     try:
         project = TypeAdapter(Ref).validate_python(args.project)
-        reviews = TypeAdapter(list[Review]).validate_json(sys.stdin.buffer.read())
-    except ValidationError:
+        batch = json.loads(
+            sys.stdin.buffer.read().decode(), object_pairs_hook=_unique_fields
+        )
+        reviews = TypeAdapter(list[Review]).validate_python(batch)
+    except (ValueError, RecursionError):
         # Pydantic's error details can include unapproved input values.
         parser.error("Invalid project or review batch. See dev_tools/README.md.")
     print(json.dumps(route(reviews, project), indent=2))

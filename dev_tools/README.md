@@ -69,7 +69,8 @@ verify IDs or grant access, and never reads the underlying chat or writes a mode
 - Without either check, nothing is emitted. Only `approved` reviews in the
   requested project qualify. Mark other decisions `duplicate`, `rejected` or
   `unresolved`. All occurrences of a repeated in-project turn are withheld.
-  An invalid record fails the whole batch before any output.
+  An invalid record or a repeated JSON field, including in nested evidence,
+  fails the whole batch before any output.
 
 Keep the output under the same access and retention controls. These are
 candidate references for review. Reserve separate task families for holdout
