@@ -56,7 +56,7 @@ import logging
 import numbers
 import re
 import threading
-from collections.abc import Set
+from collections.abc import Callable, Set
 from concurrent.futures import Future, ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from decimal import Decimal
@@ -67,7 +67,7 @@ from sqlglot import exp
 
 from auto_ontology.connectors import get_connectors
 from auto_ontology.connectors.base import SQLDatabase
-from auto_ontology.utils.sql_limits import with_row_limit
+from auto_ontology.connectors.db_errors import is_infrastructure_error
 from auto_ontology.dal.attributes import (
     SemanticFkEvidence,
     fetch_attr_column_contexts,
@@ -80,10 +80,8 @@ from auto_ontology.dal.attributes import (
     not_useful_column_ids,
     set_semantic_fk_join_defaults,
 )
-from auto_ontology.utils.column_types import is_string_type
 from auto_ontology.dal.datasources import store_column_distinct_values
 from auto_ontology.dal.pii import pii_tagged_column_ids
-from auto_ontology.connectors.db_errors import is_infrastructure_error
 from auto_ontology.dal.term_families import fetch_table_families
 from auto_ontology.infra.feature_flags import is_flag_enabled
 from auto_ontology.semantic.fk_values import (
@@ -92,11 +90,17 @@ from auto_ontology.semantic.fk_values import (
     is_padded,
     is_value_search_ambiguous,
 )
+from auto_ontology.semantic.models import (
+    FkHitSelection,
+    FkMeaningJudgement,
+    SemanticFkJoinDefaultSelection,
+)
 from auto_ontology.semantic.visit_enter import (
     KEY_DISTINCT_VALUES_LIMIT,
     execute_capped,
     probe_ascending_distinct_values,
 )
+from auto_ontology.utils.column_types import is_string_type
 from auto_ontology.utils.embedding import get_embed_params
 from auto_ontology.utils.llm_invoke import (
     get_llm_client,
@@ -107,11 +111,7 @@ from auto_ontology.utils.sample_values import (
     parse_sample_values,
     stringify_sample_values,
 )
-from auto_ontology.semantic.models import (
-    FkHitSelection,
-    FkMeaningJudgement,
-    SemanticFkJoinDefaultSelection,
-)
+from auto_ontology.utils.sql_limits import with_row_limit
 from auto_ontology.vdb import get_semantic_vdb
 
 logger = logging.getLogger(__name__)
@@ -214,8 +214,22 @@ def resolve_semantic_fks(
     The unmatched-attribute stage skips those columns so a later compile can
     retry them. The return value still counts the edges actually created.
     """
+    # Share only catalog nominations within this compile. Warehouse data may
+    # change between passes, so each gets fresh uniqueness checks and retries.
+    previous: _KeyIndex | None = None
+
+    def new_index(connector: SQLDatabase) -> _KeyIndex:
+        nonlocal previous
+        previous = _KeyIndex(
+            database_name,
+            connector,
+            probe=not is_flag_enabled("description_sample_values_enabled"),
+            previous=previous,
+        )
+        return previous
+
     created = _resolve_semantic_fks(
-        database_name, excluded_table_ids, deferred_column_ids
+        database_name, excluded_table_ids, new_index, deferred_column_ids
     )
     # Needs the warehouse: without its checks a shared name proves nothing.
     if is_flag_enabled("semantic_fk_validation_enabled"):
@@ -224,11 +238,7 @@ def resolve_semantic_fks(
             try:
                 created += link_same_named_text_keys(
                     database_name,
-                    _KeyIndex(
-                        database_name,
-                        connector,
-                        probe=not is_flag_enabled("description_sample_values_enabled"),
-                    ),
+                    new_index(connector),
                     excluded_table_ids,
                     deferred_column_ids=deferred_column_ids,
                 )
@@ -241,6 +251,7 @@ def resolve_semantic_fks(
 def _resolve_semantic_fks(
     database_name: str,
     excluded_table_ids: frozenset[str],
+    new_index: Callable[[SQLDatabase], _KeyIndex],
     deferred_column_ids: set[str] | None = None,
 ) -> int:
     """Create missing semantic FK edges before default selection."""
@@ -362,11 +373,7 @@ def _resolve_semantic_fks(
     else:
         connector = _resolve_connector(database_name)
         if connector is not None:
-            keys = _KeyIndex(
-                database_name,
-                connector,
-                probe=not is_flag_enabled("description_sample_values_enabled"),
-            )
+            keys = new_index(connector)
 
     families = _Families(fetch_table_families(database_name))
     inferred_written = 0
@@ -820,14 +827,29 @@ class _KeyIndex:
     """
 
     def __init__(
-        self, database_name: str, connector: SQLDatabase, *, probe: bool = True
+        self,
+        database_name: str,
+        connector: SQLDatabase,
+        *,
+        probe: bool = True,
+        previous: _KeyIndex | None = None,
     ) -> None:
         self.connector = connector
         self._probe = probe
-        self._rows = {
-            row["attribute_id"]: row
-            for row in fetch_value_key_candidates(database_name)
-        }
+        self._catalog_updated = False
+        # A successful first-pass probe changes the stored values used to
+        # decide whether a join needs trimming. Reload after those writes.
+        if (
+            previous is not None
+            and previous.connector is connector
+            and not previous._catalog_updated
+        ):
+            self._rows = previous._rows
+        else:
+            self._rows = {
+                row["attribute_id"]: row
+                for row in fetch_value_key_candidates(database_name)
+            }
         self._values: dict[str, list[Any] | None] = {
             attribute_id: parse_sample_values(row.get("distinct_values"))
             for attribute_id, row in self._rows.items()
@@ -913,6 +935,7 @@ class _KeyIndex:
             row["column_name"],
         )
         if probed:
+            self._catalog_updated = True
             store_column_distinct_values(row["table_id"], {row["column_name"]: probed})
         with self._lock:
             self._values[attribute_id] = probed or []

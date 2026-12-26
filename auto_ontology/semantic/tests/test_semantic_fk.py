@@ -2412,6 +2412,8 @@ def _link_zones(
             )
         ]
         with (
+            # Probe the DuckDB values, but never persist synthetic profiles.
+            patch.object(semantic_fk, "store_column_distinct_values"),
             patch(
                 "auto_ontology.semantic.semantic_fk."
                 "find_named_columns_without_semantic_fk",

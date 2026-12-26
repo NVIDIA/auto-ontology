@@ -1458,6 +1458,21 @@ def test_unlinked_excludes_columns_with_either_link(world) -> None:
     assert names == {"name", "plain"}
 
 
+def test_dual_role_column_does_not_get_an_unmatched_attribute(world) -> None:
+    from auto_ontology.semantic.unmatched_fks import attach_unmatched_fk_columns
+
+    world.table("zones")
+    world.column("zones", "name")
+    world.table("sessions")
+    world.column("sessions", "name")
+    world.attribute("zone-key", owner="zones.name")
+    world.attribute("login-zone", owner="sessions.name")
+    world.references("sessions.name", "zone-key")
+    database = f"{world.prefix}-shopdb"
+    assert not a.find_unlinked_fk_columns(database)
+    assert attach_unmatched_fk_columns(database) == 0
+
+
 def test_unlinked_reports_a_declared_fk_target_when_there_is_one(world) -> None:
     world.table("customers")
     world.column("customers", "id")
