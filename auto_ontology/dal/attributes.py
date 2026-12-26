@@ -624,6 +624,63 @@ def find_unlinked_fk_columns(
     return [dict(r) for r in store().query_read(statement)]
 
 
+def find_named_columns_without_semantic_fk(
+    database_name: str, names: list[str]
+) -> list[dict[str, Any]]:
+    """Columns of *database_name* named one of *names* that reference nothing yet.
+
+    Unlike :func:`find_unlinked_fk_columns` a column with a ColumnAttribute is
+    included: a text column the key step read as a description still may name
+    another table's key. Not-useful and ``PII``-tagged columns are left out, and
+    so is a column with a declared FK: the declaration names its target, and
+    the main resolver leaves it unlinked on purpose when that target is not
+    useful or its table is held for retry.
+
+    Rows carry ``id``, ``name``, ``description``, ``data_type``,
+    ``distinct_values``, ``table_id``, ``table_name`` and ``schema_name``.
+    """
+    if not names:
+        return []
+    statement = (
+        select(
+            s.catalog_column.c.id,
+            s.catalog_column.c.name,
+            s.catalog_column.c.description,
+            s.catalog_column.c.data_type,
+            s.catalog_column.c.distinct_values,
+            s.catalog_table.c.id.label("table_id"),
+            s.catalog_table.c.name.label("table_name"),
+            s.catalog_schema.c.name.label("schema_name"),
+        )
+        .select_from(
+            s.catalog_column.join(
+                s.catalog_table, s.catalog_table.c.id == s.catalog_column.c.table_id
+            )
+            .join(
+                s.catalog_schema, s.catalog_schema.c.id == s.catalog_table.c.schema_id
+            )
+            .join(
+                s.catalog_database,
+                s.catalog_database.c.id == s.catalog_schema.c.database_id,
+            )
+        )
+        .where(
+            s.catalog_database.c.name == database_name,
+            s.catalog_column.c.name.in_(sorted(set(names))),
+            ~s.catalog_column.c.is_not_useful,
+            ~_is_pii_tagged_column(),
+            ~select(s.column__semantic_fk.c.attribute_id)
+            .where(s.column__semantic_fk.c.column_id == s.catalog_column.c.id)
+            .exists(),
+            ~select(s.column__foreign_key.c.target_column_id)
+            .where(s.column__foreign_key.c.source_column_id == s.catalog_column.c.id)
+            .exists(),
+        )
+        .order_by(s.catalog_table.c.name, s.catalog_column.c.name)
+    )
+    return [dict(r) for r in store().query_read(statement)]
+
+
 def not_useful_column_ids(column_ids: list[str]) -> set[str]:
     """The subset of *column_ids* flagged ``is_not_useful``."""
     ids = sorted({column_id for column_id in column_ids if column_id})

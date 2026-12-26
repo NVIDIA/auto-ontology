@@ -57,7 +57,7 @@ import numbers
 import re
 import threading
 from collections.abc import Set
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import Future, ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any, NamedTuple
@@ -74,11 +74,13 @@ from auto_ontology.dal.attributes import (
     fetch_semantic_fk_join_groups,
     fetch_value_key_candidates,
     find_column_attribute_by_column_id,
+    find_named_columns_without_semantic_fk,
     find_unlinked_fk_columns,
     merge_semantic_fk,
     not_useful_column_ids,
     set_semantic_fk_join_defaults,
 )
+from auto_ontology.utils.column_types import is_string_type
 from auto_ontology.dal.datasources import store_column_distinct_values
 from auto_ontology.dal.pii import pii_tagged_column_ids
 from auto_ontology.connectors.db_errors import is_infrastructure_error
@@ -115,6 +117,8 @@ from auto_ontology.vdb import get_semantic_vdb
 logger = logging.getLogger(__name__)
 
 _WORKERS = 2
+# One later caller may retry an inconclusive duplicate check in the same pass.
+_TARGET_UNIQUENESS_ATTEMPTS = 2
 _SYSTEM_PROMPT = """\
 You are a database schema expert. You will be given a foreign-key column \
 description and a list of candidate primary-key columns retrieved from a \
@@ -200,20 +204,44 @@ the schema context is genuinely insufficient. Never invent an ID.
 
 
 def resolve_semantic_fks(
-    database_name: str, *, excluded_table_ids: frozenset[str] = frozenset()
+    database_name: str,
+    *,
+    excluded_table_ids: frozenset[str] = frozenset(),
+    deferred_column_ids: set[str] | None = None,
 ) -> int:
-    """Create SEMANTIC_FK edges for unlinked columns not deferred by failures.
+    """Create semantic FKs; report inconclusive key checks through *deferred_column_ids*.
 
-    Runs after the taxonomy while-loop in ``compile_semantic_layer``.
-    Returns the total number of SEMANTIC_FK edges created.
+    The unmatched-attribute stage skips those columns so a later compile can
+    retry them. The return value still counts the edges actually created.
     """
-    created = _resolve_semantic_fks(database_name, excluded_table_ids)
+    created = _resolve_semantic_fks(
+        database_name, excluded_table_ids, deferred_column_ids
+    )
+    # Needs the warehouse: without its checks a shared name proves nothing.
+    if is_flag_enabled("semantic_fk_validation_enabled"):
+        connector = _resolve_connector(database_name)
+        if connector is not None:
+            try:
+                created += link_same_named_text_keys(
+                    database_name,
+                    _KeyIndex(
+                        database_name,
+                        connector,
+                        probe=not is_flag_enabled("description_sample_values_enabled"),
+                    ),
+                    excluded_table_ids,
+                    deferred_column_ids=deferred_column_ids,
+                )
+            except Exception:
+                logger.exception("resolve_semantic_fks [same name]: pass failed")
     select_semantic_fk_join_defaults(database_name)
     return created
 
 
 def _resolve_semantic_fks(
-    database_name: str, excluded_table_ids: frozenset[str]
+    database_name: str,
+    excluded_table_ids: frozenset[str],
+    deferred_column_ids: set[str] | None = None,
 ) -> int:
     """Create missing semantic FK edges before default selection."""
     candidates = find_unlinked_fk_columns(
@@ -343,7 +371,7 @@ def _resolve_semantic_fks(
     families = _Families(fetch_table_families(database_name))
     inferred_written = 0
 
-    def _resolve_one(index: int, col: dict[str, Any]) -> bool:
+    def _resolve_one(index: int, col: dict[str, Any]) -> bool | None:
         _log_start(index, col)
         trace = _Trace()
         try:
@@ -351,8 +379,9 @@ def _resolve_semantic_fks(
                 col, retriever, database_name, keys, families, trace=trace
             )
             if attr_id and keys is not None:
-                if not _join_returns_rows(keys, col, attr_id):
-                    return False
+                verified = _join_returns_rows(keys, col, attr_id)
+                if verified is not True:
+                    return verified
                 trace.join_verified = True
                 if not _passes_coincidence_guard(keys, col, attr_id, trace=trace):
                     return False
@@ -377,13 +406,24 @@ def _resolve_semantic_fks(
             )
         return False
 
+    deferred: set[str] = set()
     with ThreadPoolExecutor(max_workers=_WORKERS) as pool:
         futures = {
             pool.submit(_resolve_one, index, col): col for index, col in llm_queue
         }
         for future in as_completed(futures):
-            if future.result():
+            outcome = future.result()
+            if outcome is True:
                 inferred_written += 1
+            elif outcome is None:
+                deferred.add(str(futures[future]["id"]))
+    if deferred_column_ids is not None:
+        deferred_column_ids.update(deferred)
+    if deferred:
+        logger.info(
+            "resolve_semantic_fks: %d column(s) have inconclusive join checks; no edge stored",
+            len(deferred),
+        )
 
     total = declared_written + inferred_written
     logger.info(
@@ -394,6 +434,148 @@ def _resolve_semantic_fks(
         total,
     )
     return total
+
+
+def link_same_named_text_keys(
+    database_name: str,
+    keys: _KeyIndex,
+    excluded_table_ids: frozenset[str] = frozenset(),
+    *,
+    deferred_column_ids: set[str] | None = None,
+) -> int:
+    """Link text columns that share their name with another table's text key.
+
+    The key step reads a unique text column such as ``zone_v.ZoneName`` as a
+    description, so the views carrying ``ZoneName`` are never nominated as FKs
+    and the main pass never sees them. Here each text key column is matched
+    with every same-named text column of another table. When several keys
+    carry a name, only the one holding the others' values is used
+    (:func:`_master_key`); with none, the name is skipped and logged. An edge is stored only when the key holds every
+    one of the column's values, the join check, including its uniqueness
+    check on the target, passes, and an LLM shown names and descriptions but
+    no values judges that the column refers to the target: two tables of
+    different people can share every first name. As in the main pass, a target
+    that is another family's copy of a table the column's family has is
+    refused (:meth:`_Families.crosses`). Returns the number of edges written.
+    """
+    by_name: dict[str, list[dict[str, Any]]] = {}
+    for row in keys.targets():
+        if is_string_type(row.get("data_type")):
+            by_name.setdefault(row["column_name"], []).append(row)
+    targets: dict[str, dict[str, Any]] = {}
+    for name, rows in by_name.items():
+        if len(rows) == 1:
+            targets[name] = rows[0]
+            continue
+        master = _master_key(keys, rows)
+        tables = ", ".join(sorted(row["table_name"] for row in rows))
+        if master is None:
+            logger.info(
+                "resolve_semantic_fks [same name]: %s skipped, no one of its "
+                "%d keys holds the others' values (%s)",
+                name,
+                len(rows),
+                tables,
+            )
+            continue
+        logger.info(
+            "resolve_semantic_fks [same name]: %s keyed on %s, which holds the "
+            "values of every other key (%s)",
+            name,
+            master["table_name"],
+            tables,
+        )
+        targets[name] = master
+    families = _Families(fetch_table_families(database_name)) if targets else None
+    written = 0
+    for col in find_named_columns_without_semantic_fk(database_name, list(targets)):
+        target = targets[col["name"]]
+        if col["table_id"] in excluded_table_ids or target["table_id"] in (
+            excluded_table_ids
+        ):
+            continue
+        if col["table_id"] == target["table_id"] or not is_string_type(
+            col.get("data_type")
+        ):
+            continue
+        if families is not None and families.crosses(
+            col["table_id"], target["table_id"]
+        ):
+            continue
+        attribute_id = target["attribute_id"]
+        label = (
+            f"{col['table_name']}.{col['name']} -> "
+            f"{target['table_name']}.{target['column_name']}"
+        )
+        trace = _Trace()
+        counts = _full_counts(keys, col, attribute_id, capped=False, trace=trace)
+        if trace.unchecked:
+            if deferred_column_ids is not None:
+                deferred_column_ids.add(str(col["id"]))
+            continue
+        if counts is None or counts.matched != counts.total:
+            logger.info("resolve_semantic_fks [same name]: %s values not held", label)
+            continue
+        verified = _join_returns_rows(keys, col, attribute_id)
+        if verified is not True:
+            if verified is None and deferred_column_ids is not None:
+                deferred_column_ids.add(str(col["id"]))
+            continue
+        accepted, rationale = _judge_by_meaning(col, attribute_id, target)
+        if not accepted:
+            logger.info(
+                "resolve_semantic_fks [same name]: %s not stored by meaning (%s)",
+                label,
+                rationale or "no rationale",
+            )
+            continue
+        evidence = SemanticFkEvidence(
+            method="value_confirmed",
+            containment=1.0,
+            join_verified=True,
+            rationale=(rationale or "").strip() or None,
+        )
+        try:
+            merged = merge_semantic_fk(col["id"], attribute_id, evidence)
+        except Exception:
+            logger.exception("resolve_semantic_fks [same name]: %s merge failed", label)
+            continue
+        if merged:
+            logger.info("resolve_semantic_fks [same name]: %s linked", label)
+            written += 1
+    return written
+
+
+def _master_key(keys: _KeyIndex, rows: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """The one of several same-named text keys that holds every other's values
+    and more, such as ``zone_v`` over a one-row-per-zone ``zone_stats_v``.
+
+    ``None`` when no key does: two keys with the same values, overlapping
+    ones, or unrelated ones say nothing about which a column refers to. A
+    count that cannot run is unknown, not evidence of strict containment.
+    """
+
+    def holds(outer: dict[str, Any], inner: dict[str, Any]) -> bool | None:
+        counts = _full_counts(
+            keys,
+            {
+                "name": inner["column_name"],
+                "table_name": inner["table_name"],
+                "schema_name": inner.get("schema_name"),
+            },
+            outer["attribute_id"],
+            capped=False,
+        )
+        return None if counts is None else counts.matched == counts.total
+
+    for candidate in rows:
+        others = [row for row in rows if row is not candidate]
+        if all(
+            holds(candidate, other) is True and holds(other, candidate) is False
+            for other in others
+        ):
+            return candidate
+    return None
 
 
 def _edge(row: dict[str, Any]) -> tuple[str, str]:
@@ -651,9 +833,68 @@ class _KeyIndex:
             for attribute_id, row in self._rows.items()
         }
         self._lock = threading.Lock()
+        self._unique_targets: dict[tuple[str, bool, bool], bool] = {}
+        self._checking_targets: dict[tuple[str, bool, bool], Future[bool | None]] = {}
+        self._target_check_attempts: dict[tuple[str, bool, bool], int] = {}
 
     def target(self, attribute_id: str) -> dict[str, Any] | None:
         return self._rows.get(attribute_id)
+
+    def target_key_is_unique(
+        self, attribute_id: str, *, as_text: bool, trim: bool
+    ) -> bool | None:
+        """Return a confirmed verdict, or None if verification was inconclusive.
+
+        Each comparison mode has one in-flight scan. Only confirmed results
+        are cached. A later caller can retry once; a single request never
+        immediately restarts an expensive scan.
+        """
+        target = self.target(attribute_id)
+        if target is None:
+            return False
+        label = f"{target['table_name']}.{target['column_name']}"
+        cache_key = (attribute_id, as_text, trim)
+        with self._lock:
+            if cache_key in self._unique_targets:
+                return self._unique_targets[cache_key]
+            pending = self._checking_targets.get(cache_key)
+            elected = pending is None
+            if pending is None:
+                attempts = self._target_check_attempts.get(cache_key, 0)
+                if attempts >= _TARGET_UNIQUENESS_ATTEMPTS:
+                    return None
+                self._target_check_attempts[cache_key] = attempts + 1
+                pending = self._checking_targets[cache_key] = Future()
+        if not elected:
+            return pending.result()
+        verdict = None
+        try:
+            duplicates = execute_capped(
+                self.connector,
+                _duplicate_target_key_sql(
+                    self.connector, target, as_text=as_text, trim=trim
+                ),
+            )
+            if duplicates is not None:
+                verdict = duplicates.empty
+            if not verdict:
+                logger.info(
+                    "resolve_semantic_fks [join]: target %s is not verified unique; not stored",
+                    label,
+                )
+        except Exception as exc:
+            logger.info(
+                "resolve_semantic_fks [join]: could not verify target %s uniqueness (%s); not stored",
+                label,
+                type(exc).__name__,
+            )
+        finally:
+            with self._lock:
+                if verdict is not None:
+                    self._unique_targets[cache_key] = verdict
+                pending.set_result(verdict)
+                del self._checking_targets[cache_key]
+        return verdict
 
     def values(self, attribute_id: str) -> list[Any] | None:
         row = self._rows.get(attribute_id)
@@ -676,6 +917,10 @@ class _KeyIndex:
         with self._lock:
             self._values[attribute_id] = probed or []
         return probed or None
+
+    def targets(self) -> list[dict[str, Any]]:
+        """Every candidate key column's row."""
+        return list(self._rows.values())
 
     def stored(self) -> list[tuple[dict[str, Any], list[Any]]]:
         """Candidates with values already in hand; never probes."""
@@ -737,6 +982,7 @@ class _Trace:
     vector_distance: float | None = None
     join_verified: bool | None = None
     rationale: str | None = None
+    unchecked: bool = False  # An unavailable count is not a negative result.
 
     def evidence(self) -> SemanticFkEvidence | None:
         if self.method is None:
@@ -1063,14 +1309,22 @@ def _match_by_values_only(
     return selected
 
 
-def _join_returns_rows(keys: _KeyIndex, col: dict[str, Any], attribute_id: str) -> bool:
-    """Whether joining *col* to the attribute's column returns a row.
+def _join_returns_rows(
+    keys: _KeyIndex, col: dict[str, Any], attribute_id: str
+) -> bool | None:
+    """Whether the join matches a row and has a verified key, or None to defer.
+
+    The sampled-unique flag nominates candidates; it is not a key constraint.
+    Check for duplicate non-null target values after the successful probe's
+    explicit cast or trim. Do not persist the edge when that check is inconclusive.
 
     Retried with both sides cast to text when the plain join fails, as it does
     when the warehouse refuses to compare the two types, but not after a
     timeout or a lost connection, which the text join would repeat at the same
-    cost; a join that runs and returns nothing is final. When either column's stored values carry
-    surrounding whitespace, the join compares trimmed text only.
+    cost; a join that runs and returns nothing is final. A timed-out probe
+    leaves the source eligible for a later compile.
+    When either column's stored values carry surrounding whitespace, the join
+    compares trimmed text only.
     """
     target = keys.target(attribute_id)
     trim = is_padded(parse_sample_values(col.get("distinct_values"))) or (
@@ -1104,10 +1358,12 @@ def _join_returns_rows(keys: _KeyIndex, col: dict[str, Any], attribute_id: str) 
                 type(exc).__name__,
             )
             if _timed_out(exc, sql):
-                break
+                # A timeout is not an empty join. Leave the column eligible
+                # for verification on a later compilation.
+                return None
             continue
         if df is not None and len(df) > 0:
-            return True
+            return keys.target_key_is_unique(attribute_id, as_text=as_text, trim=trim)
         logger.info(
             "resolve_semantic_fks [join]: %s returns no rows; not stored", label
         )
@@ -1471,6 +1727,7 @@ def _full_counts(
     trim: bool = False,
     offset: int = 0,
     capped: bool = True,
+    trace: _Trace | None = None,
 ) -> _Counts | None:
     """*col*'s distinct non-null values held by the attribute's column, and all of them.
 
@@ -1518,6 +1775,8 @@ def _full_counts(
                 if not _timed_out(exc, sql):
                     break
                 if not capped:
+                    if trace is not None:
+                        trace.unchecked = True
                     return None
                 continue
             if df is None or len(df) == 0:
@@ -1674,6 +1933,34 @@ def _join_probe_sql(
     target_table = connector.qualify(target.get("schema_name"), target["table_name"])
     return with_row_limit(
         f"SELECT 1 AS hit FROM {source} s JOIN {target_table} t ON {rendered}",
+        1,
+        dialect,
+    )
+
+
+def _duplicate_target_key_sql(
+    connector: SQLDatabase,
+    target: dict[str, Any],
+    *,
+    as_text: bool,
+    trim: bool,
+) -> str:
+    """Return at most one witness of a duplicate in the proposed target key."""
+    dialect = getattr(connector, "dialect", None) or None
+    column = _compared(
+        exp.column(str(target["column_name"]), quoted=True),
+        as_text=as_text,
+        trim=trim,
+        cast_type=_text_cast_type(connector),
+    )
+    try:
+        key = column.sql(dialect=dialect)
+    except ValueError:
+        key = column.sql()
+    table = connector.qualify(target.get("schema_name"), target["table_name"])
+    return with_row_limit(
+        f"SELECT 1 AS duplicate_key FROM {table} WHERE {key} IS NOT NULL "
+        f"GROUP BY {key} HAVING COUNT(*) > 1",
         1,
         dialect,
     )
