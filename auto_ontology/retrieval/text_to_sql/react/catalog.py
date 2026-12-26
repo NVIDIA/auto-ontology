@@ -594,9 +594,47 @@ _EMPTY_COLUMN_MARK = (
 _CERTIFIED_MARK = "[certified]"
 
 
-def _described(text: Any, certified: Any) -> str:
+def _compact_scale(text: str, limit: int) -> str:
+    """Shorten comparisons only if the complete definition then fits."""
+    direction = re.search(r"\b(?:same|opposite) directions?\b", text, re.I)
+    if not direction or direction.end() < limit:
+        return text
+    # Preserve the exact ownership markers and charge both to the same budget.
+    marker = re.match(
+        r"(?:Format of \w+\.\w+: [\w./%-]+\. )?(?:Scale of \w+\.\w+: )?", text
+    )
+    prefix = marker.group() if marker else ""
+    prose = text[len(prefix) :]
+    # Limit this to plain prose with labeled bands. Quotes can delimit an
+    # exact stored value, and "5 points below 30" is an offset.
+    if re.search(r"[^\w ,.]", prose):
+        return text
+    compact = re.sub(
+        r"\b(High|Low) below (\d+)(?=,|\.(?:\s|$)|$)", r"\1 <\2", prose, flags=re.I
+    )
+    compact = re.sub(
+        r"\b(Medium|Moderate) from (\d+) through (\d+)(?=,|\.(?:\s|$)|$)",
+        r"\1 \2–\3",
+        compact,
+        flags=re.I,
+    )
+    compact = re.sub(
+        r"\b(High|Low) at (\d+) or above(?=\.(?:\s|$)|$)",
+        r"\1 ≥\2",
+        compact,
+        flags=re.I,
+    )
+    return prefix + compact if len(prefix) + len(compact) <= limit else text
+
+
+def _described(text: Any, certified: Any, *, data_type: str | None = None) -> str:
     """*text* clipped for display, marked when it is certified."""
-    clipped = _clip(text, config.max_description_chars())
+    limit = config.max_description_chars()
+    if data_type and not certified and not is_string_type(data_type):
+        whole = " ".join(str(text or "").split())
+        if config.catalog_clipping_enabled() and len(whole) > limit:
+            text = _compact_scale(whole, limit)
+    clipped = _clip(text, limit)
     return f"{_CERTIFIED_MARK} {clipped}" if certified else clipped
 
 
@@ -688,7 +726,11 @@ def _column_line(
         )
     elif column.get("description"):
         details.append(
-            _described(column["description"], column.get("description_certified"))
+            _described(
+                column["description"],
+                column.get("description_certified"),
+                data_type=column.get("data_type"),
+            )
         )
     if samples := _sample_values(
         column.get("sample_values"), sample_values_complete(column)

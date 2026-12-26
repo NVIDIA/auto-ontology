@@ -442,6 +442,112 @@ def test_a_long_description_is_clipped() -> None:
     assert text.count(clipped) == 2
 
 
+@pytest.mark.parametrize(
+    "lead",
+    [
+        "Scores are measured in milliseconds.",
+        "These bands apply to domestic deliveries only.",
+    ],
+)
+def test_showing_scale_direction_keeps_units_and_scope(
+    monkeypatch: pytest.MonkeyPatch, lead: str
+) -> None:
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_MAX_DESCRIPTION_CHARS", "160")
+    description = (
+        f"{lead} Delay risk is High below 30, Medium from 30 through 69, and Low "
+        "at 70 or above. Timeliness and delay risk use the same cutoffs in opposite directions."
+    )
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_CLIP_CATALOG", "true")
+    shown = tool._described(description, False, data_type="INT")
+    assert shown.startswith(lead)
+    assert len(shown) <= 160
+    prefix = description[:159] + "…"
+    assert tool._described(description, False, data_type="TEXT") == prefix
+    assert (
+        tool._described(description, True, data_type="INT") == "[certified] " + prefix
+    )
+
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_CLIP_CATALOG", "false")
+    assert (
+        tool._described(description + "…", False, data_type="INT") == description + "…"
+    )
+
+
+def test_an_owner_format_does_not_hide_the_scale_direction(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_CLIP_CATALOG", "true")
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_MAX_DESCRIPTION_CHARS", "160")
+    marker = "Format of deliveries.score: 000."
+    text = (
+        f"{marker} Delay risk is High below 30, Medium from 30 through 69, and Low "
+        "at 70 or above. Timeliness and delay risk use the same cutoffs in opposite directions."
+    )
+    shown = tool._described(text, False, data_type="INT")
+    assert shown.startswith(marker)
+    assert shown.endswith("opposite directions.")
+    assert len(shown) <= 160
+
+
+@pytest.mark.parametrize("format_marker", ["", "Format of metrics.score: 000. "])
+def test_referenced_scale_keeps_owner_and_direction_under_clipping(
+    monkeypatch: pytest.MonkeyPatch, format_marker: str
+) -> None:
+    marker = format_marker + "Scale of metrics.score: "
+    text = (
+        marker + "Delay risk is High below 30, Medium from 30 through 69, and Low "
+        "at 70 or above. Timeliness and delay risk use the same cutoffs in opposite directions."
+    )
+    expected = (
+        marker + "Delay risk is High <30, Medium 30–69, and Low ≥70. "
+        "Timeliness and delay risk use the same cutoffs in opposite directions."
+    )
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_CLIP_CATALOG", "true")
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_MAX_DESCRIPTION_CHARS", str(len(expected)))
+    assert tool._described(text, False, data_type="INT") == expected
+    # Don't abbreviate a rule if even the compact form would be incomplete.
+    assert tool._compact_scale(text, len(expected) - 1) == text
+
+
+def test_a_separate_comparison_after_or_above_keeps_its_operand(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    text = (
+        "Low at 70 or above the vendor limit. "
+        "Timeliness and delay risk move in opposite directions."
+    )
+    limit = len(text) - 5
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_CLIP_CATALOG", "true")
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_MAX_DESCRIPTION_CHARS", str(limit))
+    assert tool._described(text, False, data_type="INT") == text[: limit - 1] + "…"
+    assert (
+        tool._described(text, True, data_type="INT")
+        == "[certified] " + text[: limit - 1] + "…"
+    )
+
+
+@pytest.mark.parametrize(
+    "prefix",
+    [
+        "Status 'below 30, review' applies.",
+        'Status "below 30, review" applies.',
+        "Status “below 30, review” applies.",
+        "Status ‹High below 30, review› applies.",
+        "Status ＂High below 30, review＂ applies.",
+        "The alert threshold is 5 points below 30.",
+    ],
+)
+def test_a_scale_description_keeps_literal_labels_and_offsets(
+    monkeypatch: pytest.MonkeyPatch, prefix: str
+) -> None:
+    text = f"{prefix} The scores move in opposite directions."
+    limit = len(text) - 3
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_CLIP_CATALOG", "true")
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_MAX_DESCRIPTION_CHARS", str(limit))
+    column = {"name": "score", "data_type": "INT", "description": text}
+    assert tool._column_line(column, {}) == f"  score INT — {text[: limit - 1]}…"
+
+
 def _text(length: int) -> str:
     """Words of *length* characters once whitespace is collapsed, stored with
     extra spaces and line breaks, as a hand-written description often is."""
