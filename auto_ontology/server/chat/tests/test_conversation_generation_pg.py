@@ -319,26 +319,22 @@ def test_pump_with_real_dal_rejects_stale_and_persists_current(
     assert _analytics_response(pg_schema, prepared.analytics_id) == _ASSISTANT_RESPONSE
 
 
-def _wait_for_active_insert(schema: str, timeout: float = 5.0) -> None:
-    """Wait until another backend is parked on the gated ``messages`` INSERT."""
-
+def _wait_for_blocked_query(fragment: str, blocker: int, timeout: float = 5.0) -> int:
+    """Observe the waiting backend and its actual blocker, not thread timing."""
     deadline = time.monotonic() + timeout
-    with _connect() as conn, conn.cursor() as cur:
+    with _connect() as conn:
+        conn.autocommit = True  # Fresh activity snapshot on each poll.
         while time.monotonic() < deadline:
-            cur.execute(
-                "SELECT pid, state, wait_event_type, query FROM pg_stat_activity "
-                "WHERE pid <> pg_backend_pid() AND state = 'active'",
-            )
-            activity = cur.fetchall()
-            if any(
-                "INSERT INTO" in str(row[3])
-                and schema in str(row[3])
-                and ".messages" in str(row[3])
-                for row in activity
-            ):
-                return
+            row = conn.execute(
+                "SELECT pid FROM pg_stat_activity WHERE datname = current_database() "
+                "AND pid <> pg_backend_pid() AND state = 'active' "
+                "AND strpos(query, %s) > 0 AND %s = ANY(pg_blocking_pids(pid))",
+                (fragment, blocker),
+            ).fetchone()
+            if row is not None:
+                return int(row[0])
             time.sleep(0.02)
-    pytest.fail(f"persistence did not reach the gated INSERT in time: {activity}")
+    pytest.fail(f"{fragment} was not blocked by backend {blocker}")
 
 
 @pytest.mark.parametrize("path", ("assistant", "result"))
@@ -417,10 +413,13 @@ def test_concurrent_deletion_waits_for_persistence_transaction(
             persist_thread = threading.Thread(target=_run_persist, daemon=True)
             delete_thread = threading.Thread(target=_run_delete, daemon=True)
             persist_thread.start()
-            _wait_for_active_insert(pg_schema)
+            writer = _wait_for_blocked_query(
+                f"INSERT INTO {pg_schema}.messages", gate_conn.info.backend_pid
+            )
 
             delete_thread.start()
-            assert not delete_done.wait(timeout=0.25), (
+            _wait_for_blocked_query(f'DELETE FROM "{pg_schema}".conversations', writer)
+            assert not delete_done.is_set(), (
                 "concurrent DELETE completed before the persistence transaction ended"
             )
             assert not persist_done.is_set()
