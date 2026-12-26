@@ -26,6 +26,7 @@ from sqlalchemy import (
     ColumnElement,
     Text,
     and_,
+    any_,
     case,
     column,
     distinct,
@@ -47,6 +48,7 @@ from auto_ontology.dal.sql_fragments import (
     table_description_expr,
 )
 from auto_ontology.dal.tags import (
+    PII_TAG_NAME,
     TARGET_COLUMN,
     TARGET_SCHEMA,
     TARGET_TABLE,
@@ -1370,6 +1372,24 @@ def fetch_tables_by_ids(table_ids: list[str]) -> list[dict[str, Any]]:
     if not table_ids:
         return []
     semantic_fk_target = _semantic_fk_target_expr()
+    # A PII label commits before cleanup. Withhold a matching hint even if
+    # cleanup has not run yet or failed, in the same snapshot as the columns.
+    key = s.catalog_table.c.profiled_key
+    member = s.catalog_column.alias("key_member")
+    tagged_member = (
+        select(literal(1))
+        .select_from(
+            member.join(s.tag_target, s.tag_target.c.column_id == member.c.id).join(
+                s.tag, s.tag.c.id == s.tag_target.c.tag_id
+            )
+        )
+        .where(
+            member.c.table_id == s.catalog_table.c.id,
+            member.c.name == any_(key),
+            func.lower(func.trim(s.tag.c.name)) == PII_TAG_NAME.lower(),
+        )
+        .exists()
+    )
     try:
         rows = store().query_read(
             select(
@@ -1379,7 +1399,9 @@ def fetch_tables_by_ids(table_ids: list[str]) -> list[dict[str, Any]]:
                 table_description_certified_expr().label("description_certified"),
                 s.catalog_table.c.pk,
                 s.catalog_table.c.partition_columns,
-                s.catalog_table.c.profiled_key,
+                case((key.is_(None), None), (tagged_member, None), else_=key).label(
+                    "profiled_key"
+                ),
                 s.catalog_database.c.name.label("database_name"),
                 s.catalog_schema.c.name.label("schema_name"),
                 s.catalog_column.c.id.label("column_id"),

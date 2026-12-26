@@ -3339,6 +3339,19 @@ def test_a_null_beyond_the_sample_disqualifies_a_single_key_and_anchor(
     assert connector.execute.call_count == 3
 
 
+def test_oracle_key_probe_keeps_each_count_in_its_own_select() -> None:
+    from auto_ontology.semantic.visit_enter import _confirmed_composite_key
+
+    connector = _mock_connector("oracle")
+    connector.execute.return_value = pd.DataFrame([[4, 4]])
+    sample = {"item": list("aabb"), "site": list("xyxy")}
+    assert _confirmed_composite_key(connector, "stock", sample) == ["item", "site"]
+    sql = connector.execute.call_args.args[0]
+    assert "CROSS JOIN" in sql
+    assert "COUNT(*) AS ao_n FROM stock" in sql
+    assert "COUNT(*) AS ao_d FROM (SELECT DISTINCT" in sql
+
+
 def test_a_sample_only_pair_gives_way_to_the_next_verified_pair() -> None:
     from auto_ontology.semantic.visit_enter import _confirmed_composite_key
 

@@ -896,10 +896,13 @@ def _confirmed_composite_key(
             break
         quoted = [quoted_identifier(name, dialect) for name in names]
         present = " AND ".join(f"{column} IS NOT NULL" for column in quoted)
+        # Oracle rejects an aggregate beside a scalar subquery without GROUP BY.
         sql = (
-            f"SELECT COUNT(*) AS ao_n, (SELECT COUNT(*) FROM "
+            f"SELECT n.ao_n, d.ao_d FROM "
+            f"(SELECT COUNT(*) AS ao_n FROM {qualified}) n CROSS JOIN "
+            f"(SELECT COUNT(*) AS ao_d FROM "
             f"(SELECT DISTINCT {', '.join(quoted)} FROM {qualified} "
-            f"WHERE {present}) ao_keys) AS ao_d FROM {qualified}"
+            f"WHERE {present}) ao_keys) d"
         )
         try:
             counts = execute_capped(connector, sql)

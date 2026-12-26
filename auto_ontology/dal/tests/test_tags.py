@@ -59,7 +59,10 @@ from sqlalchemy import Select, select  # noqa: E402
 from sqlalchemy.exc import IntegrityError  # noqa: E402
 
 from auto_ontology.dal import schema as s  # noqa: E402
-from auto_ontology.dal.datasources import store_profiled_key  # noqa: E402
+from auto_ontology.dal.datasources import (  # noqa: E402
+    fetch_tables_by_ids,
+    store_profiled_key,
+)
 from auto_ontology.dal.pii import (  # noqa: E402
     clear_values_of_pii_columns,
     fetch_attributes_of_pii_columns,
@@ -1070,6 +1073,18 @@ def test_pii_tagged_column_ids_returns_only_labelled_columns(
     tagged.label(column_id=tagged.column)
 
     assert pii_tagged_column_ids([*extras, tagged.column]) == {tagged.column}
+
+
+def test_retrieval_hides_a_profiled_key_before_pii_cleanup(tagged: Tagged) -> None:
+    email = _add(s.catalog_column, table_id=tagged.table, name="email")
+    store_profiled_key(tagged.table, ["email", "total"])
+    pii = get_or_create_tag(name=PII_TAG_NAME)["id"]
+    unrelated = _add(s.catalog_column, table_id=tagged.table, name="other")
+    attach_tag(tag_id=pii, kind=TARGET_COLUMN, item_id=unrelated)
+    assert fetch_tables_by_ids([tagged.table])[0]["profiled_key"] == ["email", "total"]
+
+    attach_tag(tag_id=pii, kind=TARGET_COLUMN, item_id=email)
+    assert fetch_tables_by_ids([tagged.table])[0]["profiled_key"] is None
 
 
 def test_clear_values_of_pii_columns_clears_tagged_columns_once(
