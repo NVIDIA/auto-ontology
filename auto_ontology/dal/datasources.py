@@ -613,14 +613,23 @@ def clear_column_values(table_id: str, column_names: Sequence[str]) -> None:
     names = list(column_names)
     if not names:
         return
-    store().query_write(
-        update(s.catalog_column)
-        .where(
-            s.catalog_column.c.table_id == table_id,
-            s.catalog_column.c.name.in_(names),
+    with write_transaction():
+        store().query_write(
+            update(s.catalog_table)
+            .where(
+                s.catalog_table.c.id == table_id,
+                s.catalog_table.c.profiled_key.op("&&")(names),
+            )
+            .values(profiled_key=None)
         )
-        .values(dict.fromkeys(VALUE_PROFILE_COLUMNS))
-    )
+        store().query_write(
+            update(s.catalog_column)
+            .where(
+                s.catalog_column.c.table_id == table_id,
+                s.catalog_column.c.name.in_(names),
+            )
+            .values(dict.fromkeys(VALUE_PROFILE_COLUMNS))
+        )
 
 
 def replace_column_descriptions(
@@ -649,6 +658,15 @@ def replace_column_descriptions(
         )
         names.extend(row["name"] for row in rows)
     return names
+
+
+def store_profiled_key(table_id: str, names: list[str] | None) -> None:
+    """Replace the last verified composite key without changing declared keys."""
+    store().query_write(
+        update(s.catalog_table)
+        .where(s.catalog_table.c.id == table_id)
+        .values(profiled_key=names)
+    )
 
 
 def store_column_uniqueness(table_id: str, uniqueness: dict[str, bool]) -> None:
@@ -1127,6 +1145,7 @@ def fetch_all_tables_without_term(
             s.catalog_table.c.name,
             s.catalog_table.c.description,
             s.catalog_table.c.pk,
+            s.catalog_table.c.profiled_key,
             s.catalog_schema.c.name.label("schema_name"),
         )
         .select_from(_table_join())
@@ -1340,6 +1359,7 @@ def fetch_tables_by_ids(table_ids: list[str]) -> list[dict[str, Any]]:
                 table_description_certified_expr().label("description_certified"),
                 s.catalog_table.c.pk,
                 s.catalog_table.c.partition_columns,
+                s.catalog_table.c.profiled_key,
                 s.catalog_database.c.name.label("database_name"),
                 s.catalog_schema.c.name.label("schema_name"),
                 s.catalog_column.c.id.label("column_id"),
@@ -1390,6 +1410,7 @@ def fetch_tables_by_ids(table_ids: list[str]) -> list[dict[str, Any]]:
                 # which costs it every edge and makes it unusable in
                 # `FOR EACH`. It has to survive every path to relevant_tables.
                 "pk": row.get("pk") or [],
+                "profiled_key": row.get("profiled_key"),
                 # NULL is "not settled" and stays None; an empty list is
                 # "settled, not partitioned". Readers render neither.
                 "partition_columns": row.get("partition_columns"),

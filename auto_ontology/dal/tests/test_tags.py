@@ -1086,9 +1086,20 @@ def test_clear_values_of_pii_columns_clears_tagged_columns_once(
     }
     email = _add(s.catalog_column, table_id=tagged.table, name="email", **profile)
     status = _add(s.catalog_column, table_id=tagged.table, name="status", **profile)
+    store().query_write(
+        s.catalog_table.update()
+        .where(s.catalog_table.c.id == tagged.table)
+        .values(profiled_key=["email", "status"])
+    )
     tagged.label(column_id=email)
 
     assert clear_values_of_pii_columns() == 1
+    (table,) = store().query_read(
+        select(s.catalog_table.c.profiled_key).where(
+            s.catalog_table.c.id == tagged.table
+        )
+    )
+    assert table["profiled_key"] is None
 
     rows = {
         row["id"]: row

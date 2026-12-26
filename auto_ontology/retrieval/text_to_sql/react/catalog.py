@@ -627,8 +627,20 @@ def _sql_name(*parts: str | None, dialect: str = "") -> str:
     )
 
 
+def _table_key(table: dict) -> list[str]:
+    """Prefer DDL. A profiled key needs all its columns still in view."""
+    if declared := table.get("pk"):
+        return list(declared)
+    profiled = table.get("profiled_key") or []
+    if profiled and set(profiled) <= {
+        c.get("name") for c in table.get("columns") or []
+    }:
+        return profiled
+    return []
+
+
 def _composite_key_lines(table: dict, dialect: str = "") -> list[str]:
-    """*table*'s declared keys of more than one column, one line each.
+    """*table*'s keys of more than one column, one line each.
 
     Each column of such a key is marked on its own line at most as referencing
     one table; this line says the columns are a key only together, so a join
@@ -639,9 +651,10 @@ def _composite_key_lines(table: dict, dialect: str = "") -> list[str]:
     def names(columns: Iterable[str]) -> str:
         return ", ".join(_sql_name(c, dialect=dialect) for c in columns)
 
-    keys = [str(k) for k in table.get("pk") or []]
+    keys = _table_key(table)
     if len(keys) > 1:
-        lines.append(f"  PRIMARY KEY ({names(keys)})")
+        suffix = "" if table.get("pk") else " (profiled)"
+        lines.append(f"  PRIMARY KEY ({names(keys)}){suffix}")
     for key in table.get("composite_fks") or []:
         pairs = key.get("pairs") or []
         referenced = _sql_name(
@@ -731,7 +744,7 @@ def _shown_columns(table: dict, matched: set[str]) -> tuple[list[dict], int]:
     cap = config.max_columns_per_table()
     if len(columns) <= cap:
         return columns, 0
-    keys = {str(k) for k in table.get("pk") or []}
+    keys = set(_table_key(table))
     lowered = {m.lower() for m in matched}
     partition = _partition_lowered(table)
 
@@ -811,7 +824,7 @@ def _short_table_block(table: dict, matched: set[str], *, dialect: str = "") -> 
         header += (
             f" — {_described(table['description'], table.get('description_certified'))}"
         )
-    keys = {str(k) for k in table.get("pk") or []}
+    keys = set(_table_key(table))
     key_marks = _key_marks(table)
     lowered = {m.lower() for m in matched}
     columns = list(table.get("columns") or [])

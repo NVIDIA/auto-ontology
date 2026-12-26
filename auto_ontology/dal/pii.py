@@ -8,7 +8,17 @@ from __future__ import annotations
 
 from typing import Any
 
-from sqlalchemy import ColumnElement, Select, Text, exists, literal, not_, or_, select
+from sqlalchemy import (
+    ColumnElement,
+    Select,
+    Text,
+    any_,
+    exists,
+    literal,
+    not_,
+    or_,
+    select,
+)
 from sqlalchemy.dialects.postgresql import insert
 
 from auto_ontology.dal import schema as s
@@ -133,15 +143,27 @@ def clear_values_of_pii_columns(column_ids: list[str] | None = None) -> int:
 
     cleared = 0
     for chunk in chunks:
-        conditions = [tagged, holding]
+        conditions = [tagged]
         if chunk is not None:
             conditions.append(s.catalog_column.c.id.in_(chunk))
-        rows = store().query_write(
-            s.catalog_column.update()
-            .where(*conditions)
-            .values(dict.fromkeys(VALUE_PROFILE_COLUMNS))
-            .returning(s.catalog_column.c.id)
-        )
+        with write_transaction():
+            store().query_write(
+                s.catalog_table.update()
+                .where(
+                    exists().where(
+                        *conditions,
+                        s.catalog_column.c.table_id == s.catalog_table.c.id,
+                        s.catalog_column.c.name == any_(s.catalog_table.c.profiled_key),
+                    )
+                )
+                .values(profiled_key=None)
+            )
+            rows = store().query_write(
+                s.catalog_column.update()
+                .where(*conditions, holding)
+                .values(dict.fromkeys(VALUE_PROFILE_COLUMNS))
+                .returning(s.catalog_column.c.id)
+            )
         cleared += len(rows)
     return cleared
 
