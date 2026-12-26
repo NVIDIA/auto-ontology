@@ -565,6 +565,7 @@ def find_unlinked_fk_columns(
             s.catalog_column.c.distinct_values,
             s.catalog_column.c.data_type,
             s.catalog_column.c.is_unique,
+            s.catalog_column.c.fk_check_pending,
             s.catalog_table.c.id.label("table_id"),
             s.catalog_table.c.name.label("table_name"),
             s.catalog_schema.c.name.label("schema_name"),

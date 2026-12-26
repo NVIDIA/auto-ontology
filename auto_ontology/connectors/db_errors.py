@@ -61,6 +61,11 @@ _CONNECTIVITY_MARKERS = (
     "server closed the connection",
     "consuming input failed",
     "the connection is closed",
+    # Postgres ending a session itself: a restart, or an administrator.
+    "terminating connection due to",
+    # MySQL.
+    "lost connection to mysql server",
+    "mysql server has gone away",
     "name or service not known",
     "temporary failure in name resolution",
     # Microsoft ODBC drivers (Fabric, SQL Server).
@@ -73,6 +78,14 @@ _CONNECTIVITY_MARKERS = (
 # at us: markers are multi-word English, so they reach an error message as
 # something the caller quoted, not as an identifier.
 _QUOTED_LITERAL = re.compile(r"""'([^']*)'|"([^"]*)"|`([^`]*)`""")
+
+# Unlike the markers above, a name can contain these (``request_timeout_ms``).
+# Matching only from a word's start keeps a very long word from costing a scan
+# per character. The groups around the word are a quote, or the dots of a cut.
+_TIMEOUT = re.compile(
+    r"""(\.{3}|["'`]|)(?<![\w$])([\w$]*(timeout|timed out)[\w$]*)(\.{3}|["'`]|)"""
+)
+_QUOTES = frozenset("\"'`")
 
 
 def _collapse(text: str) -> str:
@@ -153,4 +166,38 @@ def is_infrastructure_error(
     )
 
 
-__all__ = ["is_infrastructure_error", "is_session_lost"]
+def is_timeout_error(error: BaseException | str, statement: str | None = None) -> bool:
+    """Whether *error* says that something ran out of time.
+
+    An echo of the whole *statement* is dropped first. A driver may also echo
+    only its names, which may contain ``timeout``: a word that is one of them
+    says nothing. The echo may be cut short, as Postgres does
+    (``LINE 1: ... IN (SELECT "request_timeout_...``), so part of a name is one
+    too, but only next to the cut: dots, or a quote without its pair.
+    ``TIMEOUT_EXCEEDED`` elsewhere is a diagnosis even when a table is
+    called ``timeout_exceeded_events``. So is a plain ``timeout`` without
+    quotes, which is how servers report one, while a word in quotes is always
+    a name or a value (``converting the varchar value 'TIMEOUT'``).
+    """
+    sent = _collapse(statement or "")
+    names = {word for _, word, _, _ in _TIMEOUT.findall(sent)}
+    # Not ``_diagnosis(error, statement)``: that drops each quoted name as well,
+    # so a column called "timeout" would empty "due to statement timeout".
+    text = _diagnosis(error)
+    if sent:
+        text = text.replace(sent, " ")
+
+    def is_echo(before: str, word: str, marker: str, after: str) -> bool:
+        quoted = (before in _QUOTES, after in _QUOTES)
+        if all(quoted):
+            return True
+        if word == marker and not any(quoted):
+            return False
+        return word in names or (
+            bool(before or after) and any(word in name for name in names)
+        )
+
+    return any(not is_echo(*match) for match in _TIMEOUT.findall(text))
+
+
+__all__ = ["is_infrastructure_error", "is_session_lost", "is_timeout_error"]

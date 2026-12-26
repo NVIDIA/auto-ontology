@@ -1875,6 +1875,23 @@ def process_table(
             sorted(not_useful_names),
         )
 
+    # A table whose columns are all foreign keys has no Term, so every compile
+    # reads it again. Those already linked, or still to be checked, stay foreign
+    # keys even if the model does not name them this time: an ordinary attribute
+    # is never checked, and keeps the table from being found as a bridge.
+    kept_fk_names = {
+        col["name"]
+        for col in ctx.get("columns", [])
+        if col.get("is_suspected_foreign_key") and not col.get("is_foreign_key_target")
+    } - (all_fk_names | not_useful_names)
+    if kept_fk_names:
+        logger.info(
+            "[%s] foreign key(s) kept from an earlier compile: %s",
+            table_name,
+            sorted(kept_fk_names),
+        )
+        all_fk_names |= kept_fk_names
+
     column_names = {col.get("name") for col in ctx.get("columns", [])}
     key_names = (
         all_fk_names

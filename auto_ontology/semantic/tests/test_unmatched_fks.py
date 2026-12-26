@@ -214,6 +214,31 @@ def test_table_without_a_term_gets_one(store) -> None:
     store["merge"].assert_not_called()
 
 
+def test_a_deferred_column_is_left_unlinked(store: dict[str, MagicMock]) -> None:
+    store["unlinked"].return_value = [
+        _unlinked("employees", "manager_id"),
+        _unlinked("employees", "legacy_ref"),
+        _unlinked("employee_project", "employee_id"),
+        _unlinked("employee_project", "project_id"),
+    ]
+
+    attached = unmatched_fks.attach_unmatched_fk_columns(
+        "hr",
+        deferred_column_ids=frozenset(
+            {
+                "employees.manager_id",
+                "employee_project.employee_id",
+                "employee_project.project_id",
+            }
+        ),
+    )
+
+    assert attached == 1
+    assert store["merge"].call_args.kwargs["source_column"] == "legacy_ref"
+    # The junction table has nothing to attach, so it gets no Term.
+    store["extract"].assert_not_called()
+
+
 def test_nothing_unlinked_writes_nothing(store) -> None:
     store["unlinked"].return_value = []
 

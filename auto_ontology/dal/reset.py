@@ -27,7 +27,7 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass
 
-from sqlalchemy import delete, select, union
+from sqlalchemy import delete, select, union, update
 
 from auto_ontology.dal import schema as s
 from auto_ontology.dal.column_attribute_reviews import (
@@ -234,11 +234,24 @@ def delete_semantic_layer(database_name: str | None = None) -> int:
 
 
 def _delete_semantic_rows(database_name: str | None) -> int:
-    """The transactional half: semantic rows only, no embeddings."""
+    """The transactional half: semantic rows only, no embeddings.
+
+    Foreign key checks an earlier compile left pending go with them, so the next
+    one starts from the model's own reading of each table.
+    """
+    no_pending_checks = (
+        update(s.catalog_column)
+        .where(s.catalog_column.c.fk_check_pending)
+        .values(fk_check_pending=False)
+    )
     if database_name is None:
         deleted = _delete_all_semantic()
     else:
         deleted = _delete_scoped_semantic(database_name)
+        no_pending_checks = no_pending_checks.where(
+            s.catalog_column.c.table_id.in_(_table_ids(database_name))
+        )
+    store().query_write(no_pending_checks)
     logger.info(
         "delete_semantic_layer: removed %d semantic rows for database %s",
         deleted,

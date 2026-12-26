@@ -17,11 +17,14 @@ you nothing about whether it works. Hence the hand-built bridge fixture below.
 
 from __future__ import annotations
 
+import json
 import os
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
+from unittest.mock import MagicMock
 
+import pandas as pd
 import pytest
 
 pytest.importorskip("sqlalchemy")
@@ -484,6 +487,7 @@ def test_fk_stages_wait_for_a_declared_target_that_rolled_back(
     )
     monkeypatch.setattr(unmatched_fks, "is_flag_enabled", lambda _key: False)
     failed_ids = frozenset({world.tables["customers"]})
+    d.set_pending_fk_checks({source, backup}, {source})
     semantic_fk.resolve_semantic_fks(world.prefix, excluded_table_ids=failed_ids)
     unmatched_fks.attach_unmatched_fk_columns(
         world.prefix, excluded_table_ids=failed_ids
@@ -494,6 +498,8 @@ def test_fk_stages_wait_for_a_declared_target_that_rolled_back(
     assert {source, backup} <= {
         row["id"] for row in find_unlinked_fk_columns(world.prefix)
     }
+    # Neither was looked at, so the check pending from before still is.
+    assert _pending_checks(world) == {"orders.customer_id"}
     healthy_fk = select(s.column__semantic_fk.c.attribute_id).where(
         s.column__semantic_fk.c.column_id == world.columns["order_tag.tag_id"]
     )
@@ -515,6 +521,282 @@ def test_fk_stages_wait_for_a_declared_target_that_rolled_back(
     assert {
         (row["column_id"], row["attribute_id"]) for row in store().query_read(edges)
     } == expected_edges
+    assert _pending_checks(world) == set()
+
+
+def test_columns_whose_count_could_not_run_are_linked_by_a_later_compile(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Whole compiles over a source too slow to count, then one that answers.
+
+    ``transfers`` is a junction: with both of its columns deferred it has no
+    Term, so the stages after FK resolution have to pass over it, and the next
+    compile runs its table step again. The model names its keys only the first
+    time, and later calls one the table's own key; they must not become ordinary
+    attributes for that.
+    """
+    from auto_ontology.dal.attributes import (
+        find_column_attribute_by_column_id,
+        find_unlinked_fk_columns,
+        merge_column_attribute,
+    )
+    from auto_ontology.dal.terms import upsert_table_term
+    from auto_ontology.semantic import attribute_descriptions, bridge_tables
+    from auto_ontology.semantic import compile as compile_mod
+    from auto_ontology.semantic import (
+        fk_suggester,
+        pipeline,
+        semantic_fk,
+        unmatched_fks,
+        visit_enter,
+    )
+    from auto_ontology.semantic.models import (
+        FkAndPkResult,
+        PotentialFkSuggestion,
+        TableTermsResult,
+        TermAttributeAssignment,
+        TermProposal,
+    )
+
+    def build(name: str) -> World:
+        w = World(f"{world.prefix}-{name}")
+        # Stored values that cannot be compared: only a count over the full
+        # columns can confirm the link.
+        w.table("accounts")
+        w.column(
+            "accounts",
+            "account_id",
+            is_unique=True,
+            distinct_values=json.dumps(list(range(1, 21))),
+        )
+        w.table("payments")
+        w.column("payments", "amount")
+        w.column("payments", "account_id", 2, distinct_values="[1000, 1003]")
+        w.table("transfers")
+        w.column("transfers", "from_account_id")
+        w.column("transfers", "to_account_id", 2)
+        for table, column in (("accounts", "account_id"), ("payments", "amount")):
+            term = f"{w.prefix}-{table}"
+            assert upsert_table_term(term, "", w.tables[table]) is not None
+            assert merge_column_attribute(
+                term_name=term,
+                table_id=w.tables[table],
+                source_column=column,
+                attr_name=f"{w.prefix}-{column}",
+                datatype="integer",
+            )
+        return w
+
+    def unlinked(w: World) -> set[str]:
+        return {row["id"] for row in find_unlinked_fk_columns(w.prefix)}
+
+    down, other = build("down"), build("other")
+    keys = {
+        w.prefix: find_column_attribute_by_column_id(w.columns["accounts.account_id"])
+        for w in (down, other)
+    }
+    source = MagicMock(dialect="postgres", supports_statement_timeout=False)
+    source.qualify.side_effect = lambda _schema, table: f'"{table}"'
+    count = MagicMock(side_effect=TimeoutError("statement timeout"))
+
+    def execute(sql: str) -> pd.DataFrame:
+        if "COUNT(*)" in sql:
+            return count()
+        return pd.DataFrame({"v": [1000, 1003] if "DISTINCT" in sql else [1]})
+
+    source.execute.side_effect = execute
+
+    monkeypatch.setattr(compile_mod, "load_domain_summary", lambda _db: None)
+    monkeypatch.setattr(pipeline, "load_domain_summary", lambda _db: None)
+    monkeypatch.setattr(compile_mod, "build_semantic_embedder", lambda _db: None)
+    monkeypatch.setattr(compile_mod, "resolve_extension_tables", lambda *_a: 0)
+    monkeypatch.setattr(
+        compile_mod, "is_flag_enabled", lambda key: key != "term_families_enabled"
+    )
+    for module in (pipeline, semantic_fk):
+        monkeypatch.setattr(
+            module,
+            "is_flag_enabled",
+            lambda key: key == "semantic_fk_validation_enabled",
+        )
+    for module in (visit_enter, semantic_fk):
+        monkeypatch.setattr(module, "_resolve_connector", lambda _db: source)
+    nominate = MagicMock(
+        side_effect=[
+            FkAndPkResult(
+                fk_suggestions=[
+                    PotentialFkSuggestion(column_name=name, rationale="an account")
+                    for name in ("from_account_id", "to_account_id")
+                ]
+            ),
+            FkAndPkResult(),
+            FkAndPkResult(),
+            FkAndPkResult(pk_column_names=["from_account_id"]),
+        ]
+    )
+    monkeypatch.setattr(fk_suggester, "get_llm_client", MagicMock())
+    monkeypatch.setattr(fk_suggester, "invoke_with_structured_output", nominate)
+    monkeypatch.setattr(semantic_fk, "_build_retriever", lambda _db: object())
+    monkeypatch.setattr(
+        semantic_fk,
+        "_vector_hits",
+        lambda _col, _retriever, db, **_k: [
+            {"metadata": {"id": keys[db], "table_id": "accounts"}}
+        ],
+    )
+    monkeypatch.setattr(
+        semantic_fk, "_llm_pick_hit", lambda _col, hits, **_k: hits[0]["metadata"]["id"]
+    )
+    no_model = MagicMock(side_effect=EnvironmentError("no model configured"))
+    monkeypatch.setattr(semantic_fk, "get_llm_client", no_model)
+    monkeypatch.setattr(unmatched_fks, "is_flag_enabled", lambda _key: False)
+    extract_term = MagicMock(
+        side_effect=lambda _table, _ctx, specs, **_k: TableTermsResult(
+            terms=[
+                TermProposal(
+                    name=f"{world.prefix}-Transfer",
+                    attributes=[
+                        TermAttributeAssignment(
+                            source_column=spec.source_column, display_name=spec.name
+                        )
+                        for spec in specs
+                    ],
+                )
+            ]
+        )
+    )
+    for module in (visit_enter, unmatched_fks):
+        monkeypatch.setattr(module, "extract_term", extract_term)
+    monkeypatch.setattr(
+        attribute_descriptions, "describe_columns", lambda *_a, **_k: {}
+    )
+    bridge = MagicMock(return_value=None)
+    monkeypatch.setattr(bridge_tables, "_generate_bridge_sql_attribute", bridge)
+
+    pending = {
+        down.columns[name]
+        for name in (
+            "payments.account_id",
+            "transfers.from_account_id",
+            "transfers.to_account_id",
+        )
+    }
+    untouched = unlinked(other)
+    try:
+        # A source that is always too slow defers its columns every time.
+        for _ in range(2):
+            compile_mod.run_semantic_compilation(down.prefix)
+            assert unlinked(down) == pending
+        # A compile that cannot search for a target does not use the retry up.
+        with monkeypatch.context() as offline:
+            offline.setattr(semantic_fk, "_build_retriever", lambda _db: None)
+            compile_mod.run_semantic_compilation(down.prefix)
+        assert unlinked(down) == pending
+        extract_term.assert_not_called()
+        bridge.assert_not_called()
+        assert "transfers" in _by_name(d.fetch_all_tables_without_term(down.prefix))
+        assert unlinked(other) == untouched
+
+        count.side_effect = None
+        count.return_value = pd.DataFrame({"total": [100], "matched": [100]})
+        compile_mod.run_semantic_compilation(down.prefix)
+
+        assert nominate.call_count == 4
+        assert unlinked(down) == set()
+        edges = select(
+            s.column__semantic_fk.c.column_id, s.column__semantic_fk.c.attribute_id
+        ).where(s.column__semantic_fk.c.column_id.in_(pending))
+        assert {
+            (row["column_id"], row["attribute_id"]) for row in store().query_read(edges)
+        } == {(column, keys[down.prefix]) for column in pending}
+        # With its keys linked, the junction is found as a bridge table.
+        assert [call.args[0]["table_name"] for call in bridge.call_args_list] == [
+            "transfers"
+        ]
+        assert unlinked(other) == untouched
+    finally:
+        store().query_write(
+            s.catalog_database.delete().where(
+                s.catalog_database.c.name.in_([down.prefix, other.prefix])
+            )
+        )
+
+
+@pytest.mark.parametrize("lost_to", ["failure", "reset"])
+def test_a_table_of_only_its_own_key_columns_gets_its_term_back(
+    world: World, monkeypatch: pytest.MonkeyPatch, lost_to: str
+) -> None:
+    """Stored key values do not make a column a suspected foreign key.
+
+    ``calendar`` holds nothing but its composite key, whose values are stored
+    before its Term is written. A compile that fails in between, or a semantic
+    reset later, leaves the values without the Term.
+    """
+    from auto_ontology.dal import reset
+    from auto_ontology.dal.attributes import find_column_attribute_by_column_id
+    from auto_ontology.semantic import fk_suggester, pipeline, visit_enter
+    from auto_ontology.semantic.models import (
+        FkAndPkResult,
+        TableTermsResult,
+        TermAttributeAssignment,
+        TermProposal,
+    )
+
+    w = World(f"{world.prefix}-keys")
+    w.table("calendar", pk=["year", "month"])
+    columns = [w.column("calendar", "year"), w.column("calendar", "month", 2)]
+    source = MagicMock(dialect="postgres", supports_statement_timeout=False)
+    source.qualify.side_effect = lambda _schema, table: f'"{table}"'
+    source.execute.return_value = pd.DataFrame({"v": [1, 2, 3]})
+    terms = TableTermsResult(
+        terms=[
+            TermProposal(
+                name=f"{w.prefix}-Month",
+                attributes=[
+                    TermAttributeAssignment(
+                        source_column=name, display_name=f"{w.prefix}-{name}"
+                    )
+                    for name in ("year", "month")
+                ],
+            )
+        ]
+    )
+    first = RuntimeError("model unavailable") if lost_to == "failure" else terms
+    monkeypatch.setattr(pipeline, "load_domain_summary", lambda _db: None)
+    monkeypatch.setattr(
+        pipeline, "is_flag_enabled", lambda key: key == "semantic_fk_validation_enabled"
+    )
+    monkeypatch.setattr(visit_enter, "_resolve_connector", lambda _db: source)
+    monkeypatch.setattr(
+        visit_enter, "extract_term", MagicMock(side_effect=[first, terms])
+    )
+    monkeypatch.setattr(fk_suggester, "get_llm_client", MagicMock())
+    monkeypatch.setattr(
+        fk_suggester, "invoke_with_structured_output", lambda *_a, **_k: FkAndPkResult()
+    )
+    monkeypatch.setattr(reset, "_delete_semantic_vectors", lambda _db: 0)
+
+    try:
+        if lost_to == "failure":
+            with pytest.raises(pipeline.TableCompilationError):
+                pipeline.compile_semantic_layer(w.prefix)
+        else:
+            pipeline.compile_semantic_layer(w.prefix)
+            reset.delete_semantic_layer(w.prefix)
+        stored = select(s.catalog_column.c.distinct_values).where(
+            s.catalog_column.c.id.in_(columns)
+        )
+        assert all(row["distinct_values"] for row in store().query_read(stored))
+        assert "calendar" in _by_name(d.fetch_all_tables_without_term(w.prefix))
+
+        pipeline.compile_semantic_layer(w.prefix)
+
+        assert d.fetch_all_tables_without_term(w.prefix) == []
+        assert all(find_column_attribute_by_column_id(column) for column in columns)
+    finally:
+        store().query_write(
+            s.catalog_database.delete().where(s.catalog_database.c.id == w.db)
+        )
 
 
 def test_tables_without_term_scopes_to_one_database(world) -> None:
@@ -779,6 +1061,50 @@ def test_tables_by_ids_reads_an_empty_list_only_for_the_empty_column_mark(
 # --------------------------------------------------------------------------
 # fetch_table_context
 # --------------------------------------------------------------------------
+
+
+def test_table_context_marks_linked_and_unchecked_foreign_keys(world: World) -> None:
+    """Not a column that merely has stored key values, as a table's own key does."""
+    d.store_column_distinct_values(world.tables["orders"], {"order_id": [1, 2]})
+    customer_id = world.columns["orders.customer_id"]
+    d.set_pending_fk_checks({customer_id}, {customer_id})
+    _link(
+        s.column__semantic_fk,
+        column_id=world.columns["orders.total"],
+        attribute_id=world.attribute("total"),
+    )
+
+    columns = d.fetch_table_context(world.tables["orders"])["columns"]
+
+    assert {c["name"]: c["is_suspected_foreign_key"] for c in columns} == {
+        "order_id": False,
+        "customer_id": True,
+        "total": True,
+    }
+
+
+def _pending_checks(world: World) -> set[str]:
+    rows = store().query_read(
+        select(s.catalog_column.c.id).where(s.catalog_column.c.fk_check_pending)
+    )
+    pending = {row["id"] for row in rows}
+    return {name for name, column in world.columns.items() if column in pending}
+
+
+def test_only_the_columns_looked_at_change_their_pending_flag(world: World) -> None:
+    customer, order, tag = (
+        world.columns[name]
+        for name in ("orders.customer_id", "order_tag.order_id", "order_tag.tag_id")
+    )
+
+    d.set_pending_fk_checks({customer, order, tag}, {customer, tag})
+    assert _pending_checks(world) == {"orders.customer_id", "order_tag.tag_id"}
+
+    d.set_pending_fk_checks({order, tag}, {order})
+    assert _pending_checks(world) == {"orders.customer_id", "order_tag.order_id"}
+
+    d.set_pending_fk_checks(set(), set())
+    assert _pending_checks(world) == {"orders.customer_id", "order_tag.order_id"}
 
 
 def test_table_context_returns_columns_and_outgoing_fks(world) -> None:

@@ -1097,6 +1097,82 @@ def test_process_table_skips_fk_columns(
     mock_upsert_term.assert_not_called()
 
 
+def _suspect(name: str, **marks: Any) -> dict[str, Any]:
+    return {
+        "name": name,
+        "data_type": "integer",
+        "is_suspected_foreign_key": True,
+        **marks,
+    }
+
+
+@pytest.mark.parametrize(
+    ("columns", "named", "named_pk", "ordinary"),
+    [
+        pytest.param([_suspect("a"), _suspect("b")], [], [], [], id="named-before"),
+        pytest.param([_suspect("a"), _suspect("b")], ["a"], [], [], id="one-again"),
+        pytest.param(
+            [_suspect("a"), _suspect("b")],
+            ["b"],
+            ["a"],
+            [],
+            id="now-the-tables-own-key",
+        ),
+        pytest.param(
+            [_suspect("a"), _suspect("b", is_suspected_foreign_key=False)],
+            [],
+            [],
+            ["b"],
+            id="beside-an-ordinary-column",
+        ),
+        pytest.param(
+            [_suspect("a", is_foreign_key_target=True), _suspect("b")],
+            [],
+            [],
+            ["a"],
+            id="referenced-by-another-table",
+        ),
+    ],
+)
+def test_process_table_keeps_the_foreign_keys_of_an_earlier_compile(
+    columns: list[dict[str, Any]],
+    named: list[str],
+    named_pk: list[str],
+    ordinary: list[str],
+) -> None:
+    from auto_ontology.semantic.models import (
+        PotentialFkResult,
+        PotentialFkSuggestion,
+        TableTermsResult,
+    )
+
+    suggested = PotentialFkResult(
+        suggestions=[
+            PotentialFkSuggestion(column_name=name, rationale="") for name in named
+        ],
+        pk_column_names=named_pk,
+    )
+    with (
+        patch(
+            "auto_ontology.semantic.visit_enter.suggest_potential_foreign_keys",
+            return_value=suggested,
+        ),
+        patch(
+            "auto_ontology.semantic.visit_enter.extract_term",
+            return_value=TableTermsResult(terms=[]),
+        ) as extract,
+    ):
+        process_table(
+            {"id": "t1", "name": "pairs", "schema_name": ""},
+            {"columns": columns, "fks": []},
+            domain_summary=None,
+            generate_descriptions=False,
+        )
+
+    specs = extract.call_args.args[2] if extract.called else []
+    assert [spec.source_column for spec in specs] == ordinary
+
+
 def test_process_table_marks_a_wide_llm_junction() -> None:
     from auto_ontology.semantic.models import PotentialFkResult
 

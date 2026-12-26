@@ -10,6 +10,7 @@ import pytest
 
 from auto_ontology.utils import retriever as retriever_mod
 from auto_ontology.utils.embedding import EmbedParams
+from auto_ontology.vdb.postgres import VectorSearchError
 
 _REQUEST = httpx.Request("POST", "http://embed/v1/embeddings")
 
@@ -40,7 +41,11 @@ def test_classification(exc: Exception, transient: bool) -> None:
 
 
 class _Store:
-    def retrieval(self, vectors: list, top_k: int, where: Any) -> list[list[dict]]:
+    def retrieval(
+        self, vectors: list, top_k: int, where: Any, strict: bool = False
+    ) -> list[list[dict]]:
+        if strict:
+            raise VectorSearchError("down")
         return [[{"text": "orders", "metadata": {"id": "t1"}, "_distance": 0.1}]]
 
 
@@ -60,6 +65,15 @@ def _retriever(monkeypatch: pytest.MonkeyPatch, outcomes: list[Any]) -> Any:
 
     monkeypatch.setattr(retriever_mod, "embed_texts", _embed)
     return retriever_mod.Retriever(_Store(), EmbedParams("m", "http://embed"))
+
+
+def test_a_strict_query_raises_when_the_store_cannot_be_searched(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    retriever = _retriever(monkeypatch, [[1.0, 0.0]])
+
+    with pytest.raises(VectorSearchError):
+        retriever.query("orders", strict=True)
 
 
 def test_query_retries_a_timeout(

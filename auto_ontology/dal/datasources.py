@@ -19,13 +19,14 @@ Two shapes recur and are easy to break:
 from __future__ import annotations
 
 import logging
-from typing import Any, Sequence
+from typing import Any, Collection, Sequence
 
 import pandas as pd
 from sqlalchemy import (
     ColumnElement,
     Text,
     and_,
+    any_,
     case,
     column,
     distinct,
@@ -36,6 +37,7 @@ from sqlalchemy import (
     update,
 )
 from sqlalchemy import values as sa_values
+from sqlalchemy.dialects.postgresql import ARRAY
 
 from auto_ontology.dal import schema as s
 from auto_ontology.dal.session import store, write_transaction
@@ -776,6 +778,29 @@ def set_not_useful_columns(table_id: str, names: set[str]) -> None:
         update(s.catalog_column)
         .where(s.catalog_column.c.table_id == table_id)
         .values(is_not_useful=s.catalog_column.c.name.in_(sorted(names)))
+    )
+
+
+def set_pending_fk_checks(
+    column_ids: Collection[str], pending: Collection[str]
+) -> None:
+    """Flag exactly *pending* among *column_ids* as ``fk_check_pending``.
+
+    *column_ids* are the columns FK resolution looked at. Any other keeps the
+    flag it has, such as one whose table, or a table it refers to, failed.
+    """
+
+    def one_of(ids: Collection[str]) -> ColumnElement:
+        return any_(literal(sorted(ids), ARRAY(Text)))
+
+    is_pending = s.catalog_column.c.id == one_of(pending)
+    store().query_write(
+        update(s.catalog_column)
+        .where(
+            s.catalog_column.c.id == one_of(column_ids),
+            s.catalog_column.c.fk_check_pending != is_pending,
+        )
+        .values(fk_check_pending=is_pending)
     )
 
 
@@ -1567,11 +1592,20 @@ def fetch_table_context(table_id: str) -> dict[str, Any]:
     ``is_foreign_key_target`` marks a column some *other* column already points
     at; ``auto_ontology.semantic.fk_suggester`` drops those from the columns it offers the
     LLM, so it cannot propose an FK that inverts one the catalog already knows.
+
+    ``is_suspected_foreign_key`` marks a column FK resolution already linked, or
+    still has to check (``fk_check_pending``).
     """
     is_fk_target = (
         select(literal(1))
         .select_from(s.column__foreign_key)
         .where(s.column__foreign_key.c.target_column_id == s.catalog_column.c.id)
+        .exists()
+    )
+    is_linked = (
+        select(literal(1))
+        .select_from(s.column__semantic_fk)
+        .where(s.column__semantic_fk.c.column_id == s.catalog_column.c.id)
         .exists()
     )
     columns = [
@@ -1585,6 +1619,7 @@ def fetch_table_context(table_id: str) -> dict[str, Any]:
             "sample_values": r["sample_values"],
             "format": r["format"],
             "is_foreign_key_target": bool(r["is_foreign_key_target"]),
+            "is_suspected_foreign_key": r["is_suspected_foreign_key"],
         }
         for r in store().query_read(
             select(
@@ -1597,6 +1632,9 @@ def fetch_table_context(table_id: str) -> dict[str, Any]:
                 s.catalog_column.c.sample_values,
                 s.catalog_column.c.format,
                 is_fk_target.label("is_foreign_key_target"),
+                or_(s.catalog_column.c.fk_check_pending, is_linked).label(
+                    "is_suspected_foreign_key"
+                ),
             )
             .where(s.catalog_column.c.table_id == table_id)
             .order_by(s.catalog_column.c.ordinal_position, s.catalog_column.c.id)
