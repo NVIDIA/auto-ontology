@@ -90,10 +90,13 @@ class ToolContext:
     for, whether it ran or was accepted unrun for lack of budget.
 
     ``shown_tables`` is every table a ``retrieve`` result named — in a table
-    block, a JOIN route, a SIMILAR line or a definition's SQL — as lowercased
+    block, a JOIN route or a SIMILAR line — as lowercased
     ``(schema, name)``. It is wider than ``seen_tables`` on purpose: a bridge
     table on a join route or the other copy on a SIMILAR line is one the model
     is told to use, though its columns were never listed.
+
+    ``definition_tables`` keeps names shown in SQL separate by database. A
+    definition without an owner is visible but cannot authorize execution.
 
     ``shown_analyses`` holds each saved custom analysis (``id``, ``name``, full
     ``sql``) a ``retrieve`` result showed the model, keyed by id; it is what the
@@ -271,6 +274,9 @@ class ToolContext:
     prediction_refusal: str = ""
     pages: list[Any] = field(default_factory=list)
     shown_tables: set[tuple[str, str]] = field(default_factory=set)
+    definition_tables: dict[str | None, set[tuple[str, str]]] = field(
+        default_factory=dict
+    )
     shown_analyses: dict[str, dict[str, str]] = field(default_factory=dict)
     cost_status: Callable[[], str | None] | None = None
     can_run_queries: Callable[[], bool] | None = None
@@ -331,7 +337,12 @@ class ToolContext:
             self.shown_tables.add(((schema or "").lower(), name.lower()))
 
     def was_shown(
-        self, schema: str | None, name: str, owners: Collection[str] = ()
+        self,
+        schema: str | None,
+        name: str,
+        owners: Collection[str] = (),
+        *,
+        database_name: str | None = None,
     ) -> bool:
         """Whether a ``retrieve`` result named the table *schema*.*name* is.
 
@@ -345,5 +356,10 @@ class ToolContext:
         only = next(iter(owner_set)) if len(owner_set) == 1 else ""
         target = (schema or "").lower() or only
         return any(
-            shown == wanted and (s or only) == target for s, shown in self.shown_tables
+            shown == wanted and (s or only) == target
+            for tables in (
+                self.shown_tables,
+                self.definition_tables.get(database_name, ()),
+            )
+            for s, shown in tables
         )

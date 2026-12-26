@@ -55,6 +55,8 @@ from typing import Any, NamedTuple
 
 import sqlglot
 from sqlglot import exp
+from sqlglot.optimizer.eliminate_ctes import eliminate_ctes
+from sqlglot.optimizer.scope import traverse_scope
 
 from auto_ontology.catalog.constants import Labels
 from auto_ontology.dal.attributes import (
@@ -996,34 +998,45 @@ def _hop_tables(hops: list[dict]) -> set[tuple[str | None, str | None]]:
     }
 
 
-def _sql_tables(sql: str | None) -> set[tuple[str | None, str | None]]:
-    """Tables a definition's SQL names; none when it does not parse."""
+def _definition_owner(hit: dict) -> str | None:
+    """Expanded analyses and attributes carry ownership on their linked tables."""
+    owners = {
+        t.get("database_name")
+        for t in hit.get("relevant_tables") or []
+        if isinstance(t, dict) and t.get("database_name")
+    }
+    if owner := hit.get("database_name"):
+        owners.add(owner)
+    return owners.pop() if len(owners) == 1 else None
+
+
+def _tables_in_view(sql: str | None, dialect: str) -> set[tuple[str | None, str]]:
+    """Physical sources in the displayed SQL, not aliases or unused CTEs."""
     if not sql:
         return set()
+    shown = _clip(sql, _MAX_DEFINITION_CHARS)
+    clipped = len(shown) < len(" ".join(sql.split()))
+    tables = set()
     try:
-        statements = sqlglot.parse(sql)
-    except sqlglot.errors.SqlglotError:
+        for statement in sqlglot.parse(sql, read=dialect):
+            if statement is None:
+                continue
+            for scope in traverse_scope(eliminate_ctes(statement)):
+                for _, source in scope.selected_sources.values():
+                    if not isinstance(source, exp.Table) or not source.name:
+                        continue
+                    # _clip collapses whitespace. Check the actual table token,
+                    # not a same-named column or comment earlier in the SQL.
+                    if clipped:
+                        end = source.this.meta.get("end")
+                        if end is None or len(" ".join(sql[: end + 1].split())) >= len(
+                            shown
+                        ):
+                            continue
+                    tables.add((source.db or None, source.name))
+    except (sqlglot.errors.SqlglotError, ValueError):
         return set()
-    return {
-        (table.db or None, table.name)
-        for statement in statements
-        if statement is not None
-        for table in statement.find_all(exp.Table)
-    }
-
-
-def _tables_in_view(sql: str | None) -> set[tuple[str | None, str | None]]:
-    """The tables a definition's SQL names *and* the model is shown.
-
-    The SQL may be clipped for display (see :func:`_definition_block`), so a
-    table named only past the cut was never seen and must not count as in view.
-    """
-    shown = _clip(sql, _MAX_DEFINITION_CHARS).lower()
-    return {
-        (schema, name)
-        for schema, name in _sql_tables(sql)
-        if name and re.search(rf"(?<![\w$]){re.escape(name.lower())}(?![\w$])", shown)
-    }
+    return tables
 
 
 class _JoinRoute(NamedTuple):
@@ -1192,7 +1205,11 @@ def retrieve(ctx: ToolContext, query: str, kinds: list[str] | None = None) -> st
     past_limit = [
         _qualified(t)
         for t in found[config.max_tables_per_retrieve() :]
-        if not ctx.was_shown(t.get("schema_name"), str(t.get("name")))
+        if not ctx.was_shown(
+            t.get("schema_name"),
+            str(t.get("name")),
+            database_name=t.get("database_name"),
+        )
     ]
     revisited = [
         ctx.seen_tables[tid]
@@ -1223,9 +1240,11 @@ def retrieve(ctx: ToolContext, query: str, kinds: list[str] | None = None) -> st
     # nothing certified reads as before.
     definitions: list[tuple[str, set[tuple[str | None, str | None]]]] = []
     certified: list[tuple[str, set[tuple[str | None, str | None]]]] = []
+    definition_hits = []
     for hit in hits:
         if (block := _definition_block(hit)) is not None:
-            entry = (block, _tables_in_view(hit.get("sql")))
+            definition_hits.append((block, hit))
+            entry = (block, set())
             (certified if hit.get("certified") else definitions).append(entry)
     named: list[tuple[str, set[tuple[str | None, str | None]]]] = list(certified)
     named += [(new_blocks[str(t["id"])], own(t)) for t in new_tables]
@@ -1246,13 +1265,6 @@ def retrieve(ctx: ToolContext, query: str, kinds: list[str] | None = None) -> st
     ]
     named += definitions
     definitions = certified + definitions
-    analysis_by_block = {
-        block: hit
-        for hit in hits
-        if hit.get("label") == Labels.CUSTOM_ANALYSIS
-        and hit.get("id")
-        and (block := _definition_block(hit)) is not None
-    }
     earlier = [
         (_table_block(t, matched[str(t["id"])], True, dialect=dialect_of(t)), t)
         for t in revisited
@@ -1301,8 +1313,16 @@ def retrieve(ctx: ToolContext, query: str, kinds: list[str] | None = None) -> st
     ctx.sibling_pairs.update(
         warning.pair for warning in sibling_warnings if warning.line in kept
     )
-    for block, hit in analysis_by_block.items():
-        if kept.get(block) == block:
+    for block, hit in definition_hits:
+        if kept.get(block) != block:
+            continue
+        owner = _definition_owner(hit)
+        dialect = _dialect(ctx, owner) if owner else ""
+        ctx.definition_tables.setdefault(owner, set()).update(
+            ((schema or "").lower(), name.lower())
+            for schema, name in _tables_in_view(hit.get("sql"), dialect)
+        )
+        if hit.get("label") == Labels.CUSTOM_ANALYSIS and hit.get("id"):
             ctx.shown_analyses[str(hit["id"])] = {
                 "id": str(hit["id"]),
                 "name": hit.get("name") or hit.get("text") or "",

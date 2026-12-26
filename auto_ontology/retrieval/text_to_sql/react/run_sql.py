@@ -313,7 +313,11 @@ def catalog_for(ctx: ToolContext, connector: SQLDatabase) -> CatalogNames:
 
 
 def tables_not_shown(
-    statement: exp.Expression, ctx: ToolContext, catalog: CatalogNames
+    statement: exp.Expression,
+    ctx: ToolContext,
+    catalog: CatalogNames,
+    *,
+    database_name: str = "",
 ) -> list[str]:
     """Catalog tables *statement* reads that no ``retrieve`` result named.
 
@@ -330,7 +334,7 @@ def tables_not_shown(
             continue
         name = catalog_table(table.name, table.db or None, catalog)
         owners = catalog.schemas_with(name)
-        if ctx.was_shown(table.db or None, name, owners):
+        if ctx.was_shown(table.db or None, name, owners, database_name=database_name):
             continue
         if not table.db and len(owners) > 1:
             problems.append(
@@ -390,7 +394,15 @@ def check_query(ctx: ToolContext, connector: SQLDatabase, sql: str) -> CheckResu
             return CheckResult(problems, check.statement)
     if problems := _stale_reviewed_sql(ctx, connector, sql):
         return CheckResult(problems, check.statement)
-    return CheckResult(tables_not_shown(check.statement, ctx, catalog), check.statement)
+    return CheckResult(
+        tables_not_shown(
+            check.statement,
+            ctx,
+            catalog,
+            database_name=getattr(connector, "database_name", None) or "",
+        ),
+        check.statement,
+    )
 
 
 def _stale_reviewed_sql(
