@@ -4,11 +4,16 @@
 
 """Check the turns a reader actually sees after a committed refresh."""
 
+from __future__ import annotations
+
 import uuid
+from collections.abc import Callable, Iterator
+from typing import Any
 from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import pandas as pd
 import psycopg
 import pytest
 from auto_ontology.conversations import ingest
@@ -32,13 +37,13 @@ VEC = [1.0] + [0.0] * 2047
 
 
 @pytest.fixture
-def db():
+def db() -> Iterator[psycopg.Connection[Any]]:
     with psycopg.connect(get_postgres_connection_string(), autocommit=True) as conn:
         yield conn
 
 
 @pytest.fixture
-def demo(db):
+def demo(db: psycopg.Connection[Any]) -> Iterator[SimpleNamespace]:
     name = "booking_" + uuid.uuid4().hex[:14]
     vdb = PostgresVDB(
         connection_string=get_postgres_connection_string(),
@@ -46,13 +51,13 @@ def demo(db):
         schema_name="vdb",
     )
 
-    def embed(frame, params, **kw):
+    def embed(frame: pd.DataFrame, params: object, **kw: Any) -> Iterator[pd.DataFrame]:
         if not frame.empty:
             for item in frame.metadata:
                 item["embedding"] = VEC.copy()
             yield frame
 
-    def write(answer, when, scope=name):
+    def write(answer: str, when: str, scope: str = name) -> None:
         conv = Conversation(
             KEY,
             (
@@ -68,7 +73,7 @@ def demo(db):
         )
         assert ingest.run_conversation_ingest(conv, database_name=scope) == 1
 
-    def allow(scope=name, user="organizer"):
+    def allow(scope: str = name, user: str = "organizer") -> None:
         assert (
             db.execute(
                 "insert into conversation_upload(database_id,conversation_id,file_name,size_bytes,status,uploaded_by) select id,%s,'calendar',20,'ready',%s from catalog_database where name=%s",
@@ -77,7 +82,9 @@ def demo(db):
             == 1
         )
 
-    def context(scope=name, user="organizer", limited=True):
+    def context(
+        scope: str = name, user: str = "organizer", limited: bool = True
+    ) -> ToolContext:
         return ToolContext(
             connectors=[],
             database_name=scope,
@@ -113,13 +120,15 @@ def demo(db):
 
 
 @pytest.fixture(params=["named", "search"])
-def lookup(request):
+def lookup(request: pytest.FixtureRequest) -> Callable[[ToolContext], str]:
     if request.param == "named":
         return lambda ctx: cv.read_turn(ctx, KEY, 1)
     return lambda ctx: cv.conversation(ctx, "meeting")
 
 
-def test_later_correction_excluded(demo, lookup):
+def test_later_correction_excluded(
+    demo: SimpleNamespace, lookup: Callable[[ToolContext], str]
+) -> None:
     demo.write(ORIGINAL, JAN)
     demo.allow()
     old = demo.context()
@@ -130,7 +139,9 @@ def test_later_correction_excluded(demo, lookup):
     assert UPDATED not in lookup(old)
 
 
-def test_earlier_correction_visible_on_live_refresh(demo, lookup):
+def test_earlier_correction_visible_on_live_refresh(
+    demo: SimpleNamespace, lookup: Callable[[ToolContext], str]
+) -> None:
     demo.write(ORIGINAL, FEB)
     demo.allow()
     old = demo.context()
@@ -140,7 +151,11 @@ def test_earlier_correction_visible_on_live_refresh(demo, lookup):
     assert UPDATED in lookup(old)
 
 
-def test_scope_and_revoke(demo, db, lookup):
+def test_scope_and_revoke(
+    demo: SimpleNamespace,
+    db: psycopg.Connection[Any],
+    lookup: Callable[[ToolContext], str],
+) -> None:
     other = demo.name + "other"
     demo.write(ORIGINAL, JAN)
     demo.allow()
@@ -162,7 +177,9 @@ def test_scope_and_revoke(demo, db, lookup):
     assert UPDATED in lookup(demo.context(other))
 
 
-def test_same_day_refresh_and_reversion(demo, lookup):
+def test_same_day_refresh_and_reversion(
+    demo: SimpleNamespace, lookup: Callable[[ToolContext], str]
+) -> None:
     demo.write(ORIGINAL, JAN)
     demo.allow()
     for wanted, excluded in [
@@ -175,7 +192,9 @@ def test_same_day_refresh_and_reversion(demo, lookup):
         assert wanted in r and excluded not in r
 
 
-def test_receipt_not_permission(demo, db):
+def test_receipt_not_permission(
+    demo: SimpleNamespace, db: psycopg.Connection[Any]
+) -> None:
     demo.write(ORIGINAL, JAN)
     demo.allow()
     ctx = demo.context()
@@ -199,13 +218,20 @@ def test_receipt_not_permission(demo, db):
 
 
 @pytest.mark.parametrize("change", ["correct", "revoke", "restore_date"])
-def test_change_during_read_withholds_the_result(demo, db, lookup, change):
+def test_change_during_read_withholds_the_result(
+    demo: SimpleNamespace,
+    db: psycopg.Connection[Any],
+    lookup: Callable[[ToolContext], str],
+    change: str,
+) -> None:
     demo.write(ORIGINAL, JAN)
     demo.allow()
     ctx = demo.context()
     anchors = cv.turn_anchors
 
-    def interrupt(scope, *, owner):
+    def interrupt(
+        scope: str | None, *, owner: str | None
+    ) -> dict[tuple[str, int], str | None]:
         saved = anchors(scope, owner=owner)
         if change == "revoke":
             db.execute(
@@ -225,7 +251,12 @@ def test_change_during_read_withholds_the_result(demo, db, lookup, change):
 
 
 @pytest.mark.parametrize("expired", [False, True])
-def test_losing_writer_cannot_change_visible_text(db, demo, expired, request):
+def test_losing_writer_cannot_change_visible_text(
+    db: psycopg.Connection[Any],
+    demo: SimpleNamespace,
+    expired: bool,
+    request: pytest.FixtureRequest,
+) -> None:
     scope = "invitation_" + uuid.uuid4().hex[:12]
     request.addfinalizer(
         lambda: db.execute("delete from catalog_database where name=%s", (scope,))
@@ -233,7 +264,7 @@ def test_losing_writer_cannot_change_visible_text(db, demo, expired, request):
     start = datetime(2025, 1, 2, 12, tzinfo=timezone.utc)
     later = start + timedelta(days=1)
 
-    def run(label, when):
+    def run(label: str, when: datetime) -> dict[str, Any]:
         return service._ingest(
             [Turn("Where?", label, 1)],
             scope=scope,
@@ -245,7 +276,7 @@ def test_losing_writer_cannot_change_visible_text(db, demo, expired, request):
             source_version=when,
         )
 
-    def persist(conv, database_name, **kwargs):
+    def persist(conv: Conversation, database_name: str, **kwargs: Any) -> int:
         if conv.turns[0].answer == ORIGINAL:
             if expired:
                 assert (
