@@ -26,6 +26,7 @@ from typing import Any, Protocol
 
 import sqlglot
 from sqlglot import exp
+from sqlglot.dialects.dialect import Dialect, NormalizationStrategy
 
 from auto_ontology.connectors.base import SQLDatabase
 from auto_ontology.dal.datasources import (
@@ -186,7 +187,34 @@ def catalog_table(name: str, schema: str | None, catalog: CatalogNames) -> str:
     return name
 
 
-def find_unknown_names(statement: exp.Expression, catalog: CatalogNames) -> list[str]:
+def _effective_name(ident: Any, dialect: str | None) -> str:
+    """The name *ident* reads as in *dialect*: quoted exact, unquoted folded.
+
+    PostgreSQL folds an unquoted ``Stock`` to ``stock``, so looking it up
+    exact finds the quoted sibling ``"Stock"`` and checks the wrong columns.
+    Snowflake and Oracle fold the other way. Case-insensitive and
+    case-sensitive dialects keep the spelling; the catalog's unique-fold
+    fallback resolves those.
+    """
+    if not isinstance(ident, exp.Identifier):
+        return ""
+    name = ident.name
+    if not name or ident.quoted or not dialect:
+        return name
+    try:
+        strategy = Dialect.get_or_raise(dialect).normalization_strategy
+    except Exception:  # noqa: BLE001 — unknown dialect keeps the spelling
+        return name
+    if strategy is NormalizationStrategy.LOWERCASE:
+        return name.lower()
+    if strategy is NormalizationStrategy.UPPERCASE:
+        return name.upper()
+    return name
+
+
+def find_unknown_names(
+    statement: exp.Expression, catalog: CatalogNames, dialect: str | None = None
+) -> list[str]:
     """Tables and columns *statement* names that the catalog does not have.
 
     Qualified columns are checked against the table their qualifier points at.
@@ -202,16 +230,22 @@ def find_unknown_names(statement: exp.Expression, catalog: CatalogNames) -> list
     problems: list[str] = []
     tables: dict[str, list[str] | None] = {}
     for table in statement.find_all(exp.Table):
-        name = table.name
-        if not name or name.lower() in derived:
+        written = _effective_name(table.args.get("this"), dialect)
+        if not written or written.lower() in derived:
             continue
-        name = catalog_table(name, table.db or None, catalog)
-        columns = catalog.columns(name, table.db or None)
-        # Exact spelling is the key: "Stock" and stock in one schema are two
-        # tables, and a lowercased key let the second one's columns replace
-        # the first's. A differently-cased qualifier still resolves below,
-        # but only when it names one reference.
-        tables[table.alias_or_name] = columns
+        schema = _effective_name(table.args.get("db"), dialect) or None
+        name = catalog_table(written, schema, catalog)
+        columns = catalog.columns(name, schema)
+        # Effective spelling is the key: "Stock" and stock in one schema are
+        # two tables, and a lowercased key let the second one's columns
+        # replace the first's. An unquoted Stock already folded to stock
+        # above, so it keys with the table it actually reads.
+        alias = table.args.get("alias")
+        alias_name = _effective_name(
+            alias.this if isinstance(alias, exp.TableAlias) else None, dialect
+        )
+        tables[alias_name or written] = columns
+        tables.setdefault(written, columns)
         tables.setdefault(name, columns)
         if columns is None:
             problems.append(f"Unknown table: {table.sql()}")
@@ -227,23 +261,18 @@ def find_unknown_names(statement: exp.Expression, catalog: CatalogNames) -> list
         if qualifier:
             if qualifier.lower() in derived:
                 continue
-            # Only a quoted qualifier is exact: unquoted Stock folds to
-            # stock in Postgres, so matching it against "Stock" alone would
-            # reject a valid column. An unquoted qualifier is checked
-            # against every reference it could fold to, and reported only
-            # when the column is in none of them.
-            ident = column.args.get("table")
-            if (
-                isinstance(ident, exp.Identifier)
-                and ident.quoted
-                and qualifier in tables
-            ):
-                candidates = [tables[qualifier]]
+            # The qualifier folds the same way the table name did, so an
+            # unquoted Stock points at stock and a quoted "Stock" at its
+            # sibling. Only when no reference matches that spelling (a
+            # case-insensitive dialect) fall back to every folded match.
+            effective = _effective_name(column.args.get("table"), dialect)
+            if effective in tables:
+                candidates = [tables[effective]]
             else:
                 candidates = [
                     cols
                     for key, cols in tables.items()
-                    if key.lower() == qualifier.lower()
+                    if key.lower() == effective.lower()
                 ]
             if not candidates or any(cols is None for cols in candidates):
                 continue
@@ -320,7 +349,9 @@ def check_sql(sql: str, dialect: str | None, catalog: CatalogNames) -> CheckResu
     check = check_read_query(sql, dialect)
     if check.problems:
         return CheckResult(check.problems)
-    return CheckResult(find_unknown_names(check.statement, catalog), check.statement)
+    return CheckResult(
+        find_unknown_names(check.statement, catalog, dialect), check.statement
+    )
 
 
 def catalog_for(ctx: ToolContext, connector: SQLDatabase) -> CatalogNames:
@@ -345,7 +376,10 @@ def catalog_for(ctx: ToolContext, connector: SQLDatabase) -> CatalogNames:
 
 
 def tables_not_shown(
-    statement: exp.Expression, ctx: ToolContext, catalog: CatalogNames
+    statement: exp.Expression,
+    ctx: ToolContext,
+    catalog: CatalogNames,
+    dialect: str | None = None,
 ) -> list[str]:
     """Catalog tables *statement* reads that no ``retrieve`` result named.
 
@@ -360,11 +394,14 @@ def tables_not_shown(
     for table in statement.find_all(exp.Table):
         if not table.name or table.name.lower() in derived:
             continue
-        name = catalog_table(table.name, table.db or None, catalog)
+        schema = _effective_name(table.args.get("db"), dialect) or None
+        name = catalog_table(
+            _effective_name(table.args.get("this"), dialect), schema, catalog
+        )
         owners = catalog.schemas_with(name)
-        if ctx.was_shown(table.db or None, name, owners):
+        if ctx.was_shown(schema, name, owners):
             continue
-        if not table.db and len(owners) > 1:
+        if not schema and len(owners) > 1:
             problems.append(
                 f"Ambiguous: {table.name} is in {', '.join(sorted(owners))}. "
                 "Name its schema."
@@ -422,7 +459,12 @@ def check_query(ctx: ToolContext, connector: SQLDatabase, sql: str) -> CheckResu
             return CheckResult(problems, check.statement)
     if problems := _stale_reviewed_sql(ctx, connector, sql):
         return CheckResult(problems, check.statement)
-    return CheckResult(tables_not_shown(check.statement, ctx, catalog), check.statement)
+    return CheckResult(
+        tables_not_shown(
+            check.statement, ctx, catalog, getattr(connector, "dialect", None)
+        ),
+        check.statement,
+    )
 
 
 def _stale_reviewed_sql(

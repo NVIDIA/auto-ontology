@@ -235,6 +235,30 @@ def test_case_distinct_tables_keep_their_own_qualifiers() -> None:
         catalog,
     ).problems
     assert len(neither) == 1 and neither[0].startswith("Unknown column: STOCK.nope")
+    # An unquoted table name folds before lookup: shop.Stock reads stock,
+    # so ticker is known and warehouse is not. Quoted stays exact.
+    assert (
+        tool.check_sql(
+            "SELECT s.ticker FROM shop.Stock AS s", "postgres", catalog
+        ).problems
+        == []
+    )
+    assert (
+        tool.check_sql("SELECT ticker FROM shop.Stock", "postgres", catalog).problems
+        == []
+    )
+    folded_wrong_table = tool.check_sql(
+        "SELECT s.warehouse FROM shop.Stock AS s", "postgres", catalog
+    ).problems
+    assert len(folded_wrong_table) == 1
+    assert folded_wrong_table[0].startswith("Unknown column: s.warehouse")
+    # A table function is not a catalog table.
+    assert (
+        tool.check_sql(
+            "SELECT g.n FROM generate_series(1, 10) AS g(n)", "postgres", catalog
+        ).problems
+        == []
+    )
 
 
 class _ThreeLevelConnector(SQLiteConnector):
@@ -544,6 +568,12 @@ def test_shards_and_partial_wildcards_check_as_the_wildcard_table(table: str) ->
 
     assert check.problems == []
     assert tool.tables_not_shown(check.statement, ctx, GA_CATALOG) == []
+    # The written shard name still qualifies columns against the wildcard.
+    if "*" not in table:
+        bogus = tool.check_sql(
+            f"SELECT {table}.bogus FROM `ga.{table}`", "bigquery", GA_CATALOG
+        )
+        assert bogus.problems == [f"Unknown column: {table}.bogus"]
 
 
 def test_a_shard_name_without_a_wildcard_table_stays_unknown() -> None:
