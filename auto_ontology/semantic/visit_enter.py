@@ -17,6 +17,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import date, datetime, time as dt_time
 from decimal import Decimal
+from itertools import combinations, islice
 from typing import TYPE_CHECKING, Any, Iterator, Sequence
 
 import pandas as pd
@@ -37,6 +38,7 @@ from auto_ontology.dal.datasources import (
     store_column_sample_values_complete,
     store_column_uniqueness,
     store_empty_column_marks,
+    store_profiled_key,
 )
 from auto_ontology.dal.pii import pii_tagged_column_ids
 from auto_ontology.dal.session import write_transaction
@@ -107,6 +109,10 @@ KEY_DISTINCT_VALUES_LIMIT = 20
 # as unique. Below 1 so a stray duplicate or a dirty row does not hide a key;
 # under 20 values it still means every value distinct.
 _UNIQUE_RATIO = 0.95
+
+# Bound both the quadratic search for triples and the full-table checks.
+_MAX_TRIPLE_COMPANIONS = 16
+_MAX_COMPOSITE_PROBES = 3
 # String sample values longer than this are persisted only when the column's
 # values repeat: in a mostly-distinct column a long value is prose (a comment,
 # a note), while in a repeating one it is a category or a name.
@@ -794,8 +800,8 @@ def _table_distinct_ratios(
     table_name: str,
     qualified: str,
     candidates: list[str],
-) -> dict[str, float]:
-    """The share of distinct non-null values each candidate holds in the table.
+) -> dict[str, tuple[float, bool]]:
+    """Each candidate's distinct ratio and whether it is present in every row.
 
     A first-rows sample cannot see a repeat past its prefix, so a column that
     looked unique there is measured once more over the whole table: one
@@ -823,7 +829,10 @@ def _table_distinct_ratios(
         if (quoted := quoted_identifier(name, dialect))
     )
     try:
-        df = execute_capped(connector, f"SELECT {counts} FROM {qualified}")
+        df = execute_capped(
+            connector, f"SELECT {counts}, COUNT(*) AS ao_rows FROM {qualified}"
+        )
+        rows = _read_count(df.iat[0, 2 * len(candidates)])
         measured = [
             (_read_count(df.iat[0, 2 * i]), _read_count(df.iat[0, 2 * i + 1]))
             for i in range(len(candidates))
@@ -840,10 +849,77 @@ def _table_distinct_ratios(
         return {}
     _sampling_breaker.record_uniqueness_success(connector)
     return {
-        name: distinct / non_null
+        name: (distinct / non_null, non_null == rows)
         for name, (non_null, distinct) in zip(candidates, measured)
         if non_null and distinct is not None
     }
+
+
+def _composite_candidates(samples: dict[str, list[str]]) -> Iterator[list[str]]:
+    """Try the most distinct column with the smallest separators first."""
+    if len(samples) < 2:
+        return
+    counts = {name: len(set(keys)) for name, keys in samples.items()}
+    anchor = max(counts, key=counts.__getitem__)
+    size = len(samples[anchor])
+    if counts[anchor] < 2:
+        return
+    # Even a constant in the sample may separate repeats beyond it when the
+    # leading column looked unique in the sample but failed its table check.
+    companions = [name for name in samples if name != anchor]
+    companions.sort(key=counts.__getitem__)
+    for name in companions:
+        if counts[anchor] * counts[name] < size:
+            continue
+        if len(set(zip(samples[anchor], samples[name]))) == size:
+            yield [anchor, name]
+    varying = [name for name in companions if counts[name] > 1]
+    for left, right in combinations(varying[:_MAX_TRIPLE_COMPANIONS], 2):
+        if counts[anchor] * counts[left] * counts[right] < size:
+            continue
+        if len(set(zip(samples[anchor], samples[left], samples[right]))) == size:
+            yield [anchor, left, right]
+
+
+def _confirmed_composite_key(
+    connector: "SQLDatabase", qualified: str, samples: dict[str, list[str]]
+) -> list[str] | None:
+    """Only a distinct, non-null tuple for every source row can be a key."""
+    dialect = getattr(connector, "dialect", None)
+    candidates = _composite_candidates(samples)
+    for names in islice(candidates, _MAX_COMPOSITE_PROBES):
+        if (
+            is_cancelled()
+            or _sampling_breaker.is_open(connector)
+            or _sampling_breaker.uniqueness_is_open(connector)
+        ):
+            break
+        quoted = [quoted_identifier(name, dialect) for name in names]
+        present = " AND ".join(f"{column} IS NOT NULL" for column in quoted)
+        # Oracle rejects an aggregate beside a scalar subquery without GROUP BY.
+        sql = (
+            f"SELECT n.ao_n, d.ao_d FROM "
+            f"(SELECT COUNT(*) AS ao_n FROM {qualified}) n CROSS JOIN "
+            f"(SELECT COUNT(*) AS ao_d FROM "
+            f"(SELECT DISTINCT {', '.join(quoted)} FROM {qualified} "
+            f"WHERE {present}) ao_keys) d"
+        )
+        try:
+            counts = execute_capped(connector, sql)
+            rows = _read_count(counts.iat[0, 0])
+            distinct = _read_count(counts.iat[0, 1])
+        except Exception as exc:
+            _sampling_breaker.record_failure(connector, exc, uniqueness=True)
+            logger.warning(
+                "Composite key check failed for %s (%s)", qualified, type(exc).__name__
+            )
+            break
+        if rows is None or distinct is None:
+            break
+        _sampling_breaker.record_uniqueness_success(connector)
+        if rows >= len(samples[names[0]]) and rows == distinct and not is_cancelled():
+            return names
+    return None
 
 
 def probe_ascending_distinct_values(
@@ -1130,7 +1206,8 @@ def calculate_columns_profiling(
     comes back):
 
     - ``profile_uniqueness`` (the ``data_profiling_enabled`` flag): compute and
-      persist ``is_unique`` and ``distinct_ratio``.
+      persist ``is_unique`` and ``distinct_ratio``. With distinct probing enabled,
+      also verify a candidate pair or triple when no single column is a key.
     - ``capture_sample_values`` (``columns_sample_values_enabled``): compute and
       persist ``sample_values``. The ``probe_distinct_values`` probe refines
       those values, so it runs only when this is on too.
@@ -1305,6 +1382,8 @@ def _profile_columns(
         _sampling_breaker.record_success(connector)
 
         if df is None or df.empty:
+            if profile_uniqueness and "profiled_key" in table:
+                store_profiled_key(table["id"], None)
             return {}
     # A sample shorter than the cap is the whole table. A percentage sample can
     # fall short of the cap, but is taken only from a table larger than it.
@@ -1326,6 +1405,9 @@ def _profile_columns(
     samples_complete: dict[str, bool] = {}
     uniqueness: dict[str, bool] = {}
     distinct_ratios: dict[str, float] = {}
+    find_key = profile_uniqueness and probe_distinct_values and not table.get("pk")
+    key_samples: dict[str, list[str]] = {}
+    non_null_columns: set[str] = set()
     date_formats: dict[str, str] = {}
 
     labels = list(df.columns)
@@ -1388,6 +1470,28 @@ def _profile_columns(
             continue
 
         declared_type = type_by_column.get(col_name)
+
+        # Keep the original row alignment. A dropped NULL shifts every tuple
+        # after it. Only integral values and short text are key candidates.
+        if len(keys) == len(df):
+            non_null_columns.add(col_name)
+        if (
+            find_key
+            and col_name in non_null_columns
+            and _is_distinct_countable(declared_type)
+            and not is_date_type(declared_type)
+            and not re.search(
+                r"\b(decimal|numeric|number|float|real|double|money)\b",
+                declared_type or "",
+                re.I,
+            )
+            and all(
+                type(v) is int
+                or (isinstance(v, str) and len(v) <= _MAX_SAMPLE_VALUE_LEN)
+                for v in values
+            )
+        ):
+            key_samples[col_name] = keys
 
         # A categorical text column gets its full distinct value set, the most
         # common first, so a tier or status the sample holds no row of (e.g.
@@ -1674,14 +1778,29 @@ def _profile_columns(
                 for name, unique in uniqueness.items()
                 if unique and _is_distinct_countable(type_by_column.get(name))
             ]
-            for name, ratio in _table_distinct_ratios(
+            for name, (ratio, present) in _table_distinct_ratios(
                 connector, table_name, qualified, candidates
             ).items():
+                # Uniqueness is measured among non-NULL values. A key, unlike
+                # that ratio, has to cover every row.
+                if not present:
+                    non_null_columns.discard(name)
+                    key_samples.pop(name, None)
                 uniqueness[name] = ratio >= _UNIQUE_RATIO
                 distinct_ratios[name] = ratio
                 profiling[name]["is_unique"] = uniqueness[name]
-        store_column_uniqueness(table_id, uniqueness)
-        store_column_distinct_ratios(table_id, distinct_ratios)
+        key = None
+        if find_key and not any(
+            distinct_ratios.get(name) == 1.0 for name in non_null_columns
+        ):
+            key = _confirmed_composite_key(connector, qualified, key_samples)
+        with write_transaction():
+            # The catalog snapshot can predate another profiling pass. A null
+            # hint in that snapshot does not mean there is nothing to clear.
+            if key or "profiled_key" in table:
+                store_profiled_key(table_id, key)
+            store_column_uniqueness(table_id, uniqueness)
+            store_column_distinct_ratios(table_id, distinct_ratios)
     if detect_date_formats:
         store_column_date_formats(table_id, date_formats)
 

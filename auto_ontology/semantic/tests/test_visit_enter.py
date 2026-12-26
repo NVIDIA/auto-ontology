@@ -3070,6 +3070,7 @@ class _UniquenessConnector(_CappedConnector):
                 raise self.check_error
             names = re.findall(r"COUNT\(DISTINCT `((?:[^`]|``)+)`\)", sql)
             row = [count for name in names for count in self.table_counts[name]]
+            row.append(max((n for n in row[::2] if isinstance(n, int)), default=0))
             labels = [f"_col{i}" for i in range(len(row))]
             return pd.DataFrame([row], columns=labels, dtype=object)
         return self.sample
@@ -3149,7 +3150,7 @@ def test_only_the_sample_unique_candidates_are_checked_in_one_statement(
 
     assert connector.checks == [
         "SELECT COUNT(`product_id`) AS ao_n0, COUNT(DISTINCT `product_id`) AS ao_d0, "
-        "COUNT(`order_id`) AS ao_n1, COUNT(DISTINCT `order_id`) AS ao_d1 "
+        "COUNT(`order_id`) AS ao_n1, COUNT(DISTINCT `order_id`) AS ao_d1, COUNT(*) AS ao_rows "
         "FROM `raw`.`elk_log`"
     ]
     assert {name: profile["is_unique"] for name, profile in result.items()} == {
@@ -3231,6 +3232,153 @@ def test_check_timeouts_trip_their_own_streak_whatever_else_succeeds() -> None:
 
 
 _TIERS = ["Low", "Medium", "Medium2", "High", "Highest", "Highest2", "Highest3"]
+
+
+@pytest.mark.parametrize(
+    "skip", ["declared", "single", "disabled", "pii", "decimal", "timestamp", "prose"]
+)
+@patch("auto_ontology.semantic.visit_enter.store_profiled_key")
+@patch("auto_ontology.semantic.visit_enter.store_column_uniqueness")
+def test_no_composite_probe_without_an_eligible_pair(
+    _unique: MagicMock, store_key: MagicMock, skip: str
+) -> None:
+    table = {**TABLE, "pk": ["item"] if skip == "declared" else []}
+    columns = _typed("item", "site")
+    if skip in ("decimal", "timestamp"):
+        columns[1]["data_type"] = skip
+    sample = pd.DataFrame(
+        {
+            "item": [1, 2, 3, 4] if skip == "single" else [1, 1, 2, 2],
+            "site": ["x" * 50, "y" * 50] * 2 if skip == "prose" else [1, 2, 1, 2],
+        }
+    )
+    connector = _mock_connector()
+    connector.execute.return_value = sample
+    _profile(
+        table,
+        columns,
+        connector,
+        probe_distinct_values=skip != "disabled",
+        pii_columns={"site"} if skip == "pii" else set(),
+        capture_sample_values=False,
+        detect_date_formats=False,
+    )
+    assert connector.execute.call_count == 1
+    store_key.assert_not_called()
+
+
+@patch("auto_ontology.semantic.visit_enter.store_profiled_key")
+@patch("auto_ontology.semantic.visit_enter.store_column_uniqueness")
+def test_three_columns_are_needed_to_identify_a_row(
+    _unique: MagicMock, store_key: MagicMock
+) -> None:
+    duckdb = pytest.importorskip("duckdb")
+    with duckdb.connect() as db:
+        db.execute(
+            "CREATE TABLE stock AS SELECT a.i AS item, b.i AS site, c.i AS bin "
+            "FROM range(3) a(i), range(2) b(i), range(2) c(i)"
+        )
+        connector = _mock_connector("duckdb")
+        connector.execute.side_effect = lambda sql: db.execute(sql).df()
+        _profile(
+            {"name": "stock", "id": "s"},
+            _typed("item", "site", "bin"),
+            connector,
+            pii_columns=set(),
+            capture_sample_values=False,
+            detect_date_formats=False,
+        )
+    store_key.assert_called_once_with("s", ["item", "site", "bin"])
+    assert connector.execute.call_count == 2
+
+
+def test_sample_unique_pairs_can_still_need_a_third_column() -> None:
+    from auto_ontology.semantic.visit_enter import _confirmed_composite_key
+
+    duckdb = pytest.importorskip("duckdb")
+    with duckdb.connect() as db:
+        db.execute(
+            "CREATE TABLE stock AS SELECT a.i AS item, b.i AS site, c.i AS bin "
+            "FROM range(2) a(i), range(2) b(i), range(2) c(i)"
+        )
+        connector = _mock_connector("duckdb")
+        connector.execute.side_effect = lambda sql: db.execute(sql).df()
+        # The four even-parity rows make every pair look unique.
+        sample = {"item": list("0011"), "site": list("0101"), "bin": list("0110")}
+        assert _confirmed_composite_key(connector, "stock", sample) == [
+            "item",
+            "site",
+            "bin",
+        ]
+        assert connector.execute.call_count == 3
+
+
+@patch("auto_ontology.semantic.visit_enter.store_profiled_key")
+@patch("auto_ontology.semantic.visit_enter.store_column_uniqueness")
+def test_a_null_beyond_the_sample_disqualifies_a_single_key_and_anchor(
+    unique: MagicMock, store_key: MagicMock
+) -> None:
+    duckdb = pytest.importorskip("duckdb")
+    with duckdb.connect() as db:
+        db.execute(
+            "CREATE TABLE stock AS SELECT i AS serial_no, i AS item, i % 2 AS site "
+            "FROM range(1000) t(i) UNION ALL SELECT NULL, 0, 1"
+        )
+        connector = _mock_connector("duckdb")
+        connector.execute.side_effect = lambda sql: db.execute(sql).df()
+        _profile(
+            {"name": "stock", "id": "s"},
+            _typed("serial_no", "item", "site"),
+            connector,
+            pii_columns=set(),
+            capture_sample_values=False,
+            detect_date_formats=False,
+        )
+    assert unique.call_args.args[1]["serial_no"] is True
+    store_key.assert_called_once_with("s", ["item", "site"])
+    assert connector.execute.call_count == 3
+
+
+def test_oracle_key_probe_keeps_each_count_in_its_own_select() -> None:
+    from auto_ontology.semantic.visit_enter import _confirmed_composite_key
+
+    connector = _mock_connector("oracle")
+    connector.execute.return_value = pd.DataFrame([[4, 4]])
+    sample = {"item": list("aabb"), "site": list("xyxy")}
+    assert _confirmed_composite_key(connector, "stock", sample) == ["item", "site"]
+    sql = connector.execute.call_args.args[0]
+    assert "CROSS JOIN" in sql
+    assert "COUNT(*) AS ao_n FROM stock" in sql
+    assert "COUNT(*) AS ao_d FROM (SELECT DISTINCT" in sql
+
+
+def test_a_sample_only_pair_gives_way_to_the_next_verified_pair() -> None:
+    from auto_ontology.semantic.visit_enter import _confirmed_composite_key
+
+    connector = _mock_connector()
+    connector.execute.side_effect = [pd.DataFrame([[8, 6]]), pd.DataFrame([[8, 8]])]
+    sample = {
+        "item": ["a", "a", "b", "b"],
+        "zone": ["1", "2", "1", "2"],
+        "region": ["w", "e", "w", "e"],
+    }
+    assert _confirmed_composite_key(connector, "stock", sample) == ["item", "region"]
+    assert connector.execute.call_count == 2
+
+
+def test_a_composite_probe_timeout_uses_the_uniqueness_breaker() -> None:
+    from auto_ontology.semantic.visit_enter import _confirmed_composite_key
+
+    connector = _CappedConnector(TimeoutError("statement timed out"))
+    sample = {"item": ["a", "a", "b", "b"], "site": ["1", "2", "1", "2"]}
+    for _ in range(_MAX_CONSECUTIVE_SAMPLE_FAILURES + 1):
+        assert _confirmed_composite_key(connector, "stock", sample) is None
+    assert len(connector.calls) == _MAX_CONSECUTIVE_SAMPLE_FAILURES
+    assert all(
+        timeout == _PROFILING_QUERY_TIMEOUT_SECONDS for _, timeout in connector.calls
+    )
+    assert _sampling_breaker.uniqueness_is_open(connector)
+    assert not _sampling_breaker.is_open(connector)
 
 
 def _tier_connector(sample: pd.DataFrame, table_values: list[str] | None) -> MagicMock:

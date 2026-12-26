@@ -2879,6 +2879,7 @@
         "pk": [
           "category_rollup_id"
         ],
+        "profiled_key": null,
         "schema_name": "analytics"
       },
       {
@@ -2888,6 +2889,7 @@
         "pk": [
           "film_performance_id"
         ],
+        "profiled_key": null,
         "schema_name": "analytics"
       },
       {
@@ -2897,6 +2899,7 @@
         "pk": [
           "AlbumId"
         ],
+        "profiled_key": null,
         "schema_name": "main"
       },
       {
@@ -2906,6 +2909,7 @@
         "pk": [
           "ArtistId"
         ],
+        "profiled_key": null,
         "schema_name": "main"
       },
       {
@@ -2915,6 +2919,7 @@
         "pk": [
           "CustomerId"
         ],
+        "profiled_key": null,
         "schema_name": "main"
       },
       {
@@ -2924,6 +2929,7 @@
         "pk": [
           "EmployeeId"
         ],
+        "profiled_key": null,
         "schema_name": "main"
       },
       {
@@ -2933,6 +2939,7 @@
         "pk": [
           "GenreId"
         ],
+        "profiled_key": null,
         "schema_name": "main"
       },
       {
@@ -2942,6 +2949,7 @@
         "pk": [
           "InvoiceId"
         ],
+        "profiled_key": null,
         "schema_name": "main"
       },
       {
@@ -2951,6 +2959,7 @@
         "pk": [
           "InvoiceLineId"
         ],
+        "profiled_key": null,
         "schema_name": "main"
       },
       {
@@ -2960,6 +2969,7 @@
         "pk": [
           "MediaTypeId"
         ],
+        "profiled_key": null,
         "schema_name": "main"
       },
       {
@@ -2969,6 +2979,7 @@
         "pk": [
           "PlaylistId"
         ],
+        "profiled_key": null,
         "schema_name": "main"
       },
       {
@@ -2979,6 +2990,7 @@
           "PlaylistId",
           "TrackId"
         ],
+        "profiled_key": null,
         "schema_name": "main"
       },
       {
@@ -2986,6 +2998,7 @@
         "id": "<table:pagila.analytics.top_films>",
         "name": "top_films",
         "pk": null,
+        "profiled_key": null,
         "schema_name": "analytics"
       },
       {
@@ -2995,6 +3008,7 @@
         "pk": [
           "actor_id"
         ],
+        "profiled_key": null,
         "schema_name": "public"
       },
       {
@@ -3002,6 +3016,7 @@
         "id": "<table:pagila.public.actor_info>",
         "name": "actor_info",
         "pk": null,
+        "profiled_key": null,
         "schema_name": "public"
       },
       {
@@ -3011,6 +3026,7 @@
         "pk": [
           "address_id"
         ],
+        "profiled_key": null,
         "schema_name": "public"
       },
       {
@@ -3020,6 +3036,7 @@
         "pk": [
           "category_id"
         ],
+        "profiled_key": null,
         "schema_name": "public"
       },
       {
@@ -3029,6 +3046,7 @@
         "pk": [
           "city_id"
         ],
+        "profiled_key": null,
         "schema_name": "public"
       },
       {
@@ -3038,6 +3056,7 @@
         "pk": [
           "country_id"
         ],
+        "profiled_key": null,
         "schema_name": "public"
       },
       {
@@ -3045,6 +3064,7 @@
         "id": "<table:pagila.public.customer_list>",
         "name": "customer_list",
         "pk": null,
+        "profiled_key": null,
         "schema_name": "public"
       },
       {
@@ -3055,6 +3075,7 @@
           "actor_id",
           "film_id"
         ],
+        "profiled_key": null,
         "schema_name": "public"
       },
       {
@@ -3065,6 +3086,7 @@
           "category_id",
           "film_id"
         ],
+        "profiled_key": null,
         "schema_name": "public"
       },
       {
@@ -3072,6 +3094,7 @@
         "id": "<table:pagila.public.film_list>",
         "name": "film_list",
         "pk": null,
+        "profiled_key": null,
         "schema_name": "public"
       },
       {
@@ -3081,6 +3104,7 @@
         "pk": [
           "inventory_id"
         ],
+        "profiled_key": null,
         "schema_name": "public"
       },
       {
@@ -3090,6 +3114,7 @@
         "pk": [
           "language_id"
         ],
+        "profiled_key": null,
         "schema_name": "public"
       },
       {
@@ -3097,6 +3122,7 @@
         "id": "<table:pagila.public.nicer_but_slower_film_list>",
         "name": "nicer_but_slower_film_list",
         "pk": null,
+        "profiled_key": null,
         "schema_name": "public"
       },
       {
@@ -3104,6 +3130,7 @@
         "id": "<table:pagila.public.rental_by_category>",
         "name": "rental_by_category",
         "pk": null,
+        "profiled_key": null,
         "schema_name": "public"
       },
       {
@@ -3111,6 +3138,7 @@
         "id": "<table:pagila.public.sales_by_film_category>",
         "name": "sales_by_film_category",
         "pk": null,
+        "profiled_key": null,
         "schema_name": "public"
       },
       {
@@ -3118,6 +3146,7 @@
         "id": "<table:pagila.public.sales_by_store>",
         "name": "sales_by_store",
         "pk": null,
+        "profiled_key": null,
         "schema_name": "public"
       },
       {
@@ -3127,6 +3156,7 @@
         "pk": [
           "staff_id"
         ],
+        "profiled_key": null,
         "schema_name": "public"
       },
       {
@@ -3134,6 +3164,7 @@
         "id": "<table:pagila.public.staff_list>",
         "name": "staff_list",
         "pk": null,
+        "profiled_key": null,
         "schema_name": "public"
       },
       {
@@ -3143,6 +3174,7 @@
         "pk": [
           "store_id"
         ],
+        "profiled_key": null,
         "schema_name": "public"
       }
     ],
@@ -3365,6 +3397,7 @@
       "pk": [
         "film_id"
       ],
+      "profiled_key": null,
       "schema_id": "<schema:pagila.public>",
       "table_type": "base table"
     },
@@ -3383,6 +3416,7 @@
       "pk": [
         "film_id"
       ],
+      "profiled_key": null,
       "schema_id": "<schema:pagila.public>",
       "table_type": "base table"
     },
@@ -4237,6 +4271,7 @@
         "pk": [
           "rental_id"
         ],
+        "profiled_key": null,
         "schema_name": "public"
       },
       {
@@ -4462,6 +4497,7 @@
         "pk": [
           "film_id"
         ],
+        "profiled_key": null,
         "schema_name": "public"
       }
     ],

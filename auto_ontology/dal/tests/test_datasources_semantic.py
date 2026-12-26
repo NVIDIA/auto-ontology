@@ -18,8 +18,11 @@ you nothing about whether it works. Hence the hand-built bridge fixture below.
 from __future__ import annotations
 
 import os
+import sqlite3
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+from pathlib import Path
 from threading import Barrier
 
 import pytest
@@ -638,6 +641,143 @@ def test_columns_for_table_carries_each_columns_tags(world) -> None:
 # --------------------------------------------------------------------------
 # fetch_tables_by_ids
 # --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("table_name", "identifier"), [("people", "Customer ID"), ("product", "Product ID")]
+)
+def test_profiled_composite_key_reaches_both_catalog_views(
+    world: World, tmp_path: Path, table_name: str, identifier: str
+) -> None:
+    from auto_ontology.connectors.sqlite import SQLiteDatabase
+    from auto_ontology.retrieval.text_to_sql.react import catalog
+    from auto_ontology.semantic.visit_enter import calculate_columns_profiling
+
+    path = tmp_path / "shop.sqlite"
+    table_id = world.table(table_name)
+    columns = []
+    for position, name in enumerate((identifier, "City", "Region"), 1):
+        world.column(table_name, name, position, data_type="TEXT")
+        columns.append({"name": name, "data_type": "TEXT"})
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute(
+            f'CREATE TABLE {table_name} ("{identifier}" TEXT, City TEXT, Region TEXT)'
+        )
+        # On product, the first 1,000 rows have distinct IDs and just one region.
+        ids = range(1100 if table_name == "product" else 600)
+        rows = [
+            (str(i), f"city-{i % 5}-{region}", region)
+            for i in ids
+            for region in ("W", "E")
+        ]
+        if table_name == "product":
+            rows.sort(key=lambda row: row[2])
+        db.executemany(
+            f"INSERT INTO {table_name} VALUES (?, ?, ?)",
+            rows,
+        )
+    table = _by_name(d.fetch_all_tables_without_term(world.prefix))[table_name]
+    table["schema_name"] = "main"
+    with SQLiteDatabase(str(path)) as connector:
+        calculate_columns_profiling(
+            table,
+            columns,
+            connector,
+            pii_columns=set(),
+            capture_sample_values=False,
+            detect_date_formats=False,
+        )
+
+    (loaded,) = d.fetch_tables_by_ids([table_id])
+    assert not loaded["pk"]
+    expected = f'PRIMARY KEY ("{identifier}", Region) (profiled)'
+    assert expected in catalog._table_block(loaded, set(), False)
+    assert expected in catalog._short_table_block(loaded, set())
+    assert expected not in catalog._short_table_block(
+        {**loaded, "pk": [identifier]}, set()
+    )
+
+    d.clear_column_values(table_id, ["Region"])
+    assert d.fetch_tables_by_ids([table_id])[0]["profiled_key"] is None
+
+
+@pytest.mark.parametrize("change", ["duplicate", "empty"])
+def test_reprofile_with_an_older_table_snapshot_clears_invalid_hint(
+    world: World, tmp_path: Path, change: str
+) -> None:
+    from auto_ontology.connectors.sqlite import SQLiteDatabase
+    from auto_ontology.semantic.visit_enter import calculate_columns_profiling
+
+    tid = world.table("stock")
+    columns = []
+    for position, name in enumerate(("item", "region"), 1):
+        world.column("stock", name, position, data_type="integer")
+        columns.append({"name": name, "data_type": "integer"})
+    table = _by_name(d.fetch_all_tables_without_term(world.prefix))["stock"]
+    table["schema_name"] = "main"
+    path = tmp_path / "shop.sqlite"
+
+    def profile() -> list[str] | None:
+        with SQLiteDatabase(str(path)) as connector:
+            calculate_columns_profiling(
+                table,
+                columns,
+                connector,
+                pii_columns=set(),
+                capture_sample_values=False,
+                detect_date_formats=False,
+            )
+        return d.fetch_tables_by_ids([tid])[0]["profiled_key"]
+
+    with closing(sqlite3.connect(path)) as db:
+        db.executescript(
+            "CREATE TABLE stock (item INTEGER, region INTEGER);"
+            "INSERT INTO stock VALUES (1,1),(1,2),(2,1),(2,2);"
+        )
+        assert profile() == ["item", "region"]
+        assert not table["profiled_key"]
+        db.execute(
+            "DELETE FROM stock"
+            if change == "empty"
+            else "INSERT INTO stock VALUES (1,1)"
+        )
+        db.commit()
+        assert profile() is None
+
+
+@pytest.mark.parametrize("last_row", [(0, "W"), (501, None)])
+def test_bad_tuple_beyond_the_sample_clears_a_previous_profiled_key(
+    world: World, tmp_path: Path, last_row: tuple[int, str | None]
+) -> None:
+    from auto_ontology.connectors.sqlite import SQLiteDatabase
+    from auto_ontology.semantic.visit_enter import calculate_columns_profiling
+
+    path = tmp_path / "orders.sqlite"
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute("CREATE TABLE stock (item INTEGER, region TEXT)")
+        db.executemany(
+            "INSERT INTO stock VALUES (?, ?)",
+            [(i, region) for i in range(500) for region in ("W", "E")],
+        )
+        db.execute("INSERT INTO stock VALUES (?, ?)", last_row)
+
+    tid = world.table("stock", profiled_key=["item", "region"])
+    world.column("stock", "item", 1)
+    world.column("stock", "region", 2)
+    table = _by_name(d.fetch_all_tables_without_term(world.prefix))["stock"]
+    with SQLiteDatabase(str(path)) as connector:
+        calculate_columns_profiling(
+            {**table, "schema_name": "main"},
+            [
+                {"name": "item", "data_type": "integer"},
+                {"name": "region", "data_type": "text"},
+            ],
+            connector,
+            pii_columns=set(),
+            capture_sample_values=False,
+            detect_date_formats=False,
+        )
+    assert d.fetch_tables_by_ids([tid])[0]["profiled_key"] is None
 
 
 def test_tables_by_ids_nests_column_summaries(world) -> None:
