@@ -667,6 +667,7 @@ async def chat_completions(
 
     worker.submit(
         request.question,
+        execute=request.execute,
         prediction=request.prediction,
         target_db=target_db,
         subject_token=subject_token,

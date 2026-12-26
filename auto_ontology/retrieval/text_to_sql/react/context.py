@@ -315,6 +315,8 @@ class ToolContext:
     cutoff_admits_nothing: str = ""
     cutoff_refused: tuple[str, ...] = ()
     note_within_cutoff: bool = False
+    # Separate from the query budget: catalog tools must remain available.
+    execute_sql: bool = True
 
     @property
     def memory_scope(self) -> str | None:

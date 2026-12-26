@@ -320,6 +320,39 @@ def test_forwards_the_conversation_when_given() -> None:
     assert captured["conversation_id"] == "3f2504e0-4f89-41d3-9a0c-0305e82c3301"
 
 
+def test_requests_sql_without_execution() -> None:
+    draft = {
+        "response": "Counts customers.",
+        "sql_code": "SELECT COUNT(*) FROM customers",
+        "execution_disabled": True,
+        "assumptions": "All statuses.",
+        "sql_response_from_db": [],
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert json.loads(request.content) == {
+            "question": "How many?",
+            "execute": False,
+        }
+        return _stream(_sse({"type": "result", "answer": draft}))(request)
+
+    result = _call(_server(handler), {"question": "How many?", "execute": False})
+
+    assert result.data.execution_disabled is True
+    assert result.data.sql == draft["sql_code"]
+    assert result.data.assumptions == draft["assumptions"]
+    assert result.data.answer == draft["response"]
+    assert result.data.rows == []
+    assert result.data.row_count == 0
+
+
+def test_does_not_forward_a_legacy_servers_executed_answer() -> None:
+    mcp = _server(_stream(_sse({"type": "result", "answer": _ANSWER})))
+
+    with pytest.raises(ToolError, match="may already have run"):
+        _call(mcp, {"question": "How many?", "execute": False})
+
+
 def test_forwards_evidence_separately_from_question() -> None:
     captured: dict[str, Any] = {}
 

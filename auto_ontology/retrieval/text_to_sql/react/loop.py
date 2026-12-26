@@ -225,12 +225,16 @@ def submit(
         and (refusal := precision.submit_refusal(ctx, check.statement))
     ):
         return refusal, None
-    db_response = held_back_result(ctx, connector, check.statement)
+    db_response = (
+        held_back_result(ctx, connector, check.statement) if ctx.execute_sql else None
+    )
     if db_response is None:
-        db_response = _last_run_response(ctx, sql, connector)
+        db_response = (
+            _last_run_response(ctx, sql, connector) if ctx.execute_sql else None
+        )
         if db_response is None:
             graded = ctx.submit_sql is not None
-            if graded or not _can_run_queries(ctx):
+            if not ctx.execute_sql or graded or not _can_run_queries(ctx):
                 # Running it would be refused, and a refusal is not a wrong query.
                 # A caller that grades runs the query itself and reports its
                 # error; running it here first would be paid for twice.
@@ -250,6 +254,11 @@ def submit(
                     return replayable.ACCEPTED_AS_OBSERVATION, submission
                 if graded:
                     return "Accepted for grading.", submission
+                if not ctx.execute_sql:
+                    return (
+                        "Accepted without running it: execution is disabled.",
+                        submission,
+                    )
                 return (
                     "Accepted without running it: no budget left for a query.",
                     submission,
@@ -789,6 +798,12 @@ def run_episode(
         system_prompt = f"{system_prompt}\n\n{dialect_rules}"
     if shorten_answer and writes_sql:
         system_prompt = f"{system_prompt}\n\n{prompts.SHORT_ANSWER_RULES}"
+    if writes_sql and not ctx.execute_sql:
+        system_prompt += (
+            "\n\nSQL execution is disabled. Use retrieve as usual. run_sql checks "
+            "the query against the catalog without returning rows. Describe what "
+            "the final SQL would compute and state assumptions. Do not claim results."
+        )
     can_ask = ctx.ask_user is not None and (
         ctx.submit_sql is not None or config.ask_user_enabled()
     )

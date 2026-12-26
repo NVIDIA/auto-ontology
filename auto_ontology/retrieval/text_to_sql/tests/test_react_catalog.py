@@ -1581,6 +1581,18 @@ def test_a_clipped_sibling_warning_can_be_retrieved_after_the_table_was_shown(
     assert len(with_siblings.sql) == 2
 
 
+def test_siblings_without_execution_keep_the_warning_and_skip_counts(
+    with_siblings: CountingConnector,
+) -> None:
+    ctx = ToolContext(
+        connectors=[with_siblings], database_name="shop", execute_sql=False
+    )
+    text = tool.retrieve(ctx, "how is revenue calculated")
+
+    assert "SIMILAR sales.orders ~ sales.orders_archive: 4 shared columns" in text
+    assert with_siblings.sql == []
+
+
 def test_a_count_is_qualified_by_the_connector_and_capped_in_time(
     with_siblings: CountingConnector, monkeypatch: pytest.MonkeyPatch
 ) -> None:

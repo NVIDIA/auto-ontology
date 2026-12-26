@@ -22,6 +22,12 @@ export const openapi: OpenApiRoute = {
 				'statelessly, with no history and no chart step.',
 			schema: z.object({
 				question: z.string().min(1),
+				execute: z
+					.boolean()
+					.optional()
+					.describe(
+						'Set false to check and return generated SQL without running it. Defaults to true unless the deployment disables execution.',
+					),
 				evidence: z.string().nullish(),
 				conversation_id: z.string().uuid().nullish(),
 				target_db: z.string().nullish(),

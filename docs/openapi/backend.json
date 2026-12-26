@@ -99,6 +99,12 @@
             "description": "Optional authoritative evidence supplied separately from the question.",
             "title": "Evidence"
           },
+          "execute": {
+            "default": true,
+            "description": "Set false to check and return generated SQL without running it. A deployment can disable execution for all requests.",
+            "title": "Execute",
+            "type": "boolean"
+          },
           "prediction": {
             "anyOf": [
               {

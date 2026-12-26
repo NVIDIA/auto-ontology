@@ -119,7 +119,7 @@ def _row_count(ctx: ToolContext, table: dict) -> int | None:
     if key in ctx.row_counts:
         return ctx.row_counts[key]
     connector = connector_for(ctx)
-    if connector is None or ctx.counts_left <= 0:
+    if not ctx.execute_sql or connector is None or ctx.counts_left <= 0:
         return None
     ctx.counts_left -= 1
     ctx.row_counts[key] = None

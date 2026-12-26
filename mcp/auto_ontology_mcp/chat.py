@@ -47,7 +47,14 @@ class DataAnswer(BaseModel):
     """Structured result of one ``ask_question`` call."""
 
     answer: str = Field(description="Natural-language answer to the question.")
-    sql: str = Field(default="", description="The SQL that produced the rows.")
+    sql: str = Field(default="", description="The generated SQL, if any.")
+    execution_disabled: bool = Field(
+        default=False,
+        description="True when the server returned SQL without running it.",
+    )
+    assumptions: str = Field(
+        default="", description="Assumptions behind unexecuted SQL."
+    )
     rows: list[dict[str, Any]] = Field(
         default_factory=list,
         description=f"Result rows, at most {MAX_ROWS} of them.",
@@ -95,6 +102,8 @@ def _build_answer(payload: dict[str, Any]) -> DataAnswer:
     return DataAnswer(
         answer=str(payload.get("response") or ""),
         sql=str(payload.get("sql_code") or ""),
+        execution_disabled=payload.get("execution_disabled") is True,
+        assumptions=str(payload.get("assumptions") or ""),
         rows=rows[:MAX_ROWS],
         row_count=len(rows),
         truncated=len(rows) > MAX_ROWS,
@@ -154,8 +163,8 @@ def register(mcp: FastMCP, settings: Settings, client: httpx.AsyncClient) -> Non
         description=(
             "Ask a natural-language question about the data connected to this "
             "Auto Ontology deployment. Auto Ontology resolves the question against its semantic "
-            "layer, writes SQL, runs it, and returns the answer together with "
-            "the SQL it used.\n\n"
+            "layer and returns the generated SQL. By default it also runs the "
+            "query. Set execute=false to request SQL without execution.\n\n"
             "This is the primary tool and the reason Auto Ontology exists. It is also "
             "slow — many sequential model calls, typically tens of seconds — "
             "so prefer one well-formed question over several narrow ones."
@@ -166,6 +175,7 @@ def register(mcp: FastMCP, settings: Settings, client: httpx.AsyncClient) -> Non
         ctx: Context,
         conversation_id: str | None = None,
         evidence: str | None = None,
+        execute: bool = True,
     ) -> DataAnswer:
         """Run one text-to-SQL turn and return its structured result.
 
@@ -182,8 +192,11 @@ def register(mcp: FastMCP, settings: Settings, client: httpx.AsyncClient) -> Non
                 question while the first is still running.
             evidence: Optional authoritative evidence supplied separately
                 from the question.
+            execute: Set false to check and return SQL without running it.
         """
         body: dict[str, Any] = {"question": question}
+        if not execute:
+            body["execute"] = False
         if conversation_id:
             body["conversation_id"] = conversation_id
         if evidence:
@@ -252,6 +265,13 @@ def register(mcp: FastMCP, settings: Settings, client: httpx.AsyncClient) -> Non
             raise ToolError(
                 "Auto Ontology ended the run without producing an answer. It may have "
                 "been cancelled, or the question may not map to the data."
+            )
+        if not execute and (
+            answer.rows or (answer.sql and not answer.execution_disabled)
+        ):
+            raise ToolError(
+                "The server did not confirm that SQL execution was disabled. "
+                "It may already have run the query. Check the backend version."
             )
         return answer
 

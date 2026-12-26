@@ -967,6 +967,10 @@
                     "type": "string",
                     "minLength": 1
                   },
+                  "execute": {
+                    "description": "Set false to check and return generated SQL without running it. Defaults to true unless the deployment disables execution.",
+                    "type": "boolean"
+                  },
                   "evidence": {
                     "anyOf": [
                       {
