@@ -1949,8 +1949,9 @@ def test_documented_scales_survive_attribute_generation_and_scoped_retrieval(
     assert vendor in text
 
 
+@pytest.mark.parametrize("target_format", [None, "YYMMDD"])
 def test_a_referenced_scale_identifies_which_column_uses_the_format(
-    world: World, monkeypatch: pytest.MonkeyPatch
+    world: World, monkeypatch: pytest.MonkeyPatch, target_format: str | None
 ) -> None:
     from auto_ontology.semantic import attribute_descriptions
 
@@ -1959,7 +1960,7 @@ def test_a_referenced_scale_identifies_which_column_uses_the_format(
         "days",
         "day_key",
         data_type="INT",
-        format="YYMMDD",
+        format=target_format,
         description="Keys below 240101 refer to archived orders.",
     )
     world.table("orders")
@@ -1981,7 +1982,9 @@ def test_a_referenced_scale_identifies_which_column_uses_the_format(
 
     (orders,) = d.fetch_tables_by_ids([world.tables["orders"]])
     line = react_catalog._column_line(orders["columns"][0], {})
-    assert "Format of days.day_key: YYMMDD." in line
+    if target_format:
+        assert "Format of days.day_key: YYMMDD." in line
+    assert "Scale of days.day_key: Keys below 240101" in line
     assert "format: YYYYMMDD" in line
 
 

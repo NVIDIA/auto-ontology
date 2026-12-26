@@ -197,13 +197,20 @@ def _describe_round(
             # no source can belong to a neighbouring column in the same batch.
             scale = _SCALE_RULE.search(source) or _SCALE_RULE.search(text)
             description = source if scale else text
-            if scale and source and (value_format := _text(row.get("format"))):
-                # An FK may display the owner's description beside a different
-                # local format. Name the owner before the information view clips it.
+            if scale and source:
+                # A referencing FK may inherit this text. Name the owner of
+                # the scale even when the target has no physical format.
                 owner = f"{row['table_name']}.{name}"
-                marker = f"Format: {value_format}."
-                prose = source.removeprefix(marker + " ").removesuffix(" " + marker)
-                description = f"Format of {owner}: {value_format}. {prose}"
+                prefix = ""
+                if value_format := _text(row.get("format")):
+                    marker = f"Format: {value_format}."
+                    source = source.removeprefix(marker + " ").removesuffix(
+                        " " + marker
+                    )
+                    prefix = f"Format of {owner}: {value_format}. "
+                if referrers.get(row["attribute_id"]):
+                    prefix += f"Scale of {owner}: "
+                description = prefix + source
             if description:
                 descriptions[row["attribute_id"]] = description
     return store_attribute_descriptions(descriptions)
