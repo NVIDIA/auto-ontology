@@ -355,6 +355,7 @@ def _resolve_semantic_fks(
         )
         return declared_written
     keys: _KeyIndex | None = None
+    source_missing = False
     if not is_flag_enabled("semantic_fk_validation_enabled"):
         logger.info(
             "resolve_semantic_fks: semantic_fk_validation is off — "
@@ -362,6 +363,7 @@ def _resolve_semantic_fks(
         )
     else:
         connector = _resolve_connector(database_name)
+        source_missing = connector is None
         if connector is not None:
             keys = _KeyIndex(
                 database_name,
@@ -375,6 +377,8 @@ def _resolve_semantic_fks(
     def _resolve_one(index: int, col: dict[str, Any]) -> bool | None:
         _log_start(index, col)
         trace = _Trace(pending=bool(col.get("fk_check_pending")))
+        if trace.pending and source_missing:
+            return None  # There is nothing to run its check against.
         try:
             attr_id = _resolve_via_vdb(
                 col, retriever, database_name, keys, families, trace=trace

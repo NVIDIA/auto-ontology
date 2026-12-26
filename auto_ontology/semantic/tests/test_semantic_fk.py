@@ -2444,6 +2444,21 @@ def test_a_pending_check_stays_pending_until_it_has_run(
 
 
 @pytest.mark.parametrize("was_pending", [True, False])
+def test_a_pending_check_waits_for_a_source_without_a_connection(
+    was_pending: bool,
+) -> None:
+    """Any other column keeps the model's pick unchecked, as before."""
+    column = _fk_column([1000, 1003], name="customer_id")
+
+    links, deferred = _compile_fks(
+        None, columns=[column | {"fk_check_pending": was_pending}]
+    )
+
+    assert links == (set() if was_pending else {("source-column", "customers-id")})
+    assert deferred == ({"source-column"} if was_pending else set())
+
+
+@pytest.mark.parametrize("was_pending", [True, False])
 def test_the_values_still_find_a_link_when_the_vector_search_fails(
     was_pending: bool,
 ) -> None:
