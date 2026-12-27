@@ -2670,6 +2670,20 @@ def test_same_name_skips_shared_target_regardless_of_candidate_order(
         """)
         keys = semantic_fk._KeyIndex(database, db)
         written = semantic_fk.link_same_named_text_keys(database, keys)
+        # The main resolver can independently nominate the same attribute.
+        main = semantic_fk._join_returns_rows(
+            keys,
+            dict(
+                id=source,
+                name="zone",
+                schema_name="public",
+                table_name="sessions",
+                data_type="text",
+            ),
+            attribute,
+            check_fanout=True,
+        )
+        assert main is False
 
     assert not a.find_join_path(source, extra)
     assert written == 0
@@ -2677,6 +2691,59 @@ def test_same_name_skips_shared_target_regardless_of_candidate_order(
     judge.assert_not_called()
     assert _semantic_fk_targets(declared) == {attribute}
     assert a.find_join_path(declared, key)
+
+
+@pytest.mark.parametrize("outcome", ["error", "empty", "reject"])
+def test_same_name_unknown_meaning_defers_until_retry(
+    world: World, outcome: str
+) -> None:
+    from contextlib import closing
+    from unittest.mock import patch
+    from auto_ontology.connectors.duckdb import DuckDBDatabase
+    from auto_ontology.semantic import semantic_fk
+
+    database = f"{world.prefix}-shopdb"
+    world.table("zones")
+    world.column("zones", "zone", data_type="text", is_unique=True)
+    attribute = world.attribute("zone", owner="zones.zone")
+    world.table("sessions")
+    source = world.column("sessions", "zone", data_type="text")
+    deferred: set[str] = set()
+    with (
+        closing(DuckDBDatabase(":memory:", read_only=False)) as db,
+        patch.object(semantic_fk, "get_llm_client"),
+        patch.object(semantic_fk, "invoke_with_structured_output") as decide,
+    ):
+        db.execute(
+            "CREATE SCHEMA public; CREATE TABLE public.zones AS SELECT 'west' AS zone; CREATE VIEW public.sessions AS SELECT * FROM public.zones;"
+        )
+        decide.side_effect = [
+            RuntimeError("unavailable")
+            if outcome == "error"
+            else None
+            if outcome == "empty"
+            else semantic_fk.FkMeaningJudgement(
+                references=False, rationale="unrelated"
+            ),
+            semantic_fk.FkMeaningJudgement(references=True, rationale="zone"),
+        ]
+        assert (
+            semantic_fk.link_same_named_text_keys(
+                database,
+                semantic_fk._KeyIndex(database, db),
+                deferred_column_ids=deferred,
+            )
+            == 0
+        )
+        assert not _semantic_fk_targets(source)
+        assert deferred == ({source} if outcome != "reject" else set())
+        assert (
+            semantic_fk.link_same_named_text_keys(
+                database, semantic_fk._KeyIndex(database, db)
+            )
+            == 1
+        )
+        assert _semantic_fk_targets(source) == {attribute}
 
 
 def test_named_columns_include_described_ones_but_not_linked_ones(

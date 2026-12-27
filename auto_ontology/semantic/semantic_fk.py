@@ -387,7 +387,7 @@ def _resolve_semantic_fks(
             )
             if attr_id and keys is not None:
                 if not _passes_coincidence_guard(keys, col, attr_id, trace=trace):
-                    return False
+                    return None if trace.unchecked else False
                 # The meaning decision can outlive an earlier source's proof.
                 verified = _join_returns_rows(keys, col, attr_id, check_fanout=True)
                 if verified is not True:
@@ -556,6 +556,10 @@ def link_same_named_text_keys(
             logger.exception(
                 "resolve_semantic_fks [same name]: %s context unavailable", label
             )
+            if deferred_column_ids is not None:
+                deferred_column_ids.add(str(col["id"]))
+            continue
+        if accepted is None:
             if deferred_column_ids is not None:
                 deferred_column_ids.add(str(col["id"]))
             continue
@@ -1405,6 +1409,10 @@ def _join_returns_rows(
     compares trimmed text only.
     """
     target = keys.target(attribute_id)
+    # Traversal can expand this attribute to every owner. A successful join
+    # to just the nominated table does not prove the other edges.
+    if target and target.get("shared_attribute"):
+        return False
     trim = is_padded(parse_sample_values(col.get("distinct_values"))) or (
         target is not None and is_padded(keys.values(attribute_id))
     )
@@ -1508,7 +1516,9 @@ def _passes_coincidence_guard(
     if accepted and trace is not None:
         trace.method = "meaning_judged"
         trace.rationale = (rationale or "").strip() or None
-    return accepted
+    if accepted is None and trace is not None:
+        trace.unchecked = True
+    return bool(accepted)
 
 
 def _name_words(name: str) -> set[str]:
@@ -1621,11 +1631,10 @@ def _keys_in_range_sql(
 
 def _judge_by_meaning(
     col: dict[str, Any], attribute_id: str, target: dict[str, Any]
-) -> tuple[bool, str]:
+) -> tuple[bool | None, str]:
     """Whether the LLM, shown no values, judges that *col* refers to the target.
 
-    A failed or empty answer counts as a rejection: the edge's values prove
-    nothing, so without the judgement there is no evidence to store it on.
+    A failed or empty answer is inconclusive, not evidence against the edge.
     """
     context = fetch_attr_column_contexts([attribute_id], database_name=None).get(
         attribute_id, {}
@@ -1658,9 +1667,9 @@ def _judge_by_meaning(
             col.get("name"),
             exc_info=True,
         )
-        return False, "judgement failed"
+        return None, "judgement failed"
     if result is None:
-        return False, "no judgement"
+        return None, "no judgement"
     return bool(result.references), result.rationale
 
 
