@@ -18,9 +18,23 @@ import {
 	type ValueFormat,
 } from './types';
 
+/** A JSON string (matched so its digits are skipped) or a JSON number. */
+const STRING_OR_NUMBER = /"[^"\\]*(?:\\.[^"\\]*)*"|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/g;
+
+/**
+ * Quote integers beyond browser precision, so `JSON.parse` keeps their digits as
+ * text instead of rounding 9007199254740993 to 9007199254740992. {@link toNumber}
+ * still reads them as numbers for plotting.
+ */
+function quoteUnsafeIntegers(raw: string): string {
+	return raw.replace(STRING_OR_NUMBER, (token) =>
+		/^-?[1-9]\d*$/.test(token) && !Number.isSafeInteger(Number(token)) ? `"${token}"` : token,
+	);
+}
+
 function parseJson(raw: string): unknown {
 	try {
-		return JSON.parse(raw);
+		return JSON.parse(quoteUnsafeIntegers(raw));
 	} catch {
 		return null;
 	}

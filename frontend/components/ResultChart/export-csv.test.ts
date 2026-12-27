@@ -4,6 +4,7 @@
 import { describe, expect, it } from 'vitest';
 import { parseSqlResponse } from '../../lib/parseSqlResponse';
 import { specToCsv, tableToCsv } from './export-csv';
+import { parseCarouselSpec, parseChartSpec, toNumber } from './parse';
 import type { ChartSpec } from './types';
 
 describe('tableToCsv', () => {
@@ -85,5 +86,55 @@ describe('specToCsv', () => {
 	it('still falls back to chart for an untitled spec', () => {
 		const spec: ChartSpec = { type: 'bar', title: '', x: { key: 'x' }, series: [], data: [] };
 		expect(specToCsv(spec).filename).toBe('chart.csv');
+	});
+});
+
+describe('integers beyond browser precision in a raw chart', () => {
+	const chart = (data: string, title = 'Totals') =>
+		`{"type":"line","title":"${title}","x":{"key":"id"},"series":[{"key":"n"}],"data":${data}}`;
+	const bigRows =
+		'[{"id":9007199254740992,"n":10},{"id":9007199254740993,"n":-9007199254740993}]';
+
+	it('keeps distinct ids distinct and exports every digit', () => {
+		const spec = parseChartSpec(chart(bigRows));
+		expect(spec?.data.map((row) => String(row.id))).toEqual([
+			'9007199254740992',
+			'9007199254740993',
+		]);
+		expect(specToCsv(spec!).csv).toBe(
+			'id,n\r\n9007199254740992,10\r\n9007199254740993,-9007199254740993',
+		);
+	});
+
+	it('still plots a big measure as a number', () => {
+		const spec = parseChartSpec(chart('[{"id":1,"n":9007199254740993}]'));
+		expect(toNumber(spec?.data[0].n)).toBe(Number('9007199254740993'));
+	});
+
+	it('keeps the digits in each chart of a carousel', () => {
+		const spec = parseCarouselSpec(
+			`{"title":"Both","charts":[${chart(bigRows)},${chart(bigRows)}]}`,
+		);
+		expect(spec?.charts.map((item) => item.data[1].id)).toEqual([
+			'9007199254740993',
+			'9007199254740993',
+		]);
+	});
+
+	it('leaves safe integers, decimals and exponents as numbers', () => {
+		const spec = parseChartSpec(
+			chart('[{"id":9007199254740991,"n":-27},{"id":0.12345678901234568,"n":1e21}]'),
+		);
+		expect(spec?.data).toEqual([
+			{ id: 9007199254740991, n: -27 },
+			{ id: 0.12345678901234568, n: 1e21 },
+		]);
+	});
+
+	it('does not touch digits inside strings', () => {
+		const title = 'say \\"9007199254740993\\" : 9007199254740993';
+		const spec = parseChartSpec(chart('[{"id":"id 9007199254740993","n":1}]', title));
+		expect(spec?.title).toBe('say "9007199254740993" : 9007199254740993');
+		expect(spec?.data[0].id).toBe('id 9007199254740993');
 	});
 });
