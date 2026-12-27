@@ -57,7 +57,8 @@ def demo(db: psycopg.Connection[Any]) -> Iterator[SimpleNamespace]:
     def embed(frame: pd.DataFrame, params: object, **kw: Any) -> Iterator[pd.DataFrame]:
         if not frame.empty:
             for item in frame.metadata:
-                item["embedding"] = VEC.copy()
+                # A deleted tail would outrank every first turn for VEC.
+                item["embedding"] = VEC.copy() if item["turn_index"] > 1 else VEC[::-1]
             yield frame
 
     def write(answer: str, when: str, scope: str = name) -> None:
@@ -270,6 +271,120 @@ def test_compare_only_the_excerpt_shown(demo: SimpleNamespace, direct: bool) -> 
     assert bool(cv.cutoff_refusal(ctx)) is direct
 
 
+@pytest.mark.parametrize("successor", ["refresh", "blank", "no_reset"])
+def test_takeover_reconciles_tail_before_search(
+    demo: SimpleNamespace, db: psycopg.Connection[Any], successor: str
+) -> None:
+    start = datetime(2025, 1, 2, tzinfo=timezone.utc)
+    winner = start + timedelta(days=1)
+
+    def upload(
+        turns: list[Turn], when: datetime, key: str = KEY, owner: str = "organizer"
+    ) -> None:
+        service._ingest(
+            turns,
+            scope=demo.name,
+            transcript=key,
+            file_name="booking.json",
+            size_bytes=70,
+            uploaded_by=owner,
+            replace=True,
+            source_version=when,
+        )
+
+    def nearest(owner: str) -> list[str]:
+        return [
+            hit.answer
+            for hit in search.search_turns(
+                "meeting", database_name=demo.name, owner=owner, vector=VEC, top_k=1
+            )
+        ]
+
+    def indexed(scope: str) -> list[str]:
+        hits = ingest.get_conversation_vdb().retrieval_within(
+            VEC, {(scope, KEY)}, field="conversation_id", label="Conversation", top_k=3
+        )
+        return [hit["text"] for hit in hits]
+
+    other = demo.name + "other"
+    demo.write("Room Birch", JAN, other)
+    demo.allow(other, "guest")
+    first = Turn("Where?", ORIGINAL, 1)
+    tail = Turn("Where next?", "Room Pine", 2)
+    upload([first, tail], start)
+    upload([Turn("Where?", "Room Ash", 1)], start, "private", "guest")
+    if successor == "blank":
+        upload([Turn("Where?", UPDATED, 1)], start, "fallback")
+    assert nearest("organizer") == [tail.answer]
+    guard = service.uploads_dal.ingest_write
+
+    @contextmanager
+    def takeover(upload_row: dict[str, Any]) -> Iterator[None]:
+        with guard(upload_row):
+            yield
+        # Only after the losing shrink commits, before its vector cleanup.
+        if upload_row["source_version"] == winner:
+            return
+        if db.execute(
+            "select 1 from conversation c join catalog_database d on d.id=c.database_id "
+            "where d.name=%s and c.conversation_id=%s and c.turn_index=2",
+            (demo.name, KEY),
+        ).fetchone():
+            return
+        assert tail.answer in indexed(demo.name)[0]
+        assert (
+            db.execute(
+                "update conversation_upload set uploaded_at=now()-interval '1 year' where id=%s",
+                (upload_row["id"],),
+            ).rowcount
+            == 1
+        )
+        replacement = Turn("Where?", UPDATED, 1)
+        if successor == "no_reset":
+            attempt = service.uploads_dal.start_upload(
+                database_name=demo.name,
+                conversation_id=KEY,
+                file_name="booking.json",
+                size_bytes=70,
+                uploaded_by="organizer",
+                replace=True,
+                source_version=winner,
+            ).upload
+            assert (
+                ingest.run_conversation_ingest(
+                    Conversation(KEY, (replacement,), source="chat"),
+                    database_name=demo.name,
+                    reset=False,
+                    write_guard=lambda: guard(attempt),
+                )
+                == 1
+            )
+            assert service.uploads_dal.finish_ingest(attempt, turns=1)
+        else:
+            upload([Turn("", "", 1) if successor == "blank" else replacement], winner)
+
+    with (
+        patch.object(service, "_forget_graph"),
+        patch.object(service.uploads_dal, "ingest_write", takeover),
+        pytest.raises(service.UploadLostError),
+    ):
+        upload([first], start)
+    assert nearest("organizer") == [UPDATED]
+    assert nearest("guest") == ["Room Ash"]
+    assert "Room Birch" in indexed(other)[0]
+    # Hydration reads live SQL text even for an old vector at the same index.
+    vectors = indexed(demo.name)
+    if successor == "blank":
+        assert not vectors
+    else:
+        assert len(vectors) == 1 and UPDATED in vectors[0]
+    assert db.execute(
+        "select status, source_version from conversation_upload u join catalog_database d "
+        "on d.id=u.database_id where d.name=%s and u.conversation_id=%s",
+        (demo.name, KEY),
+    ).fetchone() == ("ingested", winner)
+
+
 def test_rollback_keeps_tail_vector(demo: SimpleNamespace) -> None:
     first = Turn("Where?", ORIGINAL, 1, session_index=1, time_anchor=JAN)
     tail = Turn("Where next?", UPDATED, 2, session_index=1, time_anchor=JAN)
@@ -291,6 +406,10 @@ def test_rollback_keeps_tail_vector(demo: SimpleNamespace) -> None:
                 short, database_name=demo.name, write_guard=interrupted
             )
         assert UPDATED in cv.read_turn(demo.context(), KEY, 2)
+        hits = search.search_turns(
+            "meeting", database_name=demo.name, owner="organizer", vector=VEC, top_k=1
+        )
+        assert [hit.answer for hit in hits] == [UPDATED]
         drop.assert_not_called()
         assert ingest.run_conversation_ingest(short, database_name=demo.name) == 1
         drop.assert_called_once()
