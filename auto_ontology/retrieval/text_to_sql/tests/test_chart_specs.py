@@ -450,3 +450,15 @@ def test_native_number_and_zero_padded_text_remain_distinct_categories() -> None
         {"zip_code": "2134", "orders": 3},
         {"zip_code": "02134", "orders": 5},
     ]
+
+
+def test_no_chart_when_counts_repeat_a_zip_code() -> None:
+    df = _parsed(
+        [
+            {"zip_code": 2134, "orders": 3},
+            {"zip_code": "2134", "orders": 5},
+            {"zip_code": "02134", "orders": 5},
+        ]
+    )
+    assert df["zip_code"].tolist() == ["2134", "2134", "02134"]
+    assert build_chart_spec(df, _plot(x="zip_code", y="orders")) is None
