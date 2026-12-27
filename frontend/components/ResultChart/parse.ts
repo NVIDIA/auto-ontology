@@ -34,10 +34,15 @@ function quoteUnsafeIntegers(raw: string): string {
 
 function parseJson(raw: string): unknown {
 	try {
-		return JSON.parse(quoteUnsafeIntegers(raw));
+		return JSON.parse(raw);
 	} catch {
 		return null;
 	}
+}
+
+/** Re-read JSON that {@link parseJson} accepted, with unsafe integers as text. */
+function parseExactJson(raw: string): unknown {
+	return parseJson(quoteUnsafeIntegers(raw));
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -108,8 +113,9 @@ function parseDataRow(value: unknown): Record<string, ChartCell> | null {
 	return row;
 }
 
-function parseChartSpecObject(value: unknown): ChartSpec | null {
-	if (!isRecord(value)) return null;
+/** Validate `value`; `exact` is the same JSON from {@link parseExactJson}, read only for data cells. */
+function parseChartSpecObject(value: unknown, exact: unknown): ChartSpec | null {
+	if (!isRecord(value) || !isRecord(exact)) return null;
 	if (!isChartType(value.type) || !isNonEmptyString(value.title)) return null;
 	if (!isRecord(value.x) || !isNonEmptyString(value.x.key)) return null;
 	if (!Array.isArray(value.series) || value.series.length < 1 || value.series.length > 6) {
@@ -119,6 +125,8 @@ function parseChartSpecObject(value: unknown): ChartSpec | null {
 		return null;
 	}
 
+	if (!Array.isArray(exact.data)) return null;
+
 	const series: ChartSeries[] = [];
 	for (const item of value.series) {
 		const parsed = parseSeries(item);
@@ -127,7 +135,7 @@ function parseChartSpecObject(value: unknown): ChartSpec | null {
 	}
 
 	const data: Record<string, ChartCell>[] = [];
-	for (const item of value.data) {
+	for (const item of exact.data) {
 		const row = parseDataRow(item);
 		if (!row) return null;
 		data.push(row);
@@ -201,13 +209,9 @@ export function toNumber(value: unknown): number | null {
 	return null;
 }
 
-/**
- * Parse + validate a ```chart block's JSON into a {@link ChartSpec}. Returns null
- * (so the caller can fall back to the raw block) when the JSON is malformed, fails
- * the schema, or references keys with no usable data.
- */
-export function parseChartSpec(raw: string): ChartSpec | null {
-	const spec = parseChartSpecObject(parseJson(raw));
+/** Validate a decoded chart and require something meaningful to draw. */
+function parseDrawableChart(value: unknown, exact: unknown): ChartSpec | null {
+	const spec = parseChartSpecObject(value, exact);
 	if (!spec) return null;
 
 	// The x key must resolve on at least one row, and every series must carry at
@@ -222,17 +226,29 @@ export function parseChartSpec(raw: string): ChartSpec | null {
 	return spec;
 }
 
+/**
+ * Parse + validate a ```chart block's JSON into a {@link ChartSpec}. Returns null
+ * (so the caller can fall back to the raw block) when the JSON is malformed, fails
+ * the schema, or references keys with no usable data.
+ */
+export function parseChartSpec(raw: string): ChartSpec | null {
+	return parseDrawableChart(parseJson(raw), parseExactJson(raw));
+}
+
 /** Parse + validate a ```chart-carousel block of related line charts. */
 export function parseCarouselSpec(raw: string): ChartCarouselSpec | null {
 	const value = parseJson(raw);
+	const exact = parseExactJson(raw);
 	if (!isRecord(value) || !isNonEmptyString(value.title)) return null;
 	if (!Array.isArray(value.charts) || value.charts.length < 2 || value.charts.length > 12) {
 		return null;
 	}
 
+	if (!isRecord(exact) || !Array.isArray(exact.charts)) return null;
+
 	const charts: ChartCarouselSpec['charts'] = [];
-	for (const item of value.charts) {
-		const chart = parseChartSpec(JSON.stringify(item));
+	for (const [i, item] of value.charts.entries()) {
+		const chart = parseDrawableChart(item, exact.charts[i]);
 		if (!chart || chart.type !== 'line') return null;
 		charts.push({ ...chart, type: 'line' });
 	}

@@ -4,7 +4,7 @@
 import { describe, expect, it } from 'vitest';
 import { parseSqlResponse } from '../../lib/parseSqlResponse';
 import { specToCsv, tableToCsv } from './export-csv';
-import { parseCarouselSpec, parseChartSpec, toNumber } from './parse';
+import { parseCarouselSpec, parseChartSpec, parseKpiSpec, toNumber } from './parse';
 import type { ChartSpec } from './types';
 
 describe('tableToCsv', () => {
@@ -129,6 +129,22 @@ describe('integers beyond browser precision in a raw chart', () => {
 			{ id: 9007199254740991, n: -27 },
 			{ id: 0.12345678901234568, n: 1e21 },
 		]);
+	});
+
+	it('leaves exponents as numbers in a carousel', () => {
+		const item = chart('[{"id":1e16,"n":1}]');
+		const spec = parseCarouselSpec(`{"title":"Both","charts":[${item},${item}]}`);
+		expect(spec?.charts.map((c) => c.data[0].id)).toEqual([1e16, 1e16]);
+	});
+
+	it('still rejects a big integer where text is required', () => {
+		const big = '9007199254740993';
+		expect(parseChartSpec(chart(bigRows).replace('"Totals"', big))).toBeNull();
+		expect(parseKpiSpec(`{"kpis":[{"label":"Total","value":${big}}]}`)).toBeNull();
+	});
+
+	it('still rejects a big integer used as an object key', () => {
+		expect(parseChartSpec(chart('[{"id":1,"n":2,9007199254740993:3}]'))).toBeNull();
 	});
 
 	it('does not touch digits inside strings', () => {
