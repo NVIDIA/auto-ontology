@@ -151,12 +151,7 @@ def held_back_result(
 
 
 def _checks_enabled(ctx: ToolContext) -> bool:
-    # Even a cached result must not trigger queries on behalf of a grader.
-    return (
-        ctx.calculation_answers
-        and ctx.submit_sql is None
-        and config.empty_result_check_enabled()
-    )
+    return ctx.calculation_answers and config.empty_result_check_enabled()
 
 
 def can_probe_count(
@@ -169,6 +164,7 @@ def can_probe_count(
     """Check COUNT(*) immediately and other supported counts on resubmission."""
     return (
         _checks_enabled(ctx)
+        and ctx.submit_sql is None
         and ctx.cost_status is None
         and ctx.can_run_queries is None
         and getattr(connector, "supports_statement_timeout", False) is True
@@ -250,6 +246,11 @@ def _rejection(
     dialect = getattr(connector, "dialect", None) or None
     # Don't invite an unchanged retry when a separate repair is still required.
     again = _grouped_scalar_note(statement, dialect) + (pending_refusal or again)
+    if ctx.submit_sql is not None:
+        # A cached empty result can still warn without probing for a grader.
+        if aggregate:
+            return None
+        return _unchecked(outcome, "no extra queries were run before grading", again)
     if ctx.cost_status is not None or ctx.can_run_queries is not None:
         if aggregate:
             return None

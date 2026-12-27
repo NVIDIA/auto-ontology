@@ -214,8 +214,19 @@ def submit(
     if check.problems:
         return "Not accepted. Fix these first:\n- " + "\n- ".join(check.problems), None
     diagnostic_key = (id(connector), sql)
-    if error := ctx.count_errors.get(diagnostic_key):
-        return error, None
+    prior_error = ctx.count_errors.get(diagnostic_key)
+    if prior_error:
+        # Only a fresh verification can supersede a measured mismatch. Never
+        # hand it to a grader or rerun a still-current result on resubmission.
+        last = ctx.last_run
+        if (
+            not ctx.last_answer_attempt
+            or ctx.submit_sql is not None
+            or ctx.cost_status is not None
+            or ctx.can_run_queries is not None
+            or (last and last.sql == sql and last.connector is connector)
+        ):
+            return prior_error, None
     fanouts = join_fanouts(ctx, connector, check.statement, sql)
     # Persistent count holds must not starve independent repair feedback.
     fanout_refusal = fanout.submit_refusal(ctx, fanouts, sql, resubmit)
@@ -242,7 +253,9 @@ def submit(
         ):
             ctx.count_diagnostics.setdefault(diagnostic_key, 0)
             return fanout_refusal, None
-    db_response = held_back_result(ctx, connector, check.statement)
+    db_response = (
+        None if prior_error else held_back_result(ctx, connector, check.statement)
+    )
     if db_response is None:
         db_response = _last_run_response(ctx, sql, connector)
         if db_response is None:
@@ -281,12 +294,15 @@ def submit(
                     if measured.count_error:
                         ctx.count_errors[diagnostic_key] = measured.count_error
                         return measured.count_error, None
+                    ctx.count_errors.pop(diagnostic_key, None)
                     db_response = response_for_frame(sql, connector, measured.frame)
                     fanout_refusal = None
                 except Exception as exc:  # noqa: BLE001 — preserve the ordinary SQL error path
                     db_response = QueryResponse(
                         result=None, sliced=False, error=str(exc)
                     )
+            elif prior_error:
+                return prior_error, None
             else:
                 db_response = _run_sql(sql, connector)
         if db_response.error:

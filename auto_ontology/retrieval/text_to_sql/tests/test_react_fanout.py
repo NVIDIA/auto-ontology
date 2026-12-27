@@ -1469,6 +1469,20 @@ def test_verified_mismatch_survives_a_different_read(
     assert loop.submit(measured, sql)[1] is not None
 
 
+def test_new_measurement_can_clear_an_old_mismatch(measured: ToolContext) -> None:
+    sql = "SELECT COUNT(*) AS n" + JOINED
+    db = measured.connectors[0]
+    run_sql_module.run_sql(measured, sql)
+    assert measured.last_run and measured.last_run.count_error
+    run_sql_module.run_sql(measured, "SELECT 1")
+    db._conn.execute("DELETE FROM lines WHERE line_no = 11")
+    measured.last_answer_attempt = True
+    _, result = loop.submit(measured, sql)
+    assert result and result.db_response.result == ['[{"n":2}]']
+    assert len(db.executed) == 3 and "__ao_entities" in db.executed[-1]
+    assert not measured.count_errors
+
+
 def test_verified_zero_is_reusable_after_empty_filter_feedback(
     measured: ToolContext, monkeypatch: pytest.MonkeyPatch
 ) -> None:
