@@ -2511,6 +2511,97 @@ def test_a_json_columns_key_names_are_never_shown_as_all(world) -> None:
     assert "values (examples, not all): " in _column_result(world, "accounts.profile")
 
 
+@pytest.mark.parametrize(
+    "change",
+    ["stable", "duplicate", "missing", "cancel", "collation", "timeout", "reverse"],
+)
+def test_same_name_edges_recheck_parent_after_last_decision(
+    world: World, tmp_path, monkeypatch, change: str
+) -> None:
+    import sqlite3
+    from contextlib import closing
+
+    from auto_ontology.connectors.sqlite import SQLiteDatabase
+    from auto_ontology.semantic import semantic_fk
+
+    database = f"{world.prefix}-shopdb"
+    store().query_write(
+        s.catalog_schema.update()
+        .where(s.catalog_schema.c.id == world.schemas["shopdb"])
+        .values(name="main")
+    )
+    path = tmp_path / "zones.sqlite"
+    with closing(sqlite3.connect(path)) as writer:
+        for table in ("zones", "hosts", "sessions"):
+            world.table(table)
+            world.column(table, "zone", data_type="text", is_unique=table == "zones")
+            collation = (
+                " COLLATE NOCASE"
+                if change in ("collation", "cancel", "reverse") and table != "zones"
+                else ""
+            )
+            writer.execute(f"CREATE TABLE {table} (zone TEXT{collation})")
+            writer.execute(f"INSERT INTO {table} VALUES ('north'), ('south'), (NULL)")
+            if table != "zones" and change != "cancel":
+                writer.execute(f"INSERT INTO {table} VALUES ('north')")
+        writer.commit()
+        attribute = world.attribute("zone", owner="zones.zone")
+        decisions = []
+
+        def judge(col, _attribute, _target):
+            decisions.append(col["id"])
+            if len(decisions) == 2:
+                if change in ("missing", "cancel"):
+                    writer.execute("DELETE FROM zones WHERE zone='south'")
+                if change == "duplicate":
+                    writer.execute("INSERT INTO zones VALUES ('north')")
+                if change in ("collation", "cancel"):
+                    # Still unique under the target's binary collation. In
+                    # 'cancel' the inner join returns two rows for two inputs,
+                    # but both are north and neither is south.
+                    writer.execute("INSERT INTO zones VALUES ('NORTH')")
+                if change == "reverse":
+                    writer.execute("UPDATE zones SET zone='NORTH' WHERE zone='north'")
+                writer.commit()
+            return True, "identifies a zone"
+
+        run = semantic_fk.execute_capped
+
+        def execute(connector, sql):
+            if change == "timeout" and " AS joined_rows" in sql:
+                raise TimeoutError("warehouse")
+            return run(connector, sql)
+
+        monkeypatch.setattr(semantic_fk, "execute_capped", execute)
+        monkeypatch.setattr(semantic_fk, "_judge_by_meaning", judge)
+        deferred = set()
+        with closing(SQLiteDatabase(str(path))) as connector:
+            keys = semantic_fk._KeyIndex(database, connector)
+            written = semantic_fk.link_same_named_text_keys(
+                database, keys, deferred_column_ids=deferred
+            )
+
+    children = {world.columns["hosts.zone"], world.columns["sessions.zone"]}
+    assert len(decisions) == 2 and set(decisions) == children
+    assert deferred == (children if change == "timeout" else set())
+    edges = s.column__semantic_fk
+    stored = store().query_read(
+        select(edges.c.column_id, edges.c.attribute_id).where(
+            edges.c.column_id.in_(children)
+        )
+    )
+    expected = (
+        {(child, attribute) for child in children} if change == "stable" else set()
+    )
+    assert {(row["column_id"], row["attribute_id"]) for row in stored} == expected
+    assert written == len(expected)
+    if change == "timeout":
+        monkeypatch.setattr(semantic_fk, "execute_capped", run)
+        with closing(SQLiteDatabase(str(path))) as connector:
+            refreshed = semantic_fk._KeyIndex(database, connector)
+            assert semantic_fk.link_same_named_text_keys(database, refreshed) == 2
+
+
 def test_named_columns_include_described_ones_but_not_linked_ones(
     world: World,
 ) -> None:

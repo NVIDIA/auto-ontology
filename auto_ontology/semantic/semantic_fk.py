@@ -443,6 +443,13 @@ def _resolve_semantic_fks(
     return total
 
 
+class _TextProposal(NamedTuple):
+    column: dict[str, Any]
+    attribute_id: str
+    rationale: str | None
+    label: str
+
+
 def link_same_named_text_keys(
     database_name: str,
     keys: _KeyIndex,
@@ -494,7 +501,7 @@ def link_same_named_text_keys(
         )
         targets[name] = master
     families = _Families(fetch_table_families(database_name)) if targets else None
-    written = 0
+    proposals: list[_TextProposal] = []
     for col in find_named_columns_without_semantic_fk(database_name, list(targets)):
         target = targets[col["name"]]
         if col["table_id"] in excluded_table_ids or target["table_id"] in (
@@ -523,11 +530,6 @@ def link_same_named_text_keys(
         if counts is None or counts.matched != counts.total:
             logger.info("resolve_semantic_fks [same name]: %s values not held", label)
             continue
-        verified = _join_returns_rows(keys, col, attribute_id)
-        if verified is not True:
-            if verified is None and deferred_column_ids is not None:
-                deferred_column_ids.add(str(col["id"]))
-            continue
         accepted, rationale = _judge_by_meaning(col, attribute_id, target)
         if not accepted:
             logger.info(
@@ -535,6 +537,18 @@ def link_same_named_text_keys(
                 label,
                 rationale or "no rationale",
             )
+            continue
+        proposals.append(_TextProposal(col, attribute_id, rationale, label))
+
+    # Do not cache any positive proof while meaning decisions are pending.
+    # The pass-local index shares target scans by comparison mode. Check the
+    # actual matches per source just before writing, not just one join hit.
+    written = 0
+    for col, attribute_id, rationale, label in proposals:
+        verified = _join_returns_rows(keys, col, attribute_id, full_coverage=True)
+        if verified is not True:
+            if verified is None and deferred_column_ids is not None:
+                deferred_column_ids.add(str(col["id"]))
             continue
         evidence = SemanticFkEvidence(
             method="value_confirmed",
@@ -1333,7 +1347,11 @@ def _match_by_values_only(
 
 
 def _join_returns_rows(
-    keys: _KeyIndex, col: dict[str, Any], attribute_id: str
+    keys: _KeyIndex,
+    col: dict[str, Any],
+    attribute_id: str,
+    *,
+    full_coverage: bool = False,
 ) -> bool | None:
     """Whether the join matches a row and has a verified key, or None to defer.
 
@@ -1386,7 +1404,12 @@ def _join_returns_rows(
                 return None
             continue
         if df is not None and len(df) > 0:
-            return keys.target_key_is_unique(attribute_id, as_text=as_text, trim=trim)
+            unique = keys.target_key_is_unique(attribute_id, as_text=as_text, trim=trim)
+            if unique is not True or not full_coverage:
+                return unique
+            return _same_name_match_is_exact(
+                keys.connector, col, target, as_text=as_text, trim=trim
+            )
         logger.info(
             "resolve_semantic_fks [join]: %s returns no rows; not stored", label
         )
@@ -1918,15 +1941,59 @@ def _containment_sql(
     )
 
 
-def _join_probe_sql(
+def _same_name_match_is_exact(
+    connector: SQLDatabase,
+    col: dict[str, Any],
+    target: dict[str, Any],
+    *,
+    as_text: bool,
+    trim: bool,
+) -> bool | None:
+    """Verify one match per non-null input without requiring a row ID.
+
+    A left join cannot lose input rows. Extra rows therefore prove fanout;
+    counting non-null matches separately catches a missing value even when
+    a duplicate elsewhere would cancel it in an inner join.
+    """
+    try:
+        source = connector.qualify(col.get("schema_name"), col["table_name"])
+        parent = connector.qualify(target.get("schema_name"), target["table_name"])
+        left, right = _join_operands(connector, col, target, as_text=as_text, trim=trim)
+        # SQLite can choose a different collation when the parent comes first.
+        predicates = [f"{left} = {right}"]
+        if getattr(connector, "dialect", None) == "sqlite":
+            predicates.append(f"{right} = {left}")
+        for predicate in predicates:
+            sql = (
+                f"SELECT (SELECT COUNT(*) FROM {source} s WHERE {left} IS NOT NULL) AS inputs, "
+                f"COUNT(*) AS joined_rows, COUNT({right}) AS matched_rows "
+                f"FROM {source} s LEFT JOIN {parent} t ON {predicate} "
+                f"WHERE {left} IS NOT NULL"
+            )
+            result = execute_capped(connector, sql)
+            if result is None or result.shape != (1, 3):
+                return None
+            inputs, joined, matched = result.iloc[0]
+            if not (inputs > 0 and inputs == joined == matched):
+                return False
+    except Exception as exc:
+        logger.info(
+            "resolve_semantic_fks [same name]: final join check failed (%s)",
+            type(exc).__name__,
+        )
+        return None
+    return True
+
+
+def _join_operands(
     connector: SQLDatabase,
     col: dict[str, Any],
     target: dict[str, Any],
     *,
     as_text: bool,
     trim: bool = False,
-) -> str:
-    """``SELECT 1 ... JOIN ...`` over the two columns, capped at one row."""
+) -> tuple[str, str]:
+    """Render the same qualified operands for probing and final validation."""
     dialect = getattr(connector, "dialect", None) or None
     cast_type = _text_cast_type(connector)
     left = _compared(
@@ -1947,11 +2014,24 @@ def _join_probe_sql(
         trim=trim,
         cast_type=cast_type,
     )
-    condition = exp.EQ(this=left, expression=right)
     try:
-        rendered = condition.sql(dialect=dialect)
+        return left.sql(dialect=dialect), right.sql(dialect=dialect)
     except ValueError:
-        rendered = condition.sql()
+        return left.sql(), right.sql()
+
+
+def _join_probe_sql(
+    connector: SQLDatabase,
+    col: dict[str, Any],
+    target: dict[str, Any],
+    *,
+    as_text: bool,
+    trim: bool = False,
+) -> str:
+    """SELECT 1 over the two columns, capped at one row."""
+    dialect = getattr(connector, "dialect", None) or None
+    left, right = _join_operands(connector, col, target, as_text=as_text, trim=trim)
+    rendered = f"{left} = {right}"
     source = connector.qualify(col.get("schema_name"), col["table_name"])
     target_table = connector.qualify(target.get("schema_name"), target["table_name"])
     return with_row_limit(
