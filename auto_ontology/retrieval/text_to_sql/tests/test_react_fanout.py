@@ -1443,6 +1443,46 @@ def test_verification_alias_does_not_shadow_user_output(measured: ToolContext) -
     assert result and result.db_response.result == ['[{"__ao_entities":2}]']
 
 
+@pytest.mark.parametrize("direct", [True, False])
+@pytest.mark.parametrize("handoff", ["grade", "budget"])
+def test_verified_mismatch_survives_a_different_read(
+    measured: ToolContext, direct: bool, handoff: str
+) -> None:
+    sql = "SELECT COUNT(*) AS n" + JOINED
+    if direct:
+        measured.last_answer_attempt = True
+        assert loop.submit(measured, sql)[1] is None
+        measured.last_answer_attempt = False
+    else:
+        run_sql_module.run_sql(measured, sql)
+    run_sql_module.run_sql(measured, "SELECT 1")
+    assert measured.last_run and measured.last_run.sql == "SELECT 1"
+    measured.last_answer_attempt = True
+    if handoff == "grade":
+        measured.submit_sql = lambda _: pytest.fail("unexpected grade")
+    else:
+        measured.can_run_queries = lambda: False
+    message, answer = loop.submit(measured, sql)
+    assert answer is None and "distinct parent count" in message
+    assert len(measured.connectors[0].executed) == 2
+    loop._start_follow_up(measured, "Count open lines")
+    assert loop.submit(measured, sql)[1] is not None
+
+
+def test_verified_zero_is_reusable_after_empty_filter_feedback(
+    measured: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_EMPTY_RESULT_CHECK", "true")
+    measured.connectors[0].supports_statement_timeout = True
+    sql = "SELECT COUNT(*) AS n" + JOINED.replace("open", "OPEN")
+    message, answer = loop.submit(measured, sql)
+    assert answer is None and "matches no row" in message
+    issued = len(measured.connectors[0].executed)
+    _, answer = loop.submit(measured, sql)
+    assert answer and answer.db_response.result == ['[{"n":0}]']
+    assert len(measured.connectors[0].executed) == issued
+
+
 def test_contrary_evidence_is_bound_to_connector(measured: ToolContext) -> None:
     orders = measured
     sql = "SELECT COUNT(*) AS n" + JOINED

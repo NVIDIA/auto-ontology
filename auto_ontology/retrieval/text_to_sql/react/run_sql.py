@@ -718,6 +718,10 @@ def run_sql(ctx: ToolContext, sql: str) -> str:
     ):
         ctx.saw_empty_source_probe = True
     ctx.last_run = result
+    if result.count_error:
+        ctx.count_errors[id(connector), sql] = result.count_error
+    elif result.count_error is not None:
+        ctx.count_errors.pop((id(connector), sql), None)
     frame = _deduplicate_result_columns(frame)
     hint = fanout.run_sql_hint(
         join_fanouts(ctx, connector, check.statement, sql),

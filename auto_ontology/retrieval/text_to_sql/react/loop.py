@@ -213,9 +213,9 @@ def submit(
     check = check_query(ctx, connector, sql)
     if check.problems:
         return "Not accepted. Fix these first:\n- " + "\n- ".join(check.problems), None
-    last = ctx.last_run
-    if last and last.sql == sql and last.connector is connector and last.count_error:
-        return last.count_error, None
+    diagnostic_key = (id(connector), sql)
+    if error := ctx.count_errors.get(diagnostic_key):
+        return error, None
     fanouts = join_fanouts(ctx, connector, check.statement, sql)
     # Persistent count holds must not starve independent repair feedback.
     fanout_refusal = fanout.submit_refusal(ctx, fanouts, sql, resubmit)
@@ -233,7 +233,6 @@ def submit(
         and (refusal := precision.submit_refusal(ctx, check.statement))
     ):
         return refusal, None
-    diagnostic_key = (id(connector), sql)
     if fanout_refusal:
         # Keep filter feedback separate from the persistent grain refusal.
         # One retry after an execution error, never after successful execution.
@@ -278,10 +277,9 @@ def submit(
             if witness:
                 try:
                     measured = run_count_check(connector, sql, witness)
+                    ctx.last_run = measured
                     if measured.count_error:
-                        # Don't spend another diagnostic query on the same refused SQL.
-                        if fanout_refusal:
-                            ctx.count_diagnostics[diagnostic_key] = 2
+                        ctx.count_errors[diagnostic_key] = measured.count_error
                         return measured.count_error, None
                     db_response = response_for_frame(sql, connector, measured.frame)
                     fanout_refusal = None
@@ -583,6 +581,8 @@ def _start_follow_up(ctx: ToolContext, question: str) -> None:
     ctx.evidence_conflicts_mixed.clear()
     ctx.empty_result_checked.clear()
     ctx.fanout_refused.clear()
+    ctx.count_diagnostics.clear()
+    ctx.count_errors.clear()
     ctx.snapshot_checked.clear()
     ctx.saw_empty_source_probe = False
     ctx.last_run = None
