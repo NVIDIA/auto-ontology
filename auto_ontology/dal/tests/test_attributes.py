@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import os
+from pathlib import Path
 from typing import Any
 import uuid
 
@@ -2513,10 +2514,19 @@ def test_a_json_columns_key_names_are_never_shown_as_all(world) -> None:
 
 @pytest.mark.parametrize(
     "change",
-    ["stable", "duplicate", "missing", "cancel", "collation", "timeout", "reverse"],
+    [
+        "stable",
+        "duplicate",
+        "missing",
+        "cancel",
+        "collation",
+        "timeout",
+        "reverse",
+        "context",
+    ],
 )
 def test_same_name_edges_recheck_parent_after_last_decision(
-    world: World, tmp_path, monkeypatch, change: str
+    world: World, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str
 ) -> None:
     import sqlite3
     from contextlib import closing
@@ -2548,7 +2558,12 @@ def test_same_name_edges_recheck_parent_after_last_decision(
         attribute = world.attribute("zone", owner="zones.zone")
         decisions = []
 
-        def judge(col, _attribute, _target):
+        def judge(
+            col: dict[str, Any], _attribute: str, _target: dict[str, Any]
+        ) -> tuple[bool, str]:
+            if change == "context" and len(decisions) == 1:
+                decisions.append(col["id"])
+                raise RuntimeError("catalog unavailable")
             decisions.append(col["id"])
             if len(decisions) == 2:
                 if change in ("missing", "cancel"):
@@ -2567,7 +2582,7 @@ def test_same_name_edges_recheck_parent_after_last_decision(
 
         run = semantic_fk.execute_capped
 
-        def execute(connector, sql):
+        def execute(connector: SQLiteDatabase, sql: str) -> Any:
             if change == "timeout" and " AS joined_rows" in sql:
                 raise TimeoutError("warehouse")
             return run(connector, sql)
@@ -2583,7 +2598,13 @@ def test_same_name_edges_recheck_parent_after_last_decision(
 
     children = {world.columns["hosts.zone"], world.columns["sessions.zone"]}
     assert len(decisions) == 2 and set(decisions) == children
-    assert deferred == (children if change == "timeout" else set())
+    assert deferred == (
+        children
+        if change == "timeout"
+        else {decisions[1]}
+        if change == "context"
+        else set()
+    )
     edges = s.column__semantic_fk
     stored = store().query_read(
         select(edges.c.column_id, edges.c.attribute_id).where(
@@ -2593,6 +2614,8 @@ def test_same_name_edges_recheck_parent_after_last_decision(
     expected = (
         {(child, attribute) for child in children} if change == "stable" else set()
     )
+    if change == "context":
+        expected = {(decisions[0], attribute)}
     assert {(row["column_id"], row["attribute_id"]) for row in stored} == expected
     assert written == len(expected)
     if change == "timeout":

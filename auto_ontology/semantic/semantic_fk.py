@@ -386,12 +386,13 @@ def _resolve_semantic_fks(
                 col, retriever, database_name, keys, families, trace=trace
             )
             if attr_id and keys is not None:
-                verified = _join_returns_rows(keys, col, attr_id)
+                if not _passes_coincidence_guard(keys, col, attr_id, trace=trace):
+                    return False
+                # The meaning decision can outlive an earlier source's proof.
+                verified = _join_returns_rows(keys, col, attr_id, check_fanout=True)
                 if verified is not True:
                     return verified
                 trace.join_verified = True
-                if not _passes_coincidence_guard(keys, col, attr_id, trace=trace):
-                    return False
             # The VDB where-filter already scopes hits to database_name, but
             # it's a query-time filter over a collection shared by every
             # ingested database, not physical isolation -- the same shape of
@@ -546,7 +547,15 @@ def link_same_named_text_keys(
         if counts is None or counts.matched != counts.total:
             logger.info("resolve_semantic_fks [same name]: %s values not held", label)
             continue
-        accepted, rationale = _judge_by_meaning(col, attribute_id, target)
+        try:
+            accepted, rationale = _judge_by_meaning(col, attribute_id, target)
+        except Exception:
+            logger.exception(
+                "resolve_semantic_fks [same name]: %s context unavailable", label
+            )
+            if deferred_column_ids is not None:
+                deferred_column_ids.add(str(col["id"]))
+            continue
         if not accepted:
             logger.info(
                 "resolve_semantic_fks [same name]: %s not stored by meaning (%s)",
@@ -1370,13 +1379,17 @@ def _join_returns_rows(
     col: dict[str, Any],
     attribute_id: str,
     *,
+    check_fanout: bool = False,
     full_coverage: bool = False,
 ) -> bool | None:
     """Whether the join matches a row and has a verified key, or None to defer.
 
     The sampled-unique flag nominates candidates; it is not a key constraint.
     Check for duplicate non-null target values after the successful probe's
-    explicit cast or trim. Do not persist the edge when that check is inconclusive.
+    explicit cast or trim. Before writing an inferred edge, check_fanout also
+    requires a fresh, non-multiplying match on this source; full_coverage
+    additionally requires every non-null input to match. Neither check
+    protects against subsequent source mutations.
 
     Retried with both sides cast to text when the plain join fails, as it does
     when the warehouse refuses to compare the two types, but not after a
@@ -1424,10 +1437,15 @@ def _join_returns_rows(
             continue
         if df is not None and len(df) > 0:
             unique = keys.target_key_is_unique(attribute_id, as_text=as_text, trim=trim)
-            if unique is not True or not full_coverage:
+            if unique is not True or not (check_fanout or full_coverage):
                 return unique
-            return _same_name_match_is_exact(
-                keys.connector, col, target, as_text=as_text, trim=trim
+            return _source_matches(
+                keys.connector,
+                col,
+                target,
+                as_text=as_text,
+                trim=trim,
+                full_coverage=full_coverage,
             )
         logger.info(
             "resolve_semantic_fks [join]: %s returns no rows; not stored", label
@@ -1960,15 +1978,16 @@ def _containment_sql(
     )
 
 
-def _same_name_match_is_exact(
+def _source_matches(
     connector: SQLDatabase,
     col: dict[str, Any],
     target: dict[str, Any],
     *,
     as_text: bool,
     trim: bool,
+    full_coverage: bool,
 ) -> bool | None:
-    """Verify one match per non-null input without requiring a row ID.
+    """Verify multiplicity, and coverage only when the edge claims it.
 
     A left join cannot lose input rows. Extra rows therefore prove fanout;
     counting non-null matches separately catches a missing value even when
@@ -1989,15 +2008,20 @@ def _same_name_match_is_exact(
                 f"FROM {source} s LEFT JOIN {parent} t ON {predicate} "
                 f"WHERE {left} IS NOT NULL"
             )
+            if getattr(connector, "dialect", None) == "clickhouse":
+                # Default-filled outer rows count as matches even for absent keys.
+                sql += " SETTINGS join_use_nulls = 1"
             result = execute_capped(connector, sql)
             if result is None or result.shape != (1, 3):
                 return None
             inputs, joined, matched = result.iloc[0]
-            if not (inputs > 0 and inputs == joined == matched):
+            if not (inputs == joined and 0 < matched <= inputs):
+                return False
+            if full_coverage and matched != inputs:
                 return False
     except Exception as exc:
         logger.info(
-            "resolve_semantic_fks [same name]: final join check failed (%s)",
+            "resolve_semantic_fks [join]: final join check failed (%s)",
             type(exc).__name__,
         )
         return None

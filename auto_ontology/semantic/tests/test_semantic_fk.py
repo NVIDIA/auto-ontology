@@ -1159,6 +1159,50 @@ def test_join_validation_reuses_target_key_check_across_sources() -> None:
     assert 'ON s."other_ref" = t."id"' in second_join
 
 
+@pytest.mark.parametrize("full", [True, False])
+def test_inferred_join_rechecks_source_multiplicity_after_an_earlier_hit(
+    full: bool,
+) -> None:
+    hit = pd.DataFrame({"hit": [1]})
+    keys = _join_keys(
+        hit, pd.DataFrame(), pd.DataFrame([[3, 3, 3]]), hit, pd.DataFrame([[3, 5, 5]])
+    )
+    assert semantic_fk._join_returns_rows(
+        keys, _fk_column([1]), "attr", check_fanout=True, full_coverage=full
+    )
+    assert (
+        semantic_fk._join_returns_rows(
+            keys,
+            _fk_column([1], name="other_ref"),
+            "attr",
+            check_fanout=True,
+            full_coverage=full,
+        )
+        is False
+    )
+    assert (
+        sum("HAVING" in c.args[0] for c in keys.connector.execute.call_args_list) == 1
+    )
+
+
+@pytest.mark.parametrize("full", [True, False])
+def test_inferred_join_allows_partial_coverage_only_when_not_claiming_full(
+    full: bool,
+) -> None:
+    keys = _join_keys(
+        pd.DataFrame({"hit": [1]}),
+        pd.DataFrame(),
+        pd.DataFrame([[3, 3, 2]]),
+        dialect="clickhouse",
+    )
+    assert semantic_fk._join_returns_rows(
+        keys, _fk_column([1]), "attr", check_fanout=True, full_coverage=full
+    ) is (not full)
+    assert keys.connector.execute.call_args.args[0].endswith(
+        " SETTINGS join_use_nulls = 1"
+    )
+
+
 def test_join_validation_uses_the_dialect_row_limit() -> None:
     # A LIMIT the engine rejects reads as "the join could not run", so every
     # inferred link on that engine would be dropped.

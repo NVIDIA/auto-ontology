@@ -103,8 +103,12 @@ def test_reload_candidates_after_connector_change_or_catalog_write(change):
         assert second.values("key") == ["west "]
 
 
-@pytest.mark.parametrize("change", ["duplicate", "orphan", "timeout", "valid"])
-def test_one_catalog_lookup_but_fresh_same_name_proof(change):
+@pytest.mark.parametrize(
+    "change",
+    ["duplicate", "orphan", "timeout", "valid", "main-duplicate", "main-valid"],
+)
+def test_one_catalog_lookup_but_fresh_same_name_proof(change: str) -> None:
+    both_main = change.startswith("main-")
     with closing(DuckDBDatabase(":memory:", read_only=False)) as db:
         db.execute("""
             CREATE TABLE zones AS SELECT 'west' AS ZoneName;
@@ -124,13 +128,14 @@ def test_one_catalog_lookup_but_fresh_same_name_proof(change):
 
         def merge(column, *_args):
             if column == "hosts.ZoneName":
-                if change == "duplicate":
+                if change in {"duplicate", "main-duplicate"}:
                     db.execute("INSERT INTO zones VALUES ('west')")
                 elif change == "orphan":
                     db.execute("INSERT INTO sessions VALUES ('mars')")
             return True
 
         with (
+            patch.object(fk, "_WORKERS", 1),
             patch.object(fk, "is_flag_enabled", return_value=True),
             patch.object(fk, "_resolve_connector", return_value=db),
             patch.object(fk, "_build_retriever", return_value=MagicMock()),
@@ -143,12 +148,16 @@ def test_one_catalog_lookup_but_fresh_same_name_proof(change):
             patch.object(fk, "merge_semantic_fk", side_effect=merge) as written,
             patch.object(fk, "_judge_by_meaning", return_value=(True, "zone")),
             patch.object(
-                fk, "find_unlinked_fk_columns", return_value=[_zone_source("hosts")]
+                fk,
+                "find_unlinked_fk_columns",
+                return_value=[_zone_source("hosts"), _zone_source("sessions")]
+                if both_main
+                else [_zone_source("hosts")],
             ),
             patch.object(
                 fk,
                 "find_named_columns_without_semantic_fk",
-                return_value=[_zone_source("sessions")],
+                return_value=[] if both_main else [_zone_source("sessions")],
             ),
             patch.object(
                 fk,
@@ -159,10 +168,10 @@ def test_one_catalog_lookup_but_fresh_same_name_proof(change):
             deferred = set()
             count = fk.resolve_semantic_fks("warehouse", deferred_column_ids=deferred)
         lookup.assert_called_once_with("warehouse")
-        assert scans == (1 if change == "orphan" else 2)
+        assert scans == (1 if both_main or change == "orphan" else 2)
         assert deferred == ({"sessions.ZoneName"} if change == "timeout" else set())
         expected = [("hosts.ZoneName", "key")]
-        if change == "valid":
+        if change in {"valid", "main-valid"}:
             expected.append(("sessions.ZoneName", "key"))
         assert count == len(expected)
         assert [call.args[:2] for call in written.call_args_list] == expected
