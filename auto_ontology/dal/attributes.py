@@ -709,10 +709,33 @@ def fetch_value_key_candidates(database_name: str) -> list[dict[str, Any]]:
 
     Rows carry ``attribute_id``, ``column_id``, ``column_name``, ``data_type``,
     ``distinct_values``, ``table_id``, ``table_name`` and ``schema_name``.
+    ``shared_attribute`` flags another owner in this database, even one
+    that is not itself a candidate.
     """
+    owners = (
+        s.column__has_attribute.join(
+            s.catalog_column,
+            s.catalog_column.c.id == s.column__has_attribute.c.column_id,
+        )
+        .join(s.catalog_table, s.catalog_table.c.id == s.catalog_column.c.table_id)
+        .join(s.catalog_schema, s.catalog_schema.c.id == s.catalog_table.c.schema_id)
+        .join(
+            s.catalog_database,
+            s.catalog_database.c.id == s.catalog_schema.c.database_id,
+        )
+    )
+    shared = (
+        select(s.column__has_attribute.c.attribute_id)
+        .select_from(owners)
+        .where(s.catalog_database.c.name == database_name)
+        .group_by(s.column__has_attribute.c.attribute_id)
+        .having(func.count() > 1)
+    )
+    attribute_id = func.min(s.column__has_attribute.c.attribute_id)
     statement = (
         select(
-            func.min(s.column__has_attribute.c.attribute_id).label("attribute_id"),
+            attribute_id.label("attribute_id"),
+            attribute_id.in_(shared).label("shared_attribute"),
             s.catalog_column.c.id.label("column_id"),
             s.catalog_column.c.name.label("column_name"),
             s.catalog_column.c.data_type,
@@ -721,20 +744,7 @@ def fetch_value_key_candidates(database_name: str) -> list[dict[str, Any]]:
             s.catalog_table.c.name.label("table_name"),
             s.catalog_schema.c.name.label("schema_name"),
         )
-        .select_from(
-            s.column__has_attribute.join(
-                s.catalog_column,
-                s.catalog_column.c.id == s.column__has_attribute.c.column_id,
-            )
-            .join(s.catalog_table, s.catalog_table.c.id == s.catalog_column.c.table_id)
-            .join(
-                s.catalog_schema, s.catalog_schema.c.id == s.catalog_table.c.schema_id
-            )
-            .join(
-                s.catalog_database,
-                s.catalog_database.c.id == s.catalog_schema.c.database_id,
-            )
-        )
+        .select_from(owners)
         .where(
             s.catalog_database.c.name == database_name,
             s.catalog_column.c.is_unique.is_(True),

@@ -1459,7 +1459,7 @@ def test_unlinked_excludes_columns_with_either_link(world) -> None:
     assert names == {"name", "plain"}
 
 
-def test_dual_role_column_does_not_get_an_unmatched_attribute(world) -> None:
+def test_dual_role_column_does_not_get_an_unmatched_attribute(world: World) -> None:
     from auto_ontology.semantic.unmatched_fks import attach_unmatched_fk_columns
 
     world.table("zones")
@@ -1583,6 +1583,7 @@ def test_value_key_candidates_are_unique_attribute_owners(world) -> None:
 
     assert row == {
         "attribute_id": world.attributes["customer-id"],
+        "shared_attribute": False,
         "column_id": world.columns["customers.id"],
         "column_name": "id",
         "data_type": None,
@@ -1630,11 +1631,15 @@ def test_value_key_candidates_scope_to_one_database(world) -> None:
     world.database("otherdb")
     world.table("there", database="otherdb")
     world.column("there", "id")
-    world.attribute("there-id", owner="there.id")
+    attribute = world.attribute("there-id", owner="there.id")
     _mark_unique("there.id", world, None)
+    world.table("here")
+    local = world.column("here", "id", is_unique=False)
+    _link(s.column__has_attribute, column_id=local, attribute_id=attribute)
 
     assert a.fetch_value_key_candidates(f"{world.prefix}-shopdb") == []
-    assert len(a.fetch_value_key_candidates(f"{world.prefix}-otherdb")) == 1
+    (row,) = a.fetch_value_key_candidates(f"{world.prefix}-otherdb")
+    assert row["shared_attribute"] is False
 
 
 # --------------------------------------------------------------------------
@@ -2623,6 +2628,55 @@ def test_same_name_edges_recheck_parent_after_last_decision(
         with closing(SQLiteDatabase(str(path))) as connector:
             refreshed = semantic_fk._KeyIndex(database, connector)
             assert semantic_fk.link_same_named_text_keys(database, refreshed) == 2
+
+
+@pytest.mark.parametrize(
+    ("other", "unique"), [("archive", True), ("zones_copy", True), ("archive", False)]
+)
+def test_same_name_skips_shared_target_regardless_of_candidate_order(
+    world: World, other: str, unique: bool
+) -> None:
+    from contextlib import closing
+    from unittest.mock import patch
+
+    from auto_ontology.connectors.duckdb import DuckDBDatabase
+    from auto_ontology.semantic import semantic_fk
+
+    database = f"{world.prefix}-shopdb"
+    world.table("zones")
+    key = world.column("zones", "zone", data_type="text", is_unique=True)
+    attribute = world.attribute("zone", owner="zones.zone")
+    world.table(other)
+    extra = world.column(other, "zone", data_type="text", is_unique=unique)
+    _link(s.column__has_attribute, column_id=extra, attribute_id=attribute)
+    world.table("sessions")
+    source = world.column("sessions", "zone", data_type="text")
+    world.table("hosts")
+    declared = world.column("hosts", "zone", data_type="text")
+    _declare_fk(world, "hosts.zone", "zones.zone", "host_zone")
+    world.references("hosts.zone", "zone", method="declared")
+
+    with (
+        closing(DuckDBDatabase(":memory:", read_only=False)) as db,
+        patch.object(
+            semantic_fk, "_judge_by_meaning", return_value=(True, "zone")
+        ) as judge,
+    ):
+        db.execute(f"""
+            CREATE SCHEMA public;
+            CREATE TABLE public.zones AS SELECT 'west' AS zone;
+            CREATE TABLE public.sessions AS SELECT * FROM public.zones;
+            CREATE TABLE public.{other} AS SELECT * FROM public.zones UNION ALL SELECT 'west';
+        """)
+        keys = semantic_fk._KeyIndex(database, db)
+        written = semantic_fk.link_same_named_text_keys(database, keys)
+
+    assert not a.find_join_path(source, extra)
+    assert written == 0
+    assert not _semantic_fk_targets(source)
+    judge.assert_not_called()
+    assert _semantic_fk_targets(declared) == {attribute}
+    assert a.find_join_path(declared, key)
 
 
 def test_named_columns_include_described_ones_but_not_linked_ones(

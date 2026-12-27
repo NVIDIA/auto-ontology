@@ -934,12 +934,14 @@ def test_timeout_allows_one_later_key_check_without_caching_a_rejection(
         )
     )
     with patch.object(
-        semantic_fk, "execute_capped", side_effect=[TimeoutError("busy"), second]
+        semantic_fk,
+        "execute_capped",
+        side_effect=[TimeoutError("busy"), second, pd.DataFrame()],
     ) as run:
         assert keys.target_key_is_unique("attr", as_text=True, trim=True) is None
         assert keys.target_key_is_unique("attr", as_text=True, trim=True) is retry
         assert keys.target_key_is_unique("attr", as_text=True, trim=True) is retry
-        assert run.call_count == 2
+        assert run.call_count == (3 if retry is True else 2)
 
 
 def test_unpadded_join_is_not_trimmed() -> None:
@@ -1137,15 +1139,22 @@ def _join_keys(*results: object, dialect: str = "postgres") -> semantic_fk._KeyI
     return _keys([_key_row("attr", "table-2", [1])], connector)
 
 
-def test_join_validation_reuses_target_key_check_across_sources() -> None:
+@pytest.mark.parametrize("now_unique", [True, False])
+def test_join_validation_rechecks_target_across_sources(now_unique: bool) -> None:
     hit = pd.DataFrame({"hit": [1]})
-    keys = _join_keys(hit, pd.DataFrame({"duplicate_key": []}), hit)
+    keys = _join_keys(
+        hit,
+        pd.DataFrame({"duplicate_key": []}),
+        hit,
+        pd.DataFrame({"duplicate_key": [] if now_unique else [23]}),
+    )
 
     assert semantic_fk._join_returns_rows(keys, _fk_column([1]), "attr")
-    assert semantic_fk._join_returns_rows(
-        keys, _fk_column([1], name="other_ref"), "attr"
+    assert (
+        semantic_fk._join_returns_rows(keys, _fk_column([1], name="other_ref"), "attr")
+        is now_unique
     )
-    join_sql, duplicate_sql, second_join = [
+    join_sql, duplicate_sql, second_join, recheck = [
         call.args[0] for call in keys.connector.execute.call_args_list
     ]
     assert join_sql == (
@@ -1157,6 +1166,7 @@ def test_join_validation_reuses_target_key_check_across_sources() -> None:
         'GROUP BY "id" HAVING COUNT(*) > 1 LIMIT 1'
     )
     assert 'ON s."other_ref" = t."id"' in second_join
+    assert recheck == duplicate_sql
 
 
 @pytest.mark.parametrize("full", [True, False])
@@ -1165,7 +1175,12 @@ def test_inferred_join_rechecks_source_multiplicity_after_an_earlier_hit(
 ) -> None:
     hit = pd.DataFrame({"hit": [1]})
     keys = _join_keys(
-        hit, pd.DataFrame(), pd.DataFrame([[3, 3, 3]]), hit, pd.DataFrame([[3, 5, 5]])
+        hit,
+        pd.DataFrame(),
+        pd.DataFrame([[3, 3, 3]]),
+        hit,
+        pd.DataFrame(),
+        pd.DataFrame([[3, 5, 5]]),
     )
     assert semantic_fk._join_returns_rows(
         keys, _fk_column([1]), "attr", check_fanout=True, full_coverage=full
@@ -1181,7 +1196,7 @@ def test_inferred_join_rechecks_source_multiplicity_after_an_earlier_hit(
         is False
     )
     assert (
-        sum("HAVING" in c.args[0] for c in keys.connector.execute.call_args_list) == 1
+        sum("HAVING" in c.args[0] for c in keys.connector.execute.call_args_list) == 2
     )
 
 
@@ -1200,6 +1215,26 @@ def test_inferred_join_allows_partial_coverage_only_when_not_claiming_full(
     ) is (not full)
     assert keys.connector.execute.call_args.args[0].endswith(
         " SETTINGS join_use_nulls = 1"
+    )
+
+
+def test_oracle_fanout_check_keeps_aggregates_in_separate_query_blocks() -> None:
+    keys = _join_keys(
+        pd.DataFrame({"hit": [1]}),
+        pd.DataFrame(),
+        pd.DataFrame([[3, 3, 3]]),
+        dialect="oracle",
+    )
+    assert semantic_fk._join_returns_rows(
+        keys, _fk_column([1]), "attr", check_fanout=True, full_coverage=True
+    )
+    # Oracle rejects a scalar subquery beside an ungrouped aggregate (ORA-00937).
+    assert keys.connector.execute.call_args.args[0] == (
+        "SELECT i.inputs, j.joined_rows, j.matched_rows FROM "
+        '(SELECT COUNT(*) AS inputs FROM "public"."orders" s WHERE s."customer_ref" IS NOT NULL) i '
+        'CROSS JOIN (SELECT COUNT(*) AS joined_rows, COUNT(t."id") AS matched_rows '
+        'FROM "public"."orders" s LEFT JOIN "public"."target_table" t '
+        'ON s."customer_ref" = t."id" WHERE s."customer_ref" IS NOT NULL) j'
     )
 
 

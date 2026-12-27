@@ -475,6 +475,9 @@ def link_same_named_text_keys(
     """
     by_name: dict[str, list[dict[str, Any]]] = {}
     for row in keys.targets():
+        # An edge references the attribute, not the one owner we can verify.
+        if row.get("shared_attribute"):
+            continue
         if is_string_type(row.get("data_type")):
             by_name.setdefault(row["column_name"], []).append(row)
     targets: dict[str, dict[str, Any]] = {}
@@ -897,7 +900,7 @@ class _KeyIndex:
             for attribute_id, row in self._rows.items()
         }
         self._lock = threading.Lock()
-        self._unique_targets: dict[tuple[str, bool, bool], bool] = {}
+        self._duplicate_targets: set[tuple[str, bool, bool]] = set()
         self._checking_targets: dict[tuple[str, bool, bool], Future[bool | None]] = {}
         self._target_check_attempts: dict[tuple[str, bool, bool], int] = {}
 
@@ -909,9 +912,10 @@ class _KeyIndex:
     ) -> bool | None:
         """Return a confirmed verdict, or None if verification was inconclusive.
 
-        Each comparison mode has one in-flight scan. Only confirmed results
-        are cached. A later caller can retry once; a single request never
-        immediately restarts an expensive scan.
+        Simultaneous callers share a scan. Later sources must not inherit
+        an earlier positive result: the warehouse can change between checks.
+        Only inconclusive scans consume the retry budget. A known duplicate
+        disqualifies the target for the rest of this pass.
         """
         target = self.target(attribute_id)
         if target is None:
@@ -919,15 +923,14 @@ class _KeyIndex:
         label = f"{target['table_name']}.{target['column_name']}"
         cache_key = (attribute_id, as_text, trim)
         with self._lock:
-            if cache_key in self._unique_targets:
-                return self._unique_targets[cache_key]
+            if cache_key in self._duplicate_targets:
+                return False
             pending = self._checking_targets.get(cache_key)
             elected = pending is None
             if pending is None:
                 attempts = self._target_check_attempts.get(cache_key, 0)
                 if attempts >= _TARGET_UNIQUENESS_ATTEMPTS:
                     return None
-                self._target_check_attempts[cache_key] = attempts + 1
                 pending = self._checking_targets[cache_key] = Future()
         if not elected:
             return pending.result()
@@ -954,8 +957,10 @@ class _KeyIndex:
             )
         finally:
             with self._lock:
-                if verdict is not None:
-                    self._unique_targets[cache_key] = verdict
+                if verdict is None:
+                    self._target_check_attempts[cache_key] = attempts + 1
+                elif not verdict:
+                    self._duplicate_targets.add(cache_key)
                 pending.set_result(verdict)
                 del self._checking_targets[cache_key]
         return verdict
@@ -2002,11 +2007,13 @@ def _source_matches(
         if getattr(connector, "dialect", None) == "sqlite":
             predicates.append(f"{right} = {left}")
         for predicate in predicates:
+            # Oracle rejects a scalar subquery beside an ungrouped aggregate.
             sql = (
-                f"SELECT (SELECT COUNT(*) FROM {source} s WHERE {left} IS NOT NULL) AS inputs, "
-                f"COUNT(*) AS joined_rows, COUNT({right}) AS matched_rows "
+                "SELECT i.inputs, j.joined_rows, j.matched_rows FROM "
+                f"(SELECT COUNT(*) AS inputs FROM {source} s WHERE {left} IS NOT NULL) i "
+                f"CROSS JOIN (SELECT COUNT(*) AS joined_rows, COUNT({right}) AS matched_rows "
                 f"FROM {source} s LEFT JOIN {parent} t ON {predicate} "
-                f"WHERE {left} IS NOT NULL"
+                f"WHERE {left} IS NOT NULL) j"
             )
             if getattr(connector, "dialect", None) == "clickhouse":
                 # Default-filled outer rows count as matches even for absent keys.

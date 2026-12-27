@@ -417,6 +417,7 @@ def suggest_potential_foreign_keys(
     # out when its name is another table's name plus an id suffix (#1114). Like
     # the model's picks it is only a nomination: FK resolution still has to
     # find and confirm a target.
+    name_only: set[str] = set()
     for col in candidates:
         name = col.get("name", "")
         if name in seen or name in not_useful or not key_tables:
@@ -425,6 +426,7 @@ def suggest_potential_foreign_keys(
         if target is None:
             continue
         seen.add(name)
+        name_only.add(name)
         filtered.append(
             PotentialFkSuggestion(
                 column_name=name,
@@ -434,6 +436,7 @@ def suggest_potential_foreign_keys(
 
     return PotentialFkResult(
         suggestions=filtered,
+        name_rule_only=name_only,
         pk_column_names=sorted(
             name for name in llm_pk_names if name in column_names and name not in seen
         ),

@@ -1903,11 +1903,15 @@ def process_table(
     # Payload-bearing junctions are wider than the pure two-key shape handled
     # by the later bridge pass. Require both the conservative LLM decision and
     # structural evidence for at least two FK roles before persisting it.
+    # A name match alone nominates a column for resolution, not a role.
     if (
         mark_junction_tables
         and len(ctx.get("columns", [])) > 2
         and fk_suggestions.is_junction_table
-        and len(all_fk_names) >= 2
+        and len(
+            declared_fk_names | (suggested_fk_names - fk_suggestions.name_rule_only)
+        )
+        >= 2
     ):
         mark_table_as_junction(table_id)
         logger.info(

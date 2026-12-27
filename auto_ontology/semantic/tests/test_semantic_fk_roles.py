@@ -4,12 +4,15 @@
 
 """Same-name FK regressions using only synthetic, in-memory data."""
 
+from collections.abc import Iterator
 from contextlib import closing, nullcontext
 from unittest.mock import MagicMock, patch
 
+import pandas as pd
 import pytest
-from sqlalchemy import create_engine, select
+from sqlalchemy import Connection, create_engine, select
 
+from auto_ontology.connectors.base import SQLDatabase
 from auto_ontology.connectors.duckdb import DuckDBDatabase
 from auto_ontology.dal import attributes, datasources
 from auto_ontology.dal import schema as s
@@ -20,7 +23,7 @@ from auto_ontology.semantic.tests.test_semantic_fk import _zone_key, _zone_sourc
 
 
 @pytest.fixture
-def dual_role_column():
+def dual_role_column() -> Iterator[Connection]:
     with create_engine("sqlite://").begin() as db:
         db.connection.create_function("concat_ws", -1, lambda sep, *xs: sep.join(xs))
         db.connection.executescript("""
@@ -50,7 +53,9 @@ def dual_role_column():
             yield db
 
 
-def test_glossary_keeps_primary_and_referenced_columns_distinct(dual_role_column):
+def test_glossary_keeps_primary_and_referenced_columns_distinct(
+    dual_role_column: Connection,
+) -> None:
     roles = attributes.fetch_column_attribute_columns_map(["own", "key"])
     assert roles["own"]["primary_column"]["id"] == "src"
     assert roles["own"]["referenced_columns"] == []
@@ -58,7 +63,9 @@ def test_glossary_keeps_primary_and_referenced_columns_distinct(dual_role_column
     assert roles["key"]["referenced_columns"] == [roles["own"]["primary_column"]]
 
 
-def test_join_default_targets_only_the_referenced_owner(dual_role_column):
+def test_join_default_targets_only_the_referenced_owner(
+    dual_role_column: Connection,
+) -> None:
     with patch.object(fk, "get_llm_client") as client:
         assert fk.select_semantic_fk_join_defaults("warehouse") == 1
         client.assert_not_called()
@@ -69,7 +76,9 @@ def test_join_default_targets_only_the_referenced_owner(dual_role_column):
     assert edge["use_in_join_paths"] is True
 
 
-def test_retrieval_shows_own_description_and_foreign_reference(dual_role_column):
+def test_retrieval_shows_own_description_and_foreign_reference(
+    dual_role_column: Connection,
+) -> None:
     stmt = select(
         s.catalog_column.c.name,
         column_description_expr().label("description"),
@@ -84,7 +93,7 @@ def test_retrieval_shows_own_description_and_foreign_reference(dual_role_column)
 
 
 @pytest.mark.parametrize("change", ["connector", "probe"])
-def test_reload_candidates_after_connector_change_or_catalog_write(change):
+def test_reload_candidates_after_connector_change_or_catalog_write(change: str) -> None:
     connector = MagicMock()
     key = _zone_key("zones", "ZoneName", "key")
     updated = dict(key, distinct_values=["west "])
@@ -118,15 +127,15 @@ def test_one_catalog_lookup_but_fresh_same_name_proof(change: str) -> None:
         execute = fk.execute_capped
         scans = 0
 
-        def run(connector, sql, **kwargs):
+        def run(connector: SQLDatabase, sql: str) -> pd.DataFrame:
             nonlocal scans
             if "HAVING" in sql.upper():
                 scans += 1
                 if scans == 2 and change == "timeout":
                     raise TimeoutError("second uniqueness scan")
-            return execute(connector, sql, **kwargs)
+            return execute(connector, sql)
 
-        def merge(column, *_args):
+        def merge(column: str, *_args: object) -> bool:
             if column == "hosts.ZoneName":
                 if change in {"duplicate", "main-duplicate"}:
                     db.execute("INSERT INTO zones VALUES ('west')")
@@ -168,7 +177,7 @@ def test_one_catalog_lookup_but_fresh_same_name_proof(change: str) -> None:
             deferred = set()
             count = fk.resolve_semantic_fks("warehouse", deferred_column_ids=deferred)
         lookup.assert_called_once_with("warehouse")
-        assert scans == (1 if both_main or change == "orphan" else 2)
+        assert scans == (1 if change == "orphan" else 2)
         assert deferred == ({"sessions.ZoneName"} if change == "timeout" else set())
         expected = [("hosts.ZoneName", "key")]
         if change in {"valid", "main-valid"}:
