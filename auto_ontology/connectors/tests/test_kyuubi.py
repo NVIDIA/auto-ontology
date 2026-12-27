@@ -5,6 +5,7 @@
 import base64
 import json
 import logging
+from collections.abc import Iterator
 from contextlib import contextmanager
 from types import SimpleNamespace
 from typing import Any
@@ -772,7 +773,7 @@ def _execute_with(
     cursor = _ResultCursor(description, rows)
 
     @contextmanager
-    def fake_cursor():
+    def fake_cursor() -> Iterator[_ResultCursor]:
         yield cursor
 
     db._cursor = fake_cursor  # type: ignore[method-assign]
