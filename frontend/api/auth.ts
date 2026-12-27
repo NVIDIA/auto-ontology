@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { authClient } from '@/auth/auth-client';
+import { SSO_SCOPES } from '@/constants/sso';
 
 export type SsoProvider = {
 	provider_id: string;
@@ -78,7 +79,7 @@ export const authApi = {
 				userInfoEndpoint: discovery.userinfo_endpoint ?? undefined,
 				jwksEndpoint: discovery.jwks_uri ?? undefined,
 				discoveryEndpoint: discovery.discovery_endpoint,
-				scopes: ['openid', 'profile', 'email'],
+				scopes: SSO_SCOPES,
 				pkce: true,
 			},
 		}),
@@ -89,7 +90,14 @@ export const authApi = {
 	signInWithPassword: (email: string, password: string) =>
 		authClient.signIn.email({ email, password }),
 
-	/** Start the OIDC sign-in redirect for a registered provider. */
+	/**
+	 * Start the OIDC sign-in redirect for a registered provider. A failed or
+	 * refused sign-in comes back to the login page with an `error` parameter.
+	 */
 	signInWithProvider: (providerId: string, callbackURL: string) =>
-		authClient.signIn.sso({ providerId, callbackURL }),
+		authClient.signIn.sso({
+			providerId,
+			callbackURL,
+			errorCallbackURL: `/login?${new URLSearchParams({ next: callbackURL })}`,
+		}),
 };

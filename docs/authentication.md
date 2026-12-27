@@ -29,6 +29,58 @@ with the identity provider:
 <APP_URL>/api/auth/sso/callback
 ```
 
+### Roles from identity provider groups
+
+By default, a user gets the `viewer` role at their first SSO sign-in and an admin
+changes it on the **Users** page. To take roles from the identity provider's
+groups instead, set a group map on the frontend:
+
+| Environment variable | Helm value | Meaning |
+| --- | --- | --- |
+| `AUTO_ONTOLOGY_SSO_GROUP_ROLES` | `sso.groupRoles` | Role (`admin` or `viewer`) by group name or ID. As an environment variable, a JSON object: `{"ontology-admins": "admin", "ontology-viewers": "viewer"}`. Unset: roles are assigned in the app. |
+| `AUTO_ONTOLOGY_SSO_GROUPS_CLAIM` | `sso.groupsClaim` | Claim that lists the user's groups. Default: `groups`. Use a dotted path for a nested claim, such as `realm_access.roles`. |
+| `AUTO_ONTOLOGY_SSO_EXTRA_SCOPES` | `sso.extraScopes` | Scopes to request besides `openid profile email`, for a provider that sends groups only when asked. |
+| `AUTO_ONTOLOGY_SSO_DEFAULT_ROLE` | `sso.defaultRole` | Role of a user in none of the groups, or `deny` to refuse the sign-in. Default: `viewer`. |
+
+With an unknown role in these settings, the frontend logs an error that names it and
+answers every request with HTTP 500, so a Kubernetes rollout keeps the old pods.
+**Settings → Single Sign-On** shows the map in use.
+
+How it works:
+
+- **Roles follow the groups at every SSO sign-in.** A user in several groups gets
+  the highest role. Leaving a group takes its role away at the next sign-in. Until
+  then, open sessions and tokens keep the role, so to cut off access at once,
+  delete the user on the **Users** page.
+- **Group names match exactly,** including upper and lower case.
+- **Groups come from the ID token,** whose signature, issuer, and audience are
+  checked first, or from the userinfo response when the ID token has no such
+  claim. A provider that returns no ID token can't be used with a group map.
+- **With `deny`, a refused user gets no account.** A user who already has one loses
+  their role and sessions, and their API and MCP tokens stop working until a
+  sign-in succeeds again.
+- **Only SSO sign-ins read the groups.** A user who was also given a password can
+  sign in with it and keeps the role of their last SSO sign-in.
+- **The role can't be edited in the app** for users who sign in with SSO.
+- **You can't lock yourself out.** The bootstrap admin
+  (`AUTO_ONTOLOGY_ADMIN_EMAIL`) never changes role and can always sign in with the
+  password. The last remaining admin also keeps the role.
+- **Role changes are logged** by the frontend with the user, both roles, and the
+  mapped groups. The lines start with `[sso-groups]`.
+
+Provider notes:
+
+- **Okta:** add a groups claim named `groups` to the application's ID token (**Sign
+  On** tab) and set the extra scope `groups`.
+- **Microsoft Entra ID:** add a groups claim to the ID token under **Token
+  configuration**, and map the groups' object IDs. Entra leaves the claim out for a
+  user in more than 200 groups; such a user counts as being in none of the groups,
+  and the log says so. To avoid that, choose **Groups assigned to the application**,
+  or use app roles with the claim `roles`.
+- **Keycloak:** add a **Group Membership** mapper with the claim name `groups` that
+  is included in the ID token. With **Full group path** on, group names start with a
+  slash (`/ontology-admins`).
+
 ## API tokens
 
 A browser gets a session cookie; scripts, notebooks, and scheduled jobs use an

@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { requireAdmin } from '@/auth/auth-guards';
+import { getSsoGroupRoleConfig } from '@/auth/sso-group-sync';
 import { getPrisma } from '@/lib/prisma';
 import { SsoConfigForm } from './SsoConfigForm';
 
@@ -34,7 +35,13 @@ const AdminSsoPage = async () => {
 		domain,
 		client_id: clientIdOf(oidcConfig),
 	}));
-	return <SsoConfigForm initialProviders={providers} />;
+	const config = getSsoGroupRoleConfig();
+	const groupRoles = config && {
+		claim: config.claim,
+		defaultRole: config.defaultRole,
+		roles: [...config.roleByGroup].map(([group, role]) => ({ group, role })),
+	};
+	return <SsoConfigForm initialProviders={providers} groupRoles={groupRoles} />;
 };
 
 export default AdminSsoPage;

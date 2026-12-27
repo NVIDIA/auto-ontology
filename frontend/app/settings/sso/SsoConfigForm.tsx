@@ -15,6 +15,7 @@ import { authApi, type SsoProvider } from '@/api/auth';
 import { Button } from '@/common/Button';
 import { ConfirmModal } from '@/common/modal';
 import { Icon, IconName } from '@/common/icons';
+import { Role } from '@/enums/auth';
 import { Size, ButtonTheme } from '@/enums/button';
 import { ToastVariant } from '@/enums/toast';
 import { Toast } from '@/common/Toast';
@@ -25,7 +26,23 @@ const SSO_PROVIDER_ID = 'sso';
 
 const NOT_DEFINED = 'Not defined';
 
-export const SsoConfigForm = ({ initialProviders }: { initialProviders: SsoProvider[] }) => {
+type SsoConfigFormProps = {
+	initialProviders: SsoProvider[];
+	/** Set by the deployment, so shown but not edited here. Null when roles are assigned in the app. */
+	groupRoles: {
+		claim: string;
+		/** Null refuses the sign-in of a user in none of the groups. */
+		defaultRole: Role | null;
+		roles: { group: string; role: Role }[];
+	} | null;
+};
+
+const roleLabel: Record<Role, string> = {
+	[Role.Admin]: 'Admin',
+	[Role.Viewer]: 'Viewer',
+};
+
+export const SsoConfigForm = ({ initialProviders, groupRoles }: SsoConfigFormProps) => {
 	// Seeded from the server (see page.tsx) so the correct view renders on first
 	// paint; re-fetched after register/delete to stay in sync.
 	const [providers, setProviders] = useState<SsoProvider[]>(initialProviders);
@@ -266,6 +283,37 @@ export const SsoConfigForm = ({ initialProviders }: { initialProviders: SsoProvi
 						</form>
 					)}
 				</SettingsSection>
+				{groupRoles ? (
+					<SettingsSection
+						title="Group Roles"
+						hint="At every SSO sign-in, a user gets the highest role of their groups. The deployment configuration sets these values."
+					>
+						<div className="flex flex-col gap-3">
+							<SettingsRow
+								title="Groups Claim"
+								icon={IconName.Access}
+								description={groupRoles.claim}
+							/>
+							{groupRoles.roles.map(({ group, role }) => (
+								<SettingsRow
+									key={group}
+									title={group}
+									icon={IconName.User}
+									description={roleLabel[role]}
+								/>
+							))}
+							<SettingsRow
+								title="Any other group"
+								icon={IconName.User}
+								description={
+									groupRoles.defaultRole
+										? roleLabel[groupRoles.defaultRole]
+										: 'Cannot sign in'
+								}
+							/>
+						</div>
+					</SettingsSection>
+				) : null}
 			</div>
 
 			<ConfirmModal

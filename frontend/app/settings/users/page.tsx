@@ -3,11 +3,12 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { requireAdmin } from '@/auth/auth-guards';
+import { ssoGroupRoleUserIds } from '@/auth/sso-group-sync';
 import { UsersManager } from './UsersManager';
 
 const AdminUsersPage = async () => {
 	await requireAdmin();
-	return <UsersManager />;
+	return <UsersManager ssoRoleUserIds={await ssoGroupRoleUserIds()} />;
 };
 
 export default AdminUsersPage;

@@ -30,6 +30,7 @@ import type { TableColumn } from '@/types/table';
 import type { UpdateUserInput, User } from '@/types/auth';
 import type { Invitation } from '@/types/invitation';
 import { invalidateOwners } from '@/lib/queries/owners';
+import { SSO_ROLE_LOCKED_REASON } from '@/constants/sso';
 import { EditUserModal } from './EditUserModal';
 import { InviteUserModal, type InviteUserInput } from './InviteUserModal';
 import { initials } from '@/lib/initials';
@@ -54,7 +55,12 @@ const actionErrorMessage = (error: unknown, fallback: string): string => {
 	return fallback;
 };
 
-export const UsersManager = () => {
+type UsersManagerProps = {
+	/** Users whose role follows their SSO groups. */
+	ssoRoleUserIds: string[];
+};
+
+export const UsersManager = ({ ssoRoleUserIds }: UsersManagerProps) => {
 	const queryClient = useQueryClient();
 	const { data: session } = useSession();
 	const [users, setUsers] = useState<User[]>([]);
@@ -77,7 +83,9 @@ export const UsersManager = () => {
 			? 'You cannot change your own role.'
 			: editingUser?.role === Role.Admin && adminCount <= 1
 				? 'The last admin cannot be made a viewer.'
-				: null;
+				: editingUser && ssoRoleUserIds.includes(editingUser.id)
+					? SSO_ROLE_LOCKED_REASON
+					: null;
 
 	useEffect(() => {
 		void Promise.all([usersApi.list(), invitationsApi.list()]).then(([listed, invited]) => {
