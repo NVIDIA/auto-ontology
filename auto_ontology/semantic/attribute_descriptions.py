@@ -18,7 +18,6 @@ built from that, so nothing is re-embedded here.
 from __future__ import annotations
 
 import logging
-import re
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
@@ -31,6 +30,7 @@ from auto_ontology.dal.attributes import (
 from auto_ontology.semantic.cancellation import is_cancelled
 from auto_ontology.semantic.date_format import is_date_type
 from auto_ontology.semantic.deterministic import describe_columns
+from auto_ontology.utils.scale_rules import SCALE_RULE
 from auto_ontology.utils.sample_values import (
     parse_sample_values,
     stringify_sample_values,
@@ -45,18 +45,6 @@ _MAX_SAMPLE_LEN = 30
 _MAX_FINITE_VALUES = 25
 _MAX_SAMPLE_CHARS = _MAX_SAMPLES * _MAX_SAMPLE_LEN
 _MAX_REFERRERS = 5
-
-# A summary can keep every number and still reverse the meaning of a band.
-_SCALE_RULE = re.compile(
-    r"(?:[<>]=?|[≤≥]|\b(?:above|below|at least|at most|less than|greater than|"
-    r"starts? at|between)\b)\s*[-+]?\d"
-    r"|\b(?:higher|lower) (?:scores?|values?) (?:means?|indicates?|represents?)\b"
-    r"|\b(?:rises?|falls?|increases?|decreases?)\s+as\s+(?:the\s+)?"
-    r"(?:score|value)\s+(?:rises?|falls?|increases?|decreases?)\b"
-    r"|\b\d+(?:\.\d+)?\s+or\s+(?:more|less|fewer)\s+points?\b"
-    r"|\b(?:same|opposite|inverse) (?:directions?|scales?|cutoffs?|thresholds?)\b",
-    re.IGNORECASE,
-)
 
 _SYSTEM = """\
 You are writing the business glossary of a semantic layer. For every column \
@@ -195,7 +183,7 @@ def _describe_round(
             source = _distinct(_text(row.get("column_description")), name)
             # Keep the rule in its own column's words. A generated cutoff with
             # no source can belong to a neighbouring column in the same batch.
-            scale = _SCALE_RULE.search(source) or _SCALE_RULE.search(text)
+            scale = SCALE_RULE.search(source) or SCALE_RULE.search(text)
             description = source if scale else text
             if scale and source:
                 # A referencing FK may inherit this text. Name the owner of

@@ -40,8 +40,8 @@ from sqlalchemy import values as sa_values
 from auto_ontology.dal import schema as s
 from auto_ontology.dal.session import store, write_transaction
 from auto_ontology.dal.sql_fragments import (
+    _attribute_description,
     column_attribute_certified_expr,
-    column_attribute_description_expr,
     column_description_expr,
     table_description_certified_expr,
     table_description_expr,
@@ -54,6 +54,7 @@ from auto_ontology.dal.tags import (
 )
 from auto_ontology.dal.users import resolve_accessible_catalog_ids
 from auto_ontology.semantic.constants import SQL_ATTR_SOURCE_BRIDGE
+from auto_ontology.utils.scale_rules import SCALE_RULE
 from auto_ontology.utils.sample_values import (
     dump_sample_values,
     parse_sample_values,
@@ -1347,7 +1348,12 @@ def fetch_tables_by_ids(table_ids: list[str]) -> list[dict[str, Any]]:
                 s.catalog_column.c.data_type,
                 s.catalog_column.c.description.label("own_description"),
                 s.catalog_column.c.description_certified.label("own_certified"),
-                column_attribute_description_expr().label("attribute_description"),
+                _attribute_description(
+                    s.catalog_column.c.id, s.column__has_attribute
+                ).label("owned_attribute"),
+                _attribute_description(
+                    s.catalog_column.c.id, s.column__semantic_fk
+                ).label("referenced_attribute"),
                 column_attribute_certified_expr().label("attribute_certified"),
                 s.catalog_column.c.format,
                 s.catalog_column.c.sample_values,
@@ -1399,10 +1405,20 @@ def fetch_tables_by_ids(table_ids: list[str]) -> list[dict[str, Any]]:
         # `name` is NOT NULL, so this cannot fire today -- kept so the shape
         # stays the same if that ever changes.
         if row["column_name"]:
+            # A link may have been added after the target was described. Label
+            # only the fallback, never a local rule or the stored review text.
+            attribute = row["owned_attribute"]
+            if not attribute and (attribute := row["referenced_attribute"]):
+                if (
+                    SCALE_RULE.search(attribute)
+                    and not attribute.startswith(("Scale of ", "Referenced scale: "))
+                    and ". Scale of " not in attribute
+                ):
+                    attribute = f"Referenced scale: {attribute}"
             description, certified = _shown_description(
                 row["own_description"],
                 bool(row["own_certified"]),
-                row["attribute_description"],
+                attribute,
                 bool(row["attribute_certified"]),
             )
             table["columns"].append(

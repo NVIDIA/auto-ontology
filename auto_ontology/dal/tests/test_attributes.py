@@ -1988,6 +1988,64 @@ def test_a_referenced_scale_identifies_which_column_uses_the_format(
     assert "format: YYYYMMDD" in line
 
 
+@pytest.mark.parametrize(
+    "source", ["generated", "curated", "blank_local", "local", "certified"]
+)
+def test_late_reference_does_not_turn_a_target_scale_into_a_local_rule(
+    world: World, monkeypatch: pytest.MonkeyPatch, source: str
+) -> None:
+    from auto_ontology.semantic import attribute_descriptions
+
+    database = f"{world.prefix}-shopdb"
+    rule = "Keys below 240101 refer to archived orders."
+    local = "Keys below 20240101 refer to older records."
+    world.table("days")
+    world.column("days", "day_key", data_type="INT", description=rule)
+    attr = world.attribute("day", owner="days.day_key")
+    _link(s.column_attribute__term, attribute_id=attr, term_id=world.term("Day"))
+    monkeypatch.setattr(
+        attribute_descriptions,
+        "describe_columns",
+        lambda *a, **kw: {"day_key": "Calendar day."},
+    )
+    if source == "generated":
+        assert attribute_descriptions.describe_column_attributes(database) == 1
+    else:
+        _describe(world, "day", rule)
+    assert attribute_descriptions.describe_column_attributes(database) == 0
+    world.table("orders")
+    world.column(
+        "orders",
+        "placed",
+        data_type="INT",
+        format="YYYYMMDD",
+        description=local if source == "certified" else None,
+        description_certified=source == "certified",
+    )
+    world.references("orders.placed", "day")
+    if source in ("blank_local", "local"):
+        world.attribute("placed", owner="orders.placed")
+        if source == "local":
+            _describe(world, "placed", local)
+    assert attribute_descriptions.describe_column_attributes(database) == 0
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_ATTRIBUTE_DESCRIPTIONS", "true")
+    (orders,) = d.fetch_tables_by_ids([world.tables["orders"]])
+    line = react_catalog._column_line(
+        react_catalog._with_own_descriptions(orders)["columns"][0], {}
+    )
+    assert "format: YYYYMMDD" in line and "references public.days.day_key" in line
+    if source in ("certified", "local"):
+        assert local in line and rule not in line and "Referenced scale:" not in line
+    else:
+        assert f"Referenced scale: {rule}" in line
+    (days,) = d.fetch_tables_by_ids([world.tables["days"]])
+    assert days["columns"][0]["description"] == rule
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_ATTRIBUTE_DESCRIPTIONS", "false")
+    assert rule not in react_catalog._column_line(
+        react_catalog._with_own_descriptions(orders)["columns"][0], {}
+    )
+
+
 def test_semantic_fk_ends_name_the_owning_column(describable) -> None:
     (end,) = a.fetch_semantic_fk_ends(f"{describable.prefix}-shopdb")
 
