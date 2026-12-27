@@ -24,6 +24,7 @@ from auto_ontology.retrieval.text_to_sql.react import fanout, loop
 from auto_ontology.retrieval.text_to_sql.react import run_sql as run_sql_module
 from auto_ontology.retrieval.text_to_sql.react.context import ToolContext
 from auto_ontology.retrieval.text_to_sql.react.fanout import KeyProfile
+from auto_ontology.retrieval.text_to_sql.react.requirements import Requirement
 from auto_ontology.retrieval.text_to_sql.tests.react_fakes import (
     FakeCatalog,
     ScriptedModel,
@@ -842,6 +843,8 @@ def test_count_each_parent_once(
         "Count orders and lines, counting each order once.",
         "Count orders with open lines and count lines, counting each order once.",
         "Count orders with open lines without counting each order once.",
+        "How many orders with open lines, counting each order once rather than counting each order once?",
+        "Count orders with open lines by joined row rather than counting each order once.",
         "Count orders with open lines. Count lines, counting each order once.",
         "Count orders with open lines once per line, counting each order once.",
         "Count orders with open lines, counting each order once per line.",
@@ -1118,6 +1121,36 @@ def test_entity_count_opt_in_preserves_ordinary_fanout(
     assert fanout.submit_refusal(orders, findings, GROUPED_OWNER_SUM) is not None
     assert fanout.submit_refusal(orders, findings, GROUPED_OWNER_SUM) is None
     assert fanout.run_sql_hint(findings, 1000)
+
+
+@pytest.mark.parametrize("grouped", [False, True])
+def test_filtered_single_match_already_run(orders: ToolContext, grouped: bool) -> None:
+    orders.question = "Count orders with closed lines" + (" by zone" if grouped else "")
+    sql = "SELECT COUNT(*) AS n" + (", o.zone" if grouped else "")
+    sql += JOINED.replace("open", "closed") + (" GROUP BY o.zone" if grouped else "")
+    assert "l.order_ref" not in run_sql_module.run_sql(orders, sql)
+    _, answer = loop.submit(orders, sql, "x")
+    assert answer.db_response.result == [
+        '[{"n":1,"zone":"B"}]' if grouped else '[{"n":1}]'
+    ]
+    # A different filter cannot borrow this result.
+    assert loop.submit(orders, sql.replace("closed", "open"), "x")[1] is None
+
+
+def test_count_repair_gets_independent_feedback(
+    orders: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_REQUIREMENTS_CHECK", "true")
+    orders.requirements = [Requirement(kind="value", phrase="open", value="open")]
+    sql = "SELECT COUNT(*) AS n" + JOINED.replace("open", "closed")
+    message, answer = loop.submit(orders, sql, "x")
+    assert answer is None and "no literal" in message
+    # Repairing the filter alone still counts matches, even on retry.
+    for _ in range(2):
+        message, answer = loop.submit(orders, "SELECT COUNT(*) AS n" + JOINED, "x")
+        assert answer is None and "l.order_ref" in message
+    _, fixed = loop.submit(orders, "SELECT COUNT(DISTINCT o.id) AS n" + JOINED, "x")
+    assert fixed.db_response.result == ['[{"n":2}]']
 
 
 def test_advisory_count_then_same_submit(orders: ToolContext) -> None:

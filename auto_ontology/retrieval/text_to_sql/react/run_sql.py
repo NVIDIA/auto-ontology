@@ -415,14 +415,39 @@ def _stale_reviewed_sql(
 
 
 def join_fanouts(
-    ctx: ToolContext, connector: SQLDatabase, statement: exp.Expression | None
+    ctx: ToolContext, connector: SQLDatabase, statement: exp.Expression | None, sql: str
 ) -> list[fanout.Fanout]:
     """Aggregates in *statement* that a join repeats (:mod:`.fanout`)."""
     if statement is None:
         return []
     database_name = getattr(connector, "database_name", None)
     catalog = catalog_for(ctx, connector)
-    return fanout.safe_find_fanouts(statement, catalog, ctx, database_name)
+    findings = fanout.safe_find_fanouts(statement, catalog, ctx, database_name)
+    # Only the exact result submit will reuse can rebut a table-wide repeat.
+    # COUNT(*) <= 1 in every group rules out inflation there; larger counts
+    # cannot tell us how many distinct parents survived the filter.
+    last = ctx.last_run
+    if (
+        any(f.entity_count for f in findings)
+        and last is not None
+        and last.sql == sql
+        and last.connector is connector
+        and statement.args.get("where")
+        and not any(
+            statement.args.get(k) for k in ("having", "qualify", "limit", "offset")
+        )
+        and not last.frame.empty
+        and len(statement.expressions) == len(last.frame.columns)
+    ):
+        for i, output in enumerate(statement.expressions):
+            count = output.unalias()
+            if (
+                isinstance(count, exp.Count)
+                and isinstance(count.this, exp.Star)
+                and last.frame.iloc[:, i].isin([0, 1]).all()
+            ):
+                return [f for f in findings if not f.entity_count]
+    return findings
 
 
 def connector_for(ctx: ToolContext, sql: str | None = None) -> SQLDatabase | None:
@@ -539,7 +564,7 @@ def run_sql(ctx: ToolContext, sql: str) -> str:
     ctx.last_run = SqlRun(sql, connector, frame)
     frame = _deduplicate_result_columns(frame)
     hint = fanout.run_sql_hint(
-        join_fanouts(ctx, connector, check.statement),
+        join_fanouts(ctx, connector, check.statement, sql),
         config.max_observation_chars() // 2,
     )
     text = render_rows(frame)

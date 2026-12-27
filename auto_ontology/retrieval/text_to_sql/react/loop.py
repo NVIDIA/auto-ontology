@@ -210,9 +210,11 @@ def submit(
     check = check_query(ctx, connector, sql)
     if check.problems:
         return "Not accepted. Fix these first:\n- " + "\n- ".join(check.problems), None
-    fanouts = join_fanouts(ctx, connector, check.statement)
-    if refusal := fanout.submit_refusal(ctx, fanouts, sql, resubmit):
-        return refusal, None
+    fanouts = join_fanouts(ctx, connector, check.statement, sql)
+    # Persistent count holds must not starve independent repair feedback.
+    fanout_refusal = fanout.submit_refusal(ctx, fanouts, sql, resubmit)
+    if fanout_refusal and not any(f.entity_count for f in fanouts):
+        return fanout_refusal, None
     if refusal := requirements_rejection(ctx, check.statement, resubmit):
         return refusal, None
     if refusal := evidence_conflict.conflict_rejection(ctx, check.statement, resubmit):
@@ -225,6 +227,8 @@ def submit(
         and (refusal := precision.submit_refusal(ctx, check.statement))
     ):
         return refusal, None
+    if fanout_refusal:
+        return fanout_refusal, None
     db_response = held_back_result(ctx, connector, check.statement)
     if db_response is None:
         db_response = _last_run_response(ctx, sql, connector)

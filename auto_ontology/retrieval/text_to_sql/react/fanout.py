@@ -284,6 +284,8 @@ class _ScopeCheck:
         # Multiple instructions or an explicit per-match request can make a
         # repeated parent intentional. Fall back to the ordinary fanout check.
         text = " ".join(question.lower().split()).rstrip("?.!")
+        if " rather than " in text:
+            return None
         once = _COUNT_ONCE.search(text)
         if once:
             text = text[: once.start()]
