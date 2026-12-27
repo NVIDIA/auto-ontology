@@ -228,14 +228,16 @@ def submit(
         and (refusal := precision.submit_refusal(ctx, check.statement))
     ):
         return refusal, None
+    diagnostic_key = (id(connector), sql)
     if fanout_refusal:
-        # Let the ordinary submit path check a filtered count once. A retry
-        # still needs a grain repair, but must not run the same SQL again.
-        if sql in ctx.fanout_refused or not can_probe_count(
-            ctx, connector, check.statement
+        # Keep filter feedback separate from the persistent grain refusal.
+        # One retry after an execution error, never after successful execution.
+        attempts = ctx.count_diagnostics.get(diagnostic_key)
+        if attempts == 2 or not can_probe_count(
+            ctx, connector, check.statement, retry=attempts is not None
         ):
+            ctx.count_diagnostics.setdefault(diagnostic_key, 0)
             return fanout_refusal, None
-        ctx.fanout_refused.add(sql)
     db_response = held_back_result(ctx, connector, check.statement)
     if db_response is None:
         db_response = _last_run_response(ctx, sql, connector)
@@ -267,10 +269,14 @@ def submit(
                 )
             db_response = _run_sql(sql, connector)
         if db_response.error:
+            if fanout_refusal:
+                ctx.count_diagnostics[diagnostic_key] = (attempts or 0) + 1
             return (
                 f"Not accepted. The database returned an error: {db_response.error}",
                 None,
             )
+    if fanout_refusal:
+        ctx.count_diagnostics[diagnostic_key] = 2
     snapshot = replayable.states_snapshot(ctx, check.statement, db_response)
     if snapshot:
         if rejection := replayable.snapshot_rejection(ctx, check.statement, resubmit):

@@ -292,6 +292,8 @@ class ToolContext:
     empty_result_checked: dict[str, Any] = field(default_factory=dict)
     last_answer_attempt: bool = False
     fanout_refused: set[str] = field(default_factory=set)
+    # Successful filter diagnoses stop immediately; execution errors get one retry.
+    count_diagnostics: dict[tuple[int, str], int] = field(default_factory=dict)
     last_run: SqlRun | None = None
     requirements: list[Any] | None = None
     requirements_checked: set[str] = field(default_factory=set)

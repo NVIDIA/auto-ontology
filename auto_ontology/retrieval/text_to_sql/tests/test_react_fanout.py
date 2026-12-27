@@ -12,6 +12,8 @@ Key profiles come from the same data, standing in for catalog profiling.
 
 from __future__ import annotations
 
+from typing import Any
+
 import sqlite3
 from collections.abc import Callable
 from contextlib import closing
@@ -1236,6 +1238,50 @@ def test_count_refusal_skips_execution_without_a_probe_candidate(
     message, answer = loop.submit(orders, sql)
     assert answer is None and "l.order_ref" in message
     assert not connector.executed
+
+
+@pytest.mark.parametrize("argument", ["o.id", "1"])
+def test_count_retry_can_diagnose_a_missing_literal(
+    orders: ToolContext, monkeypatch: pytest.MonkeyPatch, argument: str
+) -> None:
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_EMPTY_RESULT_CHECK", "true")
+    connector = orders.connectors[0]
+    connector.supports_statement_timeout = True
+    sql = f"SELECT COUNT({argument}) AS n" + JOINED.replace("open", "OPEN")
+    assert loop.submit(orders, sql)[1] is None
+    assert not connector.executed
+    message, answer = loop.submit(orders, sql)
+    assert answer is None and "matches no row of lines" in message
+    assert "'open'" in message and "l.order_ref" in message
+    assert loop.submit(orders, sql)[1] is None
+    assert len(connector.executed) == 3
+
+
+@pytest.mark.parametrize("recover", [True, False])
+def test_count_filter_diagnostic_retries_only_one_execution_error(
+    orders: ToolContext, monkeypatch: pytest.MonkeyPatch, recover: bool
+) -> None:
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_EMPTY_RESULT_CHECK", "true")
+    connector = orders.connectors[0]
+    connector.supports_statement_timeout = True
+    sql = "SELECT COUNT(*) AS n" + JOINED.replace("open", "OPEN")
+    execute = connector.execute
+    attempts = []
+
+    def flaky(query: str, **kwargs: Any) -> Any:
+        if query == sql:
+            attempts.append(query)
+            if not recover or len(attempts) == 1:
+                raise TimeoutError("unavailable")
+        return execute(query, **kwargs)
+
+    monkeypatch.setattr(connector, "execute", flaky)
+    assert "unavailable" in loop.submit(orders, sql)[0]
+    message, answer = loop.submit(orders, sql)
+    assert answer is None
+    assert ("matches no row of lines" if recover else "unavailable") in message
+    assert "l.order_ref" in loop.submit(orders, sql)[0]
+    assert len(attempts) == 2
 
 
 def test_grading_does_not_probe_a_cached_zero_count(

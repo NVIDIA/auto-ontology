@@ -160,9 +160,13 @@ def _checks_enabled(ctx: ToolContext) -> bool:
 
 
 def can_probe_count(
-    ctx: ToolContext, connector: SQLDatabase, statement: exp.Expression | None
+    ctx: ToolContext,
+    connector: SQLDatabase,
+    statement: exp.Expression | None,
+    *,
+    retry: bool,
 ) -> bool:
-    """Can a held COUNT(*) get independent feedback from a capped filter probe?"""
+    """Check COUNT(*) immediately and other supported counts on resubmission."""
     return (
         _checks_enabled(ctx)
         and ctx.cost_status is None
@@ -172,7 +176,7 @@ def can_probe_count(
         and statement.args.get("where") is not None
         and any(
             isinstance(count := output.unalias(), exp.Count)
-            and isinstance(count.this, exp.Star)
+            and (retry or isinstance(count.this, exp.Star))
             for output in statement.expressions
         )
         and any(
