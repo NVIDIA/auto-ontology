@@ -20,7 +20,7 @@ import pytest
 import sqlglot
 from langchain_core.messages import AIMessage
 
-from auto_ontology.retrieval.text_to_sql.react import fanout, loop
+from auto_ontology.retrieval.text_to_sql.react import empty_result, fanout, loop
 from auto_ontology.retrieval.text_to_sql.react import run_sql as run_sql_module
 from auto_ontology.retrieval.text_to_sql.react.context import ToolContext
 from auto_ontology.retrieval.text_to_sql.react.fanout import KeyProfile
@@ -784,7 +784,9 @@ def orders(monkeypatch: pytest.MonkeyPatch) -> ToolContext:
     with closing(sqlite3.connect(":memory:")) as db:
         db.executescript(ORDER_ROWS)
         profiles = _profiles_from(db, tables)
-    monkeypatch.setattr(run_sql_module, "catalog_for", lambda *_: FakeCatalog(tables))
+    catalog = FakeCatalog(tables)
+    monkeypatch.setattr(run_sql_module, "catalog_for", lambda *_: catalog)
+    monkeypatch.setattr(empty_result, "catalog_for", lambda *_: catalog)
     monkeypatch.setattr(
         fanout,
         "key_profiles",
@@ -816,6 +818,8 @@ def test_order_count_stays_at_order_grain_on_retry(
     [
         "How many orders have at least one open line, counting each order only once?",
         "Count orders with open lines counting each order once.",
+        "Count orders with open rather than closed lines.",
+        "How many orders have open rather than closed lines, counting each order once?",
     ],
 )
 @pytest.mark.parametrize("enabled", ["false", "true"])
@@ -901,6 +905,7 @@ def test_count_with_one_row_per_order(
     [
         "How many orders are there by zone with open lines?",
         "How many orders are there with open lines by zone?",
+        "How many orders have open rather than closed lines by zone?",
     ],
 )
 def test_grouped_order_count_with_filter(orders: ToolContext, question: str) -> None:
@@ -1124,10 +1129,15 @@ def test_entity_count_opt_in_preserves_ordinary_fanout(
 
 
 @pytest.mark.parametrize("grouped", [False, True])
-def test_filtered_single_match_already_run(orders: ToolContext, grouped: bool) -> None:
+@pytest.mark.parametrize("join", ["JOIN", "LEFT JOIN"])
+def test_filtered_single_match_already_run(
+    orders: ToolContext, grouped: bool, join: str
+) -> None:
     orders.question = "Count orders with closed lines" + (" by zone" if grouped else "")
     sql = "SELECT COUNT(*) AS n" + (", o.zone" if grouped else "")
-    sql += JOINED.replace("open", "closed") + (" GROUP BY o.zone" if grouped else "")
+    sql += JOINED.replace("open", "closed").replace("JOIN", join)
+    if grouped:
+        sql += " GROUP BY o.zone"
     assert "l.order_ref" not in run_sql_module.run_sql(orders, sql)
     _, answer = loop.submit(orders, sql, "x")
     assert answer.db_response.result == [
@@ -1135,6 +1145,110 @@ def test_filtered_single_match_already_run(orders: ToolContext, grouped: bool) -
     ]
     # A different filter cannot borrow this result.
     assert loop.submit(orders, sql.replace("closed", "open"), "x")[1] is None
+
+
+@pytest.mark.parametrize(
+    "sources",
+    [
+        "orders o RIGHT JOIN lines l",
+        "orders o FULL JOIN lines l",
+        "lines l LEFT JOIN orders o",
+    ],
+)
+def test_cached_single_detail_is_not_one_parent(
+    orders: ToolContext, sources: str
+) -> None:
+    # The closed line survives the join, but its order does not.
+    orders.question = "Count orders with closed lines."
+    sql = (
+        f"SELECT COUNT(*) AS n FROM {sources} ON l.order_ref = o.id "
+        "AND o.zone = 'A' WHERE l.status = 'closed'"
+    )
+    note = run_sql_module.run_sql(orders, sql)
+    assert note.startswith("1 rows\nn\n1") and "l.order_ref" in note
+    assert loop.submit(orders, sql)[1] is None
+    assert len(orders.connectors[0].executed) == 1
+    _, fixed = loop.submit(orders, sql.replace("COUNT(*)", "COUNT(DISTINCT o.id)"))
+    assert fixed.db_response.result == ['[{"n":0}]']
+
+
+def test_direct_count_checks_empty_filter_before_persistent_refusal(
+    orders: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_EMPTY_RESULT_CHECK", "true")
+    connector = orders.connectors[0]
+    connector.supports_statement_timeout = True
+    sql = "SELECT COUNT(*) AS n" + JOINED.replace("open", "OPEN")
+    message, answer = loop.submit(orders, sql)
+    assert answer is None and "matches no row of lines" in message
+    assert "'open'" in message and "l.order_ref" in message
+    assert "submit this version again" not in message
+    assert len(connector.executed) == 3  # submitted query, filter alone, stored case
+    assert all("LIMIT" in probe for probe in connector.executed[1:])
+    message, answer = loop.submit(orders, sql)
+    assert answer is None and "l.order_ref" in message
+    assert len(connector.executed) == 3
+    # Correcting the case alone still counts matching lines.
+    for _ in range(2):
+        message, answer = loop.submit(orders, "SELECT COUNT(*) AS n" + JOINED)
+        assert answer is None and "l.order_ref" in message
+    assert len(connector.executed) == 4
+
+
+@pytest.mark.parametrize(
+    "blocked", ["grading", "disabled", "uncapped", "charged", "budget", "no_sql"]
+)
+def test_count_refusal_does_not_run_without_probe_permission(
+    orders: ToolContext, monkeypatch: pytest.MonkeyPatch, blocked: str
+) -> None:
+    monkeypatch.setenv(
+        "TEXT_TO_SQL_REACT_EMPTY_RESULT_CHECK", str(blocked != "disabled")
+    )
+    connector = orders.connectors[0]
+    connector.supports_statement_timeout = blocked != "uncapped"
+    if blocked == "grading":
+        orders.submit_sql = lambda _: pytest.fail("unexpected grading")
+    if blocked == "charged":
+        orders.cost_status = lambda: "charged"
+    if blocked == "budget":
+        orders.can_run_queries = lambda: False
+    if blocked == "no_sql":
+        orders.calculation_answers = False
+    sql = "SELECT COUNT(*) AS n" + JOINED.replace("open", "OPEN")
+    message, answer = loop.submit(orders, sql)
+    assert answer is None and "l.order_ref" in message
+    assert not connector.executed
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT COUNT(o.id) AS n" + JOINED,
+        "SELECT COUNT(*) AS n" + JOINED.split(" WHERE")[0],
+        "SELECT COUNT(*) AS n" + JOINED.replace("= 'open'", "IS NULL"),
+    ],
+)
+def test_count_refusal_skips_execution_without_a_probe_candidate(
+    orders: ToolContext, sql: str
+) -> None:
+    connector = orders.connectors[0]
+    connector.supports_statement_timeout = True
+    message, answer = loop.submit(orders, sql)
+    assert answer is None and "l.order_ref" in message
+    assert not connector.executed
+
+
+def test_grading_does_not_probe_a_cached_zero_count(
+    orders: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_EMPTY_RESULT_CHECK", "true")
+    connector = orders.connectors[0]
+    connector.supports_statement_timeout = True
+    sql = "SELECT COUNT(*) AS n" + JOINED.replace("open", "OPEN")
+    run_sql_module.run_sql(orders, sql)
+    orders.submit_sql = lambda _: pytest.fail("unexpected grading")
+    loop.submit(orders, sql)
+    assert len(connector.executed) == 1
 
 
 def test_count_repair_gets_independent_feedback(

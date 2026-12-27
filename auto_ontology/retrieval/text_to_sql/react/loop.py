@@ -64,6 +64,7 @@ from auto_ontology.retrieval.text_to_sql.react.conversation import (
     unread_refusal,
 )
 from auto_ontology.retrieval.text_to_sql.react.empty_result import (
+    can_probe_count,
     empty_result_rejection,
     held_back_result,
 )
@@ -228,7 +229,13 @@ def submit(
     ):
         return refusal, None
     if fanout_refusal:
-        return fanout_refusal, None
+        # Let the ordinary submit path check a filtered count once. A retry
+        # still needs a grain repair, but must not run the same SQL again.
+        if sql in ctx.fanout_refused or not can_probe_count(
+            ctx, connector, check.statement
+        ):
+            return fanout_refusal, None
+        ctx.fanout_refused.add(sql)
     db_response = held_back_result(ctx, connector, check.statement)
     if db_response is None:
         db_response = _last_run_response(ctx, sql, connector)
@@ -270,9 +277,16 @@ def submit(
             ctx.empty_result_checked[check.statement.sql()] = (connector, db_response)
             return rejection, None
     elif rejection := empty_result_rejection(
-        ctx, connector, check.statement, db_response, resubmit
+        ctx,
+        connector,
+        check.statement,
+        db_response,
+        resubmit,
+        pending_refusal=fanout_refusal,
     ):
         return rejection, None
+    if fanout_refusal:
+        return fanout_refusal, None
     response = (response or "").strip()
     ctx.evidence_conflicts_applied = evidence_conflict.applied_conflicts(
         ctx, check.statement

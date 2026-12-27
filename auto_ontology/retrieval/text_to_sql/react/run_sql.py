@@ -414,6 +414,16 @@ def _stale_reviewed_sql(
     return ctx.reviewed_sql_checks[key]
 
 
+def _requires_parent(statement: exp.Expression, detail_alias: str) -> bool:
+    """Whether every row of this two-table join must have a parent."""
+    for join in statement.args.get("joins") or []:
+        if join.side:
+            detail_on_right = join.this.alias_or_name.lower() == detail_alias.lower()
+            if join.side != ("LEFT" if detail_on_right else "RIGHT"):
+                return False
+    return True
+
+
 def join_fanouts(
     ctx: ToolContext, connector: SQLDatabase, statement: exp.Expression | None, sql: str
 ) -> list[fanout.Fanout]:
@@ -424,11 +434,11 @@ def join_fanouts(
     catalog = catalog_for(ctx, connector)
     findings = fanout.safe_find_fanouts(statement, catalog, ctx, database_name)
     # Only the exact result submit will reuse can rebut a table-wide repeat.
-    # COUNT(*) <= 1 in every group rules out inflation there; larger counts
-    # cannot tell us how many distinct parents survived the filter.
+    # A single joined row can still be an unmatched detail in an outer join.
+    entity = next((f for f in findings if f.entity_count), None)
     last = ctx.last_run
     if (
-        any(f.entity_count for f in findings)
+        entity is not None
         and last is not None
         and last.sql == sql
         and last.connector is connector
@@ -439,12 +449,13 @@ def join_fanouts(
         and not last.frame.empty
         and len(statement.expressions) == len(last.frame.columns)
     ):
+        safe = [0, 1] if _requires_parent(statement, entity.detail_alias) else [0]
         for i, output in enumerate(statement.expressions):
             count = output.unalias()
             if (
                 isinstance(count, exp.Count)
                 and isinstance(count.this, exp.Star)
-                and last.frame.iloc[:, i].isin([0, 1]).all()
+                and last.frame.iloc[:, i].isin(safe).all()
             ):
                 return [f for f in findings if not f.entity_count]
     return findings
