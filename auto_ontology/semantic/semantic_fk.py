@@ -477,11 +477,17 @@ def link_same_named_text_keys(
         if is_string_type(row.get("data_type")):
             by_name.setdefault(row["column_name"], []).append(row)
     targets: dict[str, dict[str, Any]] = {}
+    pending: list[str] = []
     for name, rows in by_name.items():
         if len(rows) == 1:
             targets[name] = rows[0]
             continue
-        master = _master_key(keys, rows)
+        election = _Trace()
+        master = _master_key(keys, rows, trace=election)
+        if master is None and election.unchecked:
+            # Avoid permanent fallback attachment while the target is unknown.
+            pending.append(name)
+            continue
         tables = ", ".join(sorted(row["table_name"] for row in rows))
         if master is None:
             logger.info(
@@ -502,7 +508,17 @@ def link_same_named_text_keys(
         targets[name] = master
     families = _Families(fetch_table_families(database_name)) if targets else None
     proposals: list[_TextProposal] = []
-    for col in find_named_columns_without_semantic_fk(database_name, list(targets)):
+    for col in find_named_columns_without_semantic_fk(
+        database_name, [*targets, *pending]
+    ):
+        if col["name"] not in targets:
+            if (
+                deferred_column_ids is not None
+                and col["table_id"] not in excluded_table_ids
+                and is_string_type(col.get("data_type"))
+            ):
+                deferred_column_ids.add(str(col["id"]))
+            continue
         target = targets[col["name"]]
         if col["table_id"] in excluded_table_ids or target["table_id"] in (
             excluded_table_ids
@@ -567,7 +583,9 @@ def link_same_named_text_keys(
     return written
 
 
-def _master_key(keys: _KeyIndex, rows: list[dict[str, Any]]) -> dict[str, Any] | None:
+def _master_key(
+    keys: _KeyIndex, rows: list[dict[str, Any]], *, trace: _Trace | None = None
+) -> dict[str, Any] | None:
     """The one of several same-named text keys that holds every other's values
     and more, such as ``zone_v`` over a one-row-per-zone ``zone_stats_v``.
 
@@ -586,6 +604,7 @@ def _master_key(keys: _KeyIndex, rows: list[dict[str, Any]]) -> dict[str, Any] |
             },
             outer["attribute_id"],
             capped=False,
+            trace=trace,
         )
         return None if counts is None else counts.matched == counts.total
 

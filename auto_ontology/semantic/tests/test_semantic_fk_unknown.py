@@ -80,6 +80,69 @@ def test_master_key_requires_confirmed_reverse_noncontainment(
     assert (master["attribute_id"] if master else None) == expected
 
 
+@pytest.mark.parametrize("outcome", ["timeout", "tie", "empty"])
+def test_target_election_defers_only_unavailable_names(outcome: str) -> None:
+    import pandas as pd
+
+    keys = MagicMock()
+    keys.targets.return_value = [
+        _zone_key("zones", "ZoneName", "attr"),
+        _zone_key("stats", "ZoneName", "stats-attr"),
+    ]
+    sources = [_zone_source(name) for name in ("hosts", "sessions", "excluded")]
+    healthy = False
+
+    def counts(_connector: object, sql: str) -> pd.DataFrame:
+        if not healthy and outcome == "timeout":
+            raise TimeoutError("warehouse")
+        if not healthy and outcome == "empty":
+            return pd.DataFrame([[0, 0]])
+        return pd.DataFrame([[3, 2 if healthy and sql == "zones" else 3]])
+
+    with (
+        patch.object(semantic_fk, "fetch_table_families", return_value=[]),
+        patch.object(
+            semantic_fk,
+            "find_named_columns_without_semantic_fk",
+            side_effect=lambda _db, names: [c for c in sources if c["name"] in names],
+        ),
+        patch.object(
+            semantic_fk,
+            "_containment_sql",
+            side_effect=lambda _db, col, *args, **kwargs: col["table_name"],
+        ),
+        patch.object(semantic_fk, "execute_capped", side_effect=counts),
+        patch.object(semantic_fk, "_join_returns_rows", return_value=True),
+        patch.object(semantic_fk, "_judge_by_meaning", return_value=(True, "zones")),
+        patch.object(semantic_fk, "merge_semantic_fk", return_value=True) as merge,
+    ):
+        deferred: set[str] = set()
+        assert (
+            semantic_fk.link_same_named_text_keys(
+                "db",
+                keys,
+                excluded_table_ids=frozenset({"excluded"}),
+                deferred_column_ids=deferred,
+            )
+            == 0
+        )
+        merge.assert_not_called()
+        assert deferred == (
+            {"hosts.ZoneName", "sessions.ZoneName"} if outcome == "timeout" else set()
+        )
+        healthy = True
+        assert (
+            semantic_fk.link_same_named_text_keys(
+                "db",
+                keys,
+                excluded_table_ids=frozenset({"excluded"}),
+                deferred_column_ids=set(),
+            )
+            == 2
+        )
+        assert [call.args[1] for call in merge.call_args_list] == ["attr", "attr"]
+
+
 @pytest.mark.parametrize("outcome", ["timeout", "empty", "mismatch"])
 def test_only_unavailable_containment_defers_a_same_name_key(outcome: str) -> None:
     import pandas as pd
