@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import logging
+import math
 from datetime import date, datetime
 from typing import Any
 
@@ -52,7 +53,7 @@ def _format_kpi_value(value: Any) -> str:
     if cell is None:
         return "—"
     if isinstance(cell, float):
-        if cell == int(cell):
+        if math.isfinite(cell) and cell == int(cell):
             return f"{int(cell):,}"
         return f"{cell:,.2f}"
     if isinstance(cell, int):
