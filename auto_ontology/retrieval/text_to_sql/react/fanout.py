@@ -64,6 +64,8 @@ _COUNT_TARGET = re.compile(
     r"(?:(?:distinct|unique) )?([\w ]+?)"
     r"(?=$| (?:with|that|which|who|where|having|have|had|are|were)\b)"
 )
+# A trailing grain clarification must name the same entity as the count target.
+_COUNT_ONCE = re.compile(r",? count(?:ing)? each (\w+(?: \w+)*?) (?:only )?once$")
 
 
 @dataclass(frozen=True)
@@ -282,6 +284,12 @@ class _ScopeCheck:
         # Multiple instructions or an explicit per-match request can make a
         # repeated parent intentional. Fall back to the ordinary fanout check.
         text = " ".join(question.lower().split()).rstrip("?.!")
+        once = _COUNT_ONCE.search(text)
+        if once:
+            text = text[: once.start()]
+            # Don't strip a negated clarification or bind it across a second request.
+            if re.search(r"\b(and|or|plus|also|not|without|instead|avoid)\b", text):
+                return None
         if re.search(r"[.,;:?!]|\b(per|each|duplicates?|repeated|every)\b", text):
             return None
         group = self.select.args.get("group")
@@ -292,6 +300,11 @@ class _ScopeCheck:
         if not match:
             return None
         target = match[1].replace("_", " ")
+        if once:
+            # Require the same noun, allowing only a simple plural (supplier/suppliers).
+            noun = once[1].replace("_", " ")
+            if target not in (noun, noun + "s"):
+                return None
         parents = [
             alias
             for alias, source in self.sources.items()

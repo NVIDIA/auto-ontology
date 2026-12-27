@@ -813,7 +813,38 @@ def test_order_count_stays_at_order_grain_on_retry(
 @pytest.mark.parametrize(
     "question",
     [
+        "How many orders have at least one open line, counting each order only once?",
+        "Count orders with open lines counting each order once.",
+    ],
+)
+@pytest.mark.parametrize("enabled", ["false", "true"])
+def test_count_each_parent_once(
+    orders: ToolContext, question: str, enabled: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_ENTITY_COUNT_CHECK", enabled)
+    orders.question = question
+    for _ in range(2):
+        message, answer = loop.submit(orders, "SELECT COUNT(*) AS n" + JOINED, "x")
+        if enabled == "true":
+            assert answer is None
+            assert "l.order_ref" in message and "again unchanged" not in message
+        else:
+            assert answer.db_response.result == ['[{"n":3}]']
+    _, fixed = loop.submit(orders, "SELECT COUNT(DISTINCT o.id) AS n" + JOINED, "x")
+    assert fixed.db_response.result == ['[{"n":2}]']
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
         "Count open lines.",
+        "Count orders with open lines, counting each line only once.",
+        "Count orders and lines, counting each order once.",
+        "Count orders with open lines and count lines, counting each order once.",
+        "Count orders with open lines without counting each order once.",
+        "Count orders with open lines. Count lines, counting each order once.",
+        "Count orders with open lines once per line, counting each order once.",
+        "Count orders with open lines, counting each order once per line.",
         "How many rows match?",
         "Count order lines.",
         "How many orders per line?",
@@ -905,10 +936,17 @@ GROUPED_COUNT = (
 
 
 @pytest.mark.parametrize("argument", ["*", "1", "s.id", "a.id"])
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Count suppliers by name.",
+        "Count suppliers by name, counting each supplier once.",
+    ],
+)
 def test_grouped_parent_count_needs_repair_on_retry(
-    ctx: ToolContext, db: sqlite3.Connection, argument: str
+    ctx: ToolContext, db: sqlite3.Connection, argument: str, question: str
 ) -> None:
-    ctx.question = "Count suppliers by name."
+    ctx.question = question
     sql = GROUPED_COUNT.format(argument=argument)
     assert _rows(db, sql) == {f"s{k}": (v,) for k, v in ASNS_PER_SUPPLIER.items()}
     for _ in range(2):
