@@ -155,7 +155,15 @@ def test_writing_a_placement_twice_keeps_one_row() -> None:
             rows = conn.execute(
                 f"SELECT database_name, content FROM vdb.{name} ORDER BY 1"
             ).fetchall()
+            # Verify index eligibility, not the planner's cost choice on two rows.
+            conn.execute("SET LOCAL enable_seqscan = off")
+            plan = conn.execute(
+                f"EXPLAIN SELECT langchain_id FROM vdb.{name} "
+                "WHERE langchain_metadata ->> 'id' = ANY(%s)",
+                (["t1", "missing"],),
+            ).fetchall()
         assert rows == [("a", "second"), ("b", "other")]
+        assert any("Index" in line and "Scan" in line for (line,) in plan)
     finally:
         store.close()
         with psycopg.connect(get_postgres_connection_string()) as conn:

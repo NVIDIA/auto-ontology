@@ -777,6 +777,29 @@ class PostgresVDB:
             ],
         )
         self._create_vector_index()
+        self._create_metadata_id_index()
+
+    def _create_metadata_id_index(self) -> None:
+        """Index equality lookups by logical id, including random row UUIDs.
+
+        Only on new collections: never start a blocking index build on an
+        existing table during a read or while publishing a chunk. A hash
+        index avoids a B-tree size limit on long metadata values.
+        """
+        try:
+            with psycopg.connect(self.connection_string) as conn:
+                conn.execute(
+                    sql.SQL(
+                        "CREATE INDEX ON {} USING hash ((langchain_metadata ->> 'id'))"
+                    ).format(sql.Identifier(self.schema_name, self.collection_name))
+                )
+        except psycopg.Error:
+            logger.warning(
+                "PostgresVDB: metadata id lookups on %s.%s may scan the collection",
+                self.schema_name,
+                self.collection_name,
+                exc_info=True,
+            )
 
     def _create_vector_index(self) -> None:
         """Convert the embedding column to ``halfvec`` and index it with HNSW.

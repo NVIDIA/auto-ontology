@@ -10,6 +10,15 @@ Usage:
 ``--force`` re-embeds every semantic placement regardless of stored text or
 model stamp. ``--prune`` deletes orphaned ``(id, database_name)`` vectors that
 are no longer present in the store; by default removals are skipped.
+
+For existing PostgreSQL collections, check for an expression index on
+``langchain_metadata ->> 'id'`` before a large rebuild. If absent, run
+this once in a quiet period outside a transaction, substituting the actual
+schema and collection name (new collections get this index automatically)::
+
+    CREATE INDEX CONCURRENTLY ON schema_name.collection_name
+        USING hash ((langchain_metadata ->> 'id'));
+    ANALYZE schema_name.collection_name;
 """
 
 from __future__ import annotations
