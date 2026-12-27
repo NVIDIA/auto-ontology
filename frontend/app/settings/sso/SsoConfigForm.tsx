@@ -19,23 +19,13 @@ import { Role } from '@/enums/auth';
 import { Size, ButtonTheme } from '@/enums/button';
 import { ToastVariant } from '@/enums/toast';
 import { Toast } from '@/common/Toast';
+import type { SsoConfigFormProps } from '@/types/sso';
 
 // Only one provider is supported; its id is a fixed constant. It's the DB key
 // and the providerId segment of the native callback (/api/auth/sso/callback/sso).
 const SSO_PROVIDER_ID = 'sso';
 
 const NOT_DEFINED = 'Not defined';
-
-type SsoConfigFormProps = {
-	initialProviders: SsoProvider[];
-	/** Set by the deployment, so shown but not edited here. Null when roles are assigned in the app. */
-	groupRoles: {
-		claim: string;
-		/** Null refuses the sign-in of a user in none of the groups. */
-		defaultRole: Role | null;
-		roles: { group: string; role: Role }[];
-	} | null;
-};
 
 const roleLabel: Record<Role, string> = {
 	[Role.Admin]: 'Admin',

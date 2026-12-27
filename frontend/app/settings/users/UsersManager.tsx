@@ -29,6 +29,7 @@ import { ConfirmModal } from '@/common/modal';
 import type { TableColumn } from '@/types/table';
 import type { UpdateUserInput, User } from '@/types/auth';
 import type { Invitation } from '@/types/invitation';
+import type { UsersManagerProps } from '@/types/sso';
 import { invalidateOwners } from '@/lib/queries/owners';
 import { SSO_ROLE_LOCKED_REASON } from '@/constants/sso';
 import { EditUserModal } from './EditUserModal';
@@ -53,11 +54,6 @@ const actionErrorMessage = (error: unknown, fallback: string): string => {
 		if (message) return message;
 	}
 	return fallback;
-};
-
-type UsersManagerProps = {
-	/** Users whose role follows their SSO groups. */
-	ssoRoleUserIds: string[];
 };
 
 export const UsersManager = ({ ssoRoleUserIds }: UsersManagerProps) => {

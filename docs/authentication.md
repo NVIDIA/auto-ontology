@@ -40,11 +40,12 @@ groups instead, set a group map on the frontend:
 | `AUTO_ONTOLOGY_SSO_GROUP_ROLES` | `sso.groupRoles` | Role (`admin` or `viewer`) by group name or ID. As an environment variable, a JSON object: `{"ontology-admins": "admin", "ontology-viewers": "viewer"}`. Unset: roles are assigned in the app. |
 | `AUTO_ONTOLOGY_SSO_GROUPS_CLAIM` | `sso.groupsClaim` | Claim that lists the user's groups. Default: `groups`. Use a dotted path for a nested claim, such as `realm_access.roles`. |
 | `AUTO_ONTOLOGY_SSO_EXTRA_SCOPES` | `sso.extraScopes` | Scopes to request besides `openid profile email`, for a provider that sends groups only when asked. |
-| `AUTO_ONTOLOGY_SSO_DEFAULT_ROLE` | `sso.defaultRole` | Role of a user in none of the groups, or `deny` to refuse the sign-in. Default: `viewer`. |
+| `AUTO_ONTOLOGY_SSO_DEFAULT_ROLE` | `sso.defaultRole` | Role of a user in none of the groups, or `deny` to refuse the sign-in. Default: `viewer`. Needs a group map. |
 
-With an unknown role in these settings, the frontend logs an error that names it and
-answers every request with HTTP 500, so a Kubernetes rollout keeps the old pods.
-**Settings → Single Sign-On** shows the map in use.
+With an unknown role in these settings, or a default role without a group map, the
+frontend logs an error that says so and answers every request with HTTP 500, so a
+Kubernetes rollout keeps the old pods. **Settings → Single Sign-On** shows the map in
+use.
 
 How it works:
 
@@ -52,6 +53,8 @@ How it works:
   the highest role. Leaving a group takes its role away at the next sign-in. Until
   then, open sessions and tokens keep the role, so to cut off access at once,
   delete the user on the **Users** page.
+- **Admins choose the provider.** Whoever can change the provider under **Settings →
+  Single Sign-On** also decides whose groups count.
 - **Group names match exactly,** including upper and lower case.
 - **Groups come from the ID token,** whose signature, issuer, and audience are
   checked first, or from the userinfo response when the ID token has no such

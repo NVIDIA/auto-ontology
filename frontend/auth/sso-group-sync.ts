@@ -14,14 +14,10 @@ import { defineRequestState } from '@better-auth/core/context';
 import type { SSOOptions } from '@better-auth/sso';
 import { getPrisma } from '@/lib/prisma';
 import { isExactAdmin, removesLastExactAdmin } from '@/auth/exact-admin';
-import {
-	decideSsoGroupRole,
-	readSsoGroupRoleConfig,
-	type SsoGroupRoleConfig,
-	type SsoGroupRoleDecision,
-} from '@/auth/sso-group-roles';
+import { decideSsoGroupRole, readSsoGroupRoleConfig } from '@/auth/sso-group-roles';
 import { Role } from '@/enums/auth';
 import { SSO_DENIED_ERROR } from '@/constants/sso';
+import type { SsoGroupRoleConfig, SsoGroupRoleDecision } from '@/types/sso';
 
 /** Better Auth's providerId for local email+password accounts (never an SSO link). */
 const CREDENTIAL_PROVIDER = 'credential';

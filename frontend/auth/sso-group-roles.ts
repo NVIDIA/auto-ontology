@@ -6,6 +6,7 @@
 // applies the decision at sign-in.
 
 import { Role } from '../enums/auth';
+import type { SsoGroupRoleConfig, SsoGroupRoleDecision } from '../types/sso';
 
 const GROUP_ROLES = 'AUTO_ONTOLOGY_SSO_GROUP_ROLES';
 const GROUPS_CLAIM = 'AUTO_ONTOLOGY_SSO_GROUPS_CLAIM';
@@ -17,25 +18,6 @@ const DENY = 'deny';
 
 /** Highest first: a user in several mapped groups gets the first of their roles. */
 const PRECEDENCE: readonly Role[] = [Role.Admin, Role.Viewer];
-
-export type SsoGroupRoleConfig = {
-	/** Claim that lists the user's groups, or a dotted path to a nested one. */
-	claim: string;
-	/** Scopes to request on top of the provider's own, e.g. `groups` for Okta. */
-	extraScopes: string[];
-	roleByGroup: ReadonlyMap<string, Role>;
-	/** Role of a user in no mapped group. Null refuses the sign-in. */
-	defaultRole: Role | null;
-};
-
-export type SsoGroupRoleDecision = {
-	/** Null means the user may not sign in. */
-	role: Role | null;
-	/** The user's groups that are in the map, in the order the provider sent them. */
-	matchedGroups: string[];
-	/** Why no groups could be read, or null when the claim was there. */
-	problem: string | null;
-};
 
 type Claims = Readonly<Record<string, unknown>>;
 

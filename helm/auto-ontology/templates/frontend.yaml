@@ -86,6 +86,9 @@ spec:
               value: {{ join " " .extraScopes | quote }}
             {{- end }}
             {{- if .defaultRole }}
+            {{- if not .groupRoles }}
+            {{- fail "sso.defaultRole needs sso.groupRoles: without a group map, roles are assigned in the app" }}
+            {{- end }}
             - name: AUTO_ONTOLOGY_SSO_DEFAULT_ROLE
               value: {{ .defaultRole | quote }}
             {{- end }}
