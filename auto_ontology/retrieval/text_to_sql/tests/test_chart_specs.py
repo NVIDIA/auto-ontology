@@ -471,6 +471,7 @@ def test_compared_measures_are_one_series_each(recommended: str, drawn: str) -> 
         ("cost", "cost"),
     ]
     assert spec["series"][0]["color"] != spec["series"][1]["color"]
+    assert "label" not in spec["y"]
     assert spec["data"] == [
         {"month": "2026-01", "revenue": 110, "cost": 38},
         {"month": "2026-02", "revenue": 101, "cost": 34},
@@ -500,12 +501,20 @@ def test_case_insensitive_matches_keep_punctuation(columns: list[str]) -> None:
         {"x": "month", "y": ["cost", "Cost"]},
         {"x": "month", "y": "cost", "hue": "c"},
         {"x": "c", "y": "cost"},
+        {"x": "month", "y": "-"},
     ],
-    ids=["ambiguous measure", "same column", "ambiguous group", "ambiguous axis"],
+    ids=[
+        "ambiguous measure",
+        "same column",
+        "ambiguous group",
+        "ambiguous axis",
+        "symbols only",
+    ],
 )
 def test_ambiguous_columns_fall_back_to_the_table(plot: dict[str, object]) -> None:
     df = _monthly().rename(columns={"revenue": "C++"})
     df["C#"] = [1, 2, 3]
+    df["%"] = [4, 5, 6]
 
     assert build_chart_spec(df, _plot(**plot)) is None
 
@@ -554,15 +563,18 @@ def test_day_without_any_measure_keeps_its_place_as_a_gap() -> None:
     "plot",
     [
         {"y": ["revenue", "region"]},
+        {"y": ["revenue", "partly_text"]},
         {"y": ["revenue", "no_such_column"]},
         {"y": ["revenue", "cost"], "hue": "region"},
     ],
-    ids=["text column", "unknown column", "measures and groups"],
+    ids=["text column", "partly text", "unknown column", "measures and groups"],
 )
 def test_measures_one_chart_cannot_show_fall_back_to_the_table(
     plot: dict[str, object],
 ) -> None:
-    df = _monthly().assign(region=["North", "South", "North"])
+    df = _monthly().assign(
+        region=["North", "South", "North"], partly_text=["38", "pending", "40"]
+    )
 
     assert build_chart_spec(df, _plot(plot_type="line", x="month", **plot)) is None
 
