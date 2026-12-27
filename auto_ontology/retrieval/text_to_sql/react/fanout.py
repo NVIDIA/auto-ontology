@@ -118,6 +118,8 @@ class Fanout:
     detail_alias: str
     key: str
     entity_count: bool = False
+    parent_alias: str = ""
+    parent_key: str = ""
 
     def describe(self) -> str:
         read = ", ".join(self.measured)
@@ -237,6 +239,8 @@ class _ScopeCheck:
                             child.alias,
                             key,
                             entity_count=True,
+                            parent_alias=owner.alias,
+                            parent_key=profile.pk[0],
                         )
                     ]
         found = []
@@ -696,7 +700,7 @@ def submit_refusal(
     """Why ``submit`` refuses *sql*, or ``None`` to accept it.
 
     *resubmit* says how to send the same query again, as in ``submit``. On the
-    last answer attempt there is no turn to send it again in, so it is accepted.
+    last answer attempt a profile alone cannot establish a mismatch.
     """
     if not config.fanout_check_enabled() or not fanouts or ctx.last_answer_attempt:
         return None

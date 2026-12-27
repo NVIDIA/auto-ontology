@@ -78,6 +78,8 @@ from auto_ontology.retrieval.text_to_sql.react.requirements import (
 )
 from auto_ontology.utils.llm_invoke import invoke_with_retry
 from auto_ontology.retrieval.text_to_sql.react.run_sql import (
+    count_witness,
+    run_count_check,
     check_query,
     connector_for,
     join_fanouts,
@@ -211,6 +213,9 @@ def submit(
     check = check_query(ctx, connector, sql)
     if check.problems:
         return "Not accepted. Fix these first:\n- " + "\n- ".join(check.problems), None
+    last = ctx.last_run
+    if last and last.sql == sql and last.connector is connector and last.count_error:
+        return last.count_error, None
     fanouts = join_fanouts(ctx, connector, check.statement, sql)
     # Persistent count holds must not starve independent repair feedback.
     fanout_refusal = fanout.submit_refusal(ctx, fanouts, sql, resubmit)
@@ -267,7 +272,25 @@ def submit(
                     "Accepted without running it: no budget left for a query.",
                     submission,
                 )
-            db_response = _run_sql(sql, connector)
+            witness = count_witness(
+                sql, getattr(connector, "dialect", ""), check.statement, fanouts
+            )
+            if witness:
+                try:
+                    measured = run_count_check(connector, sql, witness)
+                    if measured.count_error:
+                        # Don't spend another diagnostic query on the same refused SQL.
+                        if fanout_refusal:
+                            ctx.count_diagnostics[diagnostic_key] = 2
+                        return measured.count_error, None
+                    db_response = response_for_frame(sql, connector, measured.frame)
+                    fanout_refusal = None
+                except Exception as exc:  # noqa: BLE001 — preserve the ordinary SQL error path
+                    db_response = QueryResponse(
+                        result=None, sliced=False, error=str(exc)
+                    )
+            else:
+                db_response = _run_sql(sql, connector)
         if db_response.error:
             if fanout_refusal:
                 ctx.count_diagnostics[diagnostic_key] = (attempts or 0) + 1

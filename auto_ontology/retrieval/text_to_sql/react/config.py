@@ -218,6 +218,15 @@ def entity_count_check_enabled() -> bool:
     return _bool_env("TEXT_TO_SQL_REACT_ENTITY_COUNT_CHECK", False)
 
 
+def measure_count_enabled() -> bool:
+    """Opt in separately to same-statement checks of filtered parent counts."""
+    return (
+        fanout_check_enabled()
+        and entity_count_check_enabled()
+        and _bool_env("TEXT_TO_SQL_REACT_VERIFY_ENTITY_COUNTS", False)
+    )
+
+
 def empty_result_check_enabled() -> bool:
     """Whether to diagnose empty results and keep their source queries replayable.
 

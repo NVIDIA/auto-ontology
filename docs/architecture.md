@@ -291,6 +291,16 @@ fanout switch). The check covers a scalar count or a count grouped by one
 parent column explicitly named in the question. It keeps refusing an unchanged
 entity count except on the last answer attempt. Ordinary fanout checks, their
 unchanged-query retry, and anti-join handling are unchanged.
+
+For an additional execution-time check, set
+`TEXT_TO_SQL_REACT_VERIFY_ENTITY_COUNTS=true` alongside the count and fanout checks.
+On supported SQLite and PostgreSQL two-table counts, this adds a private
+`COUNT(DISTINCT parent_key)` column to the same read-only statement, using the
+single declared key already in the join. It adds aggregation work, not another
+query. Only the requested columns reach the result. A measured discrepancy
+blocks an unchanged answer even on the last attempt; a profile alone does not.
+Unexecuted grading submissions and unsupported queries are not verified.
+
 `TEXT_TO_SQL_REACT_EMPTY_RESULT_CHECK=false` disables running up to four filters
 of an empty result on their own and, once per query, sending back the stored values for
 those that match nothing. Neither runs on the last answer attempt, and the

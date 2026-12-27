@@ -34,6 +34,8 @@ class SqlRun:
     sql: str
     connector: SQLDatabase
     frame: Any
+    # None: not measured. Empty string: the count matched in every returned group.
+    count_error: str | None = None
 
 
 class SubmitStatus:

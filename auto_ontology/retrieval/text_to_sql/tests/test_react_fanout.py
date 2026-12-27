@@ -1320,3 +1320,138 @@ def test_advisory_count_then_same_submit(orders: ToolContext) -> None:
     assert loop.submit(orders, sql, "x")[1] is None
     orders.last_answer_attempt = True
     assert loop.submit(orders, sql, "x")[1] is not None
+
+
+@pytest.fixture
+def measured(orders: ToolContext, monkeypatch: pytest.MonkeyPatch) -> ToolContext:
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_VERIFY_ENTITY_COUNTS", "true")
+    return orders
+
+
+def test_confirmed_count_mismatch_survives_last_attempt(measured: ToolContext) -> None:
+    orders = measured
+    sql = "SELECT COUNT(*) AS n" + JOINED
+    note = run_sql_module.run_sql(orders, sql)
+    assert "l.order_ref" in note and "__ao_entities" not in note
+    assert orders.last_run is not None and list(orders.last_run.frame.columns) == ["n"]
+    assert loop.submit(orders, sql, "x")[1] is None
+    orders.last_answer_attempt = True
+    assert loop.submit(orders, sql, "x")[1] is None
+    fixed = "SELECT COUNT(DISTINCT o.id) AS n" + JOINED
+    assert loop.submit(orders, fixed, "x")[1].db_response.result == ['[{"n":2}]']
+
+
+@pytest.mark.parametrize("grouped", [True, False])
+def test_filtered_multiple_distinct_parents_pass(
+    measured: ToolContext, grouped: bool
+) -> None:
+    orders = measured
+    orders.question = "Count orders with open lines" + (" by zone" if grouped else "")
+    sql = (
+        "SELECT COUNT(*) AS n"
+        + (", o.zone" if grouped else "")
+        + JOINED
+        + " AND l.line_no != 11"
+        + (" GROUP BY o.zone ORDER BY 2" if grouped else "")
+    )
+    note = run_sql_module.run_sql(orders, sql)
+    assert "l.order_ref" not in note and "__ao_entities" not in note
+    assert orders.last_run is not None and orders.last_run.count_error == ""
+    answer = loop.submit(orders, sql, "x")[1]
+    assert answer and "__ao_entities" not in str(answer.db_response.result)
+
+
+@pytest.mark.parametrize("argument", ["*", "o.id", "l.line_no", "1"])
+@pytest.mark.parametrize("grouped", [False, True])
+def test_verify_direct_submission_in_one_query(
+    measured: ToolContext, argument: str, grouped: bool
+) -> None:
+    measured.last_answer_attempt = True
+    measured.question = "Count orders with open lines" + (" by zone" if grouped else "")
+    sql = (
+        f"SELECT COUNT({argument}) AS n"
+        + (", o.zone" if grouped else "")
+        + JOINED.replace(" WHERE", " AND l.line_no>0 WHERE")
+        + (" GROUP BY o.zone ORDER BY 2" if grouped else "")
+        + " LIMIT 10"
+    )
+    message, answer = loop.submit(measured, sql)
+    assert answer is None and "distinct parent count" in message
+    assert len(measured.connectors[0].executed) == 1
+
+
+@pytest.mark.parametrize("reason", ["grader", "budget", "disabled", "fanout_off"])
+def test_verification_cannot_bypass_execution_policy(
+    measured: ToolContext, monkeypatch: pytest.MonkeyPatch, reason: str
+) -> None:
+    measured.last_answer_attempt = True
+    if reason == "grader":
+        measured.submit_sql = lambda _: pytest.fail("grader invoked")
+    elif reason == "budget":
+        measured.can_run_queries = lambda: False
+    elif reason == "disabled":
+        monkeypatch.setenv("TEXT_TO_SQL_REACT_ENTITY_COUNT_CHECK", "false")
+    else:
+        monkeypatch.setenv("TEXT_TO_SQL_REACT_FANOUT_CHECK", "false")
+    sql = "SELECT COUNT(*) AS n" + JOINED
+    assert loop.submit(measured, sql)[1] is not None
+    assert measured.connectors[0].executed == (
+        [] if reason in ("grader", "budget") else [sql]
+    )
+
+
+def test_measurement_is_not_reused_for_different_sql(measured: ToolContext) -> None:
+    measured.last_answer_attempt = True
+    sql = "SELECT COUNT(*) AS n" + JOINED
+    run_sql_module.run_sql(measured, sql)
+    _, answer = loop.submit(measured, sql + " AND l.line_no != 11")
+    assert answer and answer.db_response.result == ['[{"n":2}]']
+    assert len(measured.connectors[0].executed) == 2
+
+
+def test_verification_does_not_accept_an_invalid_sort_ordinal(
+    measured: ToolContext,
+) -> None:
+    measured.last_answer_attempt = True
+    sql = "SELECT COUNT(*) AS n" + JOINED + " ORDER BY 2"
+    message, answer = loop.submit(measured, sql)
+    assert answer is None and "error" in message.lower()
+    assert measured.connectors[0].executed == [sql]
+
+
+def test_count_verification_does_not_retry_a_denied_query(
+    measured: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    measured.last_answer_attempt = True
+    attempts = []
+
+    def deny(sql: str, **kwargs: Any) -> Any:
+        attempts.append(sql)
+        raise PermissionError("permission denied")
+
+    monkeypatch.setattr(measured.connectors[0], "execute", deny)
+    message, answer = loop.submit(measured, "SELECT COUNT(*) AS n" + JOINED)
+    assert not answer and "permission denied" in message
+    assert len(attempts) == 1
+
+
+def test_verification_alias_does_not_shadow_user_output(measured: ToolContext) -> None:
+    measured.last_answer_attempt = True
+    sql = 'SELECT COUNT(*) AS "__ao_entities"' + JOINED
+    assert loop.submit(measured, sql)[1] is None
+    result = loop.submit(measured, sql + " AND l.line_no != 11")[1]
+    assert result and result.db_response.result == ['[{"__ao_entities":2}]']
+
+
+def test_contrary_evidence_is_bound_to_connector(measured: ToolContext) -> None:
+    orders = measured
+    sql = "SELECT COUNT(*) AS n" + JOINED
+    run_sql_module.run_sql(orders, sql)
+    assert orders.last_run is not None and orders.last_run.count_error
+    orders.last_answer_attempt = True
+    orders.connectors = [
+        SQLiteConnector(ORDER_ROWS + "DELETE FROM lines WHERE line_no = 11;")
+    ]
+    answer = loop.submit(orders, sql, "x")[1]
+    assert answer and answer.db_response.result == ['[{"n":2}]']
+    assert len(orders.connectors[0].executed) == 1
