@@ -58,6 +58,7 @@ from sqlglot import exp
 
 from auto_ontology.dal.attributes import fetch_semantic_fk_ends
 from auto_ontology.dal.session import write_transaction
+from auto_ontology.dal.sql_attributes import delete_sql_attribute_node
 from auto_ontology.dal.supplements import (
     delete_orphan_supplement_notes,
     fetch_attribute_terms,
@@ -69,6 +70,7 @@ from auto_ontology.dal.supplements import (
     fetch_table_terms,
     fetch_undigested_supplements,
     link_supplement_sql_attribute,
+    lock_uncurated_sql_attribute,
     mark_supplement_digested,
     mark_supplement_failed,
     replace_supplement_notes,
@@ -87,7 +89,6 @@ from auto_ontology.server.sql_attributes.service import (
     SqlAttributeNameConflict,
     SqlAttributeSqlError,
     create_sql_attribute,
-    delete_sql_attribute,
 )
 from auto_ontology.server.terms.service import refresh_term_embeddings
 from auto_ontology.utils.sql_equivalence import SQL_ERRORS
@@ -111,8 +112,6 @@ _SENTENCE_RE = re.compile(r"(?<=[.!?])\s+")
 _IDENTIFIER_RE = re.compile(r"_|[a-z][A-Z]")
 #: A query that only selects rows: what it computes is the filter, a note's job.
 _ROW_FILTER_RE = re.compile(r"^\s*select\s+(distinct\s+)?(\w+\.)?\*\s+from\b", re.I)
-_ALIAS_RE = re.compile(r"\s+as\s+\w+", re.I)
-_PUNCTUATION_SPACE_RE = re.compile(r"\s*([(),=<>+*/-])\s*")
 
 _CLASSIFY_SYSTEM = """\
 You turn a statement a data owner wrote about their database into what a \
@@ -673,11 +672,19 @@ def _write_and_link(
 
 
 def _delete_sql_attributes(attribute_ids: list[str]) -> list[str]:
-    """Delete the SqlAttributes, with their embeddings; returns the ids that failed."""
+    """Delete the SqlAttributes, with their embeddings; returns the ids that failed.
+
+    One a person curated meanwhile is kept. The embedding goes first: should
+    the row then stay, its link to the Supplement stays too, and a later
+    digest retries.
+    """
     failed = []
     for attribute_id in attribute_ids:
         try:
-            delete_sql_attribute(attribute_id)
+            with write_transaction():
+                if lock_uncurated_sql_attribute(attribute_id):
+                    get_semantic_vdb().delete_by_id(attribute_id)
+                    delete_sql_attribute_node(attribute_id)
         except Exception:
             logger.exception(
                 "Supplements: deleting SqlAttribute %s failed", attribute_id
@@ -690,18 +697,21 @@ def _query_key(expression: str) -> str:
     """*expression* without its output aliases, formatting, or keyword and identifier case.
 
     String literals and cast types are kept: ``zone = 'US'`` and ``zone =
-    'us'`` are different queries. SQL that does not parse loses its case
-    throughout.
+    'us'`` are different queries. Only the outer query's aliases go; those of
+    a subquery name the columns the outer one reads. SQL that does not parse
+    only loses its spacing.
     """
     try:
         tree = sqlglot.parse_one(expression)
     except SQL_ERRORS:
-        spaced = " ".join(_ALIAS_RE.sub("", expression).lower().split())
-        return _PUNCTUATION_SPACE_RE.sub(r"\1", spaced)
-    unaliased = tree.transform(
-        lambda node: node.this if isinstance(node, exp.Alias) else node
-    )
-    return unaliased.sql(normalize=True)
+        return " ".join(expression.split())
+    if isinstance(tree, exp.Select):
+        tree = tree.copy()
+        tree.set(
+            "expressions",
+            [e.this if isinstance(e, exp.Alias) else e for e in tree.expressions],
+        )
+    return tree.sql(normalize=True)
 
 
 def _undone(sql_entries: list[dict[str, Any]], rewrites_left: set[str]) -> list[str]:
@@ -1023,7 +1033,6 @@ def _write_sql_attribute(
         SqlAttributeNameConflict,
         SqlAttributeExpressionConflict,
         SqlAttributeSqlError,
-        ValueError,
     ) as exc:
         logger.info("Supplements: SqlAttribute %r not written: %s", attr.name, exc)
         entry["error"] = str(exc)

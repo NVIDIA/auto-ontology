@@ -265,6 +265,26 @@ def unlink_curated_supplement_sql_attributes() -> int:
     return len(rows)
 
 
+def lock_uncurated_sql_attribute(attribute_id: str) -> bool:
+    """Lock the SqlAttribute for the transaction, unless a person certified or edited it.
+
+    ``False`` when it is curated or gone. Held, the lock keeps a person from
+    curating it before the transaction deletes it.
+    """
+    attr = s.sql_attribute
+    return bool(
+        store().query_write(
+            select(attr.c.id)
+            .where(
+                attr.c.id == attribute_id,
+                attr.c.certified.is_not(True),
+                attr.c.modified.is_(None),
+            )
+            .with_for_update()
+        )
+    )
+
+
 def fetch_supplement_sql_attributes(prompt_id: str, database_name: str) -> list[str]:
     """Ids of the uncurated SqlAttributes the Supplement's digests for *database_name* wrote."""
     link = s.supplement_sql_attribute

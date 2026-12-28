@@ -18,7 +18,7 @@ from sqlalchemy import func, text  # noqa: E402
 from auto_ontology.dal import datasources as d  # noqa: E402
 from auto_ontology.dal import schema as s  # noqa: E402
 from auto_ontology.dal import supplements as sup  # noqa: E402
-from auto_ontology.dal.session import store  # noqa: E402
+from auto_ontology.dal.session import store, write_transaction  # noqa: E402
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -359,6 +359,22 @@ def test_a_reset_forgets_the_digests_of_its_database(prompts) -> None:
 
     assert sup.clear_supplement_digests() == 2
     assert _digests(both) == {} and _digests(untouched) == {}
+
+
+def test_only_an_uncurated_sql_attribute_is_locked_for_deletion(sql_attributes) -> None:
+    plain, certified = (
+        sql_attributes(f"supp_lock_{uuid.uuid4().hex}") for _ in range(2)
+    )
+    store().query_write(
+        s.sql_attribute.update()
+        .where(s.sql_attribute.c.id == certified)
+        .values(certified=True)
+    )
+
+    with write_transaction():
+        assert sup.lock_uncurated_sql_attribute(plain)
+        assert not sup.lock_uncurated_sql_attribute(certified)
+        assert not sup.lock_uncurated_sql_attribute(str(uuid.uuid4()))
 
 
 @pytest.mark.parametrize(

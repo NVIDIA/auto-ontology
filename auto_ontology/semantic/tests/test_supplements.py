@@ -127,7 +127,8 @@ def dal(monkeypatch: pytest.MonkeyPatch) -> dict[str, MagicMock]:
         "set_term_description": MagicMock(return_value=True),
         "refresh_term_embeddings": MagicMock(),
         "create_sql_attribute": MagicMock(return_value={"id": "sa1"}),
-        "delete_sql_attribute": MagicMock(side_effect=lambda aid: {"id": aid}),
+        "delete_sql_attribute_node": MagicMock(),
+        "lock_uncurated_sql_attribute": MagicMock(return_value=True),
         "link_supplement_sql_attribute": MagicMock(),
         "fetch_supplement_sql_attributes": MagicMock(return_value=[]),
         "fetch_orphan_supplement_sql_attributes": MagicMock(return_value=[]),
@@ -1086,7 +1087,7 @@ def test_a_new_text_removes_what_the_old_one_wrote_before_writing(
 ) -> None:
     dal["fetch_supplement_sql_attributes"].return_value = ["old1", "old2"]
     order: list[str] = []
-    dal["delete_sql_attribute"].side_effect = lambda aid: order.append(aid) or {}
+    dal["delete_sql_attribute_node"].side_effect = lambda aid: order.append(aid) or {}
     dal["create_sql_attribute"].side_effect = lambda **kw: (
         order.append("create") or {"id": "sa1"}
     )
@@ -1104,7 +1105,7 @@ def test_a_retry_keeps_what_the_same_text_wrote(dal: dict[str, MagicMock]) -> No
     sup.digest_supplements("gfn")
 
     dal["fetch_supplement_sql_attributes"].assert_not_called()
-    dal["delete_sql_attribute"].assert_not_called()
+    dal["delete_sql_attribute_node"].assert_not_called()
 
 
 def test_the_sql_attributes_of_deleted_supplements_are_removed(
@@ -1115,14 +1116,14 @@ def test_the_sql_attributes_of_deleted_supplements_are_removed(
 
     sup.digest_supplements("gfn")
 
-    dal["delete_sql_attribute"].assert_called_once_with("gone1")
+    dal["delete_sql_attribute_node"].assert_called_once_with("gone1")
 
 
 def test_a_failed_removal_keeps_the_supplement_pending(
     dal: dict[str, MagicMock],
 ) -> None:
     dal["fetch_supplement_sql_attributes"].return_value = ["old1"]
-    dal["delete_sql_attribute"].side_effect = RuntimeError("db down")
+    dal["delete_sql_attribute_node"].side_effect = RuntimeError("db down")
     _classified(dal, _Classification(sql_attributes=[_paid_tiers()]))
 
     counts = sup.digest_supplements("gfn")
@@ -1139,24 +1140,70 @@ def test_the_old_sql_attributes_go_before_the_searches(
 ) -> None:
     order: list[str] = []
     dal["fetch_supplement_sql_attributes"].return_value = ["old1"]
-    dal["delete_sql_attribute"].side_effect = lambda aid: order.append("delete")
-    dal["invoke_with_structured_output"].side_effect = lambda *_: (
-        order.append("classify") or _Classification()
+    dal["delete_sql_attribute_node"].side_effect = lambda aid: order.append("delete")
+    dal["information"].side_effect = lambda *_, **__: (
+        order.append("search") or "No matches for 'x'."
     )
 
     sup.digest_supplements("gfn")
 
-    assert order[:2] == ["delete", "classify"]
+    assert "search" in order
+    assert order.index("delete") < order.index("search")
 
 
 def test_curated_sql_attributes_are_released_before_any_removal(
     dal: dict[str, MagicMock],
 ) -> None:
+    order: list[str] = []
+    dal["unlink_curated_supplement_sql_attributes"].side_effect = lambda: (
+        order.append("release") or 1
+    )
+    dal["fetch_orphan_supplement_sql_attributes"].side_effect = lambda: (
+        order.append("find orphans") or ["gone1"]
+    )
+    dal["delete_sql_attribute_node"].side_effect = lambda aid: order.append("delete")
     dal["fetch_undigested_supplements"].return_value = []
 
     sup.digest_supplements("gfn")
 
-    dal["unlink_curated_supplement_sql_attributes"].assert_called_once()
+    assert order == ["release", "find orphans", "delete"]
+
+
+def test_an_sql_attribute_curated_meanwhile_is_kept(dal: dict[str, MagicMock]) -> None:
+    dal["fetch_orphan_supplement_sql_attributes"].return_value = ["gone1"]
+    dal["lock_uncurated_sql_attribute"].return_value = False
+    dal["fetch_undigested_supplements"].return_value = []
+
+    sup.digest_supplements("gfn")
+
+    dal["get_semantic_vdb"].return_value.delete_by_id.assert_not_called()
+    dal["delete_sql_attribute_node"].assert_not_called()
+
+
+def test_a_failed_embedding_removal_keeps_the_sql_attribute_to_retry(
+    dal: dict[str, MagicMock],
+) -> None:
+    dal["fetch_supplement_sql_attributes"].return_value = ["old1"]
+    dal["get_semantic_vdb"].return_value.delete_by_id.side_effect = RuntimeError(
+        "vdb down"
+    )
+
+    sup.digest_supplements("gfn")
+
+    dal["delete_sql_attribute_node"].assert_not_called()
+    assert "old1" in dal["mark_supplement_failed"].call_args.args[3]
+
+
+def test_a_failure_after_the_sql_attribute_is_written_is_retried(
+    dal: dict[str, MagicMock],
+) -> None:
+    dal["create_sql_attribute"].side_effect = ValueError("expected 1536 dimensions")
+    _classified(dal, _Classification(sql_attributes=[_paid_tiers()]))
+
+    counts = sup.digest_supplements("gfn")
+
+    assert counts.supplements == 0
+    assert "retried next compile" in dal["mark_supplement_failed"].call_args.args[3]
 
 
 def test_a_failed_link_takes_the_sql_attribute_back(dal: dict[str, MagicMock]) -> None:
@@ -1432,6 +1479,16 @@ def test_columns_the_text_names_are_listed_before_the_column_cap() -> None:
         ),
         ("SELECT CAST(x AS INT) FROM t", "SELECT CAST(x AS BIGINT) FROM t", False),
         ("SELECT 1 FROM t WHERE z = 'a  b'", "SELECT 1 FROM t WHERE z = 'a b'", False),
+        (
+            "SELECT SUM(v) FROM (SELECT High_SeatsDesired v, Low_SeatsDesired w "
+            "FROM gfn.balance_v) q",
+            "SELECT SUM(v) FROM (SELECT High_SeatsDesired w, Low_SeatsDesired v "
+            "FROM gfn.balance_v) q",
+            False,
+        ),
+        ("SELECT (( 'US'", "SELECT ((\n'US'", True),
+        ("SELECT (( 'US'", "SELECT (( 'us'", False),
+        ("SELECT (( CAST(x AS INT)", "SELECT (( CAST(x AS BIGINT)", False),
     ],
 )
 def test_the_query_key_ignores_aliases_and_formatting_only(
