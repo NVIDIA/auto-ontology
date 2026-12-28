@@ -80,7 +80,7 @@ from auto_ontology.dal.attributes import (
     set_semantic_fk_join_defaults,
 )
 from auto_ontology.dal.datasources import store_column_distinct_values
-from auto_ontology.dal.pii import clear_values_of_pii_columns, pii_tagged_column_ids
+from auto_ontology.dal.pii import pii_tagged_column_ids, writing_values_of
 from auto_ontology.connectors.db_errors import is_infrastructure_error
 from auto_ontology.dal.term_families import fetch_table_families
 from auto_ontology.infra.feature_flags import is_flag_enabled
@@ -638,15 +638,16 @@ def _format_sample_values(raw: Any) -> str:
 
 def _store_key_values(
     table_id: str, column_id: str, column_name: str, values: list[Any]
-) -> None:
+) -> bool:
     """Store values read during FK resolution, unless the column is PII by now.
 
-    Its tags were read when resolution began. A tag added since then may have
-    had its clean-up run before this write, so the clean-up is repeated after
-    it; a tag added later still finds the values and clears them itself.
+    Its tags were read when resolution began. Returns whether the values may be
+    used: ``False`` means they were not stored and must not reach a model.
     """
-    store_column_distinct_values(table_id, {column_name: values})
-    clear_values_of_pii_columns([column_id])
+    with writing_values_of(column_id) as allowed:
+        if allowed:
+            store_column_distinct_values(table_id, {column_name: values})
+    return allowed
 
 
 class _KeyIndex:
@@ -711,9 +712,11 @@ class _KeyIndex:
             if cached is not None:
                 return cached or None
             if probed or (probed is not None and row.get("distinct_values_stale")):
-                _store_key_values(
+                if not _store_key_values(
                     row["table_id"], row["column_id"], row["column_name"], probed
-                )
+                ):
+                    probed = []
+                    row["distinct_values"] = None
             with self._lock:
                 self._values[attribute_id] = probed or []
         return probed or None
@@ -739,7 +742,9 @@ class _KeyIndex:
         )
         if probed is None:
             return
-        _store_key_values(col["table_id"], col["id"], col["name"], probed)
+        if not _store_key_values(col["table_id"], col["id"], col["name"], probed):
+            col.update(is_pii=True, distinct_values=None, sample_values=None)
+            return
         col["distinct_values"] = dump_sample_values(probed)
         col["distinct_values_stale"] = False
 
@@ -1224,9 +1229,9 @@ def _passes_coincidence_guard(
     FK's range, passes as before. Otherwise its values prove nothing, and the
     meaning-only LLM judgement decides. A PII-tagged FK's range is never read,
     as compilation reads none of its values: unless the names share a word,
-    the meaning decides, as it does when the run has no time left for the
-    range queries. An edge the meaning keeps is traced as
-    ``meaning_judged``, with the judgement's reason.
+    the meaning decides. An edge the meaning keeps is traced as
+    ``meaning_judged``, with the judgement's reason. When the run has no time
+    left for the range queries the edge is refused, and the next run decides.
     """
     target = keys.target(attribute_id)
     if target is None:
@@ -1243,11 +1248,10 @@ def _passes_coincidence_guard(
         try:
             share = _dense_key_share(keys.connector, col, target)
         except FkCheckBudgetExhausted:
-            reason = "no time left to read the FK's range"
-        else:
-            if share is None or share < _DENSE_KEY_SHARE:
-                return True
-            reason = f"key holds {share:.0%} of the FK's range"
+            return False
+        if share is None or share < _DENSE_KEY_SHARE:
+            return True
+        reason = f"key holds {share:.0%} of the FK's range"
     label = (
         f"{col.get('table_name')}.{col.get('name')} -> "
         f"{target['table_name']}.{target['column_name']}"

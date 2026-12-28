@@ -78,10 +78,12 @@ def test_format_sample_values_handles_legacy_json_string_and_native_list() -> No
 
 
 @pytest.fixture(autouse=True)
-def pii_cleanup() -> Iterator[MagicMock]:
-    """The clean-up after a key-value write needs a catalog; record it instead."""
-    with patch.object(semantic_fk, "clear_values_of_pii_columns") as cleanup:
-        yield cleanup
+def may_write() -> Iterator[MagicMock]:
+    """The PII check around a key-value write needs a catalog; allow the write."""
+    with patch.object(semantic_fk, "writing_values_of") as guard:
+        guard.return_value.__enter__.return_value = True
+        guard.return_value.__exit__.return_value = False
+        yield guard
 
 
 def _key_row(
@@ -2421,22 +2423,18 @@ def test_the_value_only_search_reads_stale_keys_again(fk_run: Any) -> None:
     fk_run.store.assert_called_once_with("t", {"id": values})
 
 
-@pytest.mark.parametrize("kept", [True, False])
-def test_a_spent_budget_leaves_the_coincidence_guard_to_the_meaning(
-    fk_run: Any, kept: bool
-) -> None:
+def test_a_refused_range_check_leaves_the_edge_to_the_next_run(fk_run: Any) -> None:
     from auto_ontology.semantic import visit_enter
 
     connector = _warehouse(probe=[1], counts=(1, 1))
     keys = _keys([_key_row("attr", "t", [1], table_name="comments")], connector)
     fk_run.breaker._fk_check_seconds["shop"] = visit_enter._MAX_FK_CHECK_SECONDS
-    with patch.object(
-        semantic_fk, "_judge_by_meaning", return_value=(kept, "reason")
-    ) as judge:
+    with patch.object(semantic_fk, "_judge_by_meaning") as judge:
         col = _fk_column([1], name="type")
-        assert semantic_fk._passes_coincidence_guard(keys, col, "attr") is kept
-    judge.assert_called_once()
+        assert semantic_fk._passes_coincidence_guard(keys, col, "attr") is False
+    judge.assert_not_called()
     connector.execute.assert_not_called()
+    assert visit_enter.deferred_fk_column_ids("shop") == {"source-column"}
 
 
 def test_a_column_the_budget_refused_is_left_to_the_next_run(fk_run: Any) -> None:
@@ -2472,15 +2470,27 @@ def test_a_capped_retry_the_budget_refuses_leaves_the_column_waiting(
     assert visit_enter.deferred_fk_column_ids("shop") == frozenset()
 
 
-def test_values_read_again_are_checked_for_a_new_pii_tag(
-    fk_run: Any, pii_cleanup: MagicMock
+def test_values_of_a_column_tagged_pii_meanwhile_are_dropped(
+    fk_run: Any, may_write: MagicMock
 ) -> None:
+    may_write.return_value.__enter__.return_value = False
     connector = _warehouse(probe=[888], counts=(1, 1))
     stale_key = {**_key_row("attr", "t", [777]), "distinct_values_stale": True}
     keys = _keys([stale_key], connector)
-    keys.values("attr")
-    keys.refresh_source({**_fk_column([777]), "distinct_values_stale": True})
-    assert [c.args[0] for c in pii_cleanup.call_args_list] == [
-        ["attr-column"],
-        ["source-column"],
+    col = {
+        **_fk_column([777]),
+        "distinct_values_stale": True,
+        "sample_values": "[777]",
+    }
+
+    assert keys.values("attr") is None
+    keys.refresh_source(col)
+
+    assert keys.stored() == []
+    assert col["is_pii"] is True
+    assert col["distinct_values"] is None and col["sample_values"] is None
+    assert [c.args[0] for c in may_write.call_args_list] == [
+        "attr-column",
+        "source-column",
     ]
+    fk_run.store.assert_not_called()

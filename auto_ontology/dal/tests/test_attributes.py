@@ -2634,19 +2634,46 @@ def test_a_json_columns_key_names_are_never_shown_as_all(world) -> None:
     assert "values (examples, not all): " in _column_result(world, "accounts.profile")
 
 
-def test_a_key_tagged_pii_during_resolution_keeps_no_values(world: World) -> None:
-    from auto_ontology.semantic import semantic_fk
-
-    table_id = world.table("people")
-    column_id = world.column("people", "ssn", 1)
-    pii = get_or_create_tag(name=PII_TAG_NAME)
-    _link(s.tag_target, tag_id=pii["id"], column_id=column_id)
-
-    semantic_fk._store_key_values(table_id, column_id, "ssn", ["123"])
-
+def _stored_key_values(column_id: str) -> str | None:
     (row,) = store().query_read(
         select(s.catalog_column.c.distinct_values).where(
             s.catalog_column.c.id == column_id
         )
     )
-    assert row["distinct_values"] is None
+    return row["distinct_values"]
+
+
+def test_a_key_tagged_pii_during_resolution_keeps_no_values(world: World) -> None:
+    from auto_ontology.semantic import semantic_fk
+
+    table_id = world.table("people")
+    column_id = world.column("people", "ssn", 1)
+    assert semantic_fk._store_key_values(table_id, column_id, "ssn", ["1"])
+    assert _stored_key_values(column_id) == '["1"]'
+
+    pii = get_or_create_tag(name=PII_TAG_NAME)
+    _link(s.tag_target, tag_id=pii["id"], column_id=column_id)
+    assert not semantic_fk._store_key_values(table_id, column_id, "ssn", ["2"])
+    assert _stored_key_values(column_id) == '["1"]'  # left to the clean-up
+
+
+def test_a_key_value_write_waits_for_a_tag_being_added(world: World) -> None:
+    """The tag is not committed when the write starts, and is still honoured."""
+    from concurrent.futures import ThreadPoolExecutor, TimeoutError
+
+    from auto_ontology.dal.session import write_transaction
+    from auto_ontology.semantic import semantic_fk
+
+    table_id = world.table("people")
+    column_id = world.column("people", "ssn", 1)
+    pii = get_or_create_tag(name=PII_TAG_NAME)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with write_transaction():
+            _link(s.tag_target, tag_id=pii["id"], column_id=column_id)
+            write = pool.submit(
+                semantic_fk._store_key_values, table_id, column_id, "ssn", ["1"]
+            )
+            with pytest.raises(TimeoutError):
+                write.result(timeout=0.5)
+        assert write.result(timeout=10) is False
+    assert _stored_key_values(column_id) is None
