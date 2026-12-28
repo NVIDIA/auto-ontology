@@ -45,9 +45,9 @@ export const StarterQuestions = ({ onAsk }: StarterQuestionsProps) => {
 			>
 				Try asking
 			</h2>
-			<ul className="grid grid-cols-4 items-start gap-3">
+			<ul className="grid grid-cols-4 gap-3">
 				{questions.map((q) => (
-					<li key={q.text}>
+					<li key={q.text} className="flex">
 						<button
 							type="button"
 							disabled={asked}
@@ -57,9 +57,10 @@ export const StarterQuestions = ({ onAsk }: StarterQuestionsProps) => {
 									if (!accepted) setAsked(false);
 								});
 							}}
-							className="w-full cursor-pointer rounded-xl border border-divider bg-surface-default px-3.5 py-3 text-left text-sm leading-5 text-body transition-colors hover:border-divider-strong focus-visible:outline-2 focus-visible:outline-action disabled:cursor-default"
+							className="w-full cursor-pointer rounded-xl border border-divider bg-surface-default px-3.5 py-3 text-left text-sm leading-5 text-body transition-[color,background-color,border-color,box-shadow] hover:border-action-light-hover hover:bg-action-light-hover hover:text-action-dark-hover hover:shadow-menu focus-visible:outline-2 focus-visible:outline-action disabled:cursor-default"
 						>
-							{q.text}
+							{/* Always three lines tall, so the cards read as a set; longer text is clamped. */}
+							<span className="line-clamp-3 min-h-15">{q.text}</span>
 						</button>
 					</li>
 				))}

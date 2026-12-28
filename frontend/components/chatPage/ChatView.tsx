@@ -318,6 +318,15 @@ export const ChatView = () => {
 		updateFocusInUrl,
 	]);
 
+	// Following a link to /chat (the side nav icon, the breadcrumb) drops the `focus` of the
+	// conversation that is open: that means "back to the empty chat", same as New chat.
+	const lastFocusRef = useRef(focusId);
+	useEffect(() => {
+		const previous = lastFocusRef.current;
+		lastFocusRef.current = focusId;
+		if (previous && !focusId && activeConvId) void handleNewChat();
+	}, [focusId, activeConvId, handleNewChat]);
+
 	const handleSelectConversation = useCallback(
 		async (id: string) => {
 			if (id === activeConvId) {
@@ -409,7 +418,11 @@ export const ChatView = () => {
 		[activeConvId, clearConversation, refreshConversations, updateFocusInUrl],
 	);
 
-	const activeTitle = conversations.find((c) => c.id === activeConvId)?.title ?? 'New chat';
+	// A chat that is being opened has no name until the list or the chat itself arrives; showing
+	// "New chat" meanwhile would flash a wrong title, so the header stays blank until then.
+	const knownTitle = conversations.find((c) => c.id === activeConvId)?.title;
+	const titlePending = !knownTitle && focusId != null && (sidebarLoading || messageListLoading);
+	const activeTitle = knownTitle ?? (titlePending ? '' : 'New chat');
 
 	// The top bar's trail names the open conversation after "Chat"; a new chat has no name yet.
 	const trailTitle = conversations.find((c) => c.id === activeConvId)?.title;
@@ -562,10 +575,13 @@ export const ChatView = () => {
 								</>
 							) : (
 								<>
-									<h1 className="truncate py-1 text-xl leading-7 font-semibold text-heading">
+									<h1
+										className="truncate py-1 text-xl leading-7 font-semibold text-heading"
+										aria-busy={titlePending}
+									>
 										{activeTitle}
 									</h1>
-									{activeConvId && (
+									{activeConvId && !titlePending && (
 										<Hint text="Rename conversation">
 											<Button
 												theme={ButtonTheme.IconNeutral}

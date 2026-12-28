@@ -112,6 +112,7 @@ export const ChatInput = ({
 					ref={textareaRef}
 					rows={1}
 					placeholder={placeholder}
+					aria-label={placeholder}
 					onInput={handleInput}
 					onKeyDown={handleKeyDown}
 					className="flex-1 resize-none self-center bg-transparent py-2 text-sm leading-5 text-body outline-none selection:bg-text-edit placeholder:text-secondary group-hover:placeholder:text-body disabled:text-disabled"

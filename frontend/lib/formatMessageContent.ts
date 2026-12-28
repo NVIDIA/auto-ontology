@@ -181,3 +181,24 @@ export const firstMarkdownTable = (
 	});
 	return { columns, rows };
 };
+
+/**
+ * An answer's text cut around its first markdown table: the prose before and after it, and
+ * the table's own markdown. Null when there is no table (or the text has code fences, whose
+ * contents are not split).
+ */
+export const splitAtMarkdownTable = (input: string): { prose: string; table: string } | null => {
+	if (input.includes('```')) return null;
+	const lines = input.split('\n');
+	const start = lines.findIndex(
+		(line, i) =>
+			TABLE_ROW_RE.test(line) &&
+			i + 1 < lines.length &&
+			TABLE_SEPARATOR_RE.test(lines[i + 1]),
+	);
+	if (start < 0) return null;
+	let end = start + 2;
+	while (end < lines.length && TABLE_ROW_RE.test(lines[end])) end++;
+	const prose = [...lines.slice(0, start), ...lines.slice(end)].join('\n').trim();
+	return { prose, table: lines.slice(start, end).join('\n') };
+};
