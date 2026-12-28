@@ -2810,8 +2810,9 @@ def test_fk_checks_stop_when_their_time_budget_is_spent(
     assert [answer is not None for answer in answers] == [True] * 2 + [False] * 8
     assert connector.execute.call_count == 3  # two counts and the probe
     fk_run.breaker.report_probes("shop")
-    assert "FK containment check on orders.customer_ref -> target_table.id" in (
-        caplog.text
+    assert (
+        "FK containment check on public.orders.customer_ref -> public.target_table.id"
+        in (caplog.text)
     )
     assert "FK join" in caplog.text and "FK check time budget exhausted" in caplog.text
     fk_run.breaker.reset("shop")
@@ -2879,13 +2880,17 @@ def test_a_column_the_budget_refused_is_left_to_the_next_run(fk_run: Any) -> Non
     assert visit_enter.deferred_fk_column_ids("shop") == frozenset()
 
 
-def _resolve_orders(connector: MagicMock) -> tuple[int, set[str], MagicMock]:
+def _resolve_orders(
+    connector: MagicMock, col: dict | None = None
+) -> tuple[int, set[str], MagicMock]:
     """Resolve one FK whose key was picked already, with the real join checks."""
     keys = _keys([_key_row("attr", "t", [1])], connector)
     deferred: set[str] = set()
     with (
         patch.object(
-            semantic_fk, "find_unlinked_fk_columns", return_value=[_fk_column([1])]
+            semantic_fk,
+            "find_unlinked_fk_columns",
+            return_value=[col or _fk_column([1])],
         ),
         patch.object(semantic_fk, "_build_retriever", return_value=MagicMock()),
         patch.object(semantic_fk, "fetch_table_families", return_value=[]),
@@ -2939,8 +2944,11 @@ def test_only_a_join_that_times_out_leaves_the_column_waiting(
 @pytest.mark.parametrize(
     ("marker", "summary"),
     [
-        ("AS duplicate_key", "FK key uniqueness check on target_table.id"),
-        ("AS joined_rows", "FK join check on orders.customer_ref -> target_table.id"),
+        ("AS duplicate_key", "FK key uniqueness check on public.target_table.id"),
+        (
+            "AS joined_rows",
+            "FK join check on public.orders.customer_ref -> public.target_table.id",
+        ),
     ],
 )
 def test_the_key_and_fanout_checks_are_in_the_compile_summary(
@@ -2972,6 +2980,55 @@ def test_the_key_and_fanout_checks_count_toward_the_fk_budget(
     assert connector.execute.call_count == allowed
     assert created == 0 and deferred == {"source-column"}
     merge.assert_not_called()
+
+
+@pytest.mark.parametrize("failing", ["pii_tagged_column_ids", "_store_key_values"])
+def test_a_catalog_error_while_refreshing_leaves_the_column_waiting(
+    fk_run: Any, failing: str
+) -> None:
+    """The warehouse is healthy, so the column would be linked if it could be read."""
+    connector = _join_warehouse(**{"SELECT DISTINCT": pd.DataFrame({"id": [1]})})
+    stale = {**_fk_column([1]), "distinct_values_stale": True}
+    lookups = iter([set()])  # the run's own lookup works, the live one does not
+
+    def failing_lookup(_ids: list[str]) -> set[str]:
+        for found in lookups:
+            return found
+        raise RuntimeError("catalog unavailable")
+
+    broken = (
+        failing_lookup
+        if failing == "pii_tagged_column_ids"
+        else MagicMock(side_effect=RuntimeError("catalog unavailable"))
+    )
+    with (
+        patch.object(semantic_fk, "pii_tagged_column_ids", return_value=set()),
+        patch.object(semantic_fk, failing, broken),
+    ):
+        created, deferred, merge = _resolve_orders(connector, stale)
+
+    assert created == 0 and deferred == {"source-column"}
+    merge.assert_not_called()
+
+
+def test_skipped_checks_of_namesakes_in_two_schemas_are_both_counted(
+    fk_run: Any,
+) -> None:
+    connector = _warehouse(probe=[1], counts=(1, 1))
+    target = _key_row("attr", "t", [1])
+    for schema in ("eu", "us"):
+        semantic_fk._record_fk_failure(
+            connector,
+            "FK join",
+            {**_fk_column([1]), "schema_name": schema},
+            {**target, "schema_name": schema},
+            TimeoutError("cancelled"),
+        )
+
+    assert {skip[1] for skip in fk_run.breaker._probe_skips["shop"]} == {
+        "eu.orders",
+        "us.orders",
+    }
 
 
 def test_a_linked_column_no_longer_waits(fk_run: Any) -> None:

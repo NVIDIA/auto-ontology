@@ -419,6 +419,9 @@ def _resolve_semantic_fks(
                 "resolve_semantic_fks [llm]: unexpected error for column %s",
                 col.get("id"),
             )
+            # The catalog, the warehouse or the model failed: nothing was
+            # decided, and an attached column would never be resolved again.
+            return None
         return False
 
     deferred: set[str] = set()
@@ -898,7 +901,7 @@ class _KeyIndex:
             record_probe_skip(
                 self.connector,
                 "FK key uniqueness",
-                str(target["table_name"]),
+                _table_label(target),
                 str(target["column_name"]),
                 _skip_reason(exc),
             )
@@ -1534,7 +1537,7 @@ def _join_returns_rows(
             if _timed_out(exc, sql):
                 # A timeout is not an empty join. Leave the column eligible
                 # for verification on a later compilation.
-                _record_fk_timeout(keys.connector, "FK join", col, target, exc)
+                _record_fk_failure(keys.connector, "FK join", col, target, exc)
                 return None
             continue
         if df is not None and len(df) > 0:
@@ -1683,7 +1686,7 @@ def _dense_key_share(
         bounds = execute_fk_check(connector, _range_sql(connector, col))
     except Exception as exc:
         if _timed_out(exc):
-            _record_fk_timeout(connector, "FK coincidence", col, target, exc)
+            _record_fk_failure(connector, "FK coincidence", col, target, exc)
         if isinstance(exc, FkCheckBudgetExhausted):
             raise
         logger.info(
@@ -1705,7 +1708,7 @@ def _dense_key_share(
         )
     except Exception as exc:
         if _timed_out(exc):
-            _record_fk_timeout(connector, "FK coincidence", col, target, exc)
+            _record_fk_failure(connector, "FK coincidence", col, target, exc)
         if isinstance(exc, FkCheckBudgetExhausted):
             raise
         logger.info(
@@ -1995,7 +1998,7 @@ def _full_counts(
                 if timed_out:
                     # Before the return below: a retry the spent budget refused
                     # has to leave the column to the next run.
-                    _record_fk_timeout(
+                    _record_fk_failure(
                         keys.connector,
                         "FK containment",
                         col,
@@ -2039,27 +2042,33 @@ def _timed_out(exc: BaseException, statement: str | None = None) -> bool:
     )
 
 
-def _record_fk_timeout(
+def _record_fk_failure(
     connector: SQLDatabase,
     kind: str,
     col: dict[str, Any],
     target: dict[str, Any],
     exc: Exception,
 ) -> None:
-    """Name an FK check the warehouse gave up on in the compile summary.
+    """Name an FK check that could not finish in the compile summary.
 
     Its column is left to the next run when the spent budget refused the check.
-    After any other timeout the caller decides whether evidence is missing.
+    After any other failure the caller decides whether evidence is missing.
     """
     if isinstance(exc, FkCheckBudgetExhausted):
         defer_fk_column(connector, col["id"])
     record_probe_skip(
         connector,
         kind,
-        str(col.get("table_name")),
-        f"{col.get('name')} -> {target['table_name']}.{target['column_name']}",
+        _table_label(col),
+        f"{col.get('name')} -> {_table_label(target)}.{target['column_name']}",
         _skip_reason(exc),
     )
+
+
+def _table_label(row: dict[str, Any]) -> str:
+    """The row's table, with its schema: another schema may hold a namesake."""
+    schema = row.get("schema_name")
+    return f"{schema}.{row['table_name']}" if schema else str(row["table_name"])
 
 
 def _skip_reason(exc: Exception) -> str:
@@ -2208,13 +2217,7 @@ def _source_matches(
             "resolve_semantic_fks [join]: final join check failed (%s)",
             type(exc).__name__,
         )
-        record_probe_skip(
-            connector,
-            "FK join",
-            str(col.get("table_name")),
-            f"{col.get('name')} -> {target['table_name']}.{target['column_name']}",
-            _skip_reason(exc),
-        )
+        _record_fk_failure(connector, "FK join", col, target, exc)
         return None
     return True
 

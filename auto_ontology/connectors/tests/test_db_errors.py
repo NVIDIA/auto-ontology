@@ -8,7 +8,11 @@ from __future__ import annotations
 
 import pytest
 
-from auto_ontology.connectors.db_errors import is_infrastructure_error, is_session_lost
+from auto_ontology.connectors.db_errors import (
+    is_infrastructure_error,
+    is_lost_during_query,
+    is_session_lost,
+)
 
 # Verbatim shapes seen from Thrift-based engines. The handle error arrives
 # wrapped in the driver's response repr, so matching has to survive that.
@@ -38,6 +42,9 @@ _CONNECTIVITY_ERRORS = [
     "2005 (HY000): Unknown MySQL server host 'db.invalid' (8)",
     "2006 (HY000): MySQL server has gone away",
     "2013 (HY000): Lost connection to MySQL server during query",
+    "2013 (HY000): Lost connection to server during query",
+    "2055 (HY000): Lost connection to MySQL server at 'db:3306', system error: 32",
+    "query failed: 2006 (HY000): Server has gone away",
 ]
 
 # These are the whole point of the distinction: each one is plausibly fixed by
@@ -49,6 +56,11 @@ _SQL_ERRORS = [
     "AMBIGUOUS_REFERENCE: Reference 'id' is ambiguous",
     "Cannot cast STRING to TIMESTAMP",
     "PERMISSION_DENIED: User does not have SELECT on table raw.events",
+    # MySQL quotes the identifier it does not know, whatever it says.
+    "1054 (42S22): Unknown column 'lost connection total' in 'field list'",
+    "1054 (42S22): Unknown column 'lost connection to server during query' in "
+    "'field list'",
+    "1054 (42S22): Unknown column 'server has gone away' in 'where clause'",
 ]
 
 
@@ -69,6 +81,7 @@ def test_connectivity_failures_are_infrastructure_but_not_session_loss(
 
 @pytest.mark.parametrize("message", _SQL_ERRORS)
 def test_sql_errors_stay_reconstructable(message: str) -> None:
+    assert not is_lost_during_query(message)
     assert not is_infrastructure_error(message)
     assert not is_session_lost(message)
 

@@ -66,16 +66,26 @@ _CONNECTIVITY_MARKERS = (
     # Microsoft ODBC drivers (Fabric, SQL Server).
     "communication link failure",
     "login timeout expired",
-    # MySQL and MariaDB clients: 2002/2003, 2005, 2006 and 2013/2055.
-    "can't connect to",
-    "unknown mysql server host",
-    "server has gone away",
-    "lost connection to",
+)
+
+# MySQL and MariaDB clients: 2002/2003, 2005, 2006 and 2013/2055. Matched only
+# where a message begins, alone or after a prefix such as "2013 (HY000): ": the
+# server quotes unknown identifiers, and one may contain these everyday words.
+_MYSQL_MESSAGE_START = r"(?:^|[:)\]] ?)"
+_MYSQL_CONNECTIVITY = re.compile(
+    _MYSQL_MESSAGE_START
+    + r"(?:can't connect to (?:local )?(?:mysql |mariadb )?server\b"
+    r"|unknown (?:mysql |mariadb )?server host\b"
+    r"|(?:mysql |mariadb )?server has gone away\b"
+    r"|lost connection to (?:mysql |mariadb )?server\b)"
 )
 
 # MySQL's 2013. A server or a proxy that drops one long query says this while it
 # still accepts connections, so on its own it does not mean the source is down.
-_LOST_DURING_QUERY_MARKER = "lost connection to mysql server during query"
+_LOST_DURING_QUERY = re.compile(
+    _MYSQL_MESSAGE_START
+    + r"lost connection to (?:mysql |mariadb )?server during query\b"
+)
 
 
 # Literals in the statement are where a marker phrase realistically comes back
@@ -159,7 +169,7 @@ def is_infrastructure_error(
     text = _diagnosis(error, statement)
     return any(
         marker in text for marker in _SESSION_LOST_MARKERS + _CONNECTIVITY_MARKERS
-    )
+    ) or bool(_MYSQL_CONNECTIVITY.search(text))
 
 
 def is_lost_during_query(
@@ -170,7 +180,7 @@ def is_lost_during_query(
     Also an infrastructure error, but one a long query can cause by itself: a
     source that is really down refuses the next connection with another error.
     """
-    return _LOST_DURING_QUERY_MARKER in _diagnosis(error, statement)
+    return bool(_LOST_DURING_QUERY.search(_diagnosis(error, statement)))
 
 
 __all__ = ["is_infrastructure_error", "is_lost_during_query", "is_session_lost"]
