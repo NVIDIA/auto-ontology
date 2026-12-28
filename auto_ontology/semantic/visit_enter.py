@@ -278,9 +278,11 @@ def execute_capped(connector: "SQLDatabase", sql: str) -> pd.DataFrame:
 
 
 # What the optional probes (distinct values, ascending key values) may cost one
-# source in one run. Three timeouts with no successful probe between them show
-# that its columns are too large to scan; a few large tables among small ones do
-# not. The total time bounds what is left, scattered timeouts included; it is a
+# source in one run. Three timeouts of one kind of probe with no success of that
+# kind between them show that its columns are too large to scan that way; a few
+# large tables among small ones do not. Each kind counts alone, because the
+# DISTINCT probe can stop early where the ordered one cannot, and would keep
+# clearing its timeouts. The total time bounds what is left, scattered timeouts included; it is a
 # budget of time rather than of columns so that a source which answers quickly
 # is probed in full, however wide its tables are. A probe that is already
 # running when the budget ends is left to finish.
@@ -326,8 +328,8 @@ class _SamplingCircuitBreaker:
     warehouse, and must not disable sampling for the other 85.
 
     The distinct and ordered-key probes are optional and can each scan a whole
-    column, so they share one budget per run (``probe``): a number of timeouts
-    and a total running time. Spending it stops only those probes; the row
+    column, so they share one time budget per run (``probe``), and each kind has
+    a limit of timeouts in a row. Reaching either stops only those probes; the row
     samples of later tables go on. A probe that cannot reach the source still
     counts against the entire source.
 
@@ -355,7 +357,10 @@ class _SamplingCircuitBreaker:
         self._probes: dict[
             str, dict[tuple[str, str, str], Future[list[Any] | None]]
         ] = defaultdict(dict)
-        self._probe_timeouts: dict[str, int] = defaultdict(int)
+        # Per source and kind of probe: timeouts in a row.
+        self._probe_timeouts: dict[str, dict[str, int]] = defaultdict(
+            lambda: defaultdict(int)
+        )
         self._probe_seconds: dict[str, float] = defaultdict(float)
         self._fk_check_seconds: dict[str, float] = defaultdict(float)
         self._fk_deferred: dict[str, set[str]] = defaultdict(set)
@@ -512,7 +517,7 @@ class _SamplingCircuitBreaker:
             if pending is None:
                 if key in self._tripped:
                     reason = "source sampling disabled"
-                elif self._probe_timeouts[key] >= _MAX_PROBE_TIMEOUTS:
+                elif self._probe_timeouts[key][kind] >= _MAX_PROBE_TIMEOUTS:
                     reason = "probe timeout budget exhausted"
                 elif self._probe_seconds[key] >= _MAX_PROBE_SECONDS:
                     reason = "probe time budget exhausted"
@@ -532,7 +537,7 @@ class _SamplingCircuitBreaker:
             frame = execute_capped(connector, sql)
             self.record_success(connector)
             with self._lock:
-                self._probe_timeouts.pop(key, None)
+                self._probe_timeouts[key].pop(kind, None)
             if frame is not None:
                 values = (
                     []
@@ -596,7 +601,7 @@ class _SamplingCircuitBreaker:
         connection_failure = is_infrastructure_error(error) and not cut_off
         with self._lock:
             if cut_off or (isinstance(error, TimeoutError) and not connection_failure):
-                self._probe_timeouts[key] += 1
+                self._probe_timeouts[key][kind] += 1
             self._probe_skips[key].add((kind, table, column, type(error).__name__))
         if connection_failure:
             self.record_failure(connector, error)

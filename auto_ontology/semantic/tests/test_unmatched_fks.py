@@ -253,3 +253,35 @@ def test_descriptions_follow_the_description_generation_flag(
 
     store["flag"].assert_called_once_with("description_generation_enabled")
     assert store["describe"].called is enabled
+
+
+def test_a_table_whose_columns_all_wait_still_gets_a_term(store) -> None:
+    store["unlinked"].return_value = [
+        _unlinked("employee_project", "employee_id"),
+        _unlinked("employee_project", "project_id"),
+        _unlinked("employees", "manager_id"),  # has its Term already
+    ]
+    store["extract"].return_value = TableTermsResult(
+        terms=[
+            TermProposal(
+                name="Employee Assignment",
+                description="Who works on what",
+                attributes=[
+                    TermAttributeAssignment(
+                        source_column="employee_id", display_name="Employee"
+                    )
+                ],
+            )
+        ]
+    )
+    waiting = frozenset(row["id"] for row in store["unlinked"].return_value)
+
+    assert (
+        unmatched_fks.attach_unmatched_fk_columns("hr", excluded_column_ids=waiting)
+        == 0
+    )
+
+    store["extract"].assert_called_once()
+    assert store["upsert"].call_args.args[2] == "employee_project"
+    store["commit_merge"].assert_not_called()
+    store["merge"].assert_not_called()

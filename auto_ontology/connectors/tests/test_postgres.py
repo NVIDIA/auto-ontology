@@ -1084,7 +1084,7 @@ def test_unindexed_probes_preserve_sampling_and_rare_key_evidence(
     pagila.execute(
         f"CREATE TABLE {qualified} AS SELECT i % 2 AS flag, i % 3 AS status, "
         "CASE WHEN i = 1000000 THEN 'rare' "
-        "ELSE 'common' END AS label FROM generate_series(1, 1000000) AS i"
+        "ELSE 'common' END AS label, 'late' AS late FROM generate_series(1, 1000000) AS i"
     )
     try:
         # The exact ordered probe includes the lone value beyond the first sample.
@@ -1105,13 +1105,13 @@ def test_unindexed_probes_preserve_sampling_and_rare_key_evidence(
             short_timeout.setattr(visit_enter, "_PROFILING_QUERY_TIMEOUT_SECONDS", 0.05)
             for column in ("label", "flag", "status"):
                 assert (
-                    visit_enter._distinct_values_if_low_cardinality(
-                        pagila, qualified, column, 25
+                    visit_enter.probe_ascending_distinct_values(
+                        pagila, "public", table, column
                     )
                     is None
                 )
         skipped = visit_enter.probe_ascending_distinct_values(
-            pagila, "public", table, "label"
+            pagila, "public", table, "late"
         )
         assert skipped is None
         assert containment(["rare"], skipped, limit=20) is None

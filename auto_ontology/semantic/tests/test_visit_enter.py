@@ -3708,17 +3708,18 @@ def test_concurrent_requests_share_one_probe(error: Exception | None) -> None:
     assert len(connector.calls) == 3
 
 
-def test_probe_timeouts_in_a_row_count_across_types_and_tables() -> None:
-    connector = _CappedConnector(TimeoutError("cancelled"))
-    probe_ascending_distinct_values(connector, "raw", "t0", "id")
-    _distinct_values_if_low_cardinality(connector, "raw.t1", "status", 25)
-    probe_ascending_distinct_values(connector, "raw", "t2", "id")
-    connector.error = None
-    assert (
-        _distinct_values_if_low_cardinality(connector, "raw.healthy", "status", 25)
-        is None
-    )
-    assert len(connector.calls) == 3
+def test_cheap_category_probes_do_not_clear_the_key_probes_timeouts() -> None:
+    """Two slow keys and a quick status column per table: the keys still stop."""
+    connector = _CappedConnector()
+    for i in range(10):
+        connector.error = TimeoutError("cancelled")
+        for key in ("k1", "k2"):
+            assert (
+                probe_ascending_distinct_values(connector, "raw", f"t{i}", key) is None
+            )
+        connector.error = None
+        assert _distinct_values_if_low_cardinality(connector, f"raw.t{i}", "s", 25)
+    assert len(connector.calls) == _MAX_CONSECUTIVE_SAMPLE_FAILURES + 10
     assert not _sampling_breaker.is_open(connector)
 
 
