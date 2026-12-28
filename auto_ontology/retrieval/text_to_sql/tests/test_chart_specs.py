@@ -247,6 +247,40 @@ def test_kpi_tiles_a_single_row_result() -> None:
     }
 
 
+def test_kpi_of_a_lone_money_value_is_marked_currency() -> None:
+    df = pd.DataFrame({"TotalRevenue": [1234567.5]})
+    spec = build_chart_spec(
+        df, _plot(plot_type="kpi", title="Revenue", y_format="currency")
+    )
+
+    assert spec is not None
+    assert spec["kpis"] == [
+        {"label": "TotalRevenue", "value": "1,234,567.5", "format": "currency"}
+    ]
+
+
+def test_kpi_is_not_marked_currency_unless_it_is_one_money_value() -> None:
+    # Several tiles: the format cannot say which of them is money.
+    several = build_chart_spec(
+        pd.DataFrame({"Revenue": [100], "Orders": [4]}),
+        _plot(plot_type="kpi", title="Totals", y_format="currency"),
+    )
+    # A single value the model did not ask to show as money.
+    plain = build_chart_spec(
+        pd.DataFrame({"TotalOrders": [1234]}),
+        _plot(plot_type="kpi", title="Total", y_format="number"),
+    )
+    # A text-only result has no measure to mark.
+    text = build_chart_spec(
+        pd.DataFrame({"top_salesperson": ["Hudson Onslow"]}),
+        _plot(plot_type="kpi", title="Top", y_format="currency"),
+    )
+
+    for spec in (several, plain, text):
+        assert spec is not None
+        assert all("format" not in kpi for kpi in spec["kpis"])
+
+
 def test_kpi_captions_the_grouping_column_instead_of_tiling_it() -> None:
     """A one-sided comparison must not present its group label as a metric.
 

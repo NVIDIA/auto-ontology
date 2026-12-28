@@ -348,9 +348,14 @@ export const ChatView = () => {
 				return next;
 			});
 			clearConversation();
+			// Opening a chat here supersedes any load the URL started for another one: it would
+			// otherwise land after this one and replace it. A second pick supersedes this one too.
+			loadSeqRef.current += 1;
+			const loadSeq = loadSeqRef.current;
 			setMessageListLoading(true);
 			try {
 				const detail: ConversationDetail = await conversationsApi.get(id);
+				if (loadSeqRef.current !== loadSeq) return;
 				const conv = toConversation(detail);
 				loadedFocusRef.current = id;
 				setActiveConvId(id);
@@ -362,7 +367,7 @@ export const ChatView = () => {
 			} catch {
 				// ignore fetch errors
 			} finally {
-				setMessageListLoading(false);
+				if (loadSeqRef.current === loadSeq) setMessageListLoading(false);
 			}
 		},
 		[
@@ -394,7 +399,10 @@ export const ChatView = () => {
 		async (id: string) => {
 			try {
 				await conversationsApi.delete(id);
-				if (activeConvId === id) {
+				if (activeConvId === id || loadedFocusRef.current === id) {
+					// A history read for this chat may still be in flight; it must not bring the
+					// deleted transcript back once the marker is cleared.
+					loadSeqRef.current += 1;
 					clearConversation();
 					setActiveConvId(null);
 					loadedFocusRef.current = null;
@@ -411,7 +419,13 @@ export const ChatView = () => {
 	const handleDeleteMany = useCallback(
 		async (ids: string[]) => {
 			await Promise.allSettled(ids.map((id) => conversationsApi.delete(id)));
-			if (activeConvId && ids.includes(activeConvId)) {
+			const focused = loadedFocusRef.current;
+			if (
+				(activeConvId && ids.includes(activeConvId)) ||
+				(focused && ids.includes(focused))
+			) {
+				// See handleDelete: drop any history read still in flight for a deleted chat.
+				loadSeqRef.current += 1;
 				clearConversation();
 				setActiveConvId(null);
 				loadedFocusRef.current = null;
