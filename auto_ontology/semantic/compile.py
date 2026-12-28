@@ -179,7 +179,7 @@ def _run_semantic_compilation(
         deferred = deferred_fk_column_ids(database_name)
         if deferred:
             logger.warning(
-                "%d FK column(s) not checked in this run's time budget; left "
+                "%d FK column(s) not decided within this run's limits; left "
                 "for the next compile",
                 len(deferred),
             )

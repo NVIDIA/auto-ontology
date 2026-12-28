@@ -93,6 +93,7 @@ from auto_ontology.semantic.fk_values import (
 from auto_ontology.semantic.visit_enter import (
     KEY_DISTINCT_VALUES_LIMIT,
     FkCheckBudgetExhausted,
+    ascending_probe_refused,
     defer_fk_column,
     execute_fk_check,
     probe_ascending_distinct_values,
@@ -699,6 +700,12 @@ class _KeyIndex:
             return cached or None
         if not self._probe:
             return None
+        # Tagged since the candidates were fetched: not even read.
+        if pii_tagged_column_ids([row["column_id"]]):
+            row["distinct_values"] = None
+            with self._lock:
+                self._values[attribute_id] = []
+            return None
         probed = probe_ascending_distinct_values(
             self.connector,
             row.get("schema_name"),
@@ -733,9 +740,13 @@ class _KeyIndex:
         """Re-read an FK column's own values when its stored ones are stale.
 
         Updates *col* in place. A read that fails leaves it marked stale, and
-        so does a PII tag: the values of a tagged column are never read.
+        so does a PII tag: the values of a tagged column are never read, and
+        those in hand are dropped when the tag is newer than the run.
         """
         if not self._probe or col.get("is_pii") or not col.get("distinct_values_stale"):
+            return
+        if pii_tagged_column_ids([col["id"]]):
+            col.update(is_pii=True, distinct_values=None, sample_values=None)
             return
         probed = probe_ascending_distinct_values(
             self.connector, col.get("schema_name"), col["table_name"], col["name"]
@@ -766,6 +777,21 @@ class _KeyIndex:
                     row["column_name"],
                     exc_info=True,
                 )
+
+    def refused(self) -> list[tuple[dict[str, Any], list[Any]]]:
+        """Stale candidates a limit kept from being re-read, with their old values."""
+        return [
+            (row, values)
+            for row in self._rows.values()
+            if row.get("distinct_values_stale")
+            and (values := parse_sample_values(row.get("distinct_values")))
+            and ascending_probe_refused(
+                self.connector,
+                row.get("schema_name"),
+                row["table_name"],
+                row["column_name"],
+            )
+        ]
 
     def stored(self) -> list[tuple[dict[str, Any], list[Any]]]:
         """Candidates with values already in hand; never probes."""
@@ -1104,23 +1130,40 @@ def _match_by_values_only(
 
     Key columns in *rejected* were already refused over the full columns. The
     search rests on stored values alone, so stale ones cannot start it.
+
+    When a limit refused to re-read *col*'s stale values, or those of a key
+    whose old ones hold *col*'s, the search is incomplete rather than negative:
+    *col* is left to the next run unless it is linked after all.
     """
     if col.get("distinct_values_stale"):
+        if not col.get("is_pii") and ascending_probe_refused(
+            keys.connector, col.get("schema_name"), col["table_name"], col["name"]
+        ):
+            defer_fk_column(keys.connector, col["id"])
         return None
     if is_value_search_ambiguous(str(col.get("name") or ""), fk_values):
         return None
     keys.refresh_stale()
-    scored: list[tuple[float, dict[str, Any], list[Any]]] = []
-    for row, values in keys.stored():
-        if (
-            row["column_id"] == col.get("id")
-            or row["attribute_id"] in rejected
-            or families.crosses(col.get("table_id"), row["table_id"])
-        ):
-            continue
-        share = containment(fk_values, values, limit=KEY_DISTINCT_VALUES_LIMIT)
-        if share is not None and share >= MIN_CONTAINMENT:
-            scored.append((share, row, values))
+
+    def _holding(
+        candidates: list[tuple[dict[str, Any], list[Any]]],
+    ) -> list[tuple[float, dict[str, Any], list[Any]]]:
+        found = []
+        for row, values in candidates:
+            if (
+                row["column_id"] == col.get("id")
+                or row["attribute_id"] in rejected
+                or families.crosses(col.get("table_id"), row["table_id"])
+            ):
+                continue
+            share = containment(fk_values, values, limit=KEY_DISTINCT_VALUES_LIMIT)
+            if share is not None and share >= MIN_CONTAINMENT:
+                found.append((share, row, values))
+        return found
+
+    if _holding(keys.refused()):
+        defer_fk_column(keys.connector, col["id"])
+    scored = _holding(keys.stored())
     if not scored:
         return None
     scored.sort(

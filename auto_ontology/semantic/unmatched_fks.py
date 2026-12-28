@@ -63,7 +63,7 @@ def attach_unmatched_fk_columns(
     The term step assigns every column it is given, so once all tables went
     through ``process_table`` a column with no ColumnAttribute is a suspected
     FK that resolution did not link. An attached column is never resolved again,
-    so *excluded_column_ids* names those resolution had no time to check: they
+    so *excluded_column_ids* names those resolution could not decide within its limits: they
     stay unlinked for the next pass. A table left with nothing but such columns
     still gets its Term, so that it can be found meanwhile. Returns the number of
     ColumnAttributes written.

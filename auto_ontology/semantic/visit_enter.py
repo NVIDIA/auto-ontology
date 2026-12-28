@@ -366,6 +366,8 @@ class _SamplingCircuitBreaker:
         self._fk_check_seconds: dict[str, float] = defaultdict(float)
         self._fk_deferred: dict[str, set[str]] = defaultdict(set)
         self._probe_skips: dict[str, set[tuple[str, str, str, str]]] = defaultdict(set)
+        # Per source: probes a limit stopped before they were sent.
+        self._probes_refused: dict[str, set[tuple[str, str, str]]] = defaultdict(set)
         self._count_tripped: set[str] = set()
         self._unique_failures: dict[str, int] = defaultdict(int)
         self._unique_tripped: set[str] = set()
@@ -526,9 +528,11 @@ class _SamplingCircuitBreaker:
                     reason = None
                 if reason:
                     self._probe_skips[key].add((kind, table, column, reason))
+                    self._probes_refused[key].add((kind, table, column))
                     return None
                 result: Future[list[Any] | None] = Future()
                 self._probes[key][(kind, table, column)] = result
+                self._probes_refused[key].discard((kind, table, column))
         if pending is not None:
             return pending.result()
 
@@ -552,6 +556,14 @@ class _SamplingCircuitBreaker:
                 self._probe_seconds[key] += time.monotonic() - started
             result.set_result(values)
         return values
+
+    def probe_refused(
+        self, connector: "SQLDatabase", kind: str, table: str, column: str
+    ) -> bool:
+        """Whether a limit kept this run from sending the probe at all."""
+        with self._lock:
+            refused = self._probes_refused.get(self._key(connector), ())
+            return (kind, table, column) in refused
 
     def fk_check(self, connector: "SQLDatabase", sql: str) -> pd.DataFrame:
         """Run a query that validates an inferred FK, within the run's budget.
@@ -579,7 +591,7 @@ class _SamplingCircuitBreaker:
             self._probe_skips[self._key(connector)].add((kind, table, column, reason))
 
     def defer_fk(self, connector: "SQLDatabase", column_id: str) -> None:
-        """Remember an FK column whose check the spent budget refused."""
+        """Remember an FK column that a spent limit left undecided."""
         with self._lock:
             self._fk_deferred[self._key(connector)].add(column_id)
 
@@ -636,6 +648,7 @@ class _SamplingCircuitBreaker:
             self._probe_seconds.pop(key, None)
             self._fk_check_seconds.pop(key, None)
             self._fk_deferred.pop(key, None)
+            self._probes_refused.pop(key, None)
             self._probe_skips.pop(key, None)
             self._failures.pop(key, None)
             self._tripped.discard(key)
@@ -663,7 +676,7 @@ def execute_fk_check(connector: "SQLDatabase", sql: str) -> pd.DataFrame:
 
 
 def defer_fk_column(connector: "SQLDatabase", column_id: str) -> None:
-    """Leave an FK column whose check the spent budget refused to the next run."""
+    """Leave an FK column that a spent limit left undecided to the next run."""
     _sampling_breaker.defer_fk(connector, column_id)
 
 
@@ -673,7 +686,7 @@ def settle_fk_column(connector: "SQLDatabase", column_id: str) -> None:
 
 
 def deferred_fk_column_ids(database_name: str) -> frozenset[str]:
-    """The FK columns *database_name*'s run had no budget left to check."""
+    """The FK columns *database_name*'s run could not decide within its limits."""
     return _sampling_breaker.deferred_fks(database_name)
 
 
@@ -1071,6 +1084,26 @@ def probe_ascending_distinct_values(
         )
         return None
     return _sampling_breaker.probe(connector, "ascending", qualified, column_name, sql)
+
+
+def ascending_probe_refused(
+    connector: "SQLDatabase",
+    schema_name: str | None,
+    table_name: str,
+    column_name: str,
+) -> bool:
+    """Whether a limit kept this run from reading the column's lowest values.
+
+    ``False`` when the read was tried, even if it failed: trying again next run
+    may fail the same way, so nothing should wait for it.
+    """
+    try:
+        qualified = connector.qualify(schema_name, table_name)
+    except ValueError:
+        return False
+    return _sampling_breaker.probe_refused(
+        connector, "ascending", qualified, column_name
+    )
 
 
 def pii_column_names(columns: Sequence[dict[str, Any]]) -> set[str]:

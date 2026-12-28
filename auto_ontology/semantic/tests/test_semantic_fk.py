@@ -2494,3 +2494,62 @@ def test_values_of_a_column_tagged_pii_meanwhile_are_dropped(
         "source-column",
     ]
     fk_run.store.assert_not_called()
+
+
+def test_a_column_tagged_pii_during_the_run_is_not_read(fk_run: Any) -> None:
+    connector = _warehouse(probe=[888], counts=(1, 1))
+    stale_key = {**_key_row("attr", "t", [777]), "distinct_values_stale": True}
+    keys = _keys([stale_key], connector)
+    col = {**_fk_column([777]), "distinct_values_stale": True}
+
+    with patch.object(semantic_fk, "pii_tagged_column_ids", side_effect=set):
+        assert keys.values("attr") is None
+        keys.refresh_source(col)
+
+    connector.execute.assert_not_called()
+    fk_run.store.assert_not_called()
+    assert keys.stored() == [] and keys.refused() == []
+    assert col["is_pii"] is True and col["distinct_values"] is None
+
+
+@pytest.mark.parametrize("stale", ["source", "key"])
+@pytest.mark.parametrize("refused", [True, False])
+def test_a_value_search_a_limit_cut_short_is_left_to_the_next_run(
+    fk_run: Any, stale: str, refused: bool
+) -> None:
+    """A read that was refused is worth waiting for; one that failed is not."""
+    from auto_ontology.semantic import visit_enter
+
+    values = ["ACC-001", "ACC-002"]
+    connector = _warehouse(probe=TimeoutError("cancelled"), counts=(2, 2))
+    if refused:
+        fk_run.breaker._probe_seconds["shop"] = visit_enter._MAX_PROBE_SECONDS
+    key = _key_row("attr", "t", values, table_name="crm_accounts")
+    col = _fk_column(values, name="acct_ref")
+    (col if stale == "source" else key)["distinct_values_stale"] = True
+    keys = _keys([key], connector)
+
+    keys.refresh_source(col)
+    found = semantic_fk._match_by_values_only(
+        col, values, keys, semantic_fk._NO_FAMILIES
+    )
+
+    assert found is None
+    assert connector.execute.call_count == (0 if refused else 1)
+    expected = {"source-column"} if refused else set()
+    assert visit_enter.deferred_fk_column_ids("shop") == expected
+
+
+def test_a_refused_key_that_never_held_the_values_defers_nothing(fk_run: Any) -> None:
+    from auto_ontology.semantic import visit_enter
+
+    fk_run.breaker._probe_seconds["shop"] = visit_enter._MAX_PROBE_SECONDS
+    key = {**_key_row("attr", "t", ["ZZ-9"]), "distinct_values_stale": True}
+    keys = _keys([key], _warehouse(probe=[1], counts=(1, 1)))
+    values = ["ACC-001", "ACC-002"]
+
+    semantic_fk._match_by_values_only(
+        _fk_column(values, name="acct_ref"), values, keys, semantic_fk._NO_FAMILIES
+    )
+
+    assert visit_enter.deferred_fk_column_ids("shop") == frozenset()
