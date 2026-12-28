@@ -6,6 +6,8 @@
 
 from __future__ import annotations
 
+import time
+
 import pytest
 
 from auto_ontology.connectors.db_errors import (
@@ -13,6 +15,7 @@ from auto_ontology.connectors.db_errors import (
     is_lost_during_query,
     is_resource_exhausted,
     is_session_lost,
+    is_timeout_error,
 )
 
 # Verbatim shapes seen from Thrift-based engines. The handle error arrives
@@ -37,6 +40,7 @@ _CONNECTIVITY_ERRORS = [
     "terminated abnormally",
     "consuming input failed: server closed the connection unexpectedly",
     "the connection is closed",
+    "terminating connection due to administrator command",
     "2003 (HY000): Can't connect to MySQL server on '127.0.0.1:3306' (61)",
     "2002 (HY000): Can't connect to local MySQL server through socket "
     "'/tmp/mysql.sock' (2)",
@@ -253,3 +257,147 @@ def test_other_failures_are_not_exhausted_resources() -> None:
 
     statement = "SELECT 1 FROM t WHERE e = '(MEMORY_LIMIT_EXCEEDED)'"
     assert not is_resource_exhausted(RuntimeError(f"bad: {statement}"), statement)
+
+
+# ----------------------------------------------------------------------
+# Timeouts, whose marker is a word that names contain
+# ----------------------------------------------------------------------
+
+_TIMEOUT_NAMES_SQL = (
+    'SELECT "request_timeout_ms" FROM "public"."session_timeouts" '
+    'WHERE "timeout" IN (SELECT "id" FROM "public"."time")'
+)
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "canceling statement due to statement timeout",
+        "HTTPSConnectionPool(host='h', port=443): Read timed out.",
+        "java.net.SocketTimeoutException: no response",
+        "[HYT00] [Microsoft][ODBC Driver 18 for SQL Server]Query timeout expired",
+        # pyodbc puts its whole message in quotes.
+        "('HYT00', '[HYT00] [Microsoft][ODBC Driver 18 for SQL Server]Query timeout "
+        "expired (0) (SQLExecDirectW)')",
+        "Couldn't finish: the query timed out and can't be resumed",
+        "Timed out while casting the value 'abc'",
+        "Code: 159. DB::Exception: (TIMEOUT_EXCEEDED)",
+    ],
+)
+def test_a_timeout_is_recognised_whatever_the_statement_names(message: str) -> None:
+    assert is_timeout_error(message)
+    assert is_timeout_error(RuntimeError(message), _TIMEOUT_NAMES_SQL)
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        'column "request_timeout_ms" does not exist',
+        "permission denied for table session_timeouts",
+        "Invalid column name 'timeout'.",
+        'ORA-00904: "REQUEST_TIMEOUT_MS": invalid identifier',
+        f"operator does not exist: integer = text\nLINE 1: {_TIMEOUT_NAMES_SQL}",
+        'operator does not exist\nLINE 1: ...(SELECT "request_timeout_...\n   ^',
+        'operator does not exist\nLINE 1: ..._timeout_ms" FROM "public"."sess...\n   ^',
+        'operator does not exist\nLINE 1: ...(SELECT "session"."timeout...\n   ^',
+        "You have an error in your SQL syntax near 'IN (SELECT `request_timeout_' "
+        "at line 1",
+        "You have an error in your SQL syntax near 'FROM public.session_timeout' at "
+        "line 1",
+    ],
+)
+def test_a_name_containing_timeout_is_not_a_timeout(message: str) -> None:
+    assert not is_timeout_error(message, _TIMEOUT_NAMES_SQL)
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "Code: 159. DB::Exception: (TIMEOUT_EXCEEDED)",
+        "[STATEMENT_TIMEOUT] The statement was cancelled",
+        "java.net.SocketTimeoutException: no response",
+    ],
+)
+def test_a_diagnosis_inside_a_longer_name_is_still_a_timeout(message: str) -> None:
+    statement = (
+        'SELECT "statement_timeout_id" FROM "timeout_exceeded_events" '
+        'WHERE "id" IN (SELECT "id" FROM "sockettimeoutexceptions")'
+    )
+
+    assert is_timeout_error(message, statement)
+    assert not is_timeout_error(
+        "permission denied for table timeout_exceeded_events", statement
+    )
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "SELECT timeout FROM events",
+        "SELECT timeout\n  FROM events",
+        "SELECT [timeout] FROM [events]",
+    ],
+)
+def test_an_echoed_statement_that_names_timeout_plainly_is_not_a_timeout(
+    statement: str,
+) -> None:
+    """The echo is dropped whole, and only the echo: the server's word stays."""
+    error = f'column "missing" does not exist\nLINE 1: {statement}'
+    timeout = f"canceling statement due to statement timeout: {statement}"
+
+    assert not is_timeout_error(error, statement)
+    assert is_timeout_error(timeout, statement)
+
+
+@pytest.mark.parametrize("statement", [None, 'SELECT "status_ref" FROM "orders"'])
+@pytest.mark.parametrize(
+    "value", ["TIMEOUT", "request timeout expired", "it's timed out"]
+)
+@pytest.mark.parametrize(
+    "message",
+    [
+        "Conversion failed when converting the varchar value '{}' to data type int.",
+        "('22018', \"[22018] [Microsoft][ODBC Driver 18 for SQL Server][SQL Server]"
+        "Conversion failed when converting the varchar value '{}' to data type int. "
+        '(245) (SQLExecDirectW)")',
+        'invalid input syntax for type double precision: "{}"\nLINE 1: SELECT 1',
+        "Conversion Error: Could not convert string '{}' to INT32",
+        'Conversion Error: invalid timestamp field format: "{}", expected format is '
+        "(YYYY-MM-DD HH:MM:SS)",
+        'Conversion Error: time field value out of range: "{}", expected format is '
+        "([YYYY-MM-DD ]HH:MM:SS[.MS])",
+        "Code: 6. DB::Exception: Cannot parse string '{}' as Int32",
+        "Truncated incorrect DOUBLE value: '{}'",
+        "Cannot cast '{}' to BIGINT",
+    ],
+    ids=[
+        "sqlserver",
+        "sqlserver-pyodbc",
+        "postgres",
+        "duckdb",
+        "duckdb-timestamp",
+        "duckdb-time",
+        "clickhouse",
+        "mysql",
+        "trino",
+    ],
+)
+def test_a_quoted_value_is_not_a_timeout(
+    message: str, value: str, statement: str | None
+) -> None:
+    assert not is_timeout_error(message.format(value), statement)
+
+
+def test_a_very_long_word_is_classified_quickly() -> None:
+    word = "x" * 30_000
+    started = time.monotonic()
+
+    assert not is_timeout_error(word)
+    assert is_timeout_error(f"{word}timeout")
+    # Quoted values that never end.
+    assert not is_timeout_error("value 'x " * 10_000)
+    assert time.monotonic() - started < 2
+
+
+def test_other_errors_are_not_timeouts() -> None:
+    assert not is_timeout_error("operator does not exist: integer = text")

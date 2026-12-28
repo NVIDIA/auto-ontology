@@ -528,6 +528,48 @@ def test_pick_held_far_more_often_than_chance_stands_below_the_threshold() -> No
     assert selected == "case-id"
 
 
+@pytest.mark.parametrize(
+    ("name", "unchecked"), [("case_id", True), ("owner_ref", False)]
+)
+def test_a_low_capped_share_is_unchecked_only_if_the_chance_check_could_take_it(
+    name: str, unchecked: bool
+) -> None:
+    """A timeout cut the count to 1,000 values, 40 of them held: too few to
+    reject a pick that the full count could still have kept on chance."""
+    held = [10**12 * i for i in range(1, 31)]
+    orphans = [10**12 * i + 7 for i in range(1, 971)]
+    keys, _ = _sqlite_keys(
+        "CREATE TABLE collisions (case_id INTEGER);"
+        + _rows("collisions", held)
+        + "CREATE TABLE parties (case_id INTEGER);"
+        + _rows("parties", held + orphans),
+        _key_row(
+            "case-id",
+            "table-2",
+            held[:20],
+            table_name="collisions",
+            column_name="case_id",
+        ),
+    )
+    column = {**_fk_column(None, name=name), "table_name": "parties"}
+    trace = semantic_fk._Trace()
+    with patch(
+        "auto_ontology.semantic.semantic_fk._full_counts",
+        return_value=semantic_fk._Counts(40, 1000, complete=False),
+    ):
+        selected = semantic_fk._confirm_by_values(
+            column,
+            sorted(held + orphans)[:20],
+            [_hit("case-id", "table-2")],
+            "case-id",
+            keys,
+            trace=trace,
+        )
+
+    assert selected is None
+    assert trace.unchecked is unchecked
+
+
 def test_pick_held_as_often_as_chance_is_not_taken() -> None:
     """``skills_job_dim.skill_id`` holds 10% of ``skills_dim``'s range, and 10% match."""
     key_values = list(range(0, 260, 10))
@@ -2595,6 +2637,20 @@ def test_a_marker_phrase_echoed_from_the_sql_is_not_a_timeout() -> None:
     assert semantic_fk._gave_up(exc, sql) is False
     assert semantic_fk._gave_up(exc) is True  # without the statement it misfires
     assert semantic_fk._gave_up(ValueError("the connection is closed"), "SELECT 1")
+
+
+def test_a_column_named_like_a_timeout_does_not_give_up() -> None:
+    """A type mismatch on ``customer_timeout_ms`` is the SQL, not the warehouse."""
+    sql = 'SELECT DISTINCT "customer_timeout_ms" AS v FROM "orders"'
+    mismatch = ValueError(
+        "operator does not exist: integer = text\n"
+        'LINE 1: ...SELECT DISTINCT "customer_timeout_ms" AS v FROM "ord...'
+    )
+
+    assert semantic_fk._gave_up(mismatch, sql) is False
+    assert semantic_fk._gave_up(
+        ValueError("canceling statement due to statement timeout"), sql
+    )
 
 
 def test_only_requested_keys_are_probed() -> None:
