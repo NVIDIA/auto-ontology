@@ -553,6 +553,27 @@ def test_inferred_path_cannot_expand_to_new_owner(world: World, method: str) -> 
     assert len(a.find_join_path(source, original)) == 1
 
 
+def test_default_election_omits_ambiguous_inferred_owner(world: World) -> None:
+    world.table("customers", pk=["id"])
+    world.column("customers", "id")
+    world.attribute("id", owner="customers.id")
+    world.column("customers", "code", 2)
+    code = world.attribute("code", owner="customers.code")
+    world.table("duplicate")
+    other = world.column("duplicate", "code")
+    world.table("orders")
+    world.column("orders", "buyer")
+    world.column("orders", "client", 2)
+    world.references("orders.buyer", "code", method="value_confirmed")
+    world.references("orders.client", "id", method="value_match")
+    database = f"{world.prefix}-shopdb"
+    assert len(a.fetch_semantic_fk_join_groups(database)) == 2
+    _link(s.column__has_attribute, column_id=other, attribute_id=code)
+    assert [
+        row["source_column_id"] for row in a.fetch_semantic_fk_join_groups(database)
+    ] == [world.columns["orders.client"]]
+
+
 def test_join_path_uses_only_the_selected_parallel_semantic_fk(world) -> None:
     world.table("customers", pk=["id"])
     world.column("customers", "id")

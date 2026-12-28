@@ -33,7 +33,7 @@ def dual_role_column() -> Iterator[Connection]:
             CREATE TABLE catalog_column (id, name, table_id, description);
             CREATE TABLE column_attribute (id, name, description);
             CREATE TABLE column__has_attribute (column_id, attribute_id);
-            CREATE TABLE column__semantic_fk (column_id, attribute_id, use_in_join_paths);
+            CREATE TABLE column__semantic_fk (column_id, attribute_id, use_in_join_paths, method);
             CREATE TABLE column__foreign_key (source_column_id, target_column_id);
             INSERT INTO catalog_database VALUES ('d', 'warehouse');
             INSERT INTO catalog_schema VALUES ('s', 'main', 'd');
@@ -41,7 +41,7 @@ def dual_role_column() -> Iterator[Connection]:
             INSERT INTO catalog_column VALUES ('src', 'ZoneName', 'v', NULL), ('dst', 'ZoneName', 'z', NULL);
             INSERT INTO column_attribute VALUES ('own', 'Session zone', 'Zone at login'), ('key', 'Zone', 'Canonical zone');
             INSERT INTO column__has_attribute VALUES ('src', 'own'), ('dst', 'key');
-            INSERT INTO column__semantic_fk VALUES ('src', 'key', 0);
+            INSERT INTO column__semantic_fk VALUES ('src', 'key', 0, 'value_confirmed');
         """)
         store = MagicMock()
         store.query_read.side_effect = lambda stmt: db.execute(stmt).mappings().all()

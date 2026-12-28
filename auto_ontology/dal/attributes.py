@@ -1289,7 +1289,10 @@ def fetch_semantic_fk_join_groups(database_name: str) -> list[dict[str, Any]]:
             .join(target_table, target_table.c.id == target_column.c.table_id)
             .join(target_schema, target_schema.c.id == target_table.c.schema_id)
         )
-        .where(source_database.c.name == database_name)
+        .where(
+            source_database.c.name == database_name,
+            _unambiguous_inference(s.column__semantic_fk),
+        )
         .order_by(
             source_table.c.id,
             s.column__semantic_fk.c.attribute_id,
