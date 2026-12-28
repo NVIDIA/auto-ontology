@@ -32,6 +32,12 @@ _CONNECTIVITY_ERRORS = [
     "terminated abnormally",
     "consuming input failed: server closed the connection unexpectedly",
     "the connection is closed",
+    "2003 (HY000): Can't connect to MySQL server on '127.0.0.1:3306' (61)",
+    "2002 (HY000): Can't connect to local MySQL server through socket "
+    "'/tmp/mysql.sock' (2)",
+    "2005 (HY000): Unknown MySQL server host 'db.invalid' (8)",
+    "2006 (HY000): MySQL server has gone away",
+    "2013 (HY000): Lost connection to MySQL server during query",
 ]
 
 # These are the whole point of the distinction: each one is plausibly fixed by

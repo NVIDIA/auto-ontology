@@ -66,6 +66,11 @@ _CONNECTIVITY_MARKERS = (
     # Microsoft ODBC drivers (Fabric, SQL Server).
     "communication link failure",
     "login timeout expired",
+    # MySQL and MariaDB clients: 2002/2003, 2005, 2006 and 2013/2055.
+    "can't connect to",
+    "unknown mysql server host",
+    "server has gone away",
+    "lost connection to",
 )
 
 
