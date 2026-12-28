@@ -29,6 +29,7 @@ import { Icon, IconName } from '@/common/icons';
 import { Size, ButtonTheme } from '@/enums/button';
 import { MessageList } from './MessageList';
 import { ChatInput } from './ChatInput';
+import { StarterQuestions } from './StarterQuestions';
 import { SemanticNotReady } from './SemanticNotReady';
 
 type QuestionAnswer = {
@@ -652,12 +653,15 @@ export const ChatView = () => {
 										};
 									}}
 									emptyInput={
-										<ChatInput
-											variant="hero"
-											onSend={handleSend}
-											onStop={stopGeneration}
-											isLoading={isLoading}
-										/>
+										<div className="flex flex-col gap-8">
+											<ChatInput
+												variant="hero"
+												onSend={handleSend}
+												onStop={stopGeneration}
+												isLoading={isLoading}
+											/>
+											<StarterQuestions onAsk={handleSend} />
+										</div>
 									}
 								/>
 
