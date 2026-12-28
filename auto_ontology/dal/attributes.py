@@ -43,7 +43,6 @@ from auto_ontology.dal.datasources import (
 )
 from auto_ontology.dal.session import IN_QUERY_BATCH, store, write_transaction
 from auto_ontology.dal.sql_attribute_reviews import CERTIFIED_STATUSES
-from auto_ontology.dal.sql_fragments import _unambiguous_inference
 from auto_ontology.dal.tags import PII_TAG_NAME
 from auto_ontology.dal.term_families import attribute_family_prefix
 from auto_ontology.semantic.constants import SEMANTIC_SOURCE
@@ -653,8 +652,6 @@ def fetch_value_key_candidates(database_name: str) -> list[dict[str, Any]]:
 
     Rows carry ``attribute_id``, ``column_id``, ``column_name``, ``data_type``,
     ``distinct_values``, ``table_id``, ``table_name`` and ``schema_name``.
-    ``shared_attribute`` flags another owner in this database, even one
-    that is not itself a candidate.
     """
     owners = (
         s.column__has_attribute.join(
@@ -668,18 +665,9 @@ def fetch_value_key_candidates(database_name: str) -> list[dict[str, Any]]:
             s.catalog_database.c.id == s.catalog_schema.c.database_id,
         )
     )
-    shared = (
-        select(s.column__has_attribute.c.attribute_id)
-        .select_from(owners)
-        .where(s.catalog_database.c.name == database_name)
-        .group_by(s.column__has_attribute.c.attribute_id)
-        .having(func.count() > 1)
-    )
-    attribute_id = func.min(s.column__has_attribute.c.attribute_id)
     statement = (
         select(
-            attribute_id.label("attribute_id"),
-            attribute_id.in_(shared).label("shared_attribute"),
+            func.min(s.column__has_attribute.c.attribute_id).label("attribute_id"),
             s.catalog_column.c.id.label("column_id"),
             s.catalog_column.c.name.label("column_name"),
             s.catalog_column.c.data_type,
@@ -1163,7 +1151,7 @@ def merge_semantic_fk(
                 .order_by(owners.c.column_id)
                 .with_for_update(read=True, key_share=True, of=owners)
             )
-            if {row["column_id"] for row in rows} != {expected_owner}:
+            if expected_owner not in {row["column_id"] for row in rows}:
                 return False
             if {
                 row["target_column_id"]
@@ -1270,7 +1258,6 @@ def fetch_semantic_fk_join_groups(database_name: str) -> list[dict[str, Any]]:
         )
         .where(
             source_database.c.name == database_name,
-            _unambiguous_inference(s.column__semantic_fk),
         )
         .order_by(
             source_table.c.id,
@@ -1303,20 +1290,6 @@ def set_semantic_fk_join_defaults(
             )
         )
     )
-    if enabled:
-        # An import can add an owner while we wait for a preference. Do not
-        # turn off the usable defaults on behalf of an ineligible winner.
-        chosen = s.column__semantic_fk.alias("chosen")
-        eligible = (
-            select(func.count())
-            .select_from(chosen)
-            .where(
-                tuple_(chosen.c.column_id, chosen.c.attribute_id).in_(sorted(enabled)),
-                _unambiguous_inference(chosen),
-            )
-            .scalar_subquery()
-        )
-        statement = statement.where(eligible == len(enabled))
     with write_transaction():
         return bool(store().query_write(statement.returning(literal(1))))
 
@@ -1457,7 +1430,6 @@ _SEMANTIC_TABLE_EDGES = (
     .where(
         _fk_schema.c.database_id == bindparam("database_id"),
         _owner_schema.c.database_id == bindparam("database_id"),
-        _unambiguous_inference(s.column__semantic_fk),
         s.column__semantic_fk.c.use_in_join_paths.is_(True),
     )
     .distinct()
@@ -1718,7 +1690,6 @@ def find_connected_junction_tables(
             junction_table.c.id != target_table.c.id,
             junction_schema.c.database_id == target_schema.c.database_id,
             s.column__semantic_fk.c.use_in_join_paths.is_(True),
-            _unambiguous_inference(s.column__semantic_fk),
         )
     )
 
@@ -1981,8 +1952,6 @@ def find_shared_hub_bridge(col_a_id: str, col_b_id: str) -> dict:
             fk_b.c.column_id == col_b_id,
             fk_a.c.use_in_join_paths.is_(True),
             fk_b.c.use_in_join_paths.is_(True),
-            _unambiguous_inference(fk_a),
-            _unambiguous_inference(fk_b),
             # The shared target must identify the hub table's rows, not be
             # just any attribute the two columns happen to share -- see the
             # docstring above.
@@ -2096,8 +2065,6 @@ def find_anchor_hub_siblings(
             s.catalog_table.c.id == anchor_table_id,
             s.column__semantic_fk.c.use_in_join_paths.is_(True),
             sibling_fk.c.use_in_join_paths.is_(True),
-            _unambiguous_inference(s.column__semantic_fk),
-            _unambiguous_inference(sibling_fk),
             # The hub column must be the hub table's own declared PK -- the
             # same discipline find_shared_hub_bridge applies.
             hub_col.c.name == any_(hub_table.c.pk),

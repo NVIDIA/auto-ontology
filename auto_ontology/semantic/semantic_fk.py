@@ -1302,10 +1302,6 @@ def _join_returns_rows(
     compares trimmed text only.
     """
     target = keys.target(attribute_id)
-    # Traversal can expand this attribute to every owner. A successful join
-    # to just the nominated table does not prove the other edges.
-    if target and target.get("shared_attribute"):
-        return False
     trim = is_padded(parse_sample_values(col.get("distinct_values"))) or (
         target is not None and is_padded(keys.values(attribute_id))
     )

@@ -527,92 +527,6 @@ def test_a_hop_carries_each_sides_data_type(world) -> None:
     ]
 
 
-@pytest.mark.parametrize(
-    "method", ["value_confirmed", "value_match", "meaning_judged", "llm_pick"]
-)
-def test_inferred_path_cannot_expand_to_new_owner(world: World, method: str) -> None:
-    world.table("customers", pk=["id"])
-    original = world.column("customers", "id")
-    attr = world.attribute("customer-id", owner="customers.id")
-    world.table("orders")
-    source = world.column("orders", "buyer")
-    world.references("orders.buyer", "customer-id", method=method, join_verified=True)
-    assert len(a.find_join_path(source, original)) == 1
-    world.table("unrelated", pk=["id"])
-    other = world.column("unrelated", "id")
-    _link(s.column__has_attribute, column_id=other, attribute_id=attr)
-    assert not a.find_join_path(source, other)
-    assert not a.find_join_path(other, source)
-    assert not a.find_join_path(source, original)
-    store().query_write(
-        s.column__has_attribute.delete().where(
-            s.column__has_attribute.c.column_id == other
-        )
-    )
-    assert len(a.find_join_path(source, original)) == 1
-
-
-def test_default_election_omits_ambiguous_inferred_owner(world: World) -> None:
-    world.table("customers", pk=["id"])
-    world.column("customers", "id")
-    world.attribute("id", owner="customers.id")
-    world.column("customers", "code", 2)
-    code = world.attribute("code", owner="customers.code")
-    world.table("duplicate")
-    other = world.column("duplicate", "code")
-    world.table("orders")
-    world.column("orders", "buyer")
-    world.column("orders", "client", 2)
-    world.references("orders.buyer", "code", method="value_confirmed")
-    world.references("orders.client", "id", method="value_match")
-    database = f"{world.prefix}-shopdb"
-    assert len(a.fetch_semantic_fk_join_groups(database)) == 2
-    _link(s.column__has_attribute, column_id=other, attribute_id=code)
-    assert [
-        row["source_column_id"] for row in a.fetch_semantic_fk_join_groups(database)
-    ] == [world.columns["orders.client"]]
-
-
-@pytest.mark.parametrize(
-    "mutation", ["stable", "disabled", "shared", "during_selection"]
-)
-def test_inferred_reference_matches_usable_path(world: World, mutation: str) -> None:
-    world.table("customers", pk=["id"])
-    key = world.column("customers", "id")
-    world.attribute("id", owner="customers.id")
-    world.column("customers", "code", 2)
-    attr = world.attribute("code", owner="customers.code")
-    _describe(world, "code", "Eligible account code")
-    world.table("orders")
-    first = world.column("orders", "buyer")
-    other = world.column("orders", "customer", 2)
-    world.references(
-        "orders.buyer",
-        "code",
-        method="value_confirmed",
-        use_in_join_paths=mutation != "disabled",
-    )
-    world.references("orders.customer", "id", method="value_match")
-    if mutation in ("shared", "during_selection"):
-        world.table("unrelated")
-        new = world.column("unrelated", "code")
-        _link(s.column__has_attribute, column_id=new, attribute_id=attr)
-    if mutation == "during_selection":
-        a.set_semantic_fk_join_defaults(
-            [(first, attr), (other, world.attributes["id"])], {(first, attr)}
-        )
-    if mutation != "stable":
-        assert a.find_join_path(first, key)[0]["source_column"] == "customer"
-    (table,) = d.fetch_tables_by_ids([world.tables["orders"]])
-    col = next(c for c in table["columns"] if c["id"] == first)
-    assert col["semantic_fk"] == (
-        "public.customers.code" if mutation == "stable" else None
-    )
-    assert ("Eligible account code" in (col["description"] or "")) == (
-        mutation == "stable"
-    )
-
-
 def test_join_path_uses_only_the_selected_parallel_semantic_fk(world) -> None:
     world.table("customers", pk=["id"])
     world.column("customers", "id")
@@ -1668,7 +1582,6 @@ def test_value_key_candidates_are_unique_attribute_owners(world) -> None:
 
     assert row == {
         "attribute_id": world.attributes["customer-id"],
-        "shared_attribute": False,
         "column_id": world.columns["customers.id"],
         "column_name": "id",
         "data_type": None,
@@ -1724,7 +1637,6 @@ def test_value_key_candidates_scope_to_one_database(world) -> None:
 
     assert a.fetch_value_key_candidates(f"{world.prefix}-shopdb") == []
     (row,) = a.fetch_value_key_candidates(f"{world.prefix}-otherdb")
-    assert row["shared_attribute"] is False
 
 
 # --------------------------------------------------------------------------
@@ -2104,8 +2016,10 @@ def test_merge_requires_the_checked_owner(world: World, change: str) -> None:
         attr,
         a.SemanticFkEvidence(method="value_confirmed", join_verified=True),
         expected_owner=original,
-    ) == (change == "stable")
-    assert _semantic_fk_targets(src) == ({attr} if change == "stable" else set())
+    ) == (change in {"stable", "shared"})
+    assert _semantic_fk_targets(src) == (
+        {attr} if change in {"stable", "shared"} else set()
+    )
 
 
 def test_owner_bound_fallback_requires_the_same_declarations(world: World) -> None:

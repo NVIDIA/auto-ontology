@@ -38,7 +38,6 @@ from sqlalchemy import (
 from sqlalchemy import values as sa_values
 
 from auto_ontology.dal import schema as s
-from auto_ontology.dal import sql_fragments
 from auto_ontology.dal.session import store, write_transaction
 from auto_ontology.dal.sql_fragments import (
     column_attribute_certified_expr,
@@ -1273,11 +1272,7 @@ def _semantic_fk_target_expr() -> ColumnElement:
                 semantic_schema.c.id == semantic_table.c.schema_id,
             )
         )
-        .where(
-            sql_fragments._reference_column(
-                s.column__semantic_fk, s.catalog_column.c.id
-            )
-        )
+        .where(s.column__semantic_fk.c.column_id == s.catalog_column.c.id)
         .correlate(s.catalog_column)
         .order_by(
             semantic_schema.c.name,
