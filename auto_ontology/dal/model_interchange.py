@@ -30,6 +30,7 @@ from auto_ontology.catalog.model import CatalogNode
 from auto_ontology.catalog.store.queries import add_query
 from auto_ontology.dal import schema as s
 from auto_ontology.dal import session
+from auto_ontology.dal.attributes import INFERRED_FK_METHODS
 from auto_ontology.dal.column_attribute_reviews import (
     mark_column_reviews_of_attributes,
 )
@@ -1504,7 +1505,7 @@ def apply_import_model(
             conflicts=conflicts,
             renamed_terms=renamed_terms,
         )
-        _import_column_attributes(
+        removed_owners = _import_column_attributes(
             document,
             id_map,
             created,
@@ -1516,6 +1517,7 @@ def apply_import_model(
             conflicts=conflicts,
             renamed_terms=renamed_terms,
         )
+        old_inferences = _inferred_pairs(removed_owners)
         _import_semantic_fks(
             document,
             id_map,
@@ -1523,6 +1525,18 @@ def apply_import_model(
             live_db_ids,
             replace=replace,
         )
+        # Replacement can prune or explicitly declare an edge. If the same
+        # inference survives, even on an out-of-scope source, its evidence
+        # cannot establish a join to a different physical column. Roll back
+        # rather than editing links outside the document's authority.
+        if old_inferences and old_inferences.intersection(
+            _inferred_pairs(removed_owners)
+        ):
+            raise ModelImportValidationError(
+                "Cannot remove an attribute owner while retaining an inferred join. "
+                "Remove the affected inferred relationship in its source scope "
+                "and revalidate after moving the attribute."
+            )
         # Created SqlAttributes embed the name each Term kept, which differs
         # from the document's when a rename was rejected.
         stored_names = {
@@ -2159,6 +2173,7 @@ def _update_matched_attributes(
     *,
     declared_columns: dict[str, list[str]] | None = None,
     declared_sources: dict[str, set[tuple[str, str]]] | None = None,
+    removed_owners: set[str],
     scope_columns: set[str] | None = None,
 ) -> set[str]:
     """Give matched ColumnAttributes the document's values (``replace``).
@@ -2266,6 +2281,7 @@ def _update_matched_attributes(
         # A moved attribute keeps only its declared links: the import links
         # those afterwards, and inserting alone would leave the old ones standing.
         if obsolete:
+            removed_owners.add(live_id)
             store().query_write(
                 s.column__has_attribute.delete().where(
                     s.column__has_attribute.c.attribute_id == live_id,
@@ -2797,7 +2813,9 @@ def _import_column_attributes(
     updated: dict[str, int] | None = None,
     conflicts: list[dict[str, Any]] | None = None,
     renamed_terms: set[str] | None = None,
-) -> None:
+) -> set[str]:
+    """Link attributes and return those that lost a physical owner."""
+    removed_owners: set[str] = set()
     attr_items: list[tuple[str, dict[str, Any]]] = []
     context: dict[str, dict[str, Any]] = {}
     # An attribute shared by several columns is exported once per column, so
@@ -2879,6 +2897,7 @@ def _import_column_attributes(
             conflicts,
             embed_buffer,
             renamed_terms or set(),
+            removed_owners=removed_owners,
             declared_columns=declared_columns,
             declared_sources=declared_sources,
             # Only links to columns this document describes are its to
@@ -2928,6 +2947,22 @@ def _import_column_attributes(
     _link(s.column_attribute__term, property_of_rows)
     # A refresh would not reach a relinked attribute: its catalog is unchanged.
     mark_column_reviews_of_attributes(changed)
+    return removed_owners
+
+
+def _inferred_pairs(attribute_ids: set[str]) -> set[tuple[str, str]]:
+    if not attribute_ids:
+        return set()
+    edge = s.column__semantic_fk
+    return {
+        (row["column_id"], row["attribute_id"])
+        for row in store().query_read(
+            select(edge.c.column_id, edge.c.attribute_id).where(
+                edge.c.attribute_id.in_(sorted(attribute_ids)),
+                edge.c.method.in_(INFERRED_FK_METHODS),
+            )
+        )
+    }
 
 
 _SEMANTIC_FK_EVIDENCE = (

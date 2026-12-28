@@ -1724,6 +1724,58 @@ def test_a_rejected_rename_keeps_attributes_on_the_stored_name(world: World) -> 
     }
 
 
+@pytest.mark.parametrize(
+    "mode", ["omitted", "copied", "pruned", "declared", "unchanged", "outside"]
+)
+def test_replacement_does_not_transfer_inferred_path(world: World, mode: str) -> None:
+    from auto_ontology.dal.attributes import find_join_path
+
+    table = _add(s.catalog_table, schema_id=world.schema, name="shipments")
+    source = _add(
+        s.catalog_column,
+        table_id=table,
+        name="order_id",
+        ordinal_position=1,
+        data_type="integer",
+    )
+    edge = s.column__semantic_fk
+    store().query_write(edge.delete().where(edge.c.attribute_id == world.attribute))
+    _link(
+        edge,
+        column_id=source,
+        attribute_id=world.attribute,
+        method="value_confirmed",
+        join_verified=True,
+    )
+    assert find_join_path(source, world.order_id)[0]["target_table"] == "orders"
+    document = _document(world)
+    (fk,) = document.semantic_layer.semantic_fks
+    if mode != "unchanged":
+        document.semantic_layer.terms[0].columns_attributes[
+            0
+        ].column_id = world.customer_id
+    if mode in {"declared", "omitted"}:
+        fk.method = "declared" if mode == "declared" else None
+        fk.join_verified = None
+    if mode in {"pruned", "outside"}:
+        document.semantic_layer.semantic_fks = []
+    if mode == "outside":
+        schema = document.data_layer.databases[0].schemas[0]
+        schema.tables = [t for t in schema.tables if t.id != table]
+    if mode in {"pruned", "declared", "unchanged"}:
+        mi.apply_import_model(document, replace=True)
+        assert _attribute_columns(world.attribute) == {
+            world.order_id if mode == "unchanged" else world.customer_id
+        }
+        assert bool(_semantic_fk_pairs(source)) == (mode != "pruned")
+        return
+    response = _post_document(document, replace=True)
+    assert response.status_code == 422
+    assert "inferred" in response.json()["detail"]
+    assert _attribute_columns(world.attribute) == {world.order_id}
+    assert find_join_path(source, world.order_id)[0]["target_table"] == "orders"
+
+
 def test_moving_an_attribute_replaces_its_column_link(world: World) -> None:
     document = _document(world)
     document.semantic_layer.terms[0].columns_attributes[

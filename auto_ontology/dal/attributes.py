@@ -1430,6 +1430,9 @@ def _identifies_rows(column: FromClause, table: FromClause) -> ColumnElement[boo
     )
 
 
+INFERRED_FK_METHODS = ("value_confirmed", "value_match", "meaning_judged", "llm_pick")
+
+
 def _unambiguous_inference(edge: FromClause) -> ColumnElement[bool]:
     """An inferred FK names an attribute, not which owner passed validation.
 
@@ -1447,9 +1450,7 @@ def _unambiguous_inference(edge: FromClause) -> ColumnElement[bool]:
     )
     return or_(
         edge.c.method.is_(None),
-        edge.c.method.not_in(
-            ("value_confirmed", "value_match", "meaning_judged", "llm_pick")
-        ),
+        edge.c.method.not_in(INFERRED_FK_METHODS),
         ~multiple,
     )
 
