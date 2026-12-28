@@ -8,14 +8,7 @@ import { useQuery } from '@tanstack/react-query';
 import { Icon, IconName } from '@/common/icons';
 import { UNTAGGED_TAG_FILTER } from '@/constants/search';
 import { tagQueries } from '@/lib/queries/tags';
-import type { RecentSearch } from '@/types/search';
-
-export type RecentSearchesProps = {
-	searches: readonly RecentSearch[];
-	/** Runs the chosen search again. */
-	onSelect: (search: RecentSearch) => void;
-	className?: string;
-};
+import type { RecentSearch, RecentSearchesProps } from '@/types/search';
 
 /**
  * "GSV2 - Recent" from the Global Search design: a muted "Recent searches..."
@@ -67,6 +60,12 @@ export const RecentSearches = ({ searches, onSelect, className = '' }: RecentSea
 							{search.summary !== null && (
 								<span className={CHIP}>{search.summary}</span>
 							)}
+							{/* Deselect All leaves a search with no term, no chips and no summary. */}
+							{search.term === '' &&
+								search.summary === null &&
+								search.filters?.tags?.length === 0 && (
+									<span className={CHIP}>No tags selected</span>
+								)}
 						</button>
 					</li>
 				))}

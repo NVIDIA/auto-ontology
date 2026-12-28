@@ -40,6 +40,7 @@ import { Toast } from '@/common/Toast';
 import { ToastVariant } from '@/enums/toast';
 import { InputsSearch } from '@/common/InputsSearch';
 import { RecentSearches } from '@/common/RecentSearches';
+import { clearQueuedDiscoverySearch, peekQueuedDiscoverySearch } from '@/lib/queuedDiscoverySearch';
 import { addRecentSearch, useRecentSearches } from '@/lib/recentSearches';
 import { DEFAULT_DISCOVERY_FILTERS } from '@/constants/discovery';
 import {
@@ -258,6 +259,14 @@ const openingSearch = (term: string): DiscoverySearch | null => {
 	return { term: trimmed, filters: DEFAULT_DISCOVERY_FILTERS };
 };
 
+/** A queued recent search as the search it ran as, or null when it could not run now. */
+const queuedOpeningSearch = (search: RecentSearch): DiscoverySearch | null => {
+	const filters = search.filters ?? DEFAULT_DISCOVERY_FILTERS;
+	const term = search.term.trim();
+	const browsing = term === '' && discoveryFiltersNarrow(filters);
+	return browsing || term.length >= GLOBAL_SEARCH_MIN_QUERY_LENGTH ? { term, filters } : null;
+};
+
 const SEARCH_DEBOUNCE_MS = 350;
 
 let savedDiscovery: SavedDiscovery | null = null;
@@ -297,19 +306,27 @@ export const DiscoveryView = ({
 	hiddenSearchTypes = [],
 }: DiscoveryViewProps) => {
 	// A search handed over (`?q=`) is a new one; without it the page comes back as it was left.
+	// A recent search that ran with filters is queued by the dialog; it opens as a new search too.
+	const [queuedSearch] = useState<RecentSearch | null>(() => peekQueuedDiscoverySearch());
 	const [restored] = useState<SavedDiscovery | null>(() =>
-		initialQuery.trim() === '' ? savedDiscovery : null,
+		initialQuery.trim() === '' && queuedSearch === null ? savedDiscovery : null,
 	);
 	// The field comes back with the term the restored results were run for, not with text typed
 	// after it that never searched.
 	const [query, setQuery] = useState(
-		restored != null ? (restored.applied?.term ?? restored.query) : initialQuery,
+		restored != null
+			? (restored.applied?.term ?? restored.query)
+			: (queuedSearch?.term ?? initialQuery),
 	);
 	const [filters, setFilters] = useState<DiscoveryFilters>(
-		restored?.filters ?? DEFAULT_DISCOVERY_FILTERS,
+		restored?.filters ?? queuedSearch?.filters ?? DEFAULT_DISCOVERY_FILTERS,
 	);
 	const [applied, setApplied] = useState<DiscoverySearch | null>(() =>
-		restored != null ? restored.applied : openingSearch(initialQuery),
+		restored != null
+			? restored.applied
+			: queuedSearch !== null
+				? queuedOpeningSearch(queuedSearch)
+				: openingSearch(initialQuery),
 	);
 	/**
 	 * The filters the last search ran with, which `applied` cannot say once the
@@ -317,7 +334,7 @@ export const DiscoveryView = ({
 	 * with the panel's, so filters set but not yet applied stay out of it.
 	 */
 	const [committed, setCommitted] = useState<DiscoveryFilters>(
-		restored?.committed ?? DEFAULT_DISCOVERY_FILTERS,
+		restored?.committed ?? queuedSearch?.filters ?? DEFAULT_DISCOVERY_FILTERS,
 	);
 	const [selectedTab, setSelectedTab] = useState<string>(
 		restored?.selectedTab ?? GLOBAL_SEARCH_ALL_TAB,
@@ -382,12 +399,15 @@ export const DiscoveryView = ({
 	const loading = applied !== null && !appliedMatchesNothing && answeredKey !== searchKey;
 	// A search is kept when a person commits to it — Enter, or opening a result — and not as it is
 	// typed, which would list every half-typed term the pause happened to answer.
-	const rememberSearch = (term: string, searchFilters: DiscoveryFilters) =>
+	const rememberSearch = (term: string, searchFilters: DiscoveryFilters) => {
+		// With no text, only a narrowing filter gives something to run again.
+		if (term === '' && !discoveryFiltersNarrow(searchFilters)) return;
 		addRecentSearch({
 			term,
-			filters: discoveryFiltersNarrow(searchFilters) ? searchFilters : null,
+			filters: changedDiscoveryFilterCount(searchFilters) > 0 ? searchFilters : null,
 			summary: summarizeDiscoveryFilters(searchFilters),
 		});
+	};
 	const rememberApplied = () => {
 		if (applied !== null) rememberSearch(applied.term, applied.filters);
 	};
@@ -534,6 +554,8 @@ export const DiscoveryView = ({
 	 */
 	const handover = `${initialQuery}\u0000${handoverId}`;
 	const [handedOver, setHandedOver] = useState(handover);
+	// Spent once the page has opened with it, on arrival or on a hand-over while already here.
+	useEffect(() => clearQueuedDiscoverySearch(), [handedOver]);
 	const [ruleCreated, setRuleCreated] = useState(false);
 
 	// The toast dismisses itself; the link inside it is the way to the new rule.
@@ -548,12 +570,16 @@ export const DiscoveryView = ({
 	useLayoutEffect(() => cancelPendingSearch(), [handedOver]);
 	if (handover !== handedOver) {
 		setHandedOver(handover);
-		setQuery(initialQuery);
-		setFilters(DEFAULT_DISCOVERY_FILTERS);
-		setCommitted(DEFAULT_DISCOVERY_FILTERS);
+		const queuedNow = peekQueuedDiscoverySearch();
+		const nextFilters = queuedNow?.filters ?? DEFAULT_DISCOVERY_FILTERS;
+		setQuery(queuedNow?.term ?? initialQuery);
+		setFilters(nextFilters);
+		setCommitted(nextFilters);
 		clearResults();
 		setEpoch((value) => value + 1);
-		setApplied(openingSearch(initialQuery));
+		setApplied(
+			queuedNow !== null ? queuedOpeningSearch(queuedNow) : openingSearch(initialQuery),
+		);
 	}
 
 	/**

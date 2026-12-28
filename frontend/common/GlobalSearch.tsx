@@ -25,6 +25,7 @@ import {
 } from '@/common/GlobalSearchTabs';
 import { Modal } from '@/common/modal';
 import { RecentSearches } from '@/common/RecentSearches';
+import { queueDiscoverySearch } from '@/lib/queuedDiscoverySearch';
 import { addRecentSearch, useRecentSearches } from '@/lib/recentSearches';
 import { InputsSearch } from '@/common/InputsSearch';
 import {
@@ -276,7 +277,17 @@ export const GlobalSearchModal = ({ open, onClose }: GlobalSearchModalProps) => 
 	};
 
 	// A recent search fills the field; the dialog then searches it as it would anything typed.
-	const handleRecentSelect = (search: RecentSearch) => handleQueryChange(search.term);
+	// One that ran with filters goes to Discovery, which is where they can be applied; the dialog
+	// has none, and would run it unfiltered.
+	const handleRecentSelect = (search: RecentSearch) => {
+		if (search.filters === null) {
+			handleQueryChange(search.term);
+			return;
+		}
+		const url = queueDiscoverySearch(search);
+		handleClose();
+		router.push(url);
+	};
 
 	// Enter commits to the term as typed, ahead of the pause that would search it.
 	const handleSearchKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>) => {

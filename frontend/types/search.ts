@@ -124,3 +124,10 @@ export type RecentSearch = {
 	filters: DiscoveryFilters | null;
 	summary: string | null;
 };
+
+export type RecentSearchesProps = {
+	searches: readonly RecentSearch[];
+	/** Runs the chosen search again. */
+	onSelect: (search: RecentSearch) => void;
+	className?: string;
+};

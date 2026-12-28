@@ -367,7 +367,14 @@ export const ExplorationView = () => {
 			appliedTermFilterRef.current = { certifications: [], tagIds: [] };
 			return undefined;
 		}
-		if (nothingTicked) return undefined;
+		if (nothingTicked) {
+			// The empty selection is the applied one, so a later failure rolls back to it.
+			appliedTermFilterRef.current = {
+				certifications: selectedCertifications,
+				tagIds: selectedTagIds,
+			};
+			return undefined;
+		}
 		let cancelled = false;
 		void termsApi
 			.list({

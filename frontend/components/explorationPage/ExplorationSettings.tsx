@@ -256,12 +256,14 @@ export const ExplorationSettings = ({
 								// the one just ticked wins; every one ticked is "All", none "nothing".
 								const held = next ?? [];
 								onSelectedDatabaseIdChange(
-									next === null || held.length === databases.length
+									next === null
 										? null
 										: held.length === 0
 											? NOTHING_SELECTED
-											: (held.find((id) => id !== selectedDatabaseId) ??
-												held[0]),
+											: held.length === databases.length
+												? null
+												: (held.find((id) => id !== selectedDatabaseId) ??
+													held[0]),
 								);
 							}}
 							options={databases.map((db) => ({ value: db.id, label: db.name }))}
