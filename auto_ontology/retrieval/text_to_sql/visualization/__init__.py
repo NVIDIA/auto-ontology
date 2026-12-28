@@ -5,8 +5,8 @@
 """LLM chart recommendations for SQL results (client renders ResultChart specs)."""
 
 from auto_ontology.retrieval.text_to_sql.visualization.analyze import (
+    Visualization,
     analyze_and_visualize,
-    generate_table_title,
 )
 
-__all__ = ["analyze_and_visualize", "generate_table_title"]
+__all__ = ["Visualization", "analyze_and_visualize"]
