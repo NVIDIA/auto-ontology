@@ -27,7 +27,7 @@ import { seriesColor } from './palette';
 import { toNumber } from './parse';
 import { computeDomain, formatValue } from './scale';
 import { RENDERERS, type Mark } from './renderers';
-import { formatCategory } from './renderers/axis';
+import { dateRange, formatCategory } from './renderers/axis';
 import { ChartToolbar, ExportMenu, ZoomControls } from './ChartToolbar';
 import { ChartDataTable } from './ChartDataTable';
 import { KpiTiles } from './ChartKpi';
@@ -46,6 +46,8 @@ const TEXT_CLASS: Record<Extract<Mark, { kind: 'text' }>['variant'], string> = {
 };
 
 interface Tooltip {
+	/** The drawing it was made on: a zoom redraws the marks and leaves this one stale. */
+	layout: unknown;
 	text: string;
 	x: number;
 	y: number;
@@ -198,10 +200,30 @@ export const ResultChart: FC<{ spec: ChartSpec }> = ({ spec: fullSpec }) => {
 	const dataId = useId();
 	const gradPrefix = `rc${dataId.replace(/:/g, '')}`;
 
+	// The tooltip belongs to the hovered mark: drop it when the chart loses the pointer, the
+	// window loses focus, the page scrolls, or the marks are redrawn (zoom) from under it.
+	const hideTooltip = () => {
+		setTooltip(null);
+		setActiveSeries(null);
+	};
+	useEffect(() => {
+		window.addEventListener('blur', hideTooltip);
+		window.addEventListener('scroll', hideTooltip, true);
+		return () => {
+			window.removeEventListener('blur', hideTooltip);
+			window.removeEventListener('scroll', hideTooltip, true);
+		};
+	}, [layout]);
+
 	const tipHandlers = (text: string) => ({
 		onMouseMove: (e: MouseEvent) => {
 			const rect = wrapRef.current?.getBoundingClientRect();
-			setTooltip({ text, x: e.clientX - (rect?.left ?? 0), y: e.clientY - (rect?.top ?? 0) });
+			setTooltip({
+				layout,
+				text,
+				x: e.clientX - (rect?.left ?? 0),
+				y: e.clientY - (rect?.top ?? 0),
+			});
 		},
 		onMouseLeave: () => setTooltip(null),
 	});
@@ -218,8 +240,18 @@ export const ResultChart: FC<{ spec: ChartSpec }> = ({ spec: fullSpec }) => {
 	const showYLabel =
 		Boolean(spec.y?.label) &&
 		(spec.type === 'bar' || spec.type === 'line' || spec.type === 'area');
-	// What the numbers are, under the title: the value unit, then the subtitle.
-	const subtitle = [showYLabel ? spec.y?.label : undefined, spec.subtitle, zoomed && 'zoomed']
+	// Line and area charts run along a date axis: say which dates, following any zoom.
+	const span =
+		spec.type === 'line' || spec.type === 'area'
+			? dateRange(spec.data.map((row) => String(row[spec.x.key] ?? '')))
+			: undefined;
+	// What the numbers are, under the title: the value unit, the dates, then the subtitle.
+	const subtitle = [
+		showYLabel ? spec.y?.label : undefined,
+		span,
+		spec.subtitle,
+		zoomed && 'zoomed',
+	]
 		.filter(Boolean)
 		.join(' · ');
 	const showLegend = spec.series.length > 1 && spec.type !== 'delta';
@@ -305,7 +337,7 @@ export const ResultChart: FC<{ spec: ChartSpec }> = ({ spec: fullSpec }) => {
 				onToggleData={() => setDataOpen((open) => !open)}
 			/>
 			{dataOpen && <ChartDataTable spec={spec} id={dataId} />}
-			{tooltip && (
+			{tooltip && tooltip.layout === layout && (
 				<div
 					role="tooltip"
 					className="result-chart-tooltip pointer-events-none absolute z-10"
@@ -367,10 +399,10 @@ function renderMark(
 					rx={0}
 					fill={mark.color}
 					className={`result-chart-bar transition-opacity${faded}`}
+					role="img"
+					aria-label={mark.tip}
 					{...tipHandlers(mark.tip)}
-				>
-					<title>{mark.tip}</title>
-				</rect>
+				/>
 			);
 		case 'path':
 			return mark.variant === 'area' ? (
@@ -401,11 +433,11 @@ function renderMark(
 					r={3}
 					fill={mark.color}
 					className="result-chart-dot"
+					role="img"
+					aria-label={mark.tip}
 					{...tipHandlers(mark.tip)}
 					{...focus(mark.series)}
-				>
-					<title>{mark.tip}</title>
-				</circle>
+				/>
 			);
 		case 'text':
 			return (

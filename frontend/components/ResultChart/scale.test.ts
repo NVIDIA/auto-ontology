@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { describe, expect, it } from 'vitest';
-import { formatCategory } from './renderers/axis';
+import { dateRange, formatCategory } from './renderers/axis';
 import { computeDomain, niceCeil, tickCount, ticks } from './scale';
 
 describe('niceCeil', () => {
@@ -53,5 +53,22 @@ describe('formatCategory', () => {
 		expect(formatCategory('Black and orange tape')).toBe('Black and orange tape');
 		expect(formatCategory('2013')).toBe('2013');
 		expect(formatCategory('2013-13-01')).toBe('2013-13-01');
+	});
+});
+
+describe('dateRange', () => {
+	it('spans the first and last date', () => {
+		expect(dateRange(['2013-01-01', '2014-06-01', '2016-05-01'])).toBe('Jan 2013 – May 2016');
+	});
+
+	it('reads one date, or a repeated date, as that date', () => {
+		expect(dateRange(['2013-01-01'])).toBe('Jan 2013');
+		expect(dateRange(['2013-01-01', '2013-01-01'])).toBe('Jan 2013');
+	});
+
+	it('gives no range for anything but dates', () => {
+		expect(dateRange([])).toBeUndefined();
+		expect(dateRange(['Black tape', 'Blue tape'])).toBeUndefined();
+		expect(dateRange(['2013-01-01', 'Blue tape'])).toBeUndefined();
 	});
 });

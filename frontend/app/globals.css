@@ -702,10 +702,14 @@ body {
 	stroke-width: 1.75;
 }
 
+/* The point under the pointer: a dot in the series colour ringed in the card's surface colour,
+   so it reads as a circle on the line. Hidden until hovered. */
 .result-chart-dot {
-	stroke: none;
+	stroke: var(--color-surface-default, #fff);
+	stroke-width: 2;
 	r: 6;
 	opacity: 0;
+	transition: opacity 80ms;
 }
 
 .result-chart-dot:hover {
