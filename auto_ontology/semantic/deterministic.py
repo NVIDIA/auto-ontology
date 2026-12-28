@@ -41,6 +41,9 @@ describing what the column represents in business terms.
 Rules:
 - Use the column name, data type, and sample values as evidence.
 - Keep each description to a single, factual sentence — no speculation.
+- For a column that references another table, state the role the reference \
+plays in this row ("the customer the order is shipped to"), not only what the \
+referenced entity is.
 - Return exactly one entry per column provided, using the physical column name."""
 
 
@@ -111,6 +114,7 @@ def _describe_column_batch(
     columns_profiling_samples: dict[str, dict[str, Any]],
     *,
     context: str = "",
+    references: dict[str, str] | None = None,
 ) -> dict[str, str]:
     """Ask the LLM for a business description of a single batch of columns.
 
@@ -127,6 +131,8 @@ def _describe_column_batch(
                 continue
             data_type = col.get("data_type") or "unknown"
             line = f"  - {name} ({data_type})"
+            if target := (references or {}).get(name):
+                line += f" — references {target}"
             if samples := _get_column_samples(col, columns_profiling_samples):
                 line += f" — samples: {', '.join(samples)}"
             lines.append(line)
@@ -290,6 +296,7 @@ def _generate_column_descriptions(
     columns_profiling_samples: dict[str, dict[str, Any]] | None,
     *,
     context: str = "",
+    references: dict[str, str] | None = None,
 ) -> dict[str, str]:
     """Ask the LLM for a business description of each column.
 
@@ -310,12 +317,20 @@ def _generate_column_descriptions(
 
     descriptions: dict[str, str] = {}
     if len(batches) == 1:
-        return _describe_column_batch(batches[0], profiling, context=context)
+        return _describe_column_batch(
+            batches[0], profiling, context=context, references=references
+        )
 
     max_workers = min(len(batches), _DESCRIPTION_MAX_WORKERS)
     with ThreadPoolExecutor(max_workers=max_workers) as pool:
         futures = [
-            pool.submit(_describe_column_batch, batch, profiling, context=context)
+            pool.submit(
+                _describe_column_batch,
+                batch,
+                profiling,
+                context=context,
+                references=references,
+            )
             for batch in batches
         ]
         for future in as_completed(futures):
@@ -342,6 +357,7 @@ def fill_missing_column_descriptions(
     columns_profiling_samples: dict[str, dict[str, Any]] | None = None,
     table: dict[str, Any] | None = None,
     all_columns: list[dict[str, Any]] | None = None,
+    references: dict[str, str] | None = None,
 ) -> list[str]:
     """Give each of *columns* lacking a description a short generated one.
 
@@ -351,6 +367,8 @@ def fill_missing_column_descriptions(
     Every batch is told *table*'s name and description and the names of
     *all_columns* (the whole table, keys included; *columns* when not given),
     so a column is read alongside its neighbours, not only its batch.
+    *references* maps a foreign-key column to the ``table.column`` it points
+    at, so its description can say which role the reference plays.
     Returns the names of the columns written.
     """
     undocumented = [
@@ -360,6 +378,7 @@ def fill_missing_column_descriptions(
         undocumented,
         columns_profiling_samples,
         context=_table_context(table, all_columns or columns, len(undocumented)),
+        references=references,
     )
     if not generated:
         return []
