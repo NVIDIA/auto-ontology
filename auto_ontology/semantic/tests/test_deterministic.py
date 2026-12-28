@@ -273,3 +273,35 @@ def test_a_re_ask_prompt_of_none_skips_the_second_call() -> None:
 
     assert out == {"a": "A"}
     assert invoke.call_count == 1
+
+
+def test_every_description_batch_of_a_wide_table_sees_the_whole_table() -> None:
+    """A 15-column batch alone does not say ``amt_2`` sits in ``invoice_lines``
+    beside ``currency``; each batch is given the table and all column names."""
+    columns = [
+        {"id": f"id{i}", "name": f"amt_{i}", "data_type": "numeric"}
+        for i in range(1, 31)
+    ] + [{"id": "id_cur", "name": "currency", "data_type": "text"}]
+    prompts: list[str] = []
+
+    def describe(system: str, prompt: str, requested: dict, **_: object) -> dict:
+        prompts.append(prompt)
+        return {}
+
+    with patch(f"{_MODULE}.describe_columns", side_effect=describe):
+        fill_missing_column_descriptions(
+            "t1",
+            columns,
+            table={"name": "invoice_lines", "description": "One row per line."},
+        )
+
+    assert len(prompts) == 3
+    for prompt in prompts:
+        assert "Table: invoice_lines" in prompt
+        assert "Table description: One row per line." in prompt
+        assert "All columns of the table: amt_1," in prompt
+        assert (
+            prompt.split("All columns of the table: ")[1]
+            .split("\n")[0]
+            .endswith("currency")
+        )
