@@ -123,6 +123,10 @@ _TIMEOUT = re.compile(
 )
 _QUOTES = frozenset("\"'`")
 
+# A server's own error code, such as ``[STATEMENT_TIMEOUT]`` or ClickHouse's
+# ``(TIMEOUT_EXCEEDED)``: upper case and bracketed, unlike an echoed name.
+_TIMEOUT_CODE = re.compile(r"[\[(][A-Z0-9_]*TIME(?:D_?)?OUT[A-Z0-9_]*[\])]")
+
 # The value a conversion failed on, which may be a whole phrase: ``the varchar
 # value 'gateway timeout'``. Not everything in quotes: pyodbc quotes its whole
 # message, real timeouts included. The limits keep a long text from costing a scan
@@ -255,8 +259,14 @@ def is_timeout_error(error: BaseException | str, statement: str | None = None) -
     called ``timeout_exceeded_events``. So is a plain ``timeout`` without
     quotes, which is how servers report one, while a word in quotes is always
     a name or a value, and so is a phrase that could not be converted
-    (``converting the varchar value 'gateway timeout'``).
+    (``converting the varchar value 'gateway timeout'``). A bracketed upper-case
+    code is the server's own even when the statement names the same word.
     """
+    raw = str(error)
+    if statement:
+        raw = raw.replace(statement, " ")
+    if _TIMEOUT_CODE.search(raw):
+        return True
     sent = _collapse(statement or "")
     names = {word for _, word, _, _ in _TIMEOUT.findall(sent)}
     # Not ``_diagnosis(error, statement)``: that drops each quoted name as well,

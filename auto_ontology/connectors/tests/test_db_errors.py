@@ -399,5 +399,21 @@ def test_a_very_long_word_is_classified_quickly() -> None:
     assert time.monotonic() - started < 2
 
 
+@pytest.mark.parametrize(
+    "message",
+    [
+        "[STATEMENT_TIMEOUT] The statement was cancelled",
+        "Code: 159. DB::Exception: (TIMEOUT_EXCEEDED)",
+    ],
+)
+def test_a_bracketed_code_is_a_timeout_when_the_statement_names_it(
+    message: str,
+) -> None:
+    statement = 'SELECT "statement_timeout", "timeout_exceeded" FROM "settings"'
+
+    assert is_timeout_error(message, statement)
+    assert not is_timeout_error('column "statement_timeout" does not exist', statement)
+
+
 def test_other_errors_are_not_timeouts() -> None:
     assert not is_timeout_error("operator does not exist: integer = text")
