@@ -2358,7 +2358,10 @@ def test_fk_checks_stop_when_their_time_budget_is_spent(
     connector = _warehouse(probe=[1], counts=(10, 10))
     keys = _keys([_key_row("attr", "t", [1])], connector)
     clock = iter(range(0, 10_000_000, 1000))  # each check takes 2,000 s
-    with patch.object(visit_enter.time, "monotonic", lambda: next(clock)):
+    with (
+        patch.object(visit_enter, "_MAX_FK_CHECK_SECONDS", 3600),
+        patch.object(visit_enter.time, "monotonic", lambda: next(clock)),
+    ):
         answers = [
             semantic_fk._full_counts(keys, _fk_column([1]), "attr") for _ in range(10)
         ]
