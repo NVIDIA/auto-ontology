@@ -595,6 +595,7 @@ VALUE_PROFILE_COLUMNS = (
     "sample_values",
     "sample_values_complete",
     "distinct_values",
+    "distinct_values_stale",
     "is_unique",
     "distinct_ratio",
     "format",
@@ -665,10 +666,38 @@ def store_column_uniqueness(table_id: str, uniqueness: dict[str, bool]) -> None:
 def store_column_distinct_values(table_id: str, values: dict[str, list]) -> None:
     """Write each column's lowest distinct values, JSON-encoded.
 
-    An empty list clears stale evidence. Omitted columns are unchanged.
+    An empty list clears the stored one. Either way the column is no longer
+    stale. Omitted columns are unchanged.
     """
+    if not values:
+        return
     encoded = {name: dump_sample_values(items) for name, items in values.items()}
-    _set_column_property(table_id, encoded, "distinct_values")
+    with write_transaction():
+        _set_column_property(table_id, encoded, "distinct_values")
+        _set_column_property(
+            table_id, dict.fromkeys(encoded, False), "distinct_values_stale"
+        )
+
+
+def mark_column_distinct_values_stale(
+    table_id: str, column_names: Sequence[str]
+) -> None:
+    """Record that columns' ``distinct_values`` could not be re-read.
+
+    A column with no stored list has nothing to go stale and is left alone.
+    """
+    names = list(column_names)
+    if not names:
+        return
+    store().query_write(
+        update(s.catalog_column)
+        .where(
+            s.catalog_column.c.table_id == table_id,
+            s.catalog_column.c.name.in_(names),
+            s.catalog_column.c.distinct_values.is_not(None),
+        )
+        .values(distinct_values_stale=True)
+    )
 
 
 def store_column_sample_values_complete(

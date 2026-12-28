@@ -2253,3 +2253,127 @@ def test_unqualified_candidate_does_not_break_other_key_probes(
         connector.execute.assert_called_once()
         breaker.report_probes("lazy")
         assert "missing.id" in caplog.text and "schema required" in caplog.text
+
+
+@pytest.fixture
+def fk_run() -> Iterator[Any]:
+    """A run of its own: a fresh breaker, and no catalog behind the key index."""
+    from auto_ontology.semantic import visit_enter
+
+    breaker = visit_enter._SamplingCircuitBreaker()
+    with (
+        patch.object(visit_enter, "_sampling_breaker", breaker),
+        patch.object(semantic_fk, "store_column_distinct_values") as store,
+    ):
+        yield SimpleNamespace(breaker=breaker, store=store)
+
+
+def _warehouse(*, probe: Any, counts: tuple[int, int] | Exception) -> MagicMock:
+    """Answers the key probe with *probe* and the containment count with *counts*."""
+
+    def execute(sql: str, **_: Any) -> pd.DataFrame:
+        answer = probe if sql.startswith("SELECT DISTINCT") else counts
+        if isinstance(answer, Exception):
+            raise answer
+        if answer is probe:
+            return pd.DataFrame({"id": probe})
+        return pd.DataFrame([{"total": counts[0], "matched": counts[1]}])
+
+    connector = MagicMock(dialect="postgres", database_name="shop")
+    connector.qualify.side_effect = lambda schema, table: f"{schema}.{table}"
+    connector.execute.side_effect = execute
+    return connector
+
+
+def _pick(col: dict, keys: Any, trace: Any = None) -> str | None:
+    with patch.object(semantic_fk, "_llm_pick_hit", return_value="attr"):
+        return semantic_fk._resolve_via_vdb(
+            col, _retriever(_hit("attr", "t")), "shop", keys, trace=trace
+        )
+
+
+def test_a_stale_key_is_read_again_before_it_can_confirm(fk_run: Any) -> None:
+    """The list says 777, the warehouse now holds 888: the old list proves nothing."""
+    connector = _warehouse(probe=[888], counts=(1, 0))
+    stale = {**_key_row("attr", "t", [777]), "distinct_values_stale": True}
+
+    assert _pick(_fk_column([777]), _keys([stale], connector)) is None
+    fk_run.store.assert_called_once_with("t", {"id": [888]})
+
+
+@pytest.mark.parametrize(("matched", "expected"), [(0, None), (100, "attr")])
+def test_a_stale_key_that_cannot_be_read_leaves_it_to_the_full_columns(
+    fk_run: Any, matched: int, expected: str | None
+) -> None:
+    connector = _warehouse(probe=TimeoutError("cancelled"), counts=(100, matched))
+    stale = {**_key_row("attr", "t", [777]), "distinct_values_stale": True}
+    keys = _keys([stale], connector)
+
+    assert _pick(_fk_column([777]), keys) == expected
+    assert keys.stored() == []  # nor does the value-only search offer it
+    fk_run.store.assert_not_called()
+
+
+@pytest.mark.parametrize(("matched", "expected"), [(0, None), (100, "attr")])
+def test_a_stale_fk_column_is_compared_over_the_full_columns(
+    fk_run: Any, matched: int, expected: str | None
+) -> None:
+    connector = _warehouse(probe=TimeoutError("cancelled"), counts=(100, matched))
+    col = {**_fk_column([777]), "distinct_values_stale": True}
+    keys = _keys([_key_row("attr", "t", [777])], connector)
+
+    keys.refresh_source(col)
+
+    assert col["distinct_values_stale"] is True
+    trace = semantic_fk._Trace()
+    assert _pick(col, keys, trace) == expected
+    if expected:
+        assert (trace.method, trace.containment) == ("value_confirmed", 1.0)
+
+
+def test_a_stale_fk_column_recovers_when_it_can_be_read(fk_run: Any) -> None:
+    connector = _warehouse(probe=[1001, 1002], counts=TimeoutError("not needed"))
+    col = {**_fk_column([777]), "distinct_values_stale": True}
+    keys = _keys([_key_row("attr", "t", [1001, 1002, 1003])], connector)
+
+    keys.refresh_source(col)
+
+    assert _pick(col, keys) == "attr"
+    fk_run.store.assert_called_once_with("table-1", {"customer_ref": [1001, 1002]})
+
+
+def test_a_stale_padded_key_is_still_compared_trimmed(fk_run: Any) -> None:
+    connector = _warehouse(probe=TimeoutError("cancelled"), counts=(10, 10))
+    stale = {**_key_row("attr", "t", [" nm01"]), "distinct_values_stale": True}
+
+    assert _pick(_fk_column(["nm01"]), _keys([stale], connector)) == "attr"
+    assert "TRIM(" in connector.execute.call_args.args[0]
+
+
+def test_fk_checks_stop_when_their_time_budget_is_spent(
+    fk_run: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    from auto_ontology.semantic import visit_enter
+
+    connector = _warehouse(probe=[1], counts=(10, 10))
+    keys = _keys([_key_row("attr", "t", [1])], connector)
+    clock = iter(range(0, 10_000_000, 1000))  # each check takes 2,000 s
+    with patch.object(visit_enter.time, "monotonic", lambda: next(clock)):
+        answers = [
+            semantic_fk._full_counts(keys, _fk_column([1]), "attr") for _ in range(10)
+        ]
+        assert not semantic_fk._join_returns_rows(keys, _fk_column([1]), "attr")
+        # The probes have a budget of their own, which the checks left alone.
+        assert visit_enter.probe_ascending_distinct_values(
+            connector, "public", "other", "id"
+        ) == [1]
+
+    assert [answer is not None for answer in answers] == [True] * 2 + [False] * 8
+    assert connector.execute.call_count == 3  # two counts and the probe
+    fk_run.breaker.report_probes("shop")
+    assert "FK containment check on orders.customer_ref -> target_table.id" in (
+        caplog.text
+    )
+    assert "FK join" in caplog.text and "FK check time budget exhausted" in caplog.text
+    fk_run.breaker.reset("shop")
+    assert semantic_fk._full_counts(keys, _fk_column([1]), "attr") is not None

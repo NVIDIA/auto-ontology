@@ -29,6 +29,7 @@ from auto_ontology.connectors.db_errors import is_infrastructure_error
 from auto_ontology.dal.attributes import merge_column_attribute
 from auto_ontology.dal.datasources import (
     clear_column_values,
+    mark_column_distinct_values_stale,
     mark_table_as_junction,
     set_not_useful_columns,
     store_column_date_formats,
@@ -281,18 +282,30 @@ def execute_capped(connector: "SQLDatabase", sql: str) -> pd.DataFrame:
 # is already running when the budget ends is left to finish.
 _MAX_PROBE_TIMEOUTS = 3
 _MAX_PROBE_SECONDS = 1800
+# What the queries that validate inferred FKs may cost one source in one run.
+# Apart from the probes' budget: an inferred FK is stored only after its join
+# check ran, so sharing one would let slow profiling cost a run all its FKs.
+_MAX_FK_CHECK_SECONDS = 3600
 
 # What the compile summary says a skipped or failed read means, by kind.
 _SKIP_CONSEQUENCES = {
     "distinct": "sampled values only",
-    "ascending": "key values unverified this run, any prior list retained",
+    "ascending": "key values unverified, no FK is decided on any prior list",
     "row sample": "no values were sampled",
     "random sample": "the first rows were sampled instead",
     "uniqueness": "uniqueness judged from the sample only",
     "empty-column": "columns left unmarked",
     "FK containment": "no full count of the FK's values in the key",
     "FK join": "relationship not stored",
+    "FK coincidence": "relationship not checked for coincidental values",
 }
+
+
+class FkCheckBudgetExhausted(TimeoutError):
+    """The run has spent the time it may use to validate inferred FKs."""
+
+    def __init__(self) -> None:
+        super().__init__("FK check time budget exhausted")
 
 
 class _SamplingCircuitBreaker:
@@ -340,6 +353,7 @@ class _SamplingCircuitBreaker:
         ] = defaultdict(dict)
         self._probe_timeouts: dict[str, int] = defaultdict(int)
         self._probe_seconds: dict[str, float] = defaultdict(float)
+        self._fk_check_seconds: dict[str, float] = defaultdict(float)
         self._probe_skips: dict[str, set[tuple[str, str, str, str]]] = defaultdict(set)
         self._count_tripped: set[str] = set()
         self._unique_failures: dict[str, int] = defaultdict(int)
@@ -526,6 +540,24 @@ class _SamplingCircuitBreaker:
             result.set_result(values)
         return values
 
+    def fk_check(self, connector: "SQLDatabase", sql: str) -> pd.DataFrame:
+        """Run a query that validates an inferred FK, within the run's budget.
+
+        Raises:
+            FkCheckBudgetExhausted: earlier checks used the budget up. It is a
+                ``TimeoutError``, so callers treat it as a check that timed out.
+        """
+        key = self._key(connector)
+        with self._lock:
+            if self._fk_check_seconds[key] >= _MAX_FK_CHECK_SECONDS:
+                raise FkCheckBudgetExhausted
+        started = time.monotonic()
+        try:
+            return execute_capped(connector, sql)
+        finally:
+            with self._lock:
+                self._fk_check_seconds[key] += time.monotonic() - started
+
     def record_probe_skip(
         self, connector: "SQLDatabase", kind: str, table: str, column: str, reason: str
     ) -> None:
@@ -572,6 +604,7 @@ class _SamplingCircuitBreaker:
             self._probes.pop(key, None)
             self._probe_timeouts.pop(key, None)
             self._probe_seconds.pop(key, None)
+            self._fk_check_seconds.pop(key, None)
             self._probe_skips.pop(key, None)
             self._failures.pop(key, None)
             self._tripped.discard(key)
@@ -591,6 +624,11 @@ def record_probe_skip(
 ) -> None:
     """Have the compile summary say that a read was skipped or failed."""
     _sampling_breaker.record_probe_skip(connector, kind, table, column, reason)
+
+
+def execute_fk_check(connector: "SQLDatabase", sql: str) -> pd.DataFrame:
+    """Run a query that validates an inferred FK; see ``fk_check``."""
+    return _sampling_breaker.fk_check(connector, sql)
 
 
 def report_skipped_probes(database_name: str) -> None:
@@ -1006,15 +1044,20 @@ def _store_key_distinct_values(
 ) -> None:
     """Probe and persist the ascending distinct values of suspected key columns."""
     values: dict[str, list[Any]] = {}
+    unread: list[str] = []
     for column_name in sorted(column_names):
         probed = probe_ascending_distinct_values(
             connector, table.get("schema_name"), table["name"], column_name
         )
-        # A skipped read says nothing about the previous exact key list.
-        # Only a successful empty read can clear it.
-        if probed is not None:
+        # A skipped read says nothing about the previous exact key list. Only a
+        # successful empty read can clear it; until then it is kept but marked,
+        # so that no later run mistakes it for current values.
+        if probed is None:
+            unread.append(column_name)
+        else:
             values[column_name] = probed
     store_column_distinct_values(table["id"], values)
+    mark_column_distinct_values_stale(table["id"], unread)
 
 
 def _catalog_names_by_label(

@@ -563,6 +563,7 @@ def find_unlinked_fk_columns(
             s.catalog_column.c.description,
             s.catalog_column.c.sample_values,
             s.catalog_column.c.distinct_values,
+            s.catalog_column.c.distinct_values_stale,
             s.catalog_column.c.data_type,
             s.catalog_column.c.is_unique,
             s.catalog_table.c.id.label("table_id"),
@@ -651,7 +652,8 @@ def fetch_value_key_candidates(database_name: str) -> list[dict[str, Any]]:
     candidate without stored values gets them probed from the warehouse.
 
     Rows carry ``attribute_id``, ``column_id``, ``column_name``, ``data_type``,
-    ``distinct_values``, ``table_id``, ``table_name`` and ``schema_name``.
+    ``distinct_values``, ``distinct_values_stale``, ``table_id``, ``table_name``
+    and ``schema_name``.
     """
     statement = (
         select(
@@ -660,6 +662,7 @@ def fetch_value_key_candidates(database_name: str) -> list[dict[str, Any]]:
             s.catalog_column.c.name.label("column_name"),
             s.catalog_column.c.data_type,
             s.catalog_column.c.distinct_values,
+            s.catalog_column.c.distinct_values_stale,
             s.catalog_table.c.id.label("table_id"),
             s.catalog_table.c.name.label("table_name"),
             s.catalog_schema.c.name.label("schema_name"),
