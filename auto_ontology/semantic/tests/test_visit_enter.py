@@ -3707,22 +3707,39 @@ def test_concurrent_requests_share_one_probe(error: Exception | None) -> None:
     assert len(connector.calls) == 3
 
 
-def test_probe_timeouts_accumulate_across_types_and_tables() -> None:
-    connector = _CappedConnector()
-    for i in range(3):
-        connector.error = TimeoutError("cancelled")
-        assert probe_ascending_distinct_values(connector, "raw", f"t{i}", "id") is None
-        if i < 2:
-            connector.error = None
-            assert _distinct_values_if_low_cardinality(
-                connector, f"raw.t{i}", "status", 25
-            )
+def test_probe_timeouts_in_a_row_count_across_types_and_tables() -> None:
+    connector = _CappedConnector(TimeoutError("cancelled"))
+    probe_ascending_distinct_values(connector, "raw", "t0", "id")
+    _distinct_values_if_low_cardinality(connector, "raw.t1", "status", 25)
+    probe_ascending_distinct_values(connector, "raw", "t2", "id")
     connector.error = None
     assert (
         _distinct_values_if_low_cardinality(connector, "raw.healthy", "status", 25)
         is None
     )
-    assert len(connector.calls) == 5
+    assert len(connector.calls) == 3
+    assert not _sampling_breaker.is_open(connector)
+
+
+def test_a_few_large_tables_do_not_stop_the_probes_of_the_others() -> None:
+    connector = _CappedConnector()
+    for i in range(6):
+        connector.error = TimeoutError("cancelled")
+        assert (
+            probe_ascending_distinct_values(connector, "raw", f"big{i}", "id") is None
+        )
+        connector.error = None
+        assert probe_ascending_distinct_values(connector, "raw", f"t{i}", "id")
+        assert _distinct_values_if_low_cardinality(connector, f"raw.t{i}", "s", 25)
+
+
+def test_a_query_cut_off_while_running_does_not_stop_source_sampling() -> None:
+    """A proxy may drop long queries while the server takes new connections."""
+    lost = Exception("2013 (HY000): Lost connection to MySQL server during query")
+    connector = _CappedConnector(lost)
+    for i in range(_MAX_CONSECUTIVE_SAMPLE_FAILURES + 1):
+        assert probe_ascending_distinct_values(connector, "raw", "t", f"id{i}") is None
+    assert len(connector.calls) == _MAX_CONSECUTIVE_SAMPLE_FAILURES
     assert not _sampling_breaker.is_open(connector)
 
 

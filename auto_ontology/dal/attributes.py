@@ -721,7 +721,7 @@ def fetch_extension_candidates(database_name: str) -> list[dict[str, Any]]:
     all the column's attributes, the one a table extending this one references.
     Rows also carry ``table_id``, ``table_name``, ``schema_id``,
     ``schema_name``, ``description``, ``pk_column_id``, ``pk_column``,
-    ``data_type`` and ``distinct_values``.
+    ``data_type``, ``distinct_values`` and ``distinct_values_stale``.
     """
     attribute = s.column_attribute
     deletable = _compile_may_delete(attribute)
@@ -746,6 +746,7 @@ def fetch_extension_candidates(database_name: str) -> list[dict[str, Any]]:
             s.catalog_column.c.name.label("pk_column"),
             s.catalog_column.c.data_type,
             s.catalog_column.c.distinct_values,
+            s.catalog_column.c.distinct_values_stale,
             func.coalesce(
                 func.array_agg(
                     aggregate_order_by(attribute.c.id, attribute.c.id)

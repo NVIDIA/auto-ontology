@@ -194,7 +194,14 @@ def shortlist_parents(
                 name_rank if name_rank is not None else 2,
                 0 if by_values else 1,
                 parent["table_name"],
-                {**parent, "values_contained": by_values},
+                # Stale lists still shortlist a parent, but the model is told
+                # of containment only when both lists are current.
+                {
+                    **parent,
+                    "values_contained": by_values
+                    and not table.get("distinct_values_stale")
+                    and not parent.get("distinct_values_stale"),
+                },
             )
         )
     ranked.sort(key=lambda item: item[:3])

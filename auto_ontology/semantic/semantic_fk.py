@@ -93,6 +93,7 @@ from auto_ontology.semantic.fk_values import (
 from auto_ontology.semantic.visit_enter import (
     KEY_DISTINCT_VALUES_LIMIT,
     FkCheckBudgetExhausted,
+    defer_fk_column,
     execute_fk_check,
     probe_ascending_distinct_values,
     record_probe_skip,
@@ -712,9 +713,10 @@ class _KeyIndex:
     def refresh_source(self, col: dict[str, Any]) -> None:
         """Re-read an FK column's own values when its stored ones are stale.
 
-        Updates *col* in place. A read that fails leaves it marked stale.
+        Updates *col* in place. A read that fails leaves it marked stale, and
+        so does a PII tag: the values of a tagged column are never read.
         """
-        if not self._probe or not col.get("distinct_values_stale"):
+        if not self._probe or col.get("is_pii") or not col.get("distinct_values_stale"):
             return
         probed = probe_ascending_distinct_values(
             self.connector, col.get("schema_name"), col["table_name"], col["name"]
@@ -724,6 +726,25 @@ class _KeyIndex:
         store_column_distinct_values(col["table_id"], {col["name"]: probed})
         col["distinct_values"] = dump_sample_values(probed)
         col["distinct_values_stale"] = False
+
+    def refresh_stale(self) -> None:
+        """Re-read every key whose stored values are stale, once per run.
+
+        :meth:`stored` offers a key only with values in hand, so without this a
+        stale key nothing else asked for could not be found by its values.
+        """
+        for attribute_id, row in self._rows.items():
+            if not row.get("distinct_values_stale"):
+                continue
+            try:
+                self.values(attribute_id)
+            except Exception:
+                logger.warning(
+                    "resolve_semantic_fks: re-reading %s.%s failed",
+                    row["table_name"],
+                    row["column_name"],
+                    exc_info=True,
+                )
 
     def stored(self) -> list[tuple[dict[str, Any], list[Any]]]:
         """Candidates with values already in hand; never probes."""
@@ -1067,6 +1088,7 @@ def _match_by_values_only(
         return None
     if is_value_search_ambiguous(str(col.get("name") or ""), fk_values):
         return None
+    keys.refresh_stale()
     scored: list[tuple[float, dict[str, Any], list[Any]]] = []
     for row, values in keys.stored():
         if (
@@ -1186,7 +1208,8 @@ def _passes_coincidence_guard(
     FK's range, passes as before. Otherwise its values prove nothing, and the
     meaning-only LLM judgement decides. A PII-tagged FK's range is never read,
     as compilation reads none of its values: unless the names share a word,
-    the meaning decides. An edge the meaning keeps is traced as
+    the meaning decides, as it does when the run has no time left for the
+    range queries. An edge the meaning keeps is traced as
     ``meaning_judged``, with the judgement's reason.
     """
     target = keys.target(attribute_id)
@@ -1201,10 +1224,14 @@ def _passes_coincidence_guard(
     if col.get("is_pii"):
         reason = "the FK is tagged PII, so its range is not read"
     else:
-        share = _dense_key_share(keys.connector, col, target)
-        if share is None or share < _DENSE_KEY_SHARE:
-            return True
-        reason = f"key holds {share:.0%} of the FK's range"
+        try:
+            share = _dense_key_share(keys.connector, col, target)
+        except FkCheckBudgetExhausted:
+            reason = "no time left to read the FK's range"
+        else:
+            if share is None or share < _DENSE_KEY_SHARE:
+                return True
+            reason = f"key holds {share:.0%} of the FK's range"
     label = (
         f"{col.get('table_name')}.{col.get('name')} -> "
         f"{target['table_name']}.{target['column_name']}"
@@ -1266,12 +1293,17 @@ def _dense_key_share(
 
     ``None`` when the FK's values are not integers or a query cannot run: the
     share is defined only over an integer range.
+
+    Raises:
+        FkCheckBudgetExhausted: the run may not query the source any more.
     """
     try:
         bounds = execute_fk_check(connector, _range_sql(connector, col))
     except Exception as exc:
         if _timed_out(exc):
             _record_fk_timeout(connector, "FK coincidence", col, target, exc)
+        if isinstance(exc, FkCheckBudgetExhausted):
+            raise
         logger.info(
             "resolve_semantic_fks [coincidence]: %s.%s range query failed (%s)",
             col.get("table_name"),
@@ -1292,6 +1324,8 @@ def _dense_key_share(
     except Exception as exc:
         if _timed_out(exc):
             _record_fk_timeout(connector, "FK coincidence", col, target, exc)
+        if isinstance(exc, FkCheckBudgetExhausted):
+            raise
         logger.info(
             "resolve_semantic_fks [coincidence]: %s.%s key count failed (%s)",
             target["table_name"],
@@ -1617,7 +1651,12 @@ def _record_fk_timeout(
     target: dict[str, Any],
     exc: Exception,
 ) -> None:
-    """Name an FK check the warehouse gave up on in the compile summary."""
+    """Name an FK check the warehouse gave up on in the compile summary.
+
+    One the spent budget refused never ran, so its column is left to the next run.
+    """
+    if isinstance(exc, FkCheckBudgetExhausted):
+        defer_fk_column(connector, col["id"])
     record_probe_skip(
         connector,
         kind,

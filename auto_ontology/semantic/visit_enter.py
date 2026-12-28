@@ -25,7 +25,10 @@ from psycopg.errors import DeadlockDetected
 from sqlalchemy.exc import DBAPIError
 
 from auto_ontology.connectors import get_connectors
-from auto_ontology.connectors.db_errors import is_infrastructure_error
+from auto_ontology.connectors.db_errors import (
+    is_infrastructure_error,
+    is_lost_during_query,
+)
 from auto_ontology.dal.attributes import merge_column_attribute
 from auto_ontology.dal.datasources import (
     clear_column_values,
@@ -275,11 +278,12 @@ def execute_capped(connector: "SQLDatabase", sql: str) -> pd.DataFrame:
 
 
 # What the optional probes (distinct values, ascending key values) may cost one
-# source in one run. Three timeouts, not necessarily in a row, show that its
-# columns are too large to scan. The total time bounds probes that are slow but
-# succeed; it is a budget of time rather than of columns so that a source which
-# answers quickly is probed in full, however wide its tables are. A probe that
-# is already running when the budget ends is left to finish.
+# source in one run. Three timeouts with no successful probe between them show
+# that its columns are too large to scan; a few large tables among small ones do
+# not. The total time bounds what is left, scattered timeouts included; it is a
+# budget of time rather than of columns so that a source which answers quickly
+# is probed in full, however wide its tables are. A probe that is already
+# running when the budget ends is left to finish.
 _MAX_PROBE_TIMEOUTS = 3
 _MAX_PROBE_SECONDS = 1800
 # What the queries that validate inferred FKs may cost one source in one run.
@@ -354,6 +358,7 @@ class _SamplingCircuitBreaker:
         self._probe_timeouts: dict[str, int] = defaultdict(int)
         self._probe_seconds: dict[str, float] = defaultdict(float)
         self._fk_check_seconds: dict[str, float] = defaultdict(float)
+        self._fk_deferred: dict[str, set[str]] = defaultdict(set)
         self._probe_skips: dict[str, set[tuple[str, str, str, str]]] = defaultdict(set)
         self._count_tripped: set[str] = set()
         self._unique_failures: dict[str, int] = defaultdict(int)
@@ -526,6 +531,8 @@ class _SamplingCircuitBreaker:
         try:
             frame = execute_capped(connector, sql)
             self.record_success(connector)
+            with self._lock:
+                self._probe_timeouts.pop(key, None)
             if frame is not None:
                 values = (
                     []
@@ -565,6 +572,15 @@ class _SamplingCircuitBreaker:
         with self._lock:
             self._probe_skips[self._key(connector)].add((kind, table, column, reason))
 
+    def defer_fk(self, connector: "SQLDatabase", column_id: str) -> None:
+        """Remember an FK column whose check the spent budget refused."""
+        with self._lock:
+            self._fk_deferred[self._key(connector)].add(column_id)
+
+    def deferred_fks(self, database_name: str) -> frozenset[str]:
+        with self._lock:
+            return frozenset(self._fk_deferred.get(database_name.casefold(), ()))
+
     def _probe_failed(
         self,
         connector: "SQLDatabase",
@@ -574,9 +590,12 @@ class _SamplingCircuitBreaker:
         error: Exception,
     ) -> None:
         key = self._key(connector)
-        connection_failure = is_infrastructure_error(error)
+        # A query cut off while it ran is too long for the source, like one that
+        # timed out: the next connection tells whether the source is down.
+        cut_off = is_lost_during_query(error)
+        connection_failure = is_infrastructure_error(error) and not cut_off
         with self._lock:
-            if isinstance(error, TimeoutError) and not connection_failure:
+            if cut_off or (isinstance(error, TimeoutError) and not connection_failure):
                 self._probe_timeouts[key] += 1
             self._probe_skips[key].add((kind, table, column, type(error).__name__))
         if connection_failure:
@@ -605,6 +624,7 @@ class _SamplingCircuitBreaker:
             self._probe_timeouts.pop(key, None)
             self._probe_seconds.pop(key, None)
             self._fk_check_seconds.pop(key, None)
+            self._fk_deferred.pop(key, None)
             self._probe_skips.pop(key, None)
             self._failures.pop(key, None)
             self._tripped.discard(key)
@@ -629,6 +649,16 @@ def record_probe_skip(
 def execute_fk_check(connector: "SQLDatabase", sql: str) -> pd.DataFrame:
     """Run a query that validates an inferred FK; see ``fk_check``."""
     return _sampling_breaker.fk_check(connector, sql)
+
+
+def defer_fk_column(connector: "SQLDatabase", column_id: str) -> None:
+    """Leave an FK column whose check the spent budget refused to the next run."""
+    _sampling_breaker.defer_fk(connector, column_id)
+
+
+def deferred_fk_column_ids(database_name: str) -> frozenset[str]:
+    """The FK columns *database_name*'s run had no budget left to check."""
+    return _sampling_breaker.deferred_fks(database_name)
 
 
 def report_skipped_probes(database_name: str) -> None:

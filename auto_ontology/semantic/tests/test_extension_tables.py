@@ -9,6 +9,7 @@ from __future__ import annotations
 from typing import Any
 from unittest.mock import MagicMock, patch
 
+import pytest
 from auto_ontology.semantic.extension_tables import (
     accept_extensions,
     resolve_extension_tables,
@@ -251,3 +252,16 @@ def test_resolve_never_demotes_a_protected_table() -> None:
 
     assert count == 0
     delete.assert_not_called()
+
+
+@pytest.mark.parametrize("stale", ["crm_accounts", "clients"])
+def test_shortlist_claims_no_containment_on_stale_values(stale: str) -> None:
+    table = _row("crm_accounts", values='["ACC-001", "ACC-002"]')
+    holder = _row("clients", values='["ACC-001", "ACC-002", "ACC-003"]')
+    for row in (table, holder):
+        row["distinct_values_stale"] = row["table_name"] == stale
+
+    (picked,) = shortlist_parents(table, [table, holder], {})
+
+    assert picked["table_name"] == "clients"
+    assert picked["values_contained"] is False

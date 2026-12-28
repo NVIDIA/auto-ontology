@@ -2377,3 +2377,68 @@ def test_fk_checks_stop_when_their_time_budget_is_spent(
     assert "FK join" in caplog.text and "FK check time budget exhausted" in caplog.text
     fk_run.breaker.reset("shop")
     assert semantic_fk._full_counts(keys, _fk_column([1]), "attr") is not None
+
+
+def test_a_pii_tagged_fk_column_is_not_read_again(fk_run: Any) -> None:
+    connector = _warehouse(probe=[888], counts=(1, 1))
+    col = {**_fk_column([777]), "distinct_values_stale": True, "is_pii": True}
+
+    _keys([], connector).refresh_source(col)
+
+    connector.execute.assert_not_called()
+    fk_run.store.assert_not_called()
+    assert col["distinct_values_stale"] is True
+
+
+def test_the_value_only_search_reads_stale_keys_again(fk_run: Any) -> None:
+    values = ["ACC-001", "ACC-002"]
+    stale = {
+        **_key_row("attr", "t", ["OLD-1"], table_name="crm_accounts"),
+        "distinct_values_stale": True,
+    }
+    keys = _keys([stale], _warehouse(probe=values, counts=(2, 2)))
+    with patch.object(semantic_fk, "_llm_pick_hit", return_value="attr") as pick:
+        assert (
+            semantic_fk._match_by_values_only(
+                _fk_column(values, name="acct_ref"),
+                values,
+                keys,
+                semantic_fk._NO_FAMILIES,
+            )
+            == "attr"
+        )
+    assert "ACC-001" in pick.call_args.args[1][0]["text"]
+    fk_run.store.assert_called_once_with("t", {"id": values})
+
+
+@pytest.mark.parametrize("kept", [True, False])
+def test_a_spent_budget_leaves_the_coincidence_guard_to_the_meaning(
+    fk_run: Any, kept: bool
+) -> None:
+    from auto_ontology.semantic import visit_enter
+
+    connector = _warehouse(probe=[1], counts=(1, 1))
+    keys = _keys([_key_row("attr", "t", [1], table_name="comments")], connector)
+    fk_run.breaker._fk_check_seconds["shop"] = visit_enter._MAX_FK_CHECK_SECONDS
+    with patch.object(
+        semantic_fk, "_judge_by_meaning", return_value=(kept, "reason")
+    ) as judge:
+        col = _fk_column([1], name="type")
+        assert semantic_fk._passes_coincidence_guard(keys, col, "attr") is kept
+    judge.assert_called_once()
+    connector.execute.assert_not_called()
+
+
+def test_a_column_the_budget_refused_is_left_to_the_next_run(fk_run: Any) -> None:
+    from auto_ontology.semantic import visit_enter
+
+    timing_out = _warehouse(probe=[1], counts=TimeoutError("cancelled"))
+    keys = _keys([_key_row("attr", "t", [1])], timing_out)
+    assert not semantic_fk._join_returns_rows(keys, _fk_column([1]), "attr")
+    assert visit_enter.deferred_fk_column_ids("Shop") == frozenset()  # it was tried
+
+    fk_run.breaker._fk_check_seconds["shop"] = visit_enter._MAX_FK_CHECK_SECONDS
+    assert not semantic_fk._join_returns_rows(keys, _fk_column([1]), "attr")
+    assert visit_enter.deferred_fk_column_ids("Shop") == {"source-column"}
+    fk_run.breaker.reset("shop")
+    assert visit_enter.deferred_fk_column_ids("shop") == frozenset()

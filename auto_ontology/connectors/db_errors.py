@@ -73,6 +73,10 @@ _CONNECTIVITY_MARKERS = (
     "lost connection to",
 )
 
+# MySQL's 2013. A server or a proxy that drops one long query says this while it
+# still accepts connections, so on its own it does not mean the source is down.
+_LOST_DURING_QUERY_MARKER = "lost connection to mysql server during query"
+
 
 # Literals in the statement are where a marker phrase realistically comes back
 # at us: markers are multi-word English, so they reach an error message as
@@ -158,4 +162,15 @@ def is_infrastructure_error(
     )
 
 
-__all__ = ["is_infrastructure_error", "is_session_lost"]
+def is_lost_during_query(
+    error: BaseException | str, statement: str | None = None
+) -> bool:
+    """Whether the connection was dropped while *statement* was running.
+
+    Also an infrastructure error, but one a long query can cause by itself: a
+    source that is really down refuses the next connection with another error.
+    """
+    return _LOST_DURING_QUERY_MARKER in _diagnosis(error, statement)
+
+
+__all__ = ["is_infrastructure_error", "is_lost_during_query", "is_session_lost"]
