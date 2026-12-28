@@ -11,6 +11,7 @@ import pytest
 from auto_ontology.connectors.db_errors import (
     is_infrastructure_error,
     is_lost_during_query,
+    is_resource_exhausted,
     is_session_lost,
 )
 
@@ -188,3 +189,57 @@ def test_pool_timeout_exception_is_infrastructure() -> None:
     from psycopg_pool import PoolTimeout
 
     assert is_infrastructure_error(PoolTimeout("no free connection"))
+
+
+def _resource_errors() -> list[Exception]:
+    """What each driver raises, built from its own exception classes."""
+    import duckdb
+    import mysql.connector.errors as mysql_errors
+    import psycopg.errors
+    from trino.exceptions import TrinoQueryError
+
+    return [
+        TrinoQueryError(
+            {
+                "errorName": "EXCEEDED_LOCAL_MEMORY_LIMIT",
+                "errorType": "INSUFFICIENT_RESOURCES",
+                "message": "Query exceeded per-node memory limit of 1GB",
+            }
+        ),
+        psycopg.errors.OutOfMemory("out of memory"),
+        psycopg.errors.DiskFull("could not write to file: No space left on device"),
+        mysql_errors.DatabaseError("The table '/tmp/#sql1' is full", errno=1114),
+        duckdb.OutOfMemoryException("failed to allocate data of size 1 GiB"),
+        RuntimeError(
+            "Code: 241. DB::Exception: Query memory limit exceeded. "
+            "(MEMORY_LIMIT_EXCEEDED) (version 25.1)"
+        ),
+        RuntimeError("400 Resources exceeded during query execution: too much memory"),
+        RuntimeError("ORA-01652: unable to extend temp segment by 128"),
+    ]
+
+
+def test_running_out_of_memory_or_disk_is_recognised() -> None:
+    """A cheaper query can still work, so the source is not treated as down."""
+    for error in _resource_errors():
+        assert is_resource_exhausted(error), error
+        assert not is_infrastructure_error(error), error
+
+
+def test_other_failures_are_not_exhausted_resources() -> None:
+    import mysql.connector.errors as mysql_errors
+    from trino.exceptions import TrinoUserError
+
+    errors = [
+        *map(RuntimeError, _SQL_ERRORS + _CONNECTIVITY_ERRORS),
+        TrinoUserError({"errorName": "TYPE_MISMATCH", "errorType": "USER_ERROR"}),
+        mysql_errors.ProgrammingError(
+            "Unknown column 'resources exceeded during query execution'", errno=1054
+        ),
+        OSError(1114, "not MySQL's 1114"),
+    ]
+    for error in errors:
+        assert not is_resource_exhausted(error), error
+
+    statement = "SELECT 1 FROM t WHERE e = '(MEMORY_LIMIT_EXCEEDED)'"
+    assert not is_resource_exhausted(RuntimeError(f"bad: {statement}"), statement)

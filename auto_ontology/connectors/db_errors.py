@@ -87,6 +87,20 @@ _LOST_DURING_QUERY = re.compile(
     + r"lost connection to (?:mysql |mariadb )?server during query\b"
 )
 
+# MySQL: disk full, out of memory, sort memory or resources, temporary table full.
+_MYSQL_RESOURCE_CODES = frozenset({1021, 1037, 1038, 1041, 1114})
+
+# Engines whose driver carries no field for it: ClickHouse's error names, BigQuery,
+# and Oracle's temporary segment, process and PGA memory.
+_RESOURCE_MARKERS = (
+    "(memory_limit_exceeded)",
+    "(not_enough_space)",
+    "resources exceeded during query execution",
+    "ora-01652:",
+    "ora-04030:",
+    "ora-04036:",
+)
+
 
 # Literals in the statement are where a marker phrase realistically comes back
 # at us: markers are multi-word English, so they reach an error message as
@@ -183,4 +197,29 @@ def is_lost_during_query(
     return bool(_LOST_DURING_QUERY.search(_diagnosis(error, statement)))
 
 
-__all__ = ["is_infrastructure_error", "is_lost_during_query", "is_session_lost"]
+def is_resource_exhausted(error: BaseException, statement: str | None = None) -> bool:
+    """Whether the engine ran out of memory or disk while running *statement*.
+
+    The SQL is valid and the source is up; the data was too much for it. Like a
+    timeout, that says nothing about the answer. Not an infrastructure error:
+    a cheaper query can still succeed.
+    """
+    if getattr(error, "error_type", None) == "INSUFFICIENT_RESOURCES":  # Trino
+        return True
+    if str(getattr(error, "sqlstate", None) or "").startswith("53"):  # Postgres
+        return True
+    names = {f"{cls.__module__}.{cls.__name__}" for cls in type(error).__mro__}
+    if "mysql.connector.errors.Error" in names:
+        return getattr(error, "errno", None) in _MYSQL_RESOURCE_CODES
+    if any(name.endswith(".OutOfMemoryException") for name in names):  # DuckDB
+        return True
+    text = _diagnosis(error, statement)
+    return any(marker in text for marker in _RESOURCE_MARKERS)
+
+
+__all__ = [
+    "is_infrastructure_error",
+    "is_lost_during_query",
+    "is_resource_exhausted",
+    "is_session_lost",
+]

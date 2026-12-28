@@ -2578,9 +2578,9 @@ def test_a_marker_phrase_echoed_from_the_sql_is_not_a_timeout() -> None:
     sql = 'SELECT 1 FROM a JOIN b ON a."the connection is closed" = b.id'
     exc = ValueError(f"operator does not exist: integer = text\nLINE 1: {sql}")
 
-    assert semantic_fk._timed_out(exc, sql) is False
-    assert semantic_fk._timed_out(exc) is True  # without the statement it misfires
-    assert semantic_fk._timed_out(ValueError("the connection is closed"), "SELECT 1")
+    assert semantic_fk._gave_up(exc, sql) is False
+    assert semantic_fk._gave_up(exc) is True  # without the statement it misfires
+    assert semantic_fk._gave_up(ValueError("the connection is closed"), "SELECT 1")
 
 
 def test_only_requested_keys_are_probed() -> None:
@@ -2928,10 +2928,19 @@ def _join_warehouse(**replaced: Any) -> MagicMock:
     return connector
 
 
+_OUT_OF_MEMORY = RuntimeError("Code: 241. Exception: (MEMORY_LIMIT_EXCEEDED)")
+
+
 @pytest.mark.parametrize(
-    ("answer", "waits"), [(TimeoutError("cancelled"), True), (pd.DataFrame(), False)]
+    ("answer", "waits"),
+    [
+        (TimeoutError("cancelled"), True),
+        (_OUT_OF_MEMORY, True),
+        (RuntimeError("cannot compare the two types"), False),
+        (pd.DataFrame(), False),
+    ],
 )
-def test_only_a_join_that_times_out_leaves_the_column_waiting(
+def test_only_a_join_the_warehouse_gave_up_on_leaves_the_column_waiting(
     fk_run: Any, answer: Any, waits: bool
 ) -> None:
     created, deferred, merge = _resolve_orders(_join_warehouse(**{"AS hit": answer}))
@@ -3029,6 +3038,30 @@ def test_skipped_checks_of_namesakes_in_two_schemas_are_both_counted(
         "eu.orders",
         "us.orders",
     }
+
+
+def test_a_join_out_of_memory_is_not_repeated_as_text(fk_run: Any) -> None:
+    connector = _join_warehouse(**{"AS hit": _OUT_OF_MEMORY})
+    _resolve_orders(connector)
+    assert connector.execute.call_count == 1
+
+
+def test_a_count_out_of_memory_is_retried_over_fewer_values(fk_run: Any) -> None:
+    connector = _warehouse(probe=[1], counts=(10, 10))
+    answer = connector.execute.side_effect
+    failures = iter([_OUT_OF_MEMORY])
+
+    def execute(sql: str, **kwargs: Any) -> pd.DataFrame:
+        for failure in failures:
+            raise failure
+        return answer(sql, **kwargs)
+
+    connector.execute.side_effect = execute
+    keys = _keys([_key_row("attr", "t", [1])], connector)
+
+    assert semantic_fk._full_counts(keys, _fk_column([1]), "attr") is not None
+    first, second = (call.args[0] for call in connector.execute.call_args_list)
+    assert "LIMIT" not in first and "LIMIT" in second
 
 
 def test_a_linked_column_no_longer_waits(fk_run: Any) -> None:

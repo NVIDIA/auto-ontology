@@ -67,7 +67,10 @@ from sqlglot import exp
 
 from auto_ontology.connectors import get_connectors
 from auto_ontology.connectors.base import SQLDatabase
-from auto_ontology.connectors.db_errors import is_infrastructure_error
+from auto_ontology.connectors.db_errors import (
+    is_infrastructure_error,
+    is_resource_exhausted,
+)
 from auto_ontology.dal.attributes import (
     SemanticFkEvidence,
     fetch_attr_column_contexts,
@@ -1534,8 +1537,8 @@ def _join_returns_rows(
                 " as text" if as_text else "",
                 type(exc).__name__,
             )
-            if _timed_out(exc, sql):
-                # A timeout is not an empty join. Leave the column eligible
+            if _gave_up(exc, sql):
+                # Running out of time or memory is not an empty join. Leave the column eligible
                 # for verification on a later compilation.
                 _record_fk_failure(keys.connector, "FK join", col, target, exc)
                 return None
@@ -1685,7 +1688,7 @@ def _dense_key_share(
     try:
         bounds = execute_fk_check(connector, _range_sql(connector, col))
     except Exception as exc:
-        if _timed_out(exc):
+        if _gave_up(exc):
             _record_fk_failure(connector, "FK coincidence", col, target, exc)
         if isinstance(exc, FkCheckBudgetExhausted):
             raise
@@ -1707,7 +1710,7 @@ def _dense_key_share(
             connector, _keys_in_range_sql(connector, target, low, high)
         )
     except Exception as exc:
-        if _timed_out(exc):
+        if _gave_up(exc):
             _record_fk_failure(connector, "FK coincidence", col, target, exc)
         if isinstance(exc, FkCheckBudgetExhausted):
             raise
@@ -1994,8 +1997,8 @@ def _full_counts(
                     f" over {limit} values" if limit else "",
                     type(exc).__name__,
                 )
-                timed_out = _timed_out(exc, sql)
-                if timed_out:
+                gave_up = _gave_up(exc, sql)
+                if gave_up:
                     # Before the return below: a retry the spent budget refused
                     # has to leave the column to the next run.
                     _record_fk_failure(
@@ -2005,11 +2008,11 @@ def _full_counts(
                         target,
                         exc,
                     )
-                if defer and (limit or (timed_out and not capped)):
+                if defer and (limit or (gave_up and not capped)):
                     defer_fk_column(keys.connector, col["id"])
                 if limit:
                     return None
-                if not timed_out:
+                if not gave_up:
                     break
                 if not capped:
                     return None
@@ -2027,8 +2030,10 @@ def _full_counts(
     return None
 
 
-def _timed_out(exc: BaseException, statement: str | None = None) -> bool:
+def _gave_up(exc: BaseException, statement: str | None = None) -> bool:
     """Whether *exc* is the warehouse giving up, not the SQL being wrong.
+
+    It ran out of time, memory or disk, or the connection was lost.
 
     Pass the *statement* that was executed: drivers echo it in their errors, and
     a marker phrase inside the SQL is not a diagnosis.
@@ -2037,6 +2042,7 @@ def _timed_out(exc: BaseException, statement: str | None = None) -> bool:
     return (
         isinstance(exc, TimeoutError)
         or is_infrastructure_error(exc, statement)
+        or is_resource_exhausted(exc, statement)
         or "timeout" in text
         or "timed out" in text
     )
