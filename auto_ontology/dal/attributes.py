@@ -654,6 +654,18 @@ def fetch_value_key_candidates(database_name: str) -> list[dict[str, Any]]:
     Rows carry ``attribute_id``, ``column_id``, ``column_name``, ``data_type``,
     ``distinct_values``, ``table_id``, ``table_name`` and ``schema_name``.
     """
+    owners = (
+        s.column__has_attribute.join(
+            s.catalog_column,
+            s.catalog_column.c.id == s.column__has_attribute.c.column_id,
+        )
+        .join(s.catalog_table, s.catalog_table.c.id == s.catalog_column.c.table_id)
+        .join(s.catalog_schema, s.catalog_schema.c.id == s.catalog_table.c.schema_id)
+        .join(
+            s.catalog_database,
+            s.catalog_database.c.id == s.catalog_schema.c.database_id,
+        )
+    )
     statement = (
         select(
             func.min(s.column__has_attribute.c.attribute_id).label("attribute_id"),
@@ -665,20 +677,7 @@ def fetch_value_key_candidates(database_name: str) -> list[dict[str, Any]]:
             s.catalog_table.c.name.label("table_name"),
             s.catalog_schema.c.name.label("schema_name"),
         )
-        .select_from(
-            s.column__has_attribute.join(
-                s.catalog_column,
-                s.catalog_column.c.id == s.column__has_attribute.c.column_id,
-            )
-            .join(s.catalog_table, s.catalog_table.c.id == s.catalog_column.c.table_id)
-            .join(
-                s.catalog_schema, s.catalog_schema.c.id == s.catalog_table.c.schema_id
-            )
-            .join(
-                s.catalog_database,
-                s.catalog_database.c.id == s.catalog_schema.c.database_id,
-            )
-        )
+        .select_from(owners)
         .where(
             s.catalog_database.c.name == database_name,
             s.catalog_column.c.is_unique.is_(True),
@@ -1115,6 +1114,9 @@ def merge_semantic_fk(
     src_column_id: str,
     tgt_attr_id: str,
     evidence: SemanticFkEvidence | None = None,
+    *,
+    expected_owner: str | None = None,
+    expected_declarations: frozenset[str] = frozenset(),
 ) -> bool:
     """Point a column at the attribute it references. Idempotent.
 
@@ -1130,8 +1132,40 @@ def merge_semantic_fk(
     Refuses as well when either end is a column flagged ``is_not_useful``.
 
     *evidence* is stored with a new edge only; an existing edge keeps the
-    evidence it was written with.
+    evidence it was written with. If a warehouse check supplied an owner,
+    hold that link through insertion. A concurrent replacement must either
+    finish first (and invalidate this proof) or see the new inference.
     """
+    with write_transaction():
+        if expected_owner is not None:
+            owners = s.column__has_attribute
+            # Read declarations and ownership in the same statement. Main
+            # resolution can fall back from a known, unattributed FK target,
+            # so the declarations must match those seen at nomination.
+            fk = s.column__foreign_key
+            rows = store().query_read(
+                select(owners.c.column_id, fk.c.target_column_id)
+                .select_from(
+                    owners.outerjoin(fk, fk.c.source_column_id == src_column_id)
+                )
+                .where(owners.c.attribute_id == tgt_attr_id)
+                .order_by(owners.c.column_id)
+                .with_for_update(read=True, key_share=True, of=owners)
+            )
+            if expected_owner not in {row["column_id"] for row in rows}:
+                return False
+            if {
+                row["target_column_id"]
+                for row in rows
+                if row["target_column_id"] is not None
+            } != expected_declarations:
+                return False
+        return _store_semantic_fk(src_column_id, tgt_attr_id, evidence)
+
+
+def _store_semantic_fk(
+    src_column_id: str, tgt_attr_id: str, evidence: SemanticFkEvidence | None
+) -> bool:
     if not _same_database(src_column_id, tgt_attr_id):
         logger.warning(
             "merge_semantic_fk: refusing cross-database edge %s -> %s",
@@ -1223,7 +1257,9 @@ def fetch_semantic_fk_join_groups(database_name: str) -> list[dict[str, Any]]:
             .join(target_table, target_table.c.id == target_column.c.table_id)
             .join(target_schema, target_schema.c.id == target_table.c.schema_id)
         )
-        .where(source_database.c.name == database_name)
+        .where(
+            source_database.c.name == database_name,
+        )
         .order_by(
             source_table.c.id,
             s.column__semantic_fk.c.attribute_id,
@@ -1237,12 +1273,12 @@ def fetch_semantic_fk_join_groups(database_name: str) -> list[dict[str, Any]]:
 def set_semantic_fk_join_defaults(
     edges: list[tuple[str, str]],
     enabled: set[tuple[str, str]],
-) -> None:
-    """Atomically enable exactly *enabled* among the ``(column_id, attribute_id)`` *edges*."""
+) -> bool:
+    """Set this batch atomically. False means no row was updated; recheck the election."""
     if not enabled <= set(edges):
         raise ValueError("Enabled semantic FKs must be among the edges being set")
     if not edges:
-        return
+        return True
     edge_key = tuple_(
         s.column__semantic_fk.c.column_id, s.column__semantic_fk.c.attribute_id
     )
@@ -1256,7 +1292,7 @@ def set_semantic_fk_join_defaults(
         )
     )
     with write_transaction():
-        store().query_write(statement)
+        return bool(store().query_write(statement.returning(literal(1))))
 
 
 def _column_path_select(link_table):

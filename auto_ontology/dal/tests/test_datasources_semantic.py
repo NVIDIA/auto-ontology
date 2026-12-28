@@ -600,6 +600,10 @@ def test_columns_whose_count_could_not_run_are_linked_by_a_later_compile(
     count = MagicMock(side_effect=TimeoutError("statement timeout"))
 
     def execute(sql: str) -> pd.DataFrame:
+        if "duplicate_key" in sql:
+            return pd.DataFrame()
+        if "joined_rows" in sql:
+            return pd.DataFrame([[2, 2, 2]])
         if "COUNT(*)" in sql:
             return count()
         return pd.DataFrame({"v": [1000, 1003] if "DISTINCT" in sql else [1]})
@@ -796,6 +800,32 @@ def test_a_table_of_only_its_own_key_columns_gets_its_term_back(
     finally:
         store().query_write(
             s.catalog_database.delete().where(s.catalog_database.c.id == w.db)
+        )
+
+
+def test_table_keys_include_termed_tables_and_scope_to_one_database(
+    world: World,
+) -> None:
+    """Every table's key, compiled or not, and only from the database asked for."""
+    _add(s.catalog_table, schema_id=world.schema, name="ledger", pk=["entry_id"])
+    _link(
+        s.table__term,
+        table_id=world.tables["orders"],
+        term_id=world.term("Order"),
+    )
+    other_db = _add(s.catalog_database, name=f"{world.prefix}-other")
+    other_schema = _add(s.catalog_schema, database_id=other_db, name="shop")
+    _add(s.catalog_table, schema_id=other_schema, name="elsewhere", pk=["id"])
+    try:
+        rows = d.fetch_table_keys(world.prefix)
+
+        by_name = {row["name"]: row for row in rows}
+        assert set(by_name) == {"customers", "orders", "order_tag", "tags", "ledger"}
+        assert by_name["ledger"]["pk"] == ["entry_id"]
+        assert by_name["ledger"]["schema_name"] == "shop"
+    finally:
+        store().query_write(
+            s.catalog_database.delete().where(s.catalog_database.c.id == other_db)
         )
 
 

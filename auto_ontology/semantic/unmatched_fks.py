@@ -60,13 +60,12 @@ def attach_unmatched_fk_columns(
     excluded_table_ids: frozenset[str] = frozenset(),
     deferred_column_ids: frozenset[str] = frozenset(),
 ) -> int:
-    """Attach every unlinked suspected FK column of *database_name*.
+    """Attach unlinked suspected FK columns that do not need more verification.
 
     The term step assigns every column it is given, so once all tables went
     through ``process_table`` a column with no ColumnAttribute is a suspected
-    FK that resolution did not link. Those in *deferred_column_ids* could not
-    be checked and stay unlinked, so a later compile can retry them. Returns
-    the number of ColumnAttributes written.
+    FK that resolution did not link. Keep inconclusive columns unlinked so a
+    later compile can retry them. Return the number of attributes written.
     """
     by_table: dict[str, set[str]] = defaultdict(set)
     for row in find_unlinked_fk_columns(
