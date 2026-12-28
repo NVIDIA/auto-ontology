@@ -1169,6 +1169,26 @@ def test_curated_sql_attributes_are_released_before_any_removal(
     assert order == ["release", "find orphans", "delete"]
 
 
+def test_an_edited_supplement_loses_its_old_notes_before_the_stages(
+    dal: dict[str, MagicMock],
+) -> None:
+    sup.remove_stale_supplements("gfn")
+
+    tables = {row["table_id"] for row in _catalog_rows()}
+    dal["replace_supplement_notes"].assert_called_once_with("p1", tables, [])
+    dal["fetch_orphan_supplement_sql_attributes"].assert_called_once()
+
+
+def test_a_supplement_classified_in_its_current_text_keeps_its_notes(
+    dal: dict[str, MagicMock],
+) -> None:
+    _retry(dal, {"notes": [], "dropped": [], "sql_attributes": [], "redo": []})
+
+    sup.remove_stale_supplements("gfn")
+
+    dal["replace_supplement_notes"].assert_not_called()
+
+
 def test_an_sql_attribute_curated_meanwhile_is_kept(dal: dict[str, MagicMock]) -> None:
     dal["fetch_orphan_supplement_sql_attributes"].return_value = ["gone1"]
     dal["lock_uncurated_sql_attribute"].return_value = False

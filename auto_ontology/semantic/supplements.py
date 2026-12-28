@@ -458,6 +458,33 @@ class SupplementDigestCounts:
     redescribed: int = 0
 
 
+def remove_stale_supplements(database_name: str) -> None:
+    """Remove what no Supplement's current text says, before the stages read the notes.
+
+    That is everything of a deleted Supplement (:func:`remove_deleted_supplements`)
+    and the notes in *database_name* of one whose current text it has not
+    classified yet: they say what the old text did. A digest that failed after
+    classifying keeps its notes, which are already the new text's.
+    """
+    remove_deleted_supplements()
+    stale = [
+        supplement["id"]
+        for supplement in fetch_undigested_supplements(database_name)
+        if (supplement.get("previous") or {}).get("pending") is None
+    ]
+    if not stale:
+        return
+    tables = {row["table_id"] for row in fetch_supplement_catalog(database_name)}
+    for prompt_id in stale:
+        replace_supplement_notes(prompt_id, tables, [])
+    logger.info(
+        "Supplements: cleared the notes of %d edited Supplement(s) in %r until "
+        "their digest",
+        len(stale),
+        database_name,
+    )
+
+
 def remove_deleted_supplements() -> None:
     """Remove the notes and SqlAttributes of Supplements that were deleted.
 

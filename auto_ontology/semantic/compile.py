@@ -22,7 +22,7 @@ from auto_ontology.semantic.semantic_fk import resolve_semantic_fks
 from auto_ontology.semantic.supplements import (
     SupplementDigestCounts,
     digest_supplements,
-    remove_deleted_supplements,
+    remove_stale_supplements,
 )
 from auto_ontology.semantic.term_families import resolve_term_families
 from auto_ontology.semantic.unmatched_fks import attach_unmatched_fk_columns
@@ -78,7 +78,6 @@ def _digest_supplements(database_name: str) -> SupplementDigestCounts:
             logger.info(
                 "Skipping the Supplement digest — supplement_digest_enabled is off"
             )
-            remove_deleted_supplements()
             return SupplementDigestCounts()
         logger.info("=" * 60)
         logger.info("Digesting Supplements…")
@@ -127,6 +126,13 @@ def _run_semantic_compilation(
         database_name,
     )
     logger.info("=" * 60)
+
+    try:
+        remove_stale_supplements(database_name)
+    except Exception:
+        logger.exception(
+            "Removing stale Supplement notes failed; the compile goes on without it"
+        )
 
     # A failed table must fail the pass, but the stages below still run: they
     # build on the tables that did compile. The error is re-raised once those

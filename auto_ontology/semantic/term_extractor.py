@@ -319,6 +319,7 @@ def _label_remaining_columns(
     description: str,
     specs: list[ColumnAttributeSpec],
     domain_block: str,
+    notes: str = "",
 ) -> int:
     """Label the columns past the first batch with follow-up calls.
 
@@ -365,7 +366,7 @@ def _label_remaining_columns(
                 f"Candidate columns (assign each to exactly one Term above with a "
                 f"display_name):\n"
                 + "\n".join(_format_spec_line(spec) for spec in pending)
-                + f"\n{domain_block}"
+                + f"\n{domain_block}{notes}"
             )
             result = invoke_with_structured_output(
                 get_llm_client(temperature=0.0, max_tokens=TERM_MAX_TOKENS),
@@ -457,6 +458,7 @@ def extract_term(
             + "\n".join(_short_spec_line(s) for s in remaining)
             + "\n"
         )
+    notes = notes_block(ctx.get("notes", []))
     prompt = (
         f"Table: {table['name']}\n"
         f"Description: {description}\n"
@@ -464,7 +466,7 @@ def extract_term(
         f"{spec_lines}\n"
         f"{later_block}"
         f"{domain_block}"
-        f"{notes_block(ctx.get('notes', []))}"
+        f"{notes}"
     )
     result = invoke_with_structured_output(
         get_llm_client(temperature=0.0, max_tokens=TERM_MAX_TOKENS),
@@ -492,6 +494,7 @@ def extract_term(
             description=description,
             specs=remaining,
             domain_block=domain_block,
+            notes=notes,
         )
         # A Term proposed for later columns whose follow-up then failed holds
         # nothing; those columns are still on the first Term.

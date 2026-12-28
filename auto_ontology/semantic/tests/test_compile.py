@@ -23,7 +23,7 @@ def _every_stage_on(monkeypatch: pytest.MonkeyPatch) -> None:
         "digest_supplements",
         MagicMock(return_value=SupplementDigestCounts()),
     )
-    monkeypatch.setattr(semantic_compile, "remove_deleted_supplements", MagicMock())
+    monkeypatch.setattr(semantic_compile, "remove_stale_supplements", MagicMock())
 
 
 def _stub_stages(events: list[str]) -> list[object]:
@@ -124,7 +124,7 @@ def test_a_failed_supplement_digest_does_not_fail_the_compilation(
     assert "0 Supplement(s) digested" in caplog.text
 
 
-def test_deleted_supplements_are_removed_with_the_digest_off(
+def test_stale_supplements_are_removed_first_with_the_digest_off(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(
@@ -133,6 +133,9 @@ def test_deleted_supplements_are_removed_with_the_digest_off(
         lambda key: key != "supplement_digest_enabled",
     )
     events: list[str] = []
+    semantic_compile.remove_stale_supplements.side_effect = lambda db: events.append(
+        f"stale {db}"
+    )
     patches = _stub_stages(events)
     with patch.object(semantic_compile, "is_cancelled", return_value=False):
         for p in patches:
@@ -144,7 +147,25 @@ def test_deleted_supplements_are_removed_with_the_digest_off(
                 p.stop()
 
     assert "digest" not in events
-    semantic_compile.remove_deleted_supplements.assert_called_once_with()
+    assert events[:2] == ["stale dbx", "tables"]
+
+
+def test_a_failed_stale_removal_does_not_stop_the_compile(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    semantic_compile.remove_stale_supplements.side_effect = RuntimeError("db down")
+    events: list[str] = []
+    patches = _stub_stages(events)
+    with patch.object(semantic_compile, "is_cancelled", return_value=False):
+        for p in patches:
+            p.start()
+        try:
+            semantic_compile._run_semantic_compilation("dbx")
+        finally:
+            for p in patches:
+                p.stop()
+
+    assert "tables" in events
 
 
 def test_fallback_report_runs_after_unmatched_fk_can_create_a_term(

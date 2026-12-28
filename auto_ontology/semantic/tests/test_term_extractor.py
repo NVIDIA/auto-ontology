@@ -346,6 +346,21 @@ def test_columns_past_the_first_batch_are_labelled_by_follow_up_calls(
     assert "Sales Order" in second and "Sold To Party" in second
 
 
+def test_supplement_notes_reach_the_follow_up_prompts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake = _FakeModel([RawColumnAssignments(assignments=[])] * 4)
+    monkeypatch.setattr(term_extractor, "TERM_COLUMN_BATCH_SIZE", 2)
+    monkeypatch.setattr(term_extractor, "get_llm_client", fake.client)
+    monkeypatch.setattr(term_extractor, "invoke_with_structured_output", fake.invoke)
+    ctx = {"notes": [{"column_id": "c5", "column_name": "c5", "text": "In EUR."}]}
+
+    term_extractor.extract_term({"name": "vbak"}, ctx, _wide_specs(5))
+
+    follow_ups = [p for name, p, _ in fake.calls if name == "RawColumnAssignments"]
+    assert follow_ups and all("- c5: In EUR." in p for p in follow_ups)
+
+
 def test_a_failed_follow_up_keeps_column_names_and_is_not_a_placeholder(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
