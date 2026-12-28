@@ -70,6 +70,7 @@ from auto_ontology.connectors.base import SQLDatabase
 from auto_ontology.connectors.db_errors import (
     is_infrastructure_error,
     is_resource_exhausted,
+    is_timeout_error,
 )
 from auto_ontology.dal.attributes import (
     SemanticFkEvidence,
@@ -1230,7 +1231,8 @@ def _confirm_by_values(
             if (
                 attribute_id == selected
                 and counts
-                and counts.complete
+                # A capped count cannot be judged, only reported on the trace.
+                and (counts.complete or trace is not None)
                 and _beats_chance(
                     keys,
                     col,
@@ -1239,6 +1241,7 @@ def _confirm_by_values(
                     counts.matched,
                     counts.total,
                     trim=trim,
+                    complete=counts.complete,
                     trace=trace,
                 )
             ):
@@ -1692,6 +1695,7 @@ def _beats_chance(
     total: int,
     *,
     trim: bool = False,
+    complete: bool = True,
     trace: _Trace | None = None,
 ) -> bool:
     """Whether the pick's low containment is still far more than chance.
@@ -1706,7 +1710,9 @@ def _beats_chance(
     Every comparison is counted over all of the FK's values, like the pick's
     share: one that times out is left out rather than counted over a capped
     subset, whose rate would not be comparable. Without a comparison the pick
-    is not taken, and *trace* is marked unchecked when one did not finish.
+    is not taken, and *trace* is marked unchecked when one did not finish. For
+    the same reason a pick whose own count was capped (*complete* false) is not
+    taken but marked unchecked, when there is something to compare it with.
     """
     target = keys.target(attribute_id)
     if target is None or matched < _MIN_MATCHED_VALUES:
@@ -1745,6 +1751,10 @@ def _beats_chance(
             )
             for decoy in _decoys(keys, col, attribute_id, fk_values)
         ]
+    if not complete:
+        if comparisons and trace is not None:
+            trace.unchecked = True
+        return False
     best: float | None = None
     for compare in comparisons:
         counts = compare()
@@ -1927,13 +1937,11 @@ def _gave_up(exc: BaseException, statement: str | None = None) -> bool:
     Pass the *statement* that was executed: drivers echo it in their errors, and
     a marker phrase inside the SQL is not a diagnosis.
     """
-    text = str(exc).lower()
     return (
         isinstance(exc, TimeoutError)
         or is_infrastructure_error(exc, statement)
         or is_resource_exhausted(exc, statement)
-        or "timeout" in text
-        or "timed out" in text
+        or is_timeout_error(exc, statement)
     )
 
 
