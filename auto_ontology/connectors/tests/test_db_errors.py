@@ -27,6 +27,11 @@ _CONNECTIVITY_ERRORS = [
     "TTransportException: Could not connect to hive.pdx-aws.data.nvidia.com:10000",
     "No connector available to execute SQL.",
     "Temporary failure in name resolution",
+    "couldn't get a connection after 30.00 sec",
+    "server closed the connection unexpectedly\n\tThis probably means the server "
+    "terminated abnormally",
+    "consuming input failed: server closed the connection unexpectedly",
+    "the connection is closed",
 ]
 
 # These are the whole point of the distinction: each one is plausibly fixed by
@@ -157,3 +162,10 @@ def test_stripping_a_literal_cannot_splice_a_marker_into_existence() -> None:
     error = "cannot resolve 'connect'ion ref'used'"
 
     assert not is_infrastructure_error(error, statement)
+
+
+def test_pool_timeout_exception_is_infrastructure() -> None:
+    """psycopg_pool's own exception type is recognised, not just its message."""
+    from psycopg_pool import PoolTimeout
+
+    assert is_infrastructure_error(PoolTimeout("no free connection"))

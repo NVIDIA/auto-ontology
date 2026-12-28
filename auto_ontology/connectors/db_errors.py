@@ -55,6 +55,12 @@ _CONNECTIVITY_MARKERS = (
     "ttransportexception",
     "socket is closed",
     "socket timed out",
+    # psycopg_pool giving up waiting for a free connection.
+    "couldn't get a connection",
+    # psycopg's wording for a connection the server dropped.
+    "server closed the connection",
+    "consuming input failed",
+    "the connection is closed",
     "name or service not known",
     "temporary failure in name resolution",
     # Microsoft ODBC drivers (Fabric, SQL Server).
@@ -137,6 +143,10 @@ def is_infrastructure_error(
     join, a syntax error -- so a caller that retries on False keeps retrying
     exactly the cases where retrying has a point.
     """
+    if isinstance(error, BaseException) and any(
+        cls.__name__ == "PoolTimeout" for cls in type(error).__mro__
+    ):
+        return True
     text = _diagnosis(error, statement)
     return any(
         marker in text for marker in _SESSION_LOST_MARKERS + _CONNECTIVITY_MARKERS

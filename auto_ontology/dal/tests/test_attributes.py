@@ -22,6 +22,7 @@ import pytest
 pytest.importorskip("sqlalchemy")
 
 from sqlalchemy import func, select  # noqa: E402
+from sqlalchemy.dialects.postgresql import insert  # noqa: E402
 
 from auto_ontology.dal import attributes as a  # noqa: E402
 from auto_ontology.dal import datasources as d  # noqa: E402
@@ -279,6 +280,233 @@ def test_a_join_on_padded_values_is_marked_to_trim(world) -> None:
     hops = a.find_join_path(world.columns["m_cast.pid"], world.columns["person.pid"])
 
     assert [hop["trim"] for hop in hops] == [True]
+
+
+def _superstore_keys(world: World, constraint_name: str | None = "fk_1") -> None:
+    """``orders`` declares ``(product_id, region) REFERENCES product``; the
+    route crosses it over ``product_id`` alone, as a semantic FK."""
+    world.table("product", pk=["product_id", "region"])
+    world.column("product", "product_id", 1)
+    world.column("product", "region", 2)
+    world.table("orders")
+    world.column("orders", "product_id", 1)
+    world.column("orders", "region", 2)
+    world.attribute("product-id", owner="product.product_id")
+    world.references("orders.product_id", "product-id")
+    for name in ("product_id", "region"):
+        _declare_fk(world, f"orders.{name}", f"product.{name}", constraint_name)
+
+
+def _declare_fk(world: World, source: str, target: str, *names: str | None) -> None:
+    """A declared foreign-key pair, belonging to each named constraint."""
+    pair = {
+        "source_column_id": world.columns[source],
+        "target_column_id": world.columns[target],
+    }
+    store().query_write(
+        insert(s.column__foreign_key).values(**pair).on_conflict_do_nothing()
+    )
+    for name in names:
+        if name:
+            _link(s.column__foreign_key_constraint, **pair, constraint_name=name)
+
+
+def test_a_hop_over_a_declared_composite_key_carries_its_other_columns(
+    world: World,
+) -> None:
+    _superstore_keys(world)
+
+    hops = a.find_join_path(
+        world.columns["orders.product_id"], world.columns["product.product_id"]
+    )
+
+    assert [hop["also"] for hop in hops] == [
+        [
+            {
+                "source_column": "region",
+                "source_type": "",
+                "target_column": "region",
+                "target_type": "",
+                "trim": False,
+            }
+        ]
+    ]
+
+
+def test_a_route_crossing_a_composite_key_backwards_is_oriented_too(
+    world: World,
+) -> None:
+    _superstore_keys(world)
+
+    hops = a.find_join_path(
+        world.columns["product.product_id"], world.columns["orders.product_id"]
+    )
+
+    assert [(h["source_table"], h["also"][0]["source_column"]) for h in hops] == [
+        ("product", "region")
+    ]
+
+
+def test_unnamed_foreign_key_pairs_are_not_taken_for_one_key(world: World) -> None:
+    """Two keys to one table (``from_airport``, ``to_airport``) look the same
+    as one composite key unless the source names the constraint."""
+    _superstore_keys(world, constraint_name=None)
+
+    hops = a.find_join_path(
+        world.columns["orders.product_id"], world.columns["product.product_id"]
+    )
+
+    assert hops and all("also" not in hop for hop in hops)
+
+
+def _flights_to_airports(world: World) -> None:
+    """``flights`` declares two keys onto ``airports (code, region)``:
+    ``fk_origin (origin_code, region)`` and ``fk_dest (dest_code, region)``,
+    which share the ``region`` pair."""
+    world.table("airports", pk=["code", "region"])
+    world.column("airports", "code", 1)
+    world.column("airports", "region", 2)
+    world.table("flights")
+    for position, name in enumerate(("origin_code", "dest_code", "region"), 1):
+        world.column("flights", name, position)
+    world.attribute("airport-code", owner="airports.code")
+    world.references("flights.origin_code", "airport-code")
+    world.references("flights.dest_code", "airport-code")
+    _declare_fk(world, "flights.origin_code", "airports.code", "fk_origin")
+    _declare_fk(world, "flights.dest_code", "airports.code", "fk_dest")
+    _declare_fk(world, "flights.region", "airports.region", "fk_origin", "fk_dest")
+
+
+def _other_pairs(world: World) -> dict[str, list[str]]:
+    """Each flights column's crossing onto airports, and the key columns it adds."""
+    found = a._composite_key_pairs({world.tables["flights"], world.tables["airports"]})
+    target = {"origin_code": "code", "dest_code": "code", "region": "region"}
+    return {
+        source: [
+            p["source_column"]
+            for p in found.get(
+                (world.columns[f"flights.{source}"], world.columns[f"airports.{t}"]),
+                [],
+            )
+        ]
+        for source, t in target.items()
+    }
+
+
+def test_two_keys_sharing_a_pair_each_join_on_their_own_columns(
+    world: World,
+) -> None:
+    """Each key's own pair adds the shared region; the shared pair, which
+    cannot say which key it means, adds neither key's code."""
+    _flights_to_airports(world)
+
+    assert _other_pairs(world) == {
+        "origin_code": ["region"],
+        "dest_code": ["region"],
+        "region": [],
+    }
+
+
+def test_a_pair_also_in_a_one_column_key_keeps_its_one_column_join(
+    world: World,
+) -> None:
+    """``fk_x (x)`` and ``fk_xy (x, y)``: a join over x alone may be fk_x's,
+    which A = (1, NULL), B = (1, 2) satisfies but ``AND a.y = b.y`` does not."""
+    world.table("b", pk=["x"])
+    world.column("b", "x", 1)
+    world.column("b", "y", 2)
+    world.table("a")
+    world.column("a", "x", 1)
+    world.column("a", "y", 2)
+    _declare_fk(world, "a.x", "b.x", "fk_x", "fk_xy")
+    _declare_fk(world, "a.y", "b.y", "fk_xy")
+
+    found = a._composite_key_pairs({world.tables["a"], world.tables["b"]})
+
+    assert (world.columns["a.x"], world.columns["b.x"]) not in found
+    assert [
+        p["source_column"] for p in found[(world.columns["a.y"], world.columns["b.y"])]
+    ] == ["x"]
+
+
+def test_ingest_keeps_both_keys_that_share_a_pair(world: World) -> None:
+    import pandas as pd
+
+    from auto_ontology.catalog.store import schemas as store_schemas
+
+    world.table("airports", pk=["code", "region"])
+    world.column("airports", "code", 1)
+    world.column("airports", "region", 2)
+    world.table("flights")
+    for position, name in enumerate(("origin_code", "dest_code", "region"), 1):
+        world.column("flights", name, position)
+
+    def ingest(keys: dict[str, list[tuple[str, str]]]) -> None:
+        rows = [
+            {
+                "table_schema": "public",
+                "table_name": "flights",
+                "column_name": source,
+                "referenced_schema": "public",
+                "referenced_table": "airports",
+                "referenced_column": target,
+                "constraint_name": name,
+            }
+            for name, pairs in keys.items()
+            for source, target in pairs
+        ]
+        store_schemas.add_fks(
+            pd.DataFrame(rows), pd.Timestamp.now(tz="UTC"), f"{world.prefix}-shopdb"
+        )
+
+    def keys() -> dict[str, list[str]]:
+        return {
+            tuple(p["source_column"] for p in key["pairs"])[0]: [
+                p["source_column"] for p in key["pairs"]
+            ]
+            for key in d.fetch_composite_foreign_keys([world.tables["flights"]])
+        }
+
+    origin = [("origin_code", "code"), ("region", "region")]
+    dest = [("dest_code", "code"), ("region", "region")]
+    ingest({"fk_origin": origin, "fk_dest": dest})
+    assert keys() == {
+        "origin_code": ["origin_code", "region"],
+        "dest_code": ["dest_code", "region"],
+    }
+
+    # The warehouse dropped fk_dest: region keeps only fk_origin's name.
+    ingest({"fk_origin": origin})
+    assert keys() == {"origin_code": ["origin_code", "region"]}
+
+
+def test_the_rendered_predicates_of_two_keys_sharing_a_pair(world: World) -> None:
+    _flights_to_airports(world)
+    found = a._composite_key_pairs({world.tables["flights"], world.tables["airports"]})
+
+    conditions = {
+        role: react_catalog._hop_text(
+            {
+                "source_schema": "public",
+                "source_table": "flights",
+                "source_column": role,
+                "target_schema": "public",
+                "target_table": "airports",
+                "target_column": "code",
+                "also": found[
+                    (world.columns[f"flights.{role}"], world.columns["airports.code"])
+                ],
+            }
+        )
+        for role in ("origin_code", "dest_code")
+    }
+
+    assert conditions == {
+        "origin_code": "public.flights.origin_code = public.airports.code "
+        "AND public.flights.region = public.airports.region",
+        "dest_code": "public.flights.dest_code = public.airports.code "
+        "AND public.flights.region = public.airports.region",
+    }
 
 
 def test_a_hop_carries_each_sides_data_type(world) -> None:

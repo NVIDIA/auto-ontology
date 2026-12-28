@@ -874,6 +874,7 @@ class DatabricksDatabase(SQLDatabase):
         "referenced_schema",
         "referenced_table",
         "referenced_column",
+        "constraint_name",
     ]
 
     def _describe_pass(self, schema: str) -> tuple[pd.DataFrame, ...]:
@@ -994,9 +995,14 @@ class DatabricksDatabase(SQLDatabase):
                 column_frames.append(pd.DataFrame(frame))
                 described_relations.add((row_schema, table_name))
 
-                for _name, definition in self._describe_constraints(described):
+                for name, definition in self._describe_constraints(described):
                     self._collect_constraint(
-                        definition, row_schema, table_name, pk_rows, fk_rows
+                        definition,
+                        row_schema,
+                        table_name,
+                        pk_rows,
+                        fk_rows,
+                        constraint_name=name,
                     )
 
                 try:
@@ -1046,6 +1052,7 @@ class DatabricksDatabase(SQLDatabase):
         table_name: str,
         pk_rows: list[dict[str, Any]],
         fk_rows: list[dict[str, Any]],
+        constraint_name: str | None = None,
     ) -> None:
         """Append the rows one constraint definition contributes."""
         primary = _PRIMARY_KEY_RE.search(definition)
@@ -1082,6 +1089,7 @@ class DatabricksDatabase(SQLDatabase):
                     "referenced_schema": referenced_schema or schema,
                     "referenced_table": referenced_table,
                     "referenced_column": referenced,
+                    "constraint_name": constraint_name,
                 }
             )
 
@@ -1397,7 +1405,8 @@ class DatabricksDatabase(SQLDatabase):
                     foreign_keys.column_name,
                     referenced_keys.table_schema AS referenced_schema,
                     referenced_keys.table_name AS referenced_table,
-                    referenced_keys.column_name AS referenced_column
+                    referenced_keys.column_name AS referenced_column,
+                    foreign_keys.constraint_name
                 FROM {catalog}.information_schema.key_column_usage AS foreign_keys
                 JOIN {catalog}.information_schema.table_constraints AS constraints
                   ON foreign_keys.constraint_catalog = constraints.constraint_catalog
