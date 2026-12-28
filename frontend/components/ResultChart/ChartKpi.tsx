@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import type { FC } from 'react';
+import { kpiHeadline } from './scale';
 import type { ChartKpi } from './types';
 
 /** "Invoice_count" -> "invoice count": a column name read as words. */
@@ -18,25 +19,32 @@ export const KpiTiles: FC<{ kpis: ChartKpi[]; titledBy?: string; lead?: string }
 }) =>
 	kpis.length === 0 ? null : (
 		<div className="result-chart-kpis">
-			{kpis.map((kpi, i) => (
-				<div key={i} className={`result-chart-kpi tone-${kpi.tone ?? 'default'}`}>
-					{i === 0 && lead && <span className="result-chart-kpi-lead">{lead}</span>}
-					{lead ? (
-						<>
-							<span className="result-chart-kpi-v">{kpi.value}</span>
-							<span className="result-chart-kpi-k">{humanize(kpi.label)}</span>
-						</>
-					) : (
-						<>
-							{kpi.label !== titledBy && (
-								<span className="result-chart-kpi-k">{kpi.label}</span>
-							)}
-							<span className="result-chart-kpi-v">{kpi.value}</span>
-						</>
-					)}
-					{kpi.sub && <span className="result-chart-kpi-s">{kpi.sub}</span>}
-				</div>
-			))}
+			{kpis.map((kpi, i) => {
+				// A long number reads as a short headline, with the exact figure kept beneath it.
+				const headline = kpiHeadline(kpi.value, kpi.format);
+				const sub = [headline.exact && `${headline.exact} exact`, kpi.sub]
+					.filter(Boolean)
+					.join(' · ');
+				return (
+					<div key={i} className={`result-chart-kpi tone-${kpi.tone ?? 'default'}`}>
+						{i === 0 && lead && <span className="result-chart-kpi-lead">{lead}</span>}
+						{lead ? (
+							<>
+								<span className="result-chart-kpi-v">{headline.text}</span>
+								<span className="result-chart-kpi-k">{humanize(kpi.label)}</span>
+							</>
+						) : (
+							<>
+								{kpi.label !== titledBy && (
+									<span className="result-chart-kpi-k">{kpi.label}</span>
+								)}
+								<span className="result-chart-kpi-v">{headline.text}</span>
+							</>
+						)}
+						{sub && <span className="result-chart-kpi-s">{sub}</span>}
+					</div>
+				);
+			})}
 		</div>
 	);
 

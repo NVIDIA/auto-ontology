@@ -118,6 +118,36 @@ export function formatValue(value: number, format: ValueFormat = 'number'): stri
 	}
 }
 
+/** 4_437_119.2 -> "4.44M": two decimals, trailing zeros dropped, for a headline number. */
+function headlineCompact(abs: number): string {
+	const [divisor, suffix] = abs >= 1e9 ? [1e9, 'B'] : abs >= 1e6 ? [1e6, 'M'] : [1e3, 'K'];
+	return `${Number((abs / divisor).toFixed(2))}${suffix}`;
+}
+
+/**
+ * A headline number a reader can scan. A value of a million or more is shortened ("4,437,119.20"
+ * -> "4.44M") and the exact figure is handed back to show beneath it; anything smaller, or
+ * anything that is not a number, comes back as given. A currency format, or a "$" already on the
+ * value, puts "$" in front of both.
+ */
+export function kpiHeadline(raw: string, format?: ValueFormat): { text: string; exact?: string } {
+	const cleaned = raw
+		.trim()
+		.replace(/^(-?)\$/, '$1')
+		.replace(/,/g, '');
+	const n = Number(cleaned);
+	if (cleaned === '' || !Number.isFinite(n)) return { text: raw };
+	const money = format === 'currency' || raw.trim().replace(/^-/, '').startsWith('$');
+	const prefix = money ? '$' : '';
+	const sign = n < 0 ? '-' : '';
+	const plain = raw.trim().replace(/^-?\$?/, '');
+	if (Math.abs(n) < 1e6) return { text: money ? `${sign}${prefix}${plain}` : raw };
+	return {
+		text: `${sign}${prefix}${headlineCompact(Math.abs(n))}`,
+		exact: `${sign}${prefix}${plain}`,
+	};
+}
+
 /**
  * Format a value for an axis tick. Large plain numbers are compacted so they fit
  * the axis gutter ("2,000,000,000" -> "2B"); every other format defers to
