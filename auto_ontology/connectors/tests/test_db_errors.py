@@ -66,6 +66,10 @@ _SQL_ERRORS = [
     "1054 (42S22): Unknown column 'server has gone away' in 'where clause'",
     "1054 (42S22): Unknown column 'region: lost connection to server' in 'field list'",
     "1054 (42S22): Unknown column 'zone) server has gone away' in 'field list'",
+    "1054 (42S22): Unknown column '[MySQL][ODBC x]lost connection to server' in "
+    "'field list'",
+    "('42S22', \"[42S22] [MySQL][ODBC 8.0(w) Driver][mysqld-8.0.36]Unknown column "
+    "'[MySQL][ODBC x]lost connection to server' in 'field list' (1054)\")",
     "1054 (42S22): Unknown column 'a] lost connection to server during query' in "
     "'field list'",
 ]
