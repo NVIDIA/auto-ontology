@@ -3904,3 +3904,24 @@ def test_skipped_key_probe_cannot_disprove_a_rare_fk_value() -> None:
     assert len(connector.calls) == _MAX_PROBE_TIMEOUTS
     assert values is None
     assert containment([999], values, limit=20) is None
+
+
+def test_profiling_leaves_no_values_in_the_runs_probe_results() -> None:
+    """A column tagged PII later in the run is cleared from the catalog only."""
+    from auto_ontology.semantic.visit_enter import _store_key_distinct_values
+
+    connector = _CappedConnector()
+    table = {"id": "t1", "schema_name": "raw", "name": "t"}
+    with patch(
+        "auto_ontology.semantic.visit_enter.store_column_distinct_values"
+    ) as store:
+        _store_key_distinct_values(table, connector, {"id"})
+    assert _distinct_values_if_low_cardinality(connector, "raw.t", "status", 25)
+
+    store.assert_called_once_with("t1", {"id": [1, 2]})
+    probes = _sampling_breaker._probes["nvdp"]
+    assert len(probes) == 2
+    assert all(probe.result() is None for probe in probes.values())
+    # The attempts still count: neither column is read a second time.
+    assert probe_ascending_distinct_values(connector, "raw", "t", "id") is None
+    assert len(connector.calls) == 2

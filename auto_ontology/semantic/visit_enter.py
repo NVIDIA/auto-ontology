@@ -925,6 +925,8 @@ def _distinct_values_if_low_cardinality(
         )
         return None
     values = _sampling_breaker.probe(connector, "distinct", qualified, col_name, sql)
+    # Nothing else in the run asks for them, and the column may yet be tagged PII.
+    _sampling_breaker.discard_probe(connector, "distinct", qualified, col_name)
     return values if values and len(values) <= cap else None
 
 
@@ -1124,7 +1126,7 @@ def discard_ascending_probe(
     table_name: str,
     column_name: str,
 ) -> None:
-    """Forget the values read from a column that turned out to be tagged PII."""
+    """Forget the values read from a column, without allowing another read."""
     _sampling_breaker.discard_probe(
         connector, "ascending", connector.qualify(schema_name, table_name), column_name
     )
@@ -1153,6 +1155,10 @@ def _store_key_distinct_values(
     meantime, a relationship may be confirmed or missed on the old ones, until a
     later compile reads the column. That is accepted: it is rare, and dropping the
     list would cost every slow column its evidence.
+
+    Once stored, the values are dropped from the run's shared probe results: FK
+    resolution takes them from the catalog, which is cleared when a column is
+    tagged PII in the meantime.
     """
     values: dict[str, list[Any]] = {}
     for column_name in sorted(column_names):
@@ -1164,6 +1170,10 @@ def _store_key_distinct_values(
         if probed is not None:
             values[column_name] = probed
     store_column_distinct_values(table["id"], values)
+    for column_name in values:
+        discard_ascending_probe(
+            connector, table.get("schema_name"), table["name"], column_name
+        )
 
 
 def _catalog_names_by_label(
