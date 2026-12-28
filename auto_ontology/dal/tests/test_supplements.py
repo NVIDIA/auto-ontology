@@ -13,7 +13,7 @@ import pytest
 
 pytest.importorskip("sqlalchemy")
 
-from sqlalchemy import text  # noqa: E402
+from sqlalchemy import func, text  # noqa: E402
 
 from auto_ontology.dal import datasources as d  # noqa: E402
 from auto_ontology.dal import schema as s  # noqa: E402
@@ -275,9 +275,7 @@ def test_notes_go_with_their_table(world, prompts) -> None:
     assert sup.fetch_notes_for_tables([table]) == {}
 
 
-def test_notes_of_a_deleted_supplement_are_not_read_and_are_purged(
-    world, prompts
-) -> None:
+def test_notes_of_a_deleted_supplement_are_purged(world, prompts) -> None:
     table = world.tables["zones"]
     kept, deleted = _prompt("kept"), _prompt("deleted")
     for pid in (kept, deleted):
@@ -289,12 +287,8 @@ def test_notes_of_a_deleted_supplement_are_not_read_and_are_purged(
         {"id": deleted},
     )
 
-    assert [n["text"] for n in sup.fetch_notes_for_tables([table])[table]] == [kept]
     assert sup.delete_orphan_supplement_notes() == 1
-    (row,) = store().query_read(
-        s.supplement_note.select().where(s.supplement_note.c.table_id == table)
-    )
-    assert row["prompt_id"] == kept
+    assert [n["text"] for n in sup.fetch_notes_for_tables([table])[table]] == [kept]
 
 
 @pytest.fixture
@@ -390,3 +384,33 @@ def test_a_certified_description_is_not_overwritten(world) -> None:
     )
     assert row["description"] == "Zone."
     assert row["description_suggestion"] == "Rewritten."
+
+
+def test_an_edited_term_description_is_not_overwritten(world) -> None:
+    edited = world.term("balance_v", "Zone")
+    store().query_write(
+        s.term.update().where(s.term.c.id == edited).values(modified=func.now())
+    )
+
+    assert sup.set_term_description(edited, "Rewritten.") is False
+    (row,) = store().query_read(s.term.select().where(s.term.c.id == edited))
+    assert row["description"] == "d"
+    (term,) = sup.fetch_table_terms([world.tables["balance_v"]])
+    assert term["edited"] is True
+
+
+def test_an_edited_attribute_description_is_not_overwritten(world) -> None:
+    attr = world.attribute("balance_v.zone", description="Zone.")
+    store().query_write(
+        s.column_attribute.update()
+        .where(s.column_attribute.c.id == attr)
+        .values(modified=func.now())
+    )
+
+    assert sup.set_attribute_description(attr, "Rewritten.") is False
+    (row,) = store().query_read(
+        s.column_attribute.select().where(s.column_attribute.c.id == attr)
+    )
+    assert row["description"] == "Zone."
+    (read,) = sup.fetch_attributes_of_columns([world.columns["balance_v.zone"]])
+    assert read["edited"] is True

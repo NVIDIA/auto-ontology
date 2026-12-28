@@ -19,7 +19,11 @@ from auto_ontology.semantic.domain import DomainSummary, load_domain_summary
 from auto_ontology.semantic.embed import build_semantic_embedder
 from auto_ontology.semantic.extension_tables import resolve_extension_tables
 from auto_ontology.semantic.semantic_fk import resolve_semantic_fks
-from auto_ontology.semantic.supplements import digest_supplements
+from auto_ontology.semantic.supplements import (
+    SupplementDigestCounts,
+    digest_supplements,
+    remove_deleted_supplements,
+)
 from auto_ontology.semantic.term_families import resolve_term_families
 from auto_ontology.semantic.unmatched_fks import attach_unmatched_fk_columns
 
@@ -59,6 +63,30 @@ def _report_fallback_terms(database_name: str) -> None:
             displayed_terms,
             f" and {remaining} more" if remaining else "",
         )
+
+
+def _digest_supplements(database_name: str) -> SupplementDigestCounts:
+    """Digest the Supplements last: the digest searches the finished layer and
+    rewrites the descriptions the stages above wrote without its notes.
+
+    ``frontend.prompts`` also holds prompt overrides never written for the
+    semantic layer, so the digest is opt-in. Supplements are optional input:
+    a failure here is logged and the compile goes on.
+    """
+    try:
+        if not is_flag_enabled("supplement_digest_enabled"):
+            logger.info(
+                "Skipping the Supplement digest — supplement_digest_enabled is off"
+            )
+            remove_deleted_supplements()
+            return SupplementDigestCounts()
+        logger.info("=" * 60)
+        logger.info("Digesting Supplements…")
+        logger.info("=" * 60)
+        return digest_supplements(database_name)
+    except Exception:
+        logger.exception("Supplement digest failed; the compile goes on without it")
+        return SupplementDigestCounts()
 
 
 def run_semantic_compilation(
@@ -236,12 +264,7 @@ def _run_semantic_compilation(
             )
 
         later_stage = "Supplement digest"
-        # Last: it searches the layer the stages above finished, and rewrites
-        # the descriptions they wrote without its notes.
-        logger.info("=" * 60)
-        logger.info("Digesting Supplements…")
-        logger.info("=" * 60)
-        supplements = digest_supplements(database_name)
+        supplements = _digest_supplements(database_name)
     except Exception as later_error:
         if table_failure is not None:
             logger.exception(

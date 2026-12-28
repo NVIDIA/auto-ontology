@@ -50,7 +50,7 @@ def _catalog_rows() -> list[dict[str, Any]]:
     ]
 
 
-def _terms(*, certified: bool = False) -> list[dict[str, Any]]:
+def _terms(*, certified: bool = False, edited: bool = False) -> list[dict[str, Any]]:
     return [
         {
             "table_id": "t:balance_v",
@@ -58,6 +58,7 @@ def _terms(*, certified: bool = False) -> list[dict[str, Any]]:
             "term_name": "Zone",
             "term_description": "A data center zone.",
             "description_certified": False,
+            "edited": False,
         },
         {
             "table_id": "t:balance_v",
@@ -65,6 +66,7 @@ def _terms(*, certified: bool = False) -> list[dict[str, Any]]:
             "term_name": "Seat Demand",
             "term_description": "Seats wanted per tier.",
             "description_certified": certified,
+            "edited": edited,
         },
     ]
 
@@ -451,9 +453,12 @@ def test_the_terms_of_a_noted_table_are_rewritten_and_reembedded(dal) -> None:
     assert _recorded(dal)["redescribed"] == ["Seat Demand", "Zone"]
 
 
-def test_a_certified_term_description_is_left_alone(dal) -> None:
+@pytest.mark.parametrize("mark", ["certified", "edited"])
+def test_a_certified_or_edited_term_description_is_left_alone(
+    dal: dict[str, MagicMock], mark: str
+) -> None:
     _noted(dal)
-    dal["fetch_table_terms"].return_value = _terms(certified=True)
+    dal["fetch_table_terms"].return_value = _terms(**{mark: True})
 
     sup.digest_supplements("gfn")
 
@@ -462,13 +467,14 @@ def test_a_certified_term_description_is_left_alone(dal) -> None:
     ]
 
 
-def _described(certified: bool) -> list[dict[str, Any]]:
+def _described(certified: bool, edited: bool = False) -> list[dict[str, Any]]:
     return [
         {
             "attribute_id": "a:high",
             "attribute_name": "High Seats Desired",
             "description": "Seats wanted in tier High.",
             "certified": certified,
+            "edited": edited,
             "column_id": "c:balance_v.High_SeatsDesired",
             "column_name": "High_SeatsDesired",
             "table_id": "t:balance_v",
@@ -496,10 +502,17 @@ def test_a_described_attribute_of_a_noted_column_is_rewritten(dal) -> None:
     dal["set_attribute_description_suggestion"].assert_not_called()
 
 
-def test_a_certified_attribute_gets_a_suggestion(dal) -> None:
+@pytest.mark.parametrize(
+    "described",
+    [_described(certified=True), _described(certified=False, edited=True)],
+    ids=["certified", "edited"],
+)
+def test_a_certified_or_edited_attribute_gets_a_suggestion(
+    dal: dict[str, MagicMock], described: list[dict[str, Any]]
+) -> None:
     _noted(dal)
     dal["fetch_table_terms"].return_value = []
-    dal["fetch_attributes_of_columns"].return_value = _described(certified=True)
+    dal["fetch_attributes_of_columns"].return_value = described
 
     sup.digest_supplements("gfn")
 
@@ -1209,6 +1222,33 @@ def test_a_column_named_like_a_word_does_not_count(dal) -> None:
     catalog = sup._Catalog(_catalog_rows(), [])
 
     assert catalog.mentioned("the id of each row") == set()
+
+
+def test_a_catalog_cut_to_the_prompt_cap_is_logged(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    rows = [
+        {"table_id": f"t:{i}", "table_name": f"table_{i}", "column_name": None}
+        for i in range(sup._MAX_PROMPT_TABLES + 5)
+    ]
+    catalog = sup._Catalog(rows, [])
+
+    with caplog.at_level("WARNING", logger=sup.logger.name):
+        prompt = catalog.prompt("any text")
+
+    assert prompt.count("table_") == sup._MAX_PROMPT_TABLES
+    assert f"{sup._MAX_PROMPT_TABLES} of {sup._MAX_PROMPT_TABLES + 5} tables" in (
+        caplog.text
+    )
+
+
+def test_a_catalog_within_the_cap_logs_nothing(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    with caplog.at_level("WARNING", logger=sup.logger.name):
+        sup._Catalog(_catalog_rows(), []).prompt("any text")
+
+    assert caplog.text == ""
 
 
 def test_a_table_is_named_in_the_search_results_alone_or_before_a_column(dal) -> None:

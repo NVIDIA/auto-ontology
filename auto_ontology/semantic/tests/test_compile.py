@@ -23,6 +23,7 @@ def _every_stage_on(monkeypatch: pytest.MonkeyPatch) -> None:
         "digest_supplements",
         MagicMock(return_value=SupplementDigestCounts()),
     )
+    monkeypatch.setattr(semantic_compile, "remove_deleted_supplements", MagicMock())
 
 
 def _stub_stages(events: list[str]) -> list[object]:
@@ -98,6 +99,52 @@ def test_a_cancelled_compilation_leaves_supplements_undigested() -> None:
                 p.stop()
 
     assert events == ["tables"]
+
+
+def test_a_failed_supplement_digest_does_not_fail_the_compilation(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    events: list[str] = []
+    patches = _stub_stages(events)
+    with (
+        patch.object(semantic_compile, "is_cancelled", return_value=False),
+        caplog.at_level("INFO", logger="auto_ontology.semantic.compile"),
+    ):
+        for p in patches:
+            p.start()
+        semantic_compile.digest_supplements.side_effect = RuntimeError("model down")
+        try:
+            assert semantic_compile._run_semantic_compilation("dbx") == 1
+        finally:
+            for p in patches:
+                p.stop()
+
+    assert "Supplement digest failed" in caplog.text
+    assert "finished successfully" in caplog.text
+    assert "0 Supplement(s) digested" in caplog.text
+
+
+def test_deleted_supplements_are_removed_with_the_digest_off(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        semantic_compile,
+        "is_flag_enabled",
+        lambda key: key != "supplement_digest_enabled",
+    )
+    events: list[str] = []
+    patches = _stub_stages(events)
+    with patch.object(semantic_compile, "is_cancelled", return_value=False):
+        for p in patches:
+            p.start()
+        try:
+            semantic_compile._run_semantic_compilation("dbx")
+        finally:
+            for p in patches:
+                p.stop()
+
+    assert "digest" not in events
+    semantic_compile.remove_deleted_supplements.assert_called_once_with()
 
 
 def test_fallback_report_runs_after_unmatched_fk_can_create_a_term(
@@ -191,6 +238,7 @@ _STAGE_FLAGS = {
     "history": {"sql_attributes_from_history_enabled"},
     "bridge": {"bridge_tables_enabled"},
     "describe": {"description_generation_enabled"},
+    "digest": {"supplement_digest_enabled"},
 }
 
 
@@ -199,6 +247,8 @@ def _run_with_flags(
 ) -> dict[str, MagicMock]:
     """Run a compilation with only the *enabled* flags on; report stage calls."""
     stages = {name: MagicMock(return_value=0) for name in _STAGE_FLAGS}
+    stages["digest"] = MagicMock(return_value=SupplementDigestCounts())
+    monkeypatch.setattr(semantic_compile, "digest_supplements", stages["digest"])
     monkeypatch.setattr(semantic_compile, "is_flag_enabled", lambda key: key in enabled)
     with (
         patch.object(semantic_compile, "load_domain_summary", return_value=MagicMock()),

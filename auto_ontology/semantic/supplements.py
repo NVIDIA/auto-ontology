@@ -364,6 +364,14 @@ class _Catalog:
             (t for t in self.tables.values() if only is None or t.id in only),
             key=lambda t: t.name.lower() not in words,
         )
+        if len(ordered) > _MAX_PROMPT_TABLES:
+            logger.warning(
+                "Supplements: the classifier is shown %d of %d tables; tables "
+                "the text names only through their columns may be among those "
+                "left out",
+                _MAX_PROMPT_TABLES,
+                len(ordered),
+            )
         lines = []
         for table in ordered[:_MAX_PROMPT_TABLES]:
             line = table.qualified
@@ -439,6 +447,16 @@ class SupplementDigestCounts:
     redescribed: int = 0
 
 
+def remove_deleted_supplements() -> None:
+    """Remove the notes and SqlAttributes of Supplements that were deleted."""
+    if removed := delete_orphan_supplement_notes():
+        logger.info("Supplements: removed %d note(s) of deleted Supplements", removed)
+    if removed := _delete_sql_attributes(fetch_orphan_supplement_sql_attributes()):
+        logger.info(
+            "Supplements: removed %d SqlAttribute(s) of deleted Supplements", removed
+        )
+
+
 def digest_supplements(database_name: str) -> SupplementDigestCounts:
     """Digest the Supplements *database_name* has not digested, and record each one.
 
@@ -446,12 +464,7 @@ def digest_supplements(database_name: str) -> SupplementDigestCounts:
     it, without asking the model again.
     """
     counts = SupplementDigestCounts()
-    if removed := delete_orphan_supplement_notes():
-        logger.info("Supplements: removed %d note(s) of deleted Supplements", removed)
-    if removed := _delete_sql_attributes(fetch_orphan_supplement_sql_attributes()):
-        logger.info(
-            "Supplements: removed %d SqlAttribute(s) of deleted Supplements", removed
-        )
+    remove_deleted_supplements()
     supplements = fetch_undigested_supplements(database_name)
     if not supplements:
         logger.info("Supplements: none to digest")
@@ -965,8 +978,8 @@ def _redescribe(
     described attributes of noted columns, and — for a note on a whole table —
     the described attributes of the table's other columns, rewritten in
     batches of :data:`_MAX_PROMPT_COLUMNS` where the note changes them. A
-    certified attribute gets a suggestion instead, a certified Term is left
-    alone. Returns the names rewritten, by the key (see
+    certified or person-edited attribute gets a suggestion instead; such a
+    Term is left alone. Returns the names rewritten, by the key (see
     :meth:`_Pending.note_keys`) of what caused it, and the keys whose rewrite
     failed or was cancelled. A Supplement resumed from a failed digest only
     redoes what failed.
@@ -1049,9 +1062,9 @@ class _NoRewrite(RuntimeError):
 def _redescribe_term(
     term: dict[str, Any], table: _Table, notes: list[dict[str, Any]]
 ) -> str | None:
-    if term.get("description_certified"):
+    if term.get("description_certified") or term.get("edited"):
         logger.info(
-            "Supplements: Term %r has a certified description; not rewritten",
+            "Supplements: Term %r has a certified or edited description; not rewritten",
             term["term_name"],
         )
         return None
@@ -1063,7 +1076,7 @@ def _redescribe_term(
     )
     if not set_term_description(term["term_id"], text):
         logger.info(
-            "Supplements: Term %r was certified meanwhile; not rewritten",
+            "Supplements: Term %r was certified or edited meanwhile; not rewritten",
             term["term_name"],
         )
         return None
@@ -1086,8 +1099,10 @@ def _redescribe_attribute(
         + f"\nCurrent description: {attr['description']}\n"
         "Definitions from the data owner:\n" + "\n".join(note_line(n) for n in own),
     )
-    if attr.get("certified") or not set_attribute_description(
-        attr["attribute_id"], text
+    if (
+        attr.get("certified")
+        or attr.get("edited")
+        or not set_attribute_description(attr["attribute_id"], text)
     ):
         set_attribute_description_suggestion(attr["attribute_id"], text)
         return None
@@ -1100,7 +1115,7 @@ def _redescribe_table_attributes(
     """Rewrite the descriptions of *attrs* that the notes on the whole *table* change.
 
     One model call for all of them; returns the names rewritten. A certified
-    attribute gets a suggestion instead.
+    or person-edited attribute gets a suggestion instead.
     """
     table_notes = [n for n in notes if not n.get("column_id")]
     by_name = {attr["attribute_name"]: attr for attr in attrs}
@@ -1130,8 +1145,10 @@ def _redescribe_table_attributes(
         text = rewrite.description.strip()
         if attr is None or not text or text == attr["description"]:
             continue
-        if attr.get("certified") or not set_attribute_description(
-            attr["attribute_id"], text
+        if (
+            attr.get("certified")
+            or attr.get("edited")
+            or not set_attribute_description(attr["attribute_id"], text)
         ):
             set_attribute_description_suggestion(attr["attribute_id"], text)
             continue

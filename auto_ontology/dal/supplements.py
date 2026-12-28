@@ -293,8 +293,8 @@ def fetch_supplement_catalog(database_name: str) -> list[dict[str, Any]]:
 def fetch_table_terms(table_ids: Iterable[str]) -> list[dict[str, Any]]:
     """The semantic Terms of *table_ids*.
 
-    Rows carry ``table_id``, ``term_id``, ``term_name``, ``term_description``
-    and ``description_certified``.
+    Rows carry ``table_id``, ``term_id``, ``term_name``, ``term_description``,
+    ``description_certified`` and ``edited`` (a person saved the Term).
     """
     ids = list(table_ids)
     if not ids:
@@ -306,6 +306,7 @@ def fetch_table_terms(table_ids: Iterable[str]) -> list[dict[str, Any]]:
             s.term.c.name.label("term_name"),
             s.term.c.description.label("term_description"),
             s.term.c.description_certified,
+            s.term.c.modified.is_not(None).label("edited"),
         )
         .join(s.term, s.term.c.id == s.table__term.c.term_id)
         .where(
@@ -370,15 +371,16 @@ def fetch_notes_for_tables(table_ids: Iterable[str]) -> dict[str, list[dict[str,
     """The notes on *table_ids* and their columns, by table id.
 
     Each note carries ``column_id`` and ``column_name`` (both ``None`` for a
-    table note) and ``text``; table notes come first. Notes of a Supplement
-    that was deleted are left out.
+    table note) and ``text``; table notes come first. The notes of a deleted
+    Supplement are read until the next compile removes them
+    (:func:`delete_orphan_supplement_notes`); checking each read against
+    ``frontend.prompts`` would cost two more queries on a hot path.
     """
     ids = list(table_ids)
     if not ids:
         return {}
     rows = store().query_read(
         select(
-            s.supplement_note.c.prompt_id,
             s.supplement_note.c.table_id,
             s.supplement_note.c.column_id,
             s.catalog_column.c.name.label("column_name"),
@@ -398,11 +400,8 @@ def fetch_notes_for_tables(table_ids: Iterable[str]) -> dict[str, list[dict[str,
             s.supplement_note.c.id,
         )
     )
-    live = _live_prompt_ids({row["prompt_id"] for row in rows})
     notes: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for row in rows:
-        if row["prompt_id"] not in live:
-            continue
         notes[row["table_id"]].append(
             {
                 "column_id": row["column_id"],
@@ -417,8 +416,9 @@ def fetch_attributes_of_columns(column_ids: Iterable[str]) -> list[dict[str, Any
     """The described semantic ColumnAttributes of *column_ids*.
 
     Rows carry ``attribute_id``, ``attribute_name``, ``description``,
-    ``certified``, ``column_id``, ``column_name``, ``table_id``,
-    ``table_name``, ``term_name`` and ``term_description``. An attribute with
+    ``certified``, ``edited`` (a person saved the attribute), ``column_id``,
+    ``column_name``, ``table_id``, ``table_name``, ``term_name`` and
+    ``term_description``. An attribute with
     no description yet is left out: the attribute-description stage writes
     one, and reads the notes itself.
     """
@@ -431,6 +431,7 @@ def fetch_attributes_of_columns(column_ids: Iterable[str]) -> list[dict[str, Any
             s.column_attribute.c.name.label("attribute_name"),
             s.column_attribute.c.description,
             s.column_attribute.c.certified,
+            s.column_attribute.c.modified.is_not(None).label("edited"),
             s.catalog_column.c.id.label("column_id"),
             s.catalog_column.c.name.label("column_name"),
             s.catalog_table.c.id.label("table_id"),
@@ -464,10 +465,17 @@ def fetch_attributes_of_columns(column_ids: Iterable[str]) -> list[dict[str, Any
 
 
 def set_term_description(term_id: str, description: str) -> bool:
-    """Rewrite a Term's description unless it is certified; ``False`` when not written."""
+    """Rewrite a Term's description unless it is certified or a person edited it.
+
+    ``False`` when not written.
+    """
     rows = store().query_write(
         update(s.term)
-        .where(s.term.c.id == term_id, s.term.c.description_certified.is_(False))
+        .where(
+            s.term.c.id == term_id,
+            s.term.c.description_certified.is_(False),
+            s.term.c.modified.is_(None),
+        )
         .values(description=description)
         .returning(s.term.c.id)
     )
@@ -475,12 +483,16 @@ def set_term_description(term_id: str, description: str) -> bool:
 
 
 def set_attribute_description(attribute_id: str, description: str) -> bool:
-    """Rewrite an uncertified attribute's description; ``False`` when certified."""
+    """Rewrite an attribute's description unless it is certified or a person edited it.
+
+    ``False`` when not written.
+    """
     rows = store().query_write(
         update(s.column_attribute)
         .where(
             s.column_attribute.c.id == attribute_id,
             s.column_attribute.c.certified.is_(False),
+            s.column_attribute.c.modified.is_(None),
         )
         .values(description=description)
         .returning(s.column_attribute.c.id)
