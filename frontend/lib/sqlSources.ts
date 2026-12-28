@@ -11,21 +11,67 @@ import { catalogPathFromFocusId } from '@/lib/data/data-catalog-path';
 
 export type Source = { name: string; schema: string | null };
 
-/** The tables a query reads, in order of first use: every `schema.table` after FROM or JOIN. */
+/** `"Sales"` -> `Sales`, `` `orders` `` -> `orders`; a bare name is returned as is. */
+const unquote = (name: string): string => {
+	if (name.startsWith('"') && name.endsWith('"')) return name.slice(1, -1).replace(/""/g, '"');
+	if (name.startsWith('`') && name.endsWith('`')) return name.slice(1, -1);
+	return name;
+};
+
+/** Words that may stand between FROM or JOIN and the relation without being part of it. */
+const RELATION_PREFIXES = new Set(['lateral', 'only']);
+
+/**
+ * The tables a query reads, in order of first use: every `schema.table` after FROM or JOIN.
+ * FROM inside a function call (`EXTRACT(HOUR FROM t)`, `SUBSTRING(s FROM 2)`) and in
+ * `IS DISTINCT FROM` does not name a table, a name followed by `(` is a table function
+ * (`generate_series(0, 23)`), and a name bound by WITH is the query's own result.
+ */
 export const sourcesOf = (sql: string): Source[] => {
-	const tokens = tokenizeSql(sql).filter((t) => t.type !== 'space');
+	const tokens = tokenizeSql(sql).filter((t) => t.type !== 'space' && t.type !== 'comment');
+	const lower = (i: number): string => tokens[i]?.text.toLowerCase() ?? '';
+
+	// `name AS (` or `name (columns) AS (` binds a WITH name.
+	const ctes = new Set<string>();
+	tokens.forEach((token, i) => {
+		if (token.type !== 'word') return;
+		let j = i + 1;
+		if (tokens[j]?.text === '(') {
+			while (j < tokens.length && tokens[j].text !== ')') j++;
+			j++;
+		}
+		if (lower(j) !== 'as') return;
+		if (lower(j + 1) === 'not') j++;
+		if (lower(j + 1) === 'materialized') j++;
+		if (tokens[j + 1]?.text === '(') ctes.add(unquote(token.text).toLowerCase());
+	});
+
+	// Whether each open parenthesis is a function call, which a FROM inside cannot be a table of.
+	const parens: boolean[] = [];
 	const found = new Map<string, Source>();
 	for (let i = 0; i < tokens.length; i++) {
-		const word = tokens[i].text.toLowerCase();
+		const text = tokens[i].text;
+		if (text === '(') {
+			parens.push(tokens[i - 1]?.type === 'word');
+			continue;
+		}
+		if (text === ')') {
+			parens.pop();
+			continue;
+		}
+		const word = text.toLowerCase();
 		if (tokens[i].type !== 'keyword' || (word !== 'from' && word !== 'join')) continue;
-		const parts: string[] = [];
+		if (word === 'from' && (parens[parens.length - 1] || lower(i - 1) === 'distinct')) continue;
 		let j = i + 1;
+		while (tokens[j]?.type === 'word' && RELATION_PREFIXES.has(lower(j))) j++;
+		const parts: string[] = [];
 		while (tokens[j]?.type === 'word') {
-			parts.push(tokens[j].text);
+			parts.push(unquote(tokens[j].text));
 			if (tokens[j + 1]?.text === '.') j += 2;
 			else break;
 		}
-		if (parts.length === 0) continue;
+		if (parts.length === 0 || tokens[j + 1]?.text === '(') continue;
+		if (parts.length === 1 && ctes.has(parts[0].toLowerCase())) continue;
 		const name = parts.join('.');
 		if (!found.has(name.toLowerCase())) {
 			found.set(name.toLowerCase(), {
