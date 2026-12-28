@@ -60,6 +60,15 @@ identity. A turn ID must be unique within its project. Resolve permissions and
 redaction **before** preparing the batch. This tool trusts the review, cannot
 verify IDs or grant access, and never reads the underlying chat or writes a model.
 
+Before splitting reviews into batches, group them by `(project, turn_ref)` and
+submit one adjudicated record per group. If both checks are confirmed, include
+`verified_replay` and `confirmed_gap` in the same approved record, as above.
+If reviewers still disagree, mark the record `unresolved`.
+
+The CLI is stateless. It checks for duplicate turns only within one batch.
+Combining outputs from separate runs can hide a disagreement because an
+`unresolved` review in one run cannot withdraw a candidate emitted by another.
+
 - Include `verified_replay` only for a `result` or `abstention` independently
   established by a `fixture` or `trusted_reference`. Feedback and traces alone
   cannot establish an expected answer. Omit `confirmed_gap` for an execution
@@ -68,7 +77,7 @@ verify IDs or grant access, and never reads the underlying chat or writes a mode
   definition and its binding. Omit `verified_replay` if replay cannot be graded.
 - Without either check, nothing is emitted. Only `approved` reviews in the
   requested project qualify. Mark other decisions `duplicate`, `rejected` or
-  `unresolved`. All occurrences of a repeated in-project turn are withheld.
+  `unresolved`. A repeated turn in the same project and batch yields no candidates.
   An invalid record or a repeated JSON field, including in nested evidence,
   fails the whole batch before any output.
 
