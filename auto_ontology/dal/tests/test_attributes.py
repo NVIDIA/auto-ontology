@@ -2130,8 +2130,7 @@ def test_referenced_cutoff_belongs_to_displayed_target(
     (orders,) = d.fetch_tables_by_ids([world.tables["orders"]])
     line = react_catalog._column_line(orders["columns"][0], {})
     assert "references public.a_days.id" in line and "below 300" not in line
-    if aligned:
-        assert "below 100" in line
+    assert "below 100" in line
 
 
 @pytest.mark.parametrize("reviewed", [True, False])

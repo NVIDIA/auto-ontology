@@ -41,7 +41,7 @@ from auto_ontology.dal import schema as s
 from auto_ontology.dal.session import store, write_transaction
 from auto_ontology.dal.sql_fragments import (
     _attribute_description,
-    column_attribute_certified_expr,
+    _attribute_certified,
     column_description_expr,
     table_description_certified_expr,
     table_description_expr,
@@ -1347,17 +1347,21 @@ def fetch_tables_by_ids(table_ids: list[str]) -> list[dict[str, Any]]:
         .offset(1)
         .exists()
     )
-    # Only pay for the second comparison when more than one FK exists.
-    mismatch = case(
-        (
-            ambiguous,
-            _semantic_fk_target_expr(attribute_id=True).is_distinct_from(
-                _attribute_description(s.catalog_column.c.id, links, attribute_id=True)
-            ),
-        ),
-        else_=False,
-    )
+    # Use one target selection for label, description and certification.
+    # Preserve the single-link fallback, even for a logical-only target.
+    target = _semantic_fk_target_expr(attribute_id=True)
     owned = s.column__has_attribute
+    column_id = s.catalog_column.c.id
+    local = _attribute_description(column_id, owned)
+    reference = case(
+        (ambiguous, _attribute_description(column_id, links, target=target)),
+        else_=_attribute_description(column_id, links),
+    )
+    certified = case(
+        (local.isnot(None), _attribute_certified(column_id, owned)),
+        (ambiguous, _attribute_certified(column_id, links, target=target)),
+        else_=_attribute_certified(column_id, links),
+    )
     attr = s.column_attribute
     reviewed = (
         select(1)
@@ -1389,20 +1393,15 @@ def fetch_tables_by_ids(table_ids: list[str]) -> list[dict[str, Any]]:
                 s.catalog_column.c.data_type,
                 s.catalog_column.c.description.label("own_description"),
                 s.catalog_column.c.description_certified.label("own_certified"),
-                _attribute_description(
-                    s.catalog_column.c.id, s.column__has_attribute
-                ).label("owned_attribute"),
-                _attribute_description(
-                    s.catalog_column.c.id, s.column__semantic_fk
-                ).label("referenced_attribute"),
-                column_attribute_certified_expr().label("attribute_certified"),
+                local.label("owned_attribute"),
+                reference.label("referenced_attribute"),
+                certified.label("attribute_certified"),
                 s.catalog_column.c.format,
                 s.catalog_column.c.sample_values,
                 s.catalog_column.c.sample_values_complete,
                 s.catalog_column.c.is_nullable,
                 s.catalog_column.c.is_not_useful,
                 semantic_fk_target.label("semantic_fk"),
-                mismatch.label("reference_mismatch"),
                 reviewed.label("reviewed_owner"),
             )
             .select_from(
@@ -1466,9 +1465,7 @@ def fetch_tables_by_ids(table_ids: list[str]) -> list[dict[str, Any]]:
                 attribute = own
             if not attribute and (attribute := row["referenced_attribute"]):
                 if SCALE_RULE.search(attribute):
-                    if row["reference_mismatch"]:
-                        attribute = None
-                    elif (
+                    if (
                         not attribute.startswith(("Scale of ", "Referenced scale: "))
                         and ". Scale of " not in attribute
                     ):
