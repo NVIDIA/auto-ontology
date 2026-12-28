@@ -319,6 +319,17 @@ def test_ranking_profile_accepts_two_tuple_key_shape() -> None:
             True,
         ),
         (
+            "Show the 3 worst measured observations that have an evidence link. "
+            "Exclude unmeasured observations.",
+            "Use NULLS LAST.",
+            False,
+        ),
+        (
+            "Show the 3 worst measured observations.",
+            "Order with NULLS FIRST.",
+            False,
+        ),
+        (
             "Show the 3 worst observations and do not exclude missing values.",
             "",
             True,
@@ -1184,3 +1195,302 @@ def test_post_exec_backstop_handles_ordinal_duplicate_aliases_and_window_alias(
     obs3, sub3 = loop.submit(ctx3, window_alias_sql, "draft")
     assert sub3 is None
     assert "NULL in ordering column delta" in obs3
+
+
+def test_nulls_last_evidence_hint_does_not_bypass_static_or_post_exec_checks(
+    monkeypatch: pytest.MonkeyPatch,
+    sparse_profiles: dict[str, RankingProfile],
+) -> None:
+    exclude_question = (
+        "Show the 3 worst measured observations that have an evidence link. "
+        "Exclude unmeasured observations."
+    )
+
+    # 1. Profiled catalog: placement hint in evidence still stops pre-execution.
+    ctx_static, conn_static = _make_ctx(
+        monkeypatch,
+        SPARSE_SCRIPT,
+        sparse_profiles,
+        question=exclude_question,
+        evidence="Use NULLS LAST.",
+    )
+    obs_static, sub_static = loop.submit(ctx_static, NULLS_LAST_SPARSE_SQL, "draft")
+    assert sub_static is None
+    assert "can be NULL" in obs_static
+    assert len(conn_static.executed) == 0
+
+    # 2. Unprofiled catalog: placement hint in evidence still stops post-execution.
+    ctx_post, conn_post = _make_ctx(
+        monkeypatch,
+        SPARSE_SCRIPT,
+        _unprofiled_profiles(),
+        question=exclude_question,
+        evidence="Use NULLS LAST.",
+    )
+    obs_post, sub_post = loop.submit(ctx_post, NULLS_LAST_SPARSE_SQL, "draft")
+    assert sub_post is None
+    assert "NULL in ordering column measured_delta" in obs_post
+    assert len(conn_post.executed) == 1
+
+    # 3. Positive control: explicit inclusion request is still accepted on first submit.
+    ctx_inc, _ = _make_ctx(
+        monkeypatch,
+        SPARSE_SCRIPT,
+        sparse_profiles,
+        question=(
+            "Show the 3 worst linked observations, including unmeasured observations."
+        ),
+        evidence="Use NULLS LAST.",
+    )
+    obs_inc, sub_inc = loop.submit(ctx_inc, NULLS_LAST_SPARSE_SQL, "draft")
+    assert obs_inc == "Accepted."
+    assert sub_inc is not None
+
+
+def test_power_and_multiplication_share_null_eligibility_boundary(
+    monkeypatch: pytest.MonkeyPatch,
+    sparse_db: sqlite3.Connection,
+    sparse_profiles: dict[str, RankingProfile],
+) -> None:
+    power_sql = (
+        "SELECT o.obs_id FROM observations o "
+        "WHERE EXISTS (SELECT 1 FROM evidence_links l WHERE l.obs_id = o.obs_id) "
+        "ORDER BY POWER(o.measured_delta, 2) ASC, o.obs_id LIMIT 1"
+    )
+    mul_sql = (
+        "SELECT o.obs_id FROM observations o "
+        "WHERE EXISTS (SELECT 1 FROM evidence_links l WHERE l.obs_id = o.obs_id) "
+        "ORDER BY o.measured_delta * o.measured_delta ASC, o.obs_id LIMIT 1"
+    )
+
+    # Both spellings pick ID 2 (NULL measured_delta) in SQLite.
+    assert sparse_db.execute(power_sql).fetchall() == [(2,)]
+    assert sparse_db.execute(mul_sql).fetchall() == [(2,)]
+
+    # Both spellings trigger static null_eligibility and refuse on first submit.
+    for sql in (power_sql, mul_sql):
+        assert any(f.kind == "null_eligibility" for f in _issues(sql, sparse_profiles))
+        ctx, conn = _make_ctx(monkeypatch, SPARSE_SCRIPT, sparse_profiles)
+        obs, sub = loop.submit(ctx, sql, "draft")
+        assert sub is None
+        assert "can be NULL" in obs
+        assert len(conn.executed) == 0
+
+    # Guarding measured_delta IS NOT NULL accepts both spellings and picks ID 1.
+    for expr in ("POWER(o.measured_delta, 2)", "o.measured_delta * o.measured_delta"):
+        guarded_sql = (
+            "SELECT o.obs_id FROM observations o "
+            "WHERE o.measured_delta IS NOT NULL "
+            "AND EXISTS (SELECT 1 FROM evidence_links l WHERE l.obs_id = o.obs_id) "
+            f"ORDER BY {expr} ASC, o.obs_id LIMIT 1"
+        )
+        assert sparse_db.execute(guarded_sql).fetchall() == [(1,)]
+        assert _issues(guarded_sql, sparse_profiles) == []
+
+    # Filtering on POWER(o.measured_delta, 2) > 0 guards o.measured_delta non-NULL.
+    power_pred_sql = (
+        "SELECT o.obs_id FROM observations o "
+        "WHERE POWER(o.measured_delta, 2) > 0 "
+        "AND EXISTS (SELECT 1 FROM evidence_links l WHERE l.obs_id = o.obs_id) "
+        "ORDER BY o.measured_delta ASC LIMIT 1"
+    )
+    assert sparse_db.execute(power_pred_sql).fetchall() == [(1,)]
+    assert _issues(power_pred_sql, sparse_profiles) == []
+
+    # Non-null PK inside POWER is accepted; other strict scalar functions on
+    # nullable columns (SQRT, LOWER) are flagged until guarded.
+    non_null_power_sql = (
+        "SELECT o.obs_id FROM observations o ORDER BY POWER(o.obs_id, 2) ASC LIMIT 1"
+    )
+    assert _issues(non_null_power_sql, sparse_profiles) == []
+
+    sqrt_sql = (
+        "SELECT o.obs_id FROM observations o "
+        "ORDER BY SQRT(ABS(o.measured_delta)) ASC LIMIT 1"
+    )
+    assert any(f.kind == "null_eligibility" for f in _issues(sqrt_sql, sparse_profiles))
+    lower_sql = (
+        "SELECT o.obs_id FROM observations o ORDER BY LOWER(o.label) ASC LIMIT 1"
+    )
+    assert any(
+        f.kind == "null_eligibility" for f in _issues(lower_sql, sparse_profiles)
+    )
+
+
+def test_dense_rank_depending_on_joined_detail_column_is_refused(
+    duplicate_db: sqlite3.Connection,
+    duplicate_profiles: dict[str, RankingProfile],
+) -> None:
+    # Ordering DENSE_RANK by l.link_id gives obs_1 ranks 1 and 2, dropping obs_3.
+    detail_order_dense_rank = (
+        "WITH r AS ("
+        "  SELECT o.obs_id, o.measured_delta, "
+        "         DENSE_RANK() OVER (ORDER BY o.measured_delta ASC, l.link_id ASC) AS dr "
+        "  FROM observations o JOIN evidence_links l ON l.obs_id = o.obs_id "
+        "  WHERE o.measured_delta IS NOT NULL"
+        ") SELECT DISTINCT obs_id, measured_delta FROM r WHERE dr <= 3"
+    )
+    rows = duplicate_db.execute(detail_order_dense_rank).fetchall()
+    assert [r[0] for r in rows] == [1, 2]
+    assert any(
+        f.kind == "join_fanout_window"
+        for f in _issues(detail_order_dense_rank, duplicate_profiles)
+    )
+
+    # Partitioning DENSE_RANK by l.source also depends on the joined detail table.
+    detail_part_dense_rank = (
+        "WITH r AS ("
+        "  SELECT o.obs_id, o.measured_delta, "
+        "         DENSE_RANK() OVER (PARTITION BY l.source ORDER BY o.measured_delta ASC) AS dr "
+        "  FROM observations o JOIN evidence_links l ON l.obs_id = o.obs_id "
+        "  WHERE o.measured_delta IS NOT NULL"
+        ") SELECT DISTINCT obs_id, measured_delta FROM r WHERE dr <= 3"
+    )
+    assert any(
+        f.kind == "join_fanout_window"
+        for f in _issues(detail_part_dense_rank, duplicate_profiles)
+    )
+
+
+def test_group_by_with_window_rank_still_checks_identity_while_group_agg_passes(
+    tied_db: sqlite3.Connection,
+    tied_profiles: dict[str, RankingProfile],
+    duplicate_profiles: dict[str, RankingProfile],
+) -> None:
+    # RANK() subclasses AggFunc in sqlglot, so GROUP BY + RANK() OVER must NOT
+    # trigger the intentional aggregate-group exemption.
+    grouped_window_sql = (
+        "WITH r AS ("
+        "  SELECT o.measured_delta, "
+        "         RANK() OVER (ORDER BY o.measured_delta ASC) AS rn "
+        "  FROM observations o JOIN evidence_links l ON l.obs_id = o.obs_id "
+        "  WHERE o.measured_delta IS NOT NULL "
+        "  GROUP BY o.measured_delta"
+        ") SELECT measured_delta FROM r WHERE rn <= 3"
+    )
+    assert tied_db.execute(grouped_window_sql).fetchall() == [
+        (-50.0,),
+        (-30.0,),
+        (-10.0,),
+    ]
+    for prof in (tied_profiles, duplicate_profiles):
+        assert any(
+            f.kind == "value_only_dedup" for f in _issues(grouped_window_sql, prof)
+        )
+
+    # A true grouping aggregate nested inside a window ORDER BY stays accepted.
+    grouped_agg_window_sql = (
+        "WITH r AS ("
+        "  SELECT o.label, "
+        "         RANK() OVER (ORDER BY COUNT(l.link_id) DESC) AS rn "
+        "  FROM observations o JOIN evidence_links l ON l.obs_id = o.obs_id "
+        "  GROUP BY o.label"
+        ") SELECT label FROM r WHERE rn <= 3"
+    )
+    assert _issues(grouped_agg_window_sql, duplicate_profiles) == []
+
+
+def test_post_exec_backstop_alias_precedence_qualifiers_and_dual_stars(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    unprofiled = _unprofiled_profiles()
+
+    # 1. Output alias `flag` takes precedence over earlier source column `o.flag AS x`.
+    ctx1, _ = _make_ctx(monkeypatch, SPARSE_SCRIPT, unprofiled)
+    shadowed_alias_sql = (
+        "SELECT o.flag AS x, o.measured_delta AS flag FROM observations o "
+        "WHERE EXISTS (SELECT 1 FROM evidence_links l WHERE l.obs_id = o.obs_id) "
+        "ORDER BY flag ASC NULLS LAST LIMIT 3"
+    )
+    obs1, sub1 = loop.submit(ctx1, shadowed_alias_sql, "draft")
+    assert sub1 is None
+    assert "NULL in ordering column flag" in obs1
+
+    # 2. Inner window ORDER BY o.obs_id must NOT match l.obs_id AS linked_id.
+    ctx2, _ = _make_ctx(monkeypatch, SPARSE_SCRIPT, unprofiled)
+    left_join_window_sql = (
+        "WITH r AS ("
+        "  SELECT o.obs_id AS id, l.obs_id AS linked_id, "
+        "         ROW_NUMBER() OVER (ORDER BY o.obs_id) AS rn "
+        "  FROM observations o "
+        "  LEFT JOIN evidence_links l ON l.obs_id = o.obs_id"
+        ") SELECT id, linked_id FROM r WHERE rn <= 4"
+    )
+    obs2, sub2 = loop.submit(ctx2, left_join_window_sql, "draft")
+    assert obs2 == "Accepted."
+    assert sub2 is not None
+
+    # 3. Projection with `*` on both sides of an aliased ordering column when
+    #    the base table already has a column with the same name (`score`).
+    dual_star_script = """
+    CREATE TABLE observations (
+        obs_id INTEGER PRIMARY KEY,
+        score INTEGER NOT NULL,
+        measured_delta REAL,
+        flag INTEGER NOT NULL,
+        label TEXT
+    );
+    CREATE TABLE evidence_links (
+        link_id INTEGER PRIMARY KEY,
+        obs_id INTEGER NOT NULL,
+        source TEXT
+    );
+    INSERT INTO observations VALUES
+        (1, 10, -50.0, 0, 'obs_1'),
+        (2, 20, NULL,  1, 'obs_2'),
+        (3, 30, NULL,  1, 'obs_3');
+    INSERT INTO evidence_links VALUES
+        (101, 1, 'paper_a'),
+        (102, 2, 'paper_b'),
+        (103, 3, 'paper_c');
+    """
+    dual_star_catalog = FakeCatalog(
+        {
+            "observations": ["obs_id", "score", "measured_delta", "flag", "label"],
+            "evidence_links": ["link_id", "obs_id", "source"],
+        }
+    )
+    monkeypatch.setattr(run_sql_module, "catalog_for", lambda *_: dual_star_catalog)
+    monkeypatch.setattr(
+        ranked_evidence,
+        "ranking_profiles",
+        lambda *_: lambda table, _schema: unprofiled.get(table.lower()),
+    )
+    connector = SQLiteConnector(dual_star_script)
+    ctx3 = ToolContext(
+        connectors=[connector],
+        question="Show the 3 worst measured observations that have an evidence link.",
+    )
+    for name in ("observations", "evidence_links"):
+        ctx3.show_table(None, name)
+
+    dual_star_sql = (
+        "SELECT o.*, o.measured_delta AS score, o.* FROM observations o "
+        "WHERE EXISTS (SELECT 1 FROM evidence_links l WHERE l.obs_id = o.obs_id) "
+        "ORDER BY o.measured_delta ASC NULLS LAST LIMIT 3"
+    )
+    obs3, sub3 = loop.submit(ctx3, dual_star_sql, "draft")
+    assert sub3 is None
+    assert "NULL in ordering column score__2" in obs3
+
+    # When catalog column widths are unavailable, ambiguous dual-star mapping
+    # refuses to inspect the unrelated `o.score` column (returns None instead of
+    # guessing `score`).
+    stmt = sqlglot.parse_one(dual_star_sql, read="sqlite")
+    row_keys = [
+        "obs_id",
+        "score",
+        "measured_delta",
+        "flag",
+        "label",
+        "score__2",
+        "obs_id__2",
+        "score__3",
+        "measured_delta__2",
+        "flag__2",
+        "label__2",
+    ]
+    assert ranked_evidence._top_level_order_keys(stmt, row_keys, FakeCatalog({})) == []
+    assert ranked_evidence._top_level_order_keys(stmt, row_keys, dual_star_catalog) == [
+        "score__2"
+    ]
