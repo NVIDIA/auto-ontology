@@ -45,7 +45,7 @@ const QueryResultsSection = ({
 	<div className={className}>
 		<div className="mb-1 flex items-center justify-between">
 			<span className="text-xs font-semibold text-secondary">Query results</span>
-			{parsedTable && (
+			{parsedTable && parsedTable.rows.length > 0 && (
 				<Hint text="Download the Query Results as CSV">
 					<Button
 						theme={ButtonTheme.Secondary}
