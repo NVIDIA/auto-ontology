@@ -3673,8 +3673,9 @@ def test_slow_probes_that_succeed_spend_the_runs_time_budget(
 ) -> None:
     connector = _CappedConnector()
     clock = iter(range(0, 1_000_000, 100))
-    with patch(
-        "auto_ontology.semantic.visit_enter.time.monotonic", lambda: next(clock)
+    with (
+        patch("auto_ontology.semantic.visit_enter._MAX_PROBE_SECONDS", 1800),
+        patch("auto_ontology.semantic.visit_enter.time.monotonic", lambda: next(clock)),
     ):
         for i in range(100):
             _distinct_values_if_low_cardinality(connector, f"raw.t{i}", "status", 25)

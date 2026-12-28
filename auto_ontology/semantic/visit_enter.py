@@ -285,11 +285,11 @@ def execute_capped(connector: "SQLDatabase", sql: str) -> pd.DataFrame:
 # is probed in full, however wide its tables are. A probe that is already
 # running when the budget ends is left to finish.
 _MAX_PROBE_TIMEOUTS = 3
-_MAX_PROBE_SECONDS = 1800
+_MAX_PROBE_SECONDS = 3 * 3600
 # What the queries that validate inferred FKs may cost one source in one run.
 # Apart from the probes' budget: an inferred FK is stored only after its join
 # check ran, so sharing one would let slow profiling cost a run all its FKs.
-_MAX_FK_CHECK_SECONDS = 5 * 3600
+_MAX_FK_CHECK_SECONDS = 3 * 3600
 
 # What the compile summary says a skipped or failed read means, by kind.
 _SKIP_CONSEQUENCES = {
