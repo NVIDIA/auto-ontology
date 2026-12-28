@@ -1455,6 +1455,42 @@ def test_verification_timeout_reports_unverified_without_retry(
     assert len(attempts) == 1
 
 
+@pytest.mark.parametrize("cached", [False, True])
+def test_sqlite_verification_uses_sanitized_detail_key(
+    measured: ToolContext, cached: bool
+) -> None:
+    measured.show_table("public", "lines")
+    sql = (
+        "SELECT COUNT(lines.line_no) AS n FROM orders o LEFT JOIN public.lines "
+        "ON public.lines.order_ref = o.id WHERE lines.line_no IN (12, 13)"
+    )
+    if cached:
+        run_sql_module.run_sql(measured, sql)
+    measured.last_answer_attempt = True
+    note, result = loop.submit(measured, sql)
+    assert result and result.db_response.result == ['[{"n":2}]'], note
+    assert len(measured.connectors[0].executed) == 1
+    assert "__ao_entities" in measured.connectors[0].executed[0]
+
+
+@pytest.mark.parametrize("error", [TimeoutError, RuntimeError])
+def test_verification_errors_have_one_diagnostic_retry(
+    measured: ToolContext, monkeypatch: pytest.MonkeyPatch, error: type[Exception]
+) -> None:
+    db = measured.connectors[0]
+    db.supports_statement_timeout = True
+    attempts = []
+
+    def fail(sql: str, **kwargs: Any) -> None:
+        attempts.append(sql)
+        raise error("statement failed")
+
+    monkeypatch.setattr(db, "execute", fail)
+    for _ in range(4):
+        assert loop.submit(measured, "SELECT COUNT(*) AS n" + JOINED)[1] is None
+    assert len(attempts) == 2 and not measured.count_errors
+
+
 def test_sqlite_nullable_key_cannot_supply_a_verdict(measured: ToolContext) -> None:
     measured.question = "Count orders with zone A"
     measured.connectors = [

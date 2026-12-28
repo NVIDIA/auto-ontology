@@ -317,6 +317,8 @@ def submit(
                         isinstance(exc, TimeoutError)
                         or getattr(exc, "sqlstate", None) == "57014"
                     ):
+                        if fanout_refusal:
+                            ctx.count_diagnostics[diagnostic_key] = (attempts or 0) + 1
                         return (
                             "Not accepted. Count unverified: the query timed out or was canceled. No count was confirmed.",
                             None,

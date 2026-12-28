@@ -502,7 +502,6 @@ def count_witness(
         for term in order.expressions
     ):
         return None
-    sql = _sanitize_sql_for_dialect(sql, dialect)
     # Locate the original FROM, not text inside a comment, quoted name or literal.
     tokens = [
         t
@@ -554,7 +553,11 @@ def count_witness(
         )
     extra = f", {comparison} AS {alias} "
     return CountWitness(
-        sql[:at] + extra + sql[at:], index, alias, len(statement.expressions), finding
+        _sanitize_sql_for_dialect(sql[:at] + extra + sql[at:], dialect),
+        index,
+        alias,
+        len(statement.expressions),
+        finding,
     )
 
 
