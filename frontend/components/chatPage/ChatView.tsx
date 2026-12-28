@@ -502,12 +502,7 @@ export const ChatView = () => {
 
 			<div className="flex min-w-0 flex-1 flex-col">
 				{!isEmptyState && (
-					<header
-						className={`flex shrink-0 items-center justify-between gap-2 border-b border-divider bg-surface-default px-7 py-4 sm:px-10 ${
-							// Over the details panel, the toggle lines up with the panel's own right edge.
-							showDetails ? 'xl:pr-5' : ''
-						}`}
-					>
+					<header className="flex shrink-0 items-center justify-between gap-2 border-b border-divider bg-surface-default py-4 pr-5 pl-7 sm:pl-10">
 						<div className="flex min-w-0 items-center gap-2">
 							<Hint text="Go back to New chat">
 								<button
