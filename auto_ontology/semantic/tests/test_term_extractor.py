@@ -486,7 +486,9 @@ def test_a_later_column_the_term_call_labelled_is_not_sent_or_reported(
     fake = _FakeModel([None])
     original = fake.invoke
 
-    def invoke(llm, messages, schema):
+    def invoke(
+        llm: dict[str, object], messages: list[BaseMessage], schema: type[BaseModel]
+    ) -> RawTableTermsResult | RawColumnAssignments | None:
         result = original(llm, messages, schema)
         if schema is RawTableTermsResult:
             result.terms[0].attributes.append(
