@@ -65,7 +65,10 @@ _COUNT_TARGET = re.compile(
     r"(?=$| (?:with|that|which|who|where|having|have|had|are|were)\b)"
 )
 # A trailing grain clarification must name the same entity as the count target.
-_COUNT_ONCE = re.compile(r",? count(?:ing)? each (\w+(?: \w+)*?) (?:only )?once$")
+# Allow a separate imperative clarification, not arbitrary extra sentences.
+_COUNT_ONCE = re.compile(
+    r"(?:,? count(?:ing)?|[.?] count) each (\w+(?: \w+)*?) (?:only )?once$"
+)
 
 
 @dataclass(frozen=True)
@@ -321,6 +324,17 @@ class _ScopeCheck:
             return None
         parent = parents[0]
         detail = next(a for a in self.sources if a != parent)
+        if once and once.group().startswith((".", "?")):
+            # Bind across a sentence boundary only if the request names both
+            # sides. A second mention can mean the opposite endpoint, but a
+            # detail name can itself contain the parent name.
+            rest = target_text[match.end() :].replace("_", " ")
+            detail_name = self.sources[detail].name.lower().replace("_", " ")
+            rest, mentions = re.subn(rf"\b{re.escape(detail_name)}\b", " ", rest)
+            if not mentions or re.search(
+                rf"\b{re.escape(target.removesuffix('s'))}s?\b", rest
+            ):
+                return None
         if group is not None:
             # Require the same direct parent column in the projection,
             # GROUP BY and question. Do not infer expressions or ordinals.

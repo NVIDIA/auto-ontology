@@ -820,6 +820,8 @@ def test_order_count_stays_at_order_grain_on_retry(
     [
         "How many orders have at least one open line, counting each order only once?",
         "Count orders with open lines counting each order once.",
+        "How many orders have open lines? Count each order only once.",
+        "Count orders with open lines. Count each order once.",
         "Count orders with open rather than closed lines.",
         "How many orders have open rather than closed lines, counting each order once?",
     ],
@@ -862,6 +864,14 @@ def test_count_each_parent_once(
         "Count orders with open lines, including duplicates.",
         "How many lines are open?",
         "Count orders with open lines. Count each match separately.",
+        "How many orders have open lines? Count each line once.",
+        "How many orders are related to another order? Count each order once.",
+        "How many orders are related to this invoice? Count each order once.",
+        "How many orders have a related order in lines? Count each order once.",
+        "How many orders have open lines? Do not count each order once.",
+        "How many orders have open lines? Count each order once per matching line.",
+        "Count orders with open lines. Count lines too. Count each order once.",
+        "How many orders have open lines? Count each order once. Include repeats.",
         "",
     ],
 )
@@ -1326,6 +1336,19 @@ def test_advisory_count_then_same_submit(orders: ToolContext) -> None:
 def measured(orders: ToolContext, monkeypatch: pytest.MonkeyPatch) -> ToolContext:
     monkeypatch.setenv("TEXT_TO_SQL_REACT_VERIFY_ENTITY_COUNTS", "true")
     return orders
+
+
+@pytest.mark.parametrize("cached", [False, True])
+def test_count_sentence_on_final_attempt(measured: ToolContext, cached: bool) -> None:
+    measured.question = "How many orders have open lines? Count each order once."
+    sql = "SELECT COUNT(*) AS n" + JOINED
+    if cached:
+        run_sql_module.run_sql(measured, sql)
+    measured.last_answer_attempt = True
+    message, answer = loop.submit(measured, sql, "x")
+    assert answer is None and "distinct parent count" in message
+    fixed = "SELECT COUNT(DISTINCT o.id) AS n" + JOINED
+    assert loop.submit(measured, fixed, "x")[1].db_response.result == ['[{"n":2}]']
 
 
 def test_measured_mismatch_keeps_filter_feedback(
