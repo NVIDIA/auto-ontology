@@ -359,7 +359,7 @@ request for every file. The server applies the same checks to both.
 | File | Becomes | Who can find it |
 | --- | --- | --- |
 | json, txt or md holding a chat transcript as JSON | A conversation, stored before the request returns (`201`) | Its uploader |
-| docx, pptx, html, pdf, any other txt, md or json | A document, queued for the ingestion service (`202`) | Everyone who can use the database |
+| docx, pptx, html, pdf, any other txt, md or json | A document, queued for the ingestion service (`202`) | Everyone |
 
 A document moves through `queued`, `parsing` and `embedding` to `ready`, or to
 `failed` with the reason. An API caller polls `GET /api/documents/{file_id}`

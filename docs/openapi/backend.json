@@ -30,20 +30,8 @@
                 "type": "null"
               }
             ],
-            "description": "For a transcript only: its id in its scope. Defaults to the file's name, suffixed past any other user's transcript of that name.",
+            "description": "For a transcript only: its id. Defaults to the file's name, suffixed past any other user's transcript of that name.",
             "title": "Conversation Id"
-          },
-          "database_name": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "Scope the file is searched from: an existing database to attach to, or a new name. Defaults to the file's name.",
-            "title": "Database Name"
           },
           "file": {
             "contentMediaType": "application/octet-stream",
@@ -1898,12 +1886,8 @@
       },
       "DeletedFile": {
         "additionalProperties": true,
-        "description": "What deleting an uploaded file removed.\n\n``scope_removed`` is true when the file was the last thing in a scope\ncreated for it, and the scope's database went with it.",
+        "description": "The uploaded file that was deleted.",
         "properties": {
-          "database_name": {
-            "title": "Database Name",
-            "type": "string"
-          },
           "id": {
             "title": "Id",
             "type": "string"
@@ -1915,17 +1899,11 @@
             ],
             "title": "Kind",
             "type": "string"
-          },
-          "scope_removed": {
-            "title": "Scope Removed",
-            "type": "boolean"
           }
         },
         "required": [
           "id",
-          "kind",
-          "database_name",
-          "scope_removed"
+          "kind"
         ],
         "title": "DeletedFile",
         "type": "object"
@@ -6992,7 +6970,7 @@
       },
       "UploadConflict": {
         "additionalProperties": true,
-        "description": "Why an upload was refused with 409.\n\n``code`` is for a caller deciding what to offer: only ``exists`` is one that\nuploading again with ``replace=true`` gets past. ``in_progress`` passes once\nthe processing or delete under way ends. The rest are about transcripts:\n``lost`` means the upload was replaced, deleted or reset while it ingested.\n``owned`` means the requested ``conversation_id`` is another user's\ntranscript, which no one else may replace; another id gets past it.\n``ambiguous`` means no scope was named and the uploader has this file in\nseveral; naming one, or deleting the copies not wanted, gets past it.",
+        "description": "Why an upload was refused with 409.\n\n``code`` is for a caller deciding what to offer: only ``exists`` is one that\nuploading again with ``replace=true`` gets past. ``in_progress`` passes once\nthe processing or delete under way ends. The rest are about transcripts:\n``lost`` means the upload was replaced, deleted or reset while it ingested.\n``owned`` means the requested ``conversation_id`` is another user's\ntranscript, which no one else may replace; another id gets past it.\n``ambiguous`` means the uploader has several copies of this file, from\nbefore 1.6; deleting the ones not wanted gets past it.",
         "properties": {
           "code": {
             "enum": [
@@ -7019,7 +6997,7 @@
       },
       "UploadedFile": {
         "additionalProperties": true,
-        "description": "A file uploaded through the app, and how far it has got.\n\n``kind`` says which of ``conversation`` and ``document`` is set. A chat\ntranscript is a conversation: private to its uploader, and one of\n``ingesting``, ``ingested``, ``building``, ``ready``, ``failed`` or\n``deleting``; ``ingested`` already means turn search answers from it. Any\nother file is a document, shared in its database: ``queued``, ``parsing``,\n``embedding``, ``ready``, ``failed`` or ``deleting``.\n\n``database_name`` is the scope the file is searched from. ``name`` is what\na second upload has to match to replace this one: a transcript's\nconversation id, or a document's file name. ``error`` says why a file\nstopped. ``uploaded_by`` is the uploader's user id from the gateway header.",
+        "description": "A file uploaded through the app, and how far it has got.\n\n``kind`` says which of ``conversation`` and ``document`` is set. A chat\ntranscript is a conversation: private to its uploader, and one of\n``ingesting``, ``ingested``, ``building``, ``ready``, ``failed`` or\n``deleting``; ``ingested`` already means turn search answers from it. Any\nother file is a document, shared with everyone: ``queued``, ``parsing``,\n``embedding``, ``ready``, ``failed`` or ``deleting``.\n\n``name`` is what a second upload has to match to replace this one: a transcript's\nconversation id, or a document's file name. ``error`` says why a file\nstopped. ``uploaded_by`` is the uploader's user id from the gateway header.",
         "properties": {
           "conversation": {
             "anyOf": [
@@ -7030,10 +7008,6 @@
                 "type": "null"
               }
             ]
-          },
-          "database_name": {
-            "title": "Database Name",
-            "type": "string"
           },
           "document": {
             "anyOf": [
@@ -7108,7 +7082,6 @@
         "required": [
           "id",
           "kind",
-          "database_name",
           "name",
           "file_name",
           "file_type",
@@ -8612,17 +8585,17 @@
         ]
       },
       "post": {
-        "description": "Upload one file: a docx, pptx, html, pdf, txt, md or json.\n\nA json, txt or md file that holds JSON laid out as a chat transcript is a\nconversation. That is\n``{\"chat\": [[message, ...], ...]}`` (sessions) or a flat\n``{\"messages\": [...]}`` / ``[...]`` list, where each message has ``role``\nand ``content``. The request returns once every turn is written and\nembedded, in status ``ingested``; its graph is then built in the\nbackground. The uploader owns it: chat recalls it for them alone, and only\nthey may replace it.\n\nAny other file is a document, shared with everyone who can use the\ndatabase. It is queued, and read in the background, through ``parsing`` and\n``embedding`` to ``ready``, or ``failed`` with the error. The file itself\nis deleted then. A replacement is listed beside the version it replaces,\nwhich stays searchable until the replacement is ready.",
+        "description": "Upload one file: a docx, pptx, html, pdf, txt, md or json.\n\nA json, txt or md file that holds JSON laid out as a chat transcript is a\nconversation. That is\n``{\"chat\": [[message, ...], ...]}`` (sessions) or a flat\n``{\"messages\": [...]}`` / ``[...]`` list, where each message has ``role``\nand ``content``. The request returns once every turn is written and\nembedded, in status ``ingested``; its graph is then built in the\nbackground. The uploader owns it: chat recalls it for them alone, and only\nthey may replace it.\n\nAny other file is a document, shared with everyone. It is queued, and read in the background, through ``parsing`` and\n``embedding`` to ``ready``, or ``failed`` with the error. The file itself\nis deleted then. A replacement is listed beside the version it replaces,\nwhich stays searchable until the replacement is ready.",
         "operationId": "upload_document_api_documents_post",
         "parameters": [
           {
-            "description": "Replace the file if the scope already has it.",
+            "description": "Replace the file if it is already uploaded.",
             "in": "query",
             "name": "replace",
             "required": false,
             "schema": {
               "default": false,
-              "description": "Replace the file if the scope already has it.",
+              "description": "Replace the file if it is already uploaded.",
               "title": "Replace",
               "type": "boolean"
             }
@@ -8680,7 +8653,7 @@
                 }
               }
             },
-            "description": "The file exists and replace was not set, it is still being processed or deleted, or, for a transcript, it is another user's, it was replaced, deleted or reset while this upload ingested, or it is in several scopes and none was named; ``code`` says which"
+            "description": "The file exists and replace was not set, it is still being processed or deleted, or, for a transcript, it is another user's, it was replaced, deleted or reset while this upload ingested, or its uploader has several copies of it; ``code`` says which"
           },
           "413": {
             "description": "The file is larger than the limit for its kind"
@@ -8703,20 +8676,9 @@
     },
     "/api/documents/search": {
       "get": {
-        "description": "Find the passages of a database's documents closest to *query*.\n\nFor checking what an upload made searchable. Transcripts are not searched.",
+        "description": "Find the passages of the uploaded documents closest to *query*.\n\nFor checking what an upload made searchable. Transcripts are not searched.",
         "operationId": "search_documents_api_documents_search_get",
         "parameters": [
-          {
-            "description": "The database whose documents to search.",
-            "in": "query",
-            "name": "database_name",
-            "required": true,
-            "schema": {
-              "description": "The database whose documents to search.",
-              "title": "Database Name",
-              "type": "string"
-            }
-          },
           {
             "description": "What to look for.",
             "in": "query",
@@ -8774,7 +8736,7 @@
     },
     "/api/documents/{file_id}": {
       "delete": {
-        "description": "Delete an uploaded file, of either kind, with all that was made from it.\n\nA document can be deleted while it is processed. Deleting its current\nversion also deletes an update waiting to replace it; deleting the update\nleaves the current version.\n\nWhen the file was the last thing in a scope created for it, the scope's\ndatabase is deleted too, and ``scope_removed`` says so. A failed delete\nkeeps the upload, so deleting it again retries. Another user's app chat\nmemory is not found: it goes when its chat is deleted.",
+        "description": "Delete an uploaded file, of either kind, with all that was made from it.\n\nA document can be deleted while it is processed. Deleting its current\nversion also deletes an update waiting to replace it; deleting the update\nleaves the current version.\n\nA failed delete keeps the upload, so deleting it again retries. Another\nuser's app chat memory is not found: it goes when its chat is deleted.",
         "operationId": "delete_document_api_documents__file_id__delete",
         "parameters": [
           {

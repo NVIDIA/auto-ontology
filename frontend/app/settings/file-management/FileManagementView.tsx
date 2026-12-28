@@ -257,9 +257,7 @@ export const FileManagementView = () => {
 			width: 'w-px',
 			nowrap: true,
 			className: 'text-body',
-			cell: (upload) => (
-				<span title={`Database: ${upload.database_name}`}>{visibilityLabel(upload)}</span>
-			),
+			cell: (upload) => visibilityLabel(upload),
 		},
 		{
 			key: 'size',

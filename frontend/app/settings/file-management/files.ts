@@ -73,7 +73,7 @@ export const statusDetail = (upload: UploadedFile): string | undefined => {
 
 /** Who can find the file's content: a transcript is its uploader's memory, a document everyone's. */
 export const visibilityLabel = (upload: UploadedFile): string =>
-	upload.kind === UploadKind.Conversation ? 'Private to uploader' : 'Shared in this database';
+	upload.kind === UploadKind.Conversation ? 'Private to uploader' : 'Shared with everyone';
 
 export const deleteMessage = (upload: UploadedFile): string => {
 	const ask = `Are you sure you want to delete "${upload.file_name}"?`;

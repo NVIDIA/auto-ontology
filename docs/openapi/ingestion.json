@@ -91,7 +91,7 @@
       },
       "UploadConflict": {
         "additionalProperties": true,
-        "description": "Why an upload was refused with 409.\n\n``code`` is for a caller deciding what to offer: only ``exists`` is one that\nuploading again with ``replace=true`` gets past. ``in_progress`` passes once\nthe processing or delete under way ends. The rest are about transcripts:\n``lost`` means the upload was replaced, deleted or reset while it ingested.\n``owned`` means the requested ``conversation_id`` is another user's\ntranscript, which no one else may replace; another id gets past it.\n``ambiguous`` means no scope was named and the uploader has this file in\nseveral; naming one, or deleting the copies not wanted, gets past it.",
+        "description": "Why an upload was refused with 409.\n\n``code`` is for a caller deciding what to offer: only ``exists`` is one that\nuploading again with ``replace=true`` gets past. ``in_progress`` passes once\nthe processing or delete under way ends. The rest are about transcripts:\n``lost`` means the upload was replaced, deleted or reset while it ingested.\n``owned`` means the requested ``conversation_id`` is another user's\ntranscript, which no one else may replace; another id gets past it.\n``ambiguous`` means the uploader has several copies of this file, from\nbefore 1.6; deleting the ones not wanted gets past it.",
         "properties": {
           "code": {
             "enum": [

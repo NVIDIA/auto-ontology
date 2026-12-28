@@ -2,7 +2,7 @@
 # All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Reading an uploaded transcript, naming its scope, and the ingest around it.
+"""Reading an uploaded transcript, naming it, and the ingest around it.
 
 The store and the embedder are replaced: what is pinned here is what the
 service decides -- which shapes are transcripts, what a file is called once
@@ -19,6 +19,7 @@ from typing import Any
 
 import pytest
 
+from auto_ontology.dal.uploaded_files import UPLOADS_SCOPE
 from auto_ontology.server.conversation_uploads import service
 
 
@@ -151,57 +152,6 @@ def test_a_cut_name_does_not_end_on_a_separator() -> None:
     assert service.name_from("a" * 62 + " bc") == "a" * 62
 
 
-@pytest.fixture
-def databases(monkeypatch: pytest.MonkeyPatch) -> list[str]:
-    """The catalog's database names, matched as the DAL matches them."""
-    names: list[str] = []
-
-    def find(name: str) -> str | None:
-        return next((n for n in names if n.lower() == name.strip().lower()), None)
-
-    monkeypatch.setattr(service.uploads_dal, "find_database_name", find)
-    return names
-
-
-def test_the_scope_defaults_to_the_file_name(databases: list[str]) -> None:
-    assert (
-        service.resolve_scope(None, "Support Chat (June).json") == "support_chat_june"
-    )
-
-
-def test_a_picked_database_attaches_under_its_stored_spelling(
-    databases: list[str],
-) -> None:
-    databases.append("Sales DB")
-
-    assert service.resolve_scope("sales db", "x.json") == "Sales DB"
-
-
-def test_a_file_named_like_an_existing_database_attaches_to_it(
-    databases: list[str],
-) -> None:
-    databases.append("Sales_DB")
-
-    assert service.resolve_scope("", "sales_db.json") == "Sales_DB"
-
-
-def test_a_file_name_is_matched_before_it_is_normalised(
-    databases: list[str],
-) -> None:
-    databases.append("Sales-DB")
-
-    assert service.resolve_scope(None, "sales-db.json") == "Sales-DB"
-
-
-def test_a_new_scope_name_is_normalised(databases: list[str]) -> None:
-    assert service.resolve_scope("My New Scope!", "x.json") == "my_new_scope"
-
-
-def test_a_name_with_nothing_usable_is_refused(databases: list[str]) -> None:
-    with pytest.raises(service.InvalidUploadError, match="scope name"):
-        service.resolve_scope("!!!", "x.json")
-
-
 def test_the_conversation_id_defaults_to_the_file_name_without_its_path() -> None:
     assert service.resolve_conversation_id(None, "C:\\exports\\Chat 7.json") == "chat_7"
     assert service.resolve_conversation_id(" Given ", "ignored.json") == "given"
@@ -242,7 +192,6 @@ class _Store:
 
     def install(self, monkeypatch: pytest.MonkeyPatch) -> None:
         dal = service.uploads_dal
-        monkeypatch.setattr(dal, "find_database_name", lambda _name: None)
         monkeypatch.setattr(dal, "start_upload", self.start)
         monkeypatch.setattr(dal, "transcript_owners", self.owners_of)
         monkeypatch.setattr(dal, "uploader_files", self.files_of)
@@ -348,7 +297,6 @@ def _upload(**overrides: Any) -> dict[str, Any]:
     arguments: dict[str, Any] = {
         "raw": _raw(CHAT),
         "file_name": _FILE,
-        "database_name": None,
         "conversation_id": None,
         "replace": False,
         "uploaded_by": "admin-1",
@@ -376,14 +324,14 @@ def test_an_upload_is_recorded_ingested_and_marked_done(
 
     assert upload == {"id": "u1", "status": "ingested", "turns": 2}
     assert store.names() == ["start", "finish", "trigger_build"]
-    assert held_while_ingesting == ["launch_plan"]
-    assert shared == ["launch_plan", "/launch_plan"]
+    assert held_while_ingesting == [UPLOADS_SCOPE]
+    assert shared == [UPLOADS_SCOPE, f"/{UPLOADS_SCOPE}"]
     start = store.calls[0][1]
-    assert start["database_name"] == "launch_plan"
+    assert start["database_name"] == UPLOADS_SCOPE
     assert start["conversation_id"] == "launch_plan"
     assert start["uploaded_by"] == "admin-1"
     conversation, scope = ingested[0]
-    assert scope == "launch_plan"
+    assert scope == UPLOADS_SCOPE
     assert conversation.conversation_id == "launch_plan"
     assert conversation.source == "chat"
     assert len(conversation.turns) == 2
@@ -392,27 +340,21 @@ def test_an_upload_is_recorded_ingested_and_marked_done(
 @pytest.mark.parametrize(
     ("uploaded", "overrides", "expected"),
     [
-        # First uploaded into a scope picked then, which its name doesn't give.
+        # Uploaded before 1.6, into a scope picked then.
         ({("admin-1", "sales", "launch_plan")}, {}, ("sales", "launch_plan")),
         # Only the uploader's own file leads back to its scope.
-        ({("admin-2", "sales", "launch_plan")}, {}, ("launch_plan", "launch_plan")),
+        ({("admin-2", "sales", "launch_plan")}, {}, (UPLOADS_SCOPE, "launch_plan")),
         # Another of their files, whose name the suffix happens to give.
         (
             {("admin-1", "sales", "launch_plan_2", "launch_plan_2.json")},
             {},
-            ("launch_plan", "launch_plan"),
+            (UPLOADS_SCOPE, "launch_plan"),
         ),
         # The same file, sent from another folder.
         (
             {("admin-1", "sales", "launch_plan", "C:\\exports\\Launch Plan.json")},
             {},
             ("sales", "launch_plan"),
-        ),
-        # A scope asked for is the scope used.
-        (
-            {("admin-1", "sales", "launch_plan")},
-            {"database_name": "ops"},
-            ("ops", "launch_plan"),
         ),
         # A conversation id asked for is looked up as given.
         (
@@ -422,7 +364,7 @@ def test_an_upload_is_recorded_ingested_and_marked_done(
         ),
     ],
 )
-def test_a_file_sent_again_without_a_scope_goes_back_to_its_own(
+def test_a_file_sent_again_goes_back_to_the_scope_it_is_in(
     monkeypatch: pytest.MonkeyPatch,
     uploaded: set[tuple[str, str, str]],
     overrides: dict[str, Any],
@@ -439,10 +381,10 @@ def test_a_file_sent_again_without_a_scope_goes_back_to_its_own(
     assert (start["database_name"], start["conversation_id"]) == expected
 
 
-def test_a_file_in_several_scopes_is_refused_without_one_named(
+def test_a_file_in_several_scopes_is_refused(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Writing to the file's own scope would add a third copy, not replace one."""
+    """Writing to the uploads scope would add a third copy, not replace one."""
     store = _Store(
         uploaded={
             ("admin-1", "sales", "launch_plan"),
@@ -452,13 +394,9 @@ def test_a_file_in_several_scopes_is_refused_without_one_named(
     store.install(monkeypatch)
     monkeypatch.setattr(service, "run_conversation_ingest", lambda *_a, **_k: 2)
 
-    with pytest.raises(service.AmbiguousScopeError, match="'ops', 'sales'"):
+    with pytest.raises(service.AmbiguousScopeError, match="uploaded 2 times"):
         _upload(replace=True)
     assert store.calls == []
-
-    _upload(database_name="ops", replace=True)
-    start = store.calls[0][1]
-    assert (start["database_name"], start["conversation_id"]) == ("ops", "launch_plan")
 
 
 def test_a_file_sent_again_finds_its_scope_under_a_name_moved_past_another(
@@ -602,7 +540,7 @@ def test_replacing_drops_the_old_graph_before_the_turns_are_renumbered(
         "trigger_build",
     ]
     assert store.calls[2][1] == (
-        "launch_plan",
+        UPLOADS_SCOPE,
         "launch_plan",
         {"include_turns": False},
     )

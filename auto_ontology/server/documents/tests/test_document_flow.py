@@ -50,6 +50,7 @@ from auto_ontology.ingestion_service.document_scheduler import (  # noqa: E402
 )
 from auto_ontology.ingestion_service.router import router as ingestion_router  # noqa: E402
 from auto_ontology.server import owners  # noqa: E402
+from auto_ontology.server.documents import service  # noqa: E402
 from auto_ontology.server.documents.router import router  # noqa: E402
 from auto_ontology.server.ingestion import proxy  # noqa: E402
 from auto_ontology.utils import embedding  # noqa: E402
@@ -82,8 +83,10 @@ def require_schema() -> None:
 
 @pytest.fixture
 def scope(monkeypatch: pytest.MonkeyPatch) -> Iterator[str]:
+    """Where uploads go, a scope of this test's own."""
     monkeypatch.setattr(uploads, "has_secret", lambda _name: False)
     value = f"flow_{uuid.uuid4().hex[:8]}"
+    monkeypatch.setattr(service, "UPLOADS_SCOPE", value)
     yield value
     store().query_write(
         s.catalog_database.delete().where(s.catalog_database.c.name == value)
@@ -168,11 +171,10 @@ def _until(done: Callable[[], Any], what: str, seconds: float = 60) -> Any:
     pytest.fail(f"Timed out waiting for {what}")
 
 
-def _upload(client: TestClient, scope: str, text: str, **params: Any) -> Any:
+def _upload(client: TestClient, text: str, **params: Any) -> Any:
     return client.post(
         "/api/documents",
         files={"file": ("policy.md", text.encode(), "text/markdown")},
-        data={"database_name": scope},
         params=params,
     )
 
@@ -187,7 +189,8 @@ def _ended(client: TestClient, file_id: str) -> dict[str, Any]:
 
 def _listed(client: TestClient, scope: str) -> list[dict[str, Any]]:
     files = client.get("/api/documents", params={"kinds": "document"}).json()["data"]
-    return [file for file in files if file["database_name"] == scope]
+    ids = {d["id"] for d in dal.list_documents() if d["database_name"] == scope}
+    return [file for file in files if file["id"] in ids]
 
 
 def _vectors(scope: str) -> set[str]:
@@ -209,7 +212,7 @@ def test_a_document_is_uploaded_read_replaced_and_deleted(
     client: TestClient, scope: str, directory: Path, embedded: list[str]
 ) -> None:
     # Upload.
-    response = _upload(client, scope, FIRST)
+    response = _upload(client, FIRST)
     assert response.status_code == 202, response.text
     queued = response.json()["data"]
     assert (queued["kind"], queued["name"]) == ("document", "policy.md")
@@ -224,15 +227,15 @@ def test_a_document_is_uploaded_read_replaced_and_deleted(
     _until(lambda: not any(directory.iterdir()), "the file to be deleted")
 
     # The same file again is the same document; another needs replace.
-    again = _upload(client, scope, FIRST)
+    again = _upload(client, FIRST)
     assert (again.status_code, again.json()["data"]["id"]) == (200, first["id"])
-    refused = _upload(client, scope, SECOND)
+    refused = _upload(client, SECOND)
     assert (refused.status_code, refused.json()["code"]) == (409, "exists")
     assert not any(directory.iterdir())
 
     # Replace: only what changed is embedded, and the old version goes.
     embedded.clear()
-    replacement = _upload(client, scope, SECOND, replace=True)
+    replacement = _upload(client, SECOND, replace=True)
     assert replacement.status_code == 202
     second = _ended(client, replacement.json()["data"]["id"])
     assert (second["status"], second["error"]) == ("ready", None)
@@ -250,8 +253,6 @@ def test_a_document_is_uploaded_read_replaced_and_deleted(
     assert deleted.json()["data"] == {
         "id": second["id"],
         "kind": "document",
-        "database_name": scope,
-        "scope_removed": True,
     }
     assert _listed(client, scope) == []
     assert _vectors(scope) == set()
@@ -263,11 +264,11 @@ def test_a_failed_replacement_leaves_the_current_version(
     directory: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    current = _ended(client, _upload(client, scope, FIRST).json()["data"]["id"])
+    current = _ended(client, _upload(client, FIRST).json()["data"]["id"])
     vectors = _vectors(scope)
     monkeypatch.setenv("DOCUMENTS_MAX_CHUNKS", "1")
 
-    update = _upload(client, scope, SECOND, replace=True).json()["data"]
+    update = _upload(client, SECOND, replace=True).json()["data"]
     failed = _ended(client, update["id"])
 
     assert failed["status"] == "failed"
@@ -294,7 +295,7 @@ def test_a_document_can_be_deleted_while_it_is_read(
         return result
 
     monkeypatch.setattr(ingest, "parse_file", slow_parse)
-    document = _upload(client, scope, FIRST).json()["data"]
+    document = _upload(client, FIRST).json()["data"]
     assert reading.wait(30)
 
     response = client.delete(f"/api/documents/{document['id']}")
@@ -304,7 +305,7 @@ def test_a_document_can_be_deleted_while_it_is_read(
     # The worker carries on, finds the document gone and writes nothing.
     deleted.set()
     monkeypatch.setattr(ingest, "parse_file", parse)
-    other = _upload(client, scope, SECOND).json()["data"]
+    other = _upload(client, SECOND).json()["data"]
     assert _ended(client, other["id"])["status"] == "ready"
     assert _vectors(scope) == {chunk["id"] for chunk in _chunks(client, other["id"])}
 
@@ -326,7 +327,7 @@ def test_a_document_whose_file_is_lost_asks_for_it_again(
     )
 
     # Any upload wakes the worker, which takes the oldest first.
-    other = _upload(client, scope, FIRST).json()["data"]
+    other = _upload(client, FIRST).json()["data"]
 
     lost = _ended(client, document["id"])
     assert _ended(client, other["id"])["status"] == "ready"
@@ -339,7 +340,7 @@ def test_an_upload_with_the_service_down_records_nothing(
 ) -> None:
     monkeypatch.setenv("INGESTION_SERVICE_URL", "http://127.0.0.1:1")
 
-    assert _upload(client, scope, FIRST).status_code == 503
+    assert _upload(client, FIRST).status_code == 503
     assert _listed(client, scope) == []
 
 
@@ -355,13 +356,13 @@ def test_an_upload_during_a_long_reset_is_refused_for_good(
     monkeypatch.setattr(proxy, "_UPLOAD_TIMEOUT", 5.0)
 
     with hold_scope(scope):
-        response = _upload(client, scope, FIRST)
+        response = _upload(client, FIRST)
         assert response.status_code == 503, response.text
         assert "could not take the file" in response.json()["detail"]
         assert not any(directory.iterdir())
 
     assert _listed(client, scope) == []
-    assert _upload(client, scope, FIRST).status_code == 202
+    assert _upload(client, FIRST).status_code == 202
 
 
 def test_names_that_differ_only_by_a_space_character_are_kept_apart(
@@ -371,7 +372,6 @@ def test_names_that_differ_only_by_a_space_character_are_kept_apart(
         response = client.post(
             "/api/documents",
             files={"file": (name, FIRST.encode(), "text/markdown")},
-            data={"database_name": scope},
             params={"replace": True},
         )
         assert response.status_code == 202, response.text
@@ -500,7 +500,6 @@ def test_every_type_is_read_and_found(
     response = client.post(
         "/api/documents",
         files={"file": (name, make(), "application/octet-stream")},
-        data={"database_name": scope},
     )
     assert response.status_code == 202, response.text
 
@@ -509,9 +508,7 @@ def test_every_type_is_read_and_found(
     assert (document["status"], document["error"]) == ("ready", None)
     [chunk] = [c for c in _chunks(client, document["id"]) if expected in c["content"]]
     assert chunk["locator"] == locator
-    found = client.get(
-        "/api/documents/search", params={"database_name": scope, "query": "plan"}
-    )
+    found = client.get("/api/documents/search", params={"query": "plan"})
     assert found.status_code == 200, found.text
     assert expected in "\n".join(hit["content"] for hit in found.json()["data"])
     reads_images = name in ("a.docx", "a.pdf")

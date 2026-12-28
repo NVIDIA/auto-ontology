@@ -13,8 +13,7 @@ export const GET = withPermission({ conversationUpload: ['read'] })(async (req, 
 );
 
 // documentsApi.delete — remove a document with its text and vectors, or a
-// conversation with its turns, graph and vectors, and the scope when nothing
-// else uses it (admin only).
+// conversation with its turns, graph and vectors (admin only).
 export const DELETE = withPermission({ conversationUpload: ['manage'] })((req, { user }) =>
 	proxyToBackend(req, { userId: user.id }),
 );

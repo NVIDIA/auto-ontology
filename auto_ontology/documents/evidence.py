@@ -62,14 +62,10 @@ def _storable(text: str) -> bool:
     return "\0" not in text
 
 
-def _current(document_key: str, scope: str) -> dict[str, Any] | None:
-    """The version *scope* can read now, or ``None``."""
+def _current(document_key: str) -> dict[str, Any] | None:
+    """The version that can be read now, or ``None``."""
     document = dal.get_current_by_key(document_key)
-    if (
-        document is None
-        or document["database_name"] != scope
-        or document["status"] != DocumentStatus.READY.value
-    ):
+    if document is None or document["status"] != DocumentStatus.READY.value:
         return None
     return document
 
@@ -83,13 +79,12 @@ def _stored_chunk(
     label says so and names what is at that position now. The new text is never
     returned: the answer was not based on it.
 
-    *owner* is not used, as a document belongs to its database and not to the
-    user who uploaded it. That leaves *scope* as the only authorization, so
-    with none nothing is read. A reference with no *revision* does not say
-    which text it cites, and is refused too, as is one no chunk could have: an
-    answer writes these, and a query for such a value raises.
+    *scope* and *owner* are not used, as a document is shared with everyone,
+    whichever database the chat is about. A reference with no *revision* does
+    not say which text it cites, and is refused, as is one no chunk could have:
+    an answer writes these, and a query for such a value raises.
     """
-    if scope is None or reference.revision is None:
+    if reference.revision is None:
         return None
     try:
         ordinal = int(reference.locator)
@@ -100,7 +95,7 @@ def _stored_chunk(
     if not (_storable(reference.source_id) and _storable(reference.revision)):
         return None
 
-    document = _current(reference.source_id, scope)
+    document = _current(reference.source_id)
     while document is not None:
         there = dal.get_chunk_at(document["id"], ordinal)
         # The cited position first, for a document that repeats the text.
@@ -114,7 +109,7 @@ def _stored_chunk(
             )
         # An update that took over between these reads deleted the chunks they
         # looked for, which says nothing about whether the text changed.
-        latest = _current(reference.source_id, scope)
+        latest = _current(reference.source_id)
         if latest is not None and latest["id"] == document["id"]:
             name = document["file_name"]
             label = chunk_label(name, there) if there is not None else name

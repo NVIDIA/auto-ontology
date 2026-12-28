@@ -125,7 +125,7 @@ def _create_document(**values: Any) -> dict[str, Any]:
             return dal.create_document(**values)
     except LockWaitExceeded as exc:
         raise ScopeBusyError(
-            f"{values['database_name']!r} is being reset. Try again in a moment."
+            "Uploaded files are being reset. Try again in a moment."
         ) from exc
 
 

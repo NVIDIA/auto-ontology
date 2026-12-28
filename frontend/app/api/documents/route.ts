@@ -15,8 +15,8 @@ export const GET = withPermission({ conversationUpload: ['read'] })(async (req, 
 	withTagAuthors(await proxyToBackend(req, { userId: user.id })),
 );
 
-// documentsApi.upload — upload one file into a memory scope (admin only): a
-// document everyone on the scope can search, or a conversation transcript. The
+// documentsApi.upload — upload one file (admin only): a document
+// everyone can search, or a conversation transcript. The
 // identity goes down so the backend records the uploader. The file is streamed
 // through, which also needs this path left out of the matcher in proxy.ts.
 export const POST = withPermission({ conversationUpload: ['manage'] })(async (req, { user }) =>

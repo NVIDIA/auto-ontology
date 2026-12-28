@@ -618,18 +618,16 @@ class UploadedFile(ApiModel):
     transcript is a conversation: private to its uploader, and one of
     ``ingesting``, ``ingested``, ``building``, ``ready``, ``failed`` or
     ``deleting``; ``ingested`` already means turn search answers from it. Any
-    other file is a document, shared in its database: ``queued``, ``parsing``,
+    other file is a document, shared with everyone: ``queued``, ``parsing``,
     ``embedding``, ``ready``, ``failed`` or ``deleting``.
 
-    ``database_name`` is the scope the file is searched from. ``name`` is what
-    a second upload has to match to replace this one: a transcript's
+    ``name`` is what a second upload has to match to replace this one: a transcript's
     conversation id, or a document's file name. ``error`` says why a file
     stopped. ``uploaded_by`` is the uploader's user id from the gateway header.
     """
 
     id: str
     kind: Literal["conversation", "document"]
-    database_name: str
     name: str
     file_name: str
     file_type: str
@@ -643,16 +641,10 @@ class UploadedFile(ApiModel):
 
 
 class DeletedFile(ApiModel):
-    """What deleting an uploaded file removed.
-
-    ``scope_removed`` is true when the file was the last thing in a scope
-    created for it, and the scope's database went with it.
-    """
+    """The uploaded file that was deleted."""
 
     id: str
     kind: Literal["conversation", "document"]
-    database_name: str
-    scope_removed: bool
 
 
 class UploadConflict(ApiModel):
@@ -664,8 +656,8 @@ class UploadConflict(ApiModel):
     ``lost`` means the upload was replaced, deleted or reset while it ingested.
     ``owned`` means the requested ``conversation_id`` is another user's
     transcript, which no one else may replace; another id gets past it.
-    ``ambiguous`` means no scope was named and the uploader has this file in
-    several; naming one, or deleting the copies not wanted, gets past it.
+    ``ambiguous`` means the uploader has several copies of this file, from
+    before 1.6; deleting the ones not wanted gets past it.
     """
 
     detail: str

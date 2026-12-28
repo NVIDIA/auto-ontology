@@ -3840,17 +3840,17 @@
         "x-auto-ontology-proxied": true
       },
       "post": {
-        "description": "documentsApi.upload — upload one file into a memory scope (admin only): a\ndocument everyone on the scope can search, or a conversation transcript. The\nidentity goes down so the backend records the uploader. The file is streamed\nthrough, which also needs this path left out of the matcher in proxy.ts.",
+        "description": "documentsApi.upload — upload one file (admin only): a document\neveryone can search, or a conversation transcript. The\nidentity goes down so the backend records the uploader. The file is streamed\nthrough, which also needs this path left out of the matcher in proxy.ts.",
         "operationId": "post_api_documents",
         "parameters": [
           {
-            "description": "Replace the file if the scope already has it.",
+            "description": "Replace the file if it is already uploaded.",
             "in": "query",
             "name": "replace",
             "required": false,
             "schema": {
               "default": false,
-              "description": "Replace the file if the scope already has it.",
+              "description": "Replace the file if it is already uploaded.",
               "title": "Replace",
               "type": "boolean"
             }
@@ -3911,7 +3911,7 @@
                 }
               }
             },
-            "description": "The file exists and replace was not set, it is still being processed or deleted, or, for a transcript, it is another user's, it was replaced, deleted or reset while this upload ingested, or it is in several scopes and none was named; ``code`` says which"
+            "description": "The file exists and replace was not set, it is still being processed or deleted, or, for a transcript, it is another user's, it was replaced, deleted or reset while this upload ingested, or its uploader has several copies of it; ``code`` says which"
           },
           "413": {
             "description": "The file is larger than the limit for its kind"
@@ -3942,7 +3942,7 @@
     },
     "/api/documents/{file_id}": {
       "delete": {
-        "description": "documentsApi.delete — remove a document with its text and vectors, or a\nconversation with its turns, graph and vectors, and the scope when nothing\nelse uses it (admin only).",
+        "description": "documentsApi.delete — remove a document with its text and vectors, or a\nconversation with its turns, graph and vectors (admin only).",
         "operationId": "delete_api_documents_file_id_",
         "parameters": [
           {
@@ -4208,20 +4208,9 @@
     },
     "/api/documents/search": {
       "get": {
-        "description": "The passages of a database's documents closest to a query, to check what an\nupload made searchable (admin only). For API callers; no page reads it.",
+        "description": "The passages of the uploaded documents closest to a query, to check what an\nupload made searchable (admin only). For API callers; no page reads it.",
         "operationId": "get_api_documents_search",
         "parameters": [
-          {
-            "description": "The database whose documents to search.",
-            "in": "query",
-            "name": "database_name",
-            "required": true,
-            "schema": {
-              "description": "The database whose documents to search.",
-              "title": "Database Name",
-              "type": "string"
-            }
-          },
           {
             "description": "What to look for.",
             "in": "query",
@@ -9411,20 +9400,8 @@
                 "type": "null"
               }
             ],
-            "description": "For a transcript only: its id in its scope. Defaults to the file's name, suffixed past any other user's transcript of that name.",
+            "description": "For a transcript only: its id. Defaults to the file's name, suffixed past any other user's transcript of that name.",
             "title": "Conversation Id"
-          },
-          "database_name": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "Scope the file is searched from: an existing database to attach to, or a new name. Defaults to the file's name.",
-            "title": "Database Name"
           },
           "file": {
             "contentMediaType": "application/octet-stream",
@@ -11103,12 +11080,8 @@
       },
       "DeletedFile": {
         "additionalProperties": true,
-        "description": "What deleting an uploaded file removed.\n\n``scope_removed`` is true when the file was the last thing in a scope\ncreated for it, and the scope's database went with it.",
+        "description": "The uploaded file that was deleted.",
         "properties": {
-          "database_name": {
-            "title": "Database Name",
-            "type": "string"
-          },
           "id": {
             "title": "Id",
             "type": "string"
@@ -11117,13 +11090,9 @@
             "enum": ["conversation", "document"],
             "title": "Kind",
             "type": "string"
-          },
-          "scope_removed": {
-            "title": "Scope Removed",
-            "type": "boolean"
           }
         },
-        "required": ["id", "kind", "database_name", "scope_removed"],
+        "required": ["id", "kind"],
         "title": "DeletedFile",
         "type": "object"
       },
@@ -15898,7 +15867,7 @@
       },
       "UploadConflict": {
         "additionalProperties": true,
-        "description": "Why an upload was refused with 409.\n\n``code`` is for a caller deciding what to offer: only ``exists`` is one that\nuploading again with ``replace=true`` gets past. ``in_progress`` passes once\nthe processing or delete under way ends. The rest are about transcripts:\n``lost`` means the upload was replaced, deleted or reset while it ingested.\n``owned`` means the requested ``conversation_id`` is another user's\ntranscript, which no one else may replace; another id gets past it.\n``ambiguous`` means no scope was named and the uploader has this file in\nseveral; naming one, or deleting the copies not wanted, gets past it.",
+        "description": "Why an upload was refused with 409.\n\n``code`` is for a caller deciding what to offer: only ``exists`` is one that\nuploading again with ``replace=true`` gets past. ``in_progress`` passes once\nthe processing or delete under way ends. The rest are about transcripts:\n``lost`` means the upload was replaced, deleted or reset while it ingested.\n``owned`` means the requested ``conversation_id`` is another user's\ntranscript, which no one else may replace; another id gets past it.\n``ambiguous`` means the uploader has several copies of this file, from\nbefore 1.6; deleting the ones not wanted gets past it.",
         "properties": {
           "code": {
             "enum": ["exists", "in_progress", "lost", "owned", "ambiguous"],
@@ -15916,7 +15885,7 @@
       },
       "UploadedFile": {
         "additionalProperties": true,
-        "description": "A file uploaded through the app, and how far it has got.\n\n``kind`` says which of ``conversation`` and ``document`` is set. A chat\ntranscript is a conversation: private to its uploader, and one of\n``ingesting``, ``ingested``, ``building``, ``ready``, ``failed`` or\n``deleting``; ``ingested`` already means turn search answers from it. Any\nother file is a document, shared in its database: ``queued``, ``parsing``,\n``embedding``, ``ready``, ``failed`` or ``deleting``.\n\n``database_name`` is the scope the file is searched from. ``name`` is what\na second upload has to match to replace this one: a transcript's\nconversation id, or a document's file name. ``error`` says why a file\nstopped. ``uploaded_by`` is the uploader's user id from the gateway header.",
+        "description": "A file uploaded through the app, and how far it has got.\n\n``kind`` says which of ``conversation`` and ``document`` is set. A chat\ntranscript is a conversation: private to its uploader, and one of\n``ingesting``, ``ingested``, ``building``, ``ready``, ``failed`` or\n``deleting``; ``ingested`` already means turn search answers from it. Any\nother file is a document, shared with everyone: ``queued``, ``parsing``,\n``embedding``, ``ready``, ``failed`` or ``deleting``.\n\n``name`` is what a second upload has to match to replace this one: a transcript's\nconversation id, or a document's file name. ``error`` says why a file\nstopped. ``uploaded_by`` is the uploader's user id from the gateway header.",
         "properties": {
           "conversation": {
             "anyOf": [
@@ -15927,10 +15896,6 @@
                 "type": "null"
               }
             ]
-          },
-          "database_name": {
-            "title": "Database Name",
-            "type": "string"
           },
           "document": {
             "anyOf": [
@@ -16002,7 +15967,6 @@
         "required": [
           "id",
           "kind",
-          "database_name",
           "name",
           "file_name",
           "file_type",

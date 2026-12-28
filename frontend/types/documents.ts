@@ -7,8 +7,6 @@ import type { TagAuthor } from '@/types/tags';
 
 type UploadedFileBase = {
 	id: string;
-	/** The memory scope the file was uploaded into: an existing database, or one made for it. */
-	database_name: string;
 	name: string;
 	file_name: string;
 	/** The extension in upper case; empty when the name has none. */
@@ -39,7 +37,7 @@ export type UploadedConversation = UploadedFileBase & {
 	document: null;
 };
 
-/** Any other file. Everyone who can use its database can search it. */
+/** Any other file. Everyone can search it. */
 export type UploadedDocument = UploadedFileBase & {
 	kind: UploadKind.Document;
 	status: DocumentStatus;
@@ -115,18 +113,14 @@ export type UploadedFilePage = {
 	unavailable_types: string[];
 };
 
-/** What a delete removed. `scope_removed` when the upload was the last thing in its scope. */
+/** The file a delete removed. */
 export type DeletedUploadedFile = {
 	id: string;
 	kind: UploadKind;
-	database_name: string;
-	scope_removed: boolean;
 };
 
 export type DocumentUploadInput = {
 	file: File;
-	/** An existing database to attach to, or a new scope's name. The backend defaults it to the file's name. */
-	databaseName?: string;
-	/** Replace the conversation or document if the scope already has it. */
+	/** Replace the conversation or document if it is already uploaded. */
 	replace?: boolean;
 };

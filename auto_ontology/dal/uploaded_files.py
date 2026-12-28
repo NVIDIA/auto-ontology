@@ -47,6 +47,7 @@ __all__ = [
     "FILE_SORTS",
     "FILE_STATES",
     "NO_FILE_TYPE",
+    "UPLOADS_SCOPE",
     "count_files",
     "file_extension",
     "files_summary",
@@ -56,6 +57,12 @@ __all__ = [
 CONVERSATION = "conversation"
 DOCUMENT = "document"
 FILE_KINDS = (CONVERSATION, DOCUMENT)
+
+#: The ``catalog_database`` name every uploaded file is stored under. A file is
+#: not about one database, so users never see or choose this. Distinctive, as a
+#: source database of the same name would share its row, and resetting that
+#: database would delete the files.
+UPLOADS_SCOPE = "auto_ontology_uploads"
 
 #: What the uploaded-files page can be ordered by.
 FileSort = Literal["name", "type", "status", "size", "uploaded_by", "uploaded_at"]

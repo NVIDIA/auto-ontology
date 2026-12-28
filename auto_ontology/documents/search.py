@@ -2,7 +2,7 @@
 # All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Vector search over the chunks of a database's uploaded documents.
+"""Vector search over the chunks of the uploaded documents.
 
 A vector is only a pointer to a chunk row. The two stores share no
 transaction, so there are vectors whose chunk is gone and vectors of an update
@@ -48,16 +48,16 @@ class DocumentHit:
     score: float
 
 
-def search_documents(database_name: str, query: str, k: int = 10) -> list[DocumentHit]:
-    """The *k* chunks of *database_name*'s ready documents nearest *query*.
+def search_documents(query: str, k: int = 10) -> list[DocumentHit]:
+    """The *k* chunks of the ready documents nearest *query*.
 
     Nearest first, and fewer than *k* only when the documents hold fewer. A
-    blank query or a database with no ready document gives an empty list.
+    blank query, or no ready document, gives an empty list.
     """
     stripped = query.strip()
     if not stripped or k <= 0:
         return []
-    ready = _ready_documents(database_name)
+    ready = _ready_documents()
     if not ready:
         return []
     vector = embed_query(stripped)
@@ -68,11 +68,14 @@ def search_documents(database_name: str, query: str, k: int = 10) -> list[Docume
     wanted = k
     while True:
         # Measured within the ready documents rather than filtered afterwards:
-        # the index would hand over only its nearest few candidates, and other
-        # databases' documents could take all of them.
+        # the index would hand over only its nearest few candidates, and updates
+        # still being embedded could take all of them.
         nearest = store.retrieval_within(
             vector,
-            {(database_name, document_id) for document_id in ready},
+            {
+                (document["database_name"], document_id)
+                for document_id, document in ready.items()
+            },
             field="document_id",
             label=Labels.DOCUMENT,
             top_k=wanted,
@@ -82,7 +85,7 @@ def search_documents(database_name: str, query: str, k: int = 10) -> list[Docume
         # *ready* was read, which embedding the query leaves seconds for, took
         # the old version's chunks and vectors with it. Nothing in the hits
         # shows that: they can be complete, or even k, without that document.
-        latest = _ready_documents(database_name)
+        latest = _ready_documents()
         if not ready.keys() <= latest.keys():
             ready = latest
             continue
@@ -92,12 +95,11 @@ def search_documents(database_name: str, query: str, k: int = 10) -> list[Docume
         wanted *= _WIDEN
 
 
-def _ready_documents(database_name: str) -> dict[str, dict[str, Any]]:
+def _ready_documents() -> dict[str, dict[str, Any]]:
     return {
         str(row["id"]): row
         for row in dal.list_documents()
-        if row["database_name"] == database_name
-        and row["status"] == DocumentStatus.READY.value
+        if row["status"] == DocumentStatus.READY.value
     }
 
 

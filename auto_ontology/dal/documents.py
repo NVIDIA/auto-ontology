@@ -120,7 +120,7 @@ class _DocumentConflictError(Exception):
     def __init__(self, database_name: str, name: str) -> None:
         self.database_name = database_name
         self.name = name
-        super().__init__(f"Document {name!r} in {database_name!r} {self._state}")
+        super().__init__(f"Document {name!r} {self._state}")
 
 
 class DocumentExistsError(_DocumentConflictError):

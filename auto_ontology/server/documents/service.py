@@ -27,7 +27,12 @@ from typing import Any, BinaryIO
 from auto_ontology.conversations.transcript import is_transcript
 from auto_ontology.dal import documents as documents_dal
 from auto_ontology.dal.documents import DeletedDocument, DocumentInProgressError
-from auto_ontology.dal.uploaded_files import CONVERSATION, DOCUMENT, file_extension
+from auto_ontology.dal.uploaded_files import (
+    CONVERSATION,
+    DOCUMENT,
+    UPLOADS_SCOPE,
+    file_extension,
+)
 from auto_ontology.documents import limits
 from auto_ontology.documents.detect import detect_file_type
 from auto_ontology.documents.errors import InvalidFileError, ParserUnavailableError
@@ -85,7 +90,6 @@ def upload_file(
     path: Path,
     *,
     file_name: str,
-    database_name: str | None,
     conversation_id: str | None,
     replace: bool,
     uploaded_by: str,
@@ -93,8 +97,8 @@ def upload_file(
     """Take the file at *path* as whichever of the two it is.
 
     A file with the shape of a transcript is always a conversation; there is no
-    way to ask for the other, which would put a private chat where everyone on
-    the database can search it.
+    way to ask for the other, which would put a private chat where everyone can
+    search it.
     """
     file_type = detect_file_type(path, file_name)
     if file_type in (FileType.JSON, FileType.TXT, FileType.MD):
@@ -108,7 +112,6 @@ def upload_file(
             upload = conversations.upload_conversation(
                 raw=raw,
                 file_name=file_name,
-                database_name=database_name,
                 conversation_id=conversation_id,
                 replace=replace,
                 uploaded_by=uploaded_by,
@@ -125,7 +128,7 @@ def upload_file(
     queued = ingestion.send_document(
         path,
         ingestion.DocumentUpload(
-            database_name=conversations.resolve_scope(database_name, name),
+            database_name=UPLOADS_SCOPE,
             name=name,
             file_name=name,
             file_type=file_type,
@@ -250,7 +253,6 @@ def _shared(row: Mapping[str, Any]) -> dict[str, Any]:
         key: row[key]
         for key in (
             "id",
-            "database_name",
             "file_name",
             "size_bytes",
             "status",
@@ -282,8 +284,8 @@ def delete_document(document_id: str) -> DeletedDocument | None:
     except Exception as exc:
         logger.exception("Could not delete the vectors of document %s", document_id)
         error = (
-            f"Could not clear the vectors of {held['name']!r} in "
-            f"{held['database_name']!r}; the document is kept. Try again."
+            f"Could not clear the vectors of {held['name']!r}; the document is "
+            "kept. Try again."
         )
         documents_dal.fail_delete(held, error=error)
         raise conversations.VectorCleanupError(error) from exc

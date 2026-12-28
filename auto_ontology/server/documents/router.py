@@ -55,7 +55,7 @@ from auto_ontology.server.responses import (
 
 router = APIRouter()
 
-#: Uploading and deleting write memory every chat on the scope reads from, so
+#: Uploading and deleting write memory other chats read from, so
 #: they are an admin's: no owner group can grant them on one row.
 _MANAGE = EditSubject(permission="conversationUpload:manage", owner_id=None)
 _READ = EditSubject(permission="conversationUpload:read", owner_id=None)
@@ -145,7 +145,7 @@ def _conflict(detail: str, code: str) -> JSONResponse:
                 "The file exists and replace was not set, it is still being "
                 "processed or deleted, or, for a transcript, it is another "
                 "user's, it was replaced, deleted or reset while this upload "
-                "ingested, or it is in several scopes and none was named; "
+                "ingested, or its uploader has several copies of it; "
                 "``code`` says which"
             ),
         },
@@ -169,23 +169,16 @@ def upload_document(
     request: Request,
     response: Response,
     file: UploadFile = File(...),
-    database_name: str | None = Form(
-        default=None,
-        description=(
-            "Scope the file is searched from: an existing database to attach "
-            "to, or a new name. Defaults to the file's name."
-        ),
-    ),
     conversation_id: str | None = Form(
         default=None,
         description=(
-            "For a transcript only: its id in its scope. Defaults to the file's "
+            "For a transcript only: its id. Defaults to the file's "
             "name, suffixed past any other user's transcript of that name."
         ),
     ),
     replace: bool = Query(
         default=False,
-        description="Replace the file if the scope already has it.",
+        description="Replace the file if it is already uploaded.",
     ),
 ) -> dict[str, Any] | JSONResponse:
     """Upload one file: a docx, pptx, html, pdf, txt, md or json.
@@ -199,8 +192,7 @@ def upload_document(
     background. The uploader owns it: chat recalls it for them alone, and only
     they may replace it.
 
-    Any other file is a document, shared with everyone who can use the
-    database. It is queued, and read in the background, through ``parsing`` and
+    Any other file is a document, shared with everyone. It is queued, and read in the background, through ``parsing`` and
     ``embedding`` to ``ready``, or ``failed`` with the error. The file itself
     is deleted then. A replacement is listed beside the version it replaces,
     which stays searchable until the replacement is ready.
@@ -212,7 +204,6 @@ def upload_document(
             upload = service.upload_file(
                 path,
                 file_name=file.filename or "upload",
-                database_name=database_name,
                 conversation_id=conversation_id,
                 replace=replace,
                 uploaded_by=uploaded_by,
@@ -337,13 +328,12 @@ def list_documents(
 @router.get("/documents/search", response_model=DocumentSearchResponse)
 def search_documents(
     request: Request,
-    database_name: str = Query(description="The database whose documents to search."),
     query: str = Query(min_length=1, description="What to look for."),
     k: int = Query(
         default=10, ge=1, le=_MAX_HITS, description="How many passages to return."
     ),
 ) -> dict[str, Any]:
-    """Find the passages of a database's documents closest to *query*.
+    """Find the passages of the uploaded documents closest to *query*.
 
     For checking what an upload made searchable. Transcripts are not searched.
     """
@@ -351,7 +341,7 @@ def search_documents(
     # Imported here: it brings in the embedding and vector stack.
     from auto_ontology.documents.search import search_documents as search
 
-    return {"data": [asdict(hit) for hit in search(database_name, query, k)]}
+    return {"data": [asdict(hit) for hit in search(query, k)]}
 
 
 @router.get(
@@ -469,10 +459,8 @@ def delete_document(request: Request, file_id: str) -> dict[str, Any]:
     version also deletes an update waiting to replace it; deleting the update
     leaves the current version.
 
-    When the file was the last thing in a scope created for it, the scope's
-    database is deleted too, and ``scope_removed`` says so. A failed delete
-    keeps the upload, so deleting it again retries. Another user's app chat
-    memory is not found: it goes when its chat is deleted.
+    A failed delete keeps the upload, so deleting it again retries. Another
+    user's app chat memory is not found: it goes when its chat is deleted.
     """
     enforce_edit(request, _MANAGE)
     kind, _ = _found(file_id, request)
@@ -489,11 +477,4 @@ def delete_document(request: Request, file_id: str) -> dict[str, Any]:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
     if deleted is None:
         raise HTTPException(status_code=404, detail=_NOT_FOUND)
-    return {
-        "data": {
-            "id": file_id,
-            "kind": kind,
-            "database_name": deleted.database_name,
-            "scope_removed": deleted.scope_removed,
-        }
-    }
+    return {"data": {"id": file_id, "kind": kind}}

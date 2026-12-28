@@ -175,7 +175,7 @@ def test_a_hit_carries_the_chunk_and_its_document(vdb: PostgresVDB, scope: str) 
     _index(vdb, attempt, chunks, 0.0)
     document = _finish(attempt)
 
-    hits = search_documents(scope, "how much?")
+    hits = search_documents("how much?")
 
     assert [hit.content for hit in hits] == ["revenue", "costs"]
     assert hits[0] == DocumentHit(
@@ -193,18 +193,15 @@ def test_a_hit_carries_the_chunk_and_its_document(vdb: PostgresVDB, scope: str) 
     assert hits[0].score > hits[1].score
 
 
-def test_another_databases_documents_are_not_searched(
+def test_documents_are_searched_whatever_scope_they_are_in(
     vdb: PostgresVDB, scopes: tuple[str, str]
 ) -> None:
-    mine, other = scopes
-    attempt, chunks = _start(other, "theirs")
-    _index(vdb, attempt, chunks, 0.0)
-    _finish(attempt)
-    attempt, chunks = _start(mine, "mine")
-    _index(vdb, attempt, chunks, 0.5)
-    _finish(attempt)
+    for distance, scope in enumerate(scopes):
+        attempt, chunks = _start(scope, f"text {distance}")
+        _index(vdb, attempt, chunks, float(distance))
+        _finish(attempt)
 
-    assert [hit.content for hit in search_documents(mine, "q", k=1)] == ["mine"]
+    assert [hit.content for hit in search_documents("q")] == ["text 0", "text 1"]
 
 
 def test_a_pending_update_neither_shows_nor_takes_a_slot(
@@ -216,12 +213,12 @@ def test_a_pending_update_neither_shows_nor_takes_a_slot(
     update, update_chunks = _start(scope, "new 1", "new 2", replace=True)
     _index(vdb, update, update_chunks, 0.0)
 
-    found = [hit.content for hit in search_documents(scope, "q", k=2)]
+    found = [hit.content for hit in search_documents("q", k=2)]
     assert found == ["old 1", "old 2"]
 
     # Its vectors are left behind here; a search must not depend on them going.
     _finish(update)
-    found = [hit.content for hit in search_documents(scope, "q", k=2)]
+    found = [hit.content for hit in search_documents("q", k=2)]
     assert found == ["new 1", "new 2"]
 
 
@@ -234,9 +231,9 @@ def test_k_results_come_back_when_nearer_vectors_have_no_chunk(
     _index(vdb, attempt, chunks, 0.5)
     _finish(attempt)
 
-    assert [hit.content for hit in search_documents(scope, "q", k=2)] == ["a", "b"]
+    assert [hit.content for hit in search_documents("q", k=2)] == ["a", "b"]
     # And the search ends when there are not k to be had.
-    assert len(search_documents(scope, "q", k=5)) == 3
+    assert len(search_documents("q", k=5)) == 3
 
 
 def test_an_update_that_takes_over_mid_search_is_searched(
@@ -257,7 +254,7 @@ def test_an_update_that_takes_over_mid_search_is_searched(
 
     monkeypatch.setattr(dal, "get_chunks_by_ids", swapped_first)
 
-    assert [hit.content for hit in search_documents(scope, "q")] == ["new"]
+    assert [hit.content for hit in search_documents("q")] == ["new"]
 
 
 @pytest.mark.parametrize(
@@ -291,7 +288,7 @@ def test_an_update_that_takes_over_while_the_query_is_embedded_is_searched(
 
     monkeypatch.setattr(search, "embed_query", embed_slowly)
 
-    assert [hit.content for hit in search_documents(scope, "q", k=k)] == found
+    assert [hit.content for hit in search_documents("q", k=k)] == found
 
 
 def test_the_only_document_being_updated_mid_search_is_still_found(
@@ -310,7 +307,7 @@ def test_the_only_document_being_updated_mid_search_is_still_found(
 
     monkeypatch.setattr(search, "embed_query", embed_slowly)
 
-    assert [hit.content for hit in search_documents(scope, "q")] == ["new"]
+    assert [hit.content for hit in search_documents("q")] == ["new"]
 
 
 def test_a_document_deleted_mid_search_ends_it(
@@ -326,7 +323,7 @@ def test_a_document_deleted_mid_search_ends_it(
 
     monkeypatch.setattr(search, "embed_query", embed_slowly)
 
-    assert search_documents(scope, "q") == []
+    assert search_documents("q") == []
 
 
 def test_nothing_is_embedded_when_there_is_nothing_to_find(
@@ -337,10 +334,12 @@ def test_nothing_is_embedded_when_there_is_nothing_to_find(
 
     monkeypatch.setattr(search, "embed_query", refuse)
 
-    assert search_documents(scope, "q") == []
+    with monkeypatch.context() as empty:
+        empty.setattr(dal, "list_documents", list)
+        assert search_documents("q") == []
     _ready(scope, "text")
-    assert search_documents(scope, "  ") == []
-    assert search_documents(scope, "q", k=0) == []
+    assert search_documents("  ") == []
+    assert search_documents("q", k=0) == []
 
 
 # -- citations ----------------------------------------------------------------
@@ -420,13 +419,15 @@ def test_a_deleted_document_is_unavailable(scope: str) -> None:
     assert resolve(cited, scope, None) is None
 
 
-def test_a_document_of_another_database_is_refused(scopes: tuple[str, str]) -> None:
-    mine, other = scopes
-    cited = _cite(_ready(other, "costs"), 0, "costs")
+@pytest.mark.parametrize("chat_scope", ["another_database", "", None])
+def test_a_document_is_read_whichever_database_a_chat_is_about(
+    scope: str, chat_scope: str | None
+) -> None:
+    cited = _cite(_ready(scope, "costs"), 0, "costs")
 
-    assert resolve(cited, other, None) is not None
-    assert resolve(cited, mine, None) is None
-    assert resolve(cited, None, None) is None
+    assert resolve(cited, chat_scope, None) == Excerpt(
+        label="review.pptx, slide 1", text="costs"
+    )
 
 
 @pytest.mark.parametrize(

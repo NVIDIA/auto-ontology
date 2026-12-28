@@ -21,6 +21,7 @@ import pypdfium2 as pdfium
 import pytest
 
 from auto_ontology.dal.documents import DeletedDocument, DocumentInProgressError
+from auto_ontology.dal.uploaded_files import UPLOADS_SCOPE
 from auto_ontology.documents.errors import (
     DocumentError,
     InvalidFileError,
@@ -91,11 +92,6 @@ def send(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
     """The hand-over to the ingestion service."""
     mock = MagicMock(return_value=proxy.QueuedDocument(DOCUMENT, created=True))
     monkeypatch.setattr(proxy, "send_document", mock)
-    monkeypatch.setattr(
-        conversations.uploads_dal,
-        "find_database_name",
-        lambda name: "Sales" if name.lower() == "sales" else None,
-    )
     return mock
 
 
@@ -104,7 +100,6 @@ def _upload(raw: bytes, file_name: str, **values: Any) -> service.Upload:
         return service.upload_file(
             path,
             file_name=file_name,
-            database_name=values.get("database_name", "sales"),
             conversation_id=values.get("conversation_id"),
             replace=False,
             uploaded_by="user-1",
@@ -165,7 +160,6 @@ def test_a_transcript_goes_to_the_conversation_ingest(
     ingest.assert_called_once_with(
         raw=raw,
         file_name="chat.json",
-        database_name="sales",
         conversation_id="chat",
         replace=False,
         uploaded_by="user-1",
@@ -239,13 +233,7 @@ def test_a_document_is_named_by_its_file_without_a_path(
 
     sent = send.call_args.args[1]
     assert (sent.name, sent.file_name) == (name, name)
-    assert (sent.database_name, sent.uploaded_by) == ("Sales", "user-1")
-
-
-def test_a_document_without_a_scope_makes_one_from_its_name(send: MagicMock) -> None:
-    _upload(b"# Notes", "Q3 Review.md", database_name=None)
-
-    assert send.call_args.args[1].database_name == "q3_review"
+    assert (sent.database_name, sent.uploaded_by) == (UPLOADS_SCOPE, "user-1")
 
 
 def test_a_name_too_long_is_refused(send: MagicMock) -> None:

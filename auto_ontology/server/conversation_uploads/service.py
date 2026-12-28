@@ -57,6 +57,7 @@ from auto_ontology.dal.conversation_uploads import (
 )
 from auto_ontology.dal.schema import ConversationOrigin, ConversationUploadStatus
 from auto_ontology.dal.scope_lock import share_scope
+from auto_ontology.dal.uploaded_files import UPLOADS_SCOPE
 from auto_ontology.server.ingestion import proxy as ingestion
 
 logger = logging.getLogger(__name__)
@@ -79,7 +80,6 @@ __all__ = [
     "parse_transcript",
     "rebuild_conversation_graph",
     "resolve_conversation_id",
-    "resolve_scope",
     "upload_conversation",
 ]
 
@@ -116,7 +116,7 @@ class ConversationExistsError(Exception):
         self.database_name = database_name
         self.conversation_id = conversation_id
         super().__init__(
-            f"Conversation {conversation_id!r} already exists in {database_name!r}. "
+            f"Conversation {conversation_id!r} already exists. "
             "Upload again with replace=true to replace it."
         )
 
@@ -128,7 +128,7 @@ class ConversationOwnedError(Exception):
         self.database_name = database_name
         self.conversation_id = conversation_id
         super().__init__(
-            f"Conversation {conversation_id!r} in {database_name!r} belongs to "
+            f"Conversation {conversation_id!r} belongs to "
             "another user. Upload it under a different conversation_id."
         )
 
@@ -140,22 +140,25 @@ class UploadInProgressError(Exception):
         self.database_name = database_name
         self.conversation_id = conversation_id
         super().__init__(
-            f"Conversation {conversation_id!r} in {database_name!r} is still "
+            f"Conversation {conversation_id!r} is still "
             "being ingested, having its graph built, or deleted. Try again once "
             "it has finished."
         )
 
 
 class AmbiguousScopeError(Exception):
-    """The file was uploaded to several scopes, and none was named to replace."""
+    """The uploader has the file in several scopes, so which to replace is unclear.
+
+    Only files from before every upload went to :data:`UPLOADS_SCOPE` can be.
+    """
 
     def __init__(self, file_name: str, scopes: Sequence[str]) -> None:
         self.file_name = file_name
         self.scopes = sorted(scopes)
         super().__init__(
-            f"{file_name!r} is already uploaded in {', '.join(map(repr, self.scopes))}, "
-            "so which copy to replace is not clear. Delete the copies you do not "
-            "want and upload it again, or give database_name."
+            f"{file_name!r} is already uploaded {len(self.scopes)} times, so which "
+            "copy to replace is not clear. Delete the copies you do not want and "
+            "upload it again."
         )
 
 
@@ -166,7 +169,7 @@ class UploadSupersededError(Exception):
         self.database_name = database_name
         self.conversation_id = conversation_id
         super().__init__(
-            f"Conversation {conversation_id!r} in {database_name!r} already holds "
+            f"Conversation {conversation_id!r} already holds "
             "a newer version of its source; the older one was not written."
         )
 
@@ -178,7 +181,7 @@ class UploadLostError(Exception):
         self.database_name = database_name
         self.conversation_id = conversation_id
         super().__init__(
-            f"Conversation {conversation_id!r} in {database_name!r} was replaced, "
+            f"Conversation {conversation_id!r} was replaced, "
             "deleted or reset while this upload was ingesting, so it was not "
             "recorded. Check the upload list before uploading again."
         )
@@ -251,7 +254,7 @@ def _has_text(turn: Turn) -> bool:
 
 
 def name_from(value: str) -> str:
-    """*value* as a scope or conversation name: lower case, ``a-z0-9_`` only.
+    """*value* as a conversation name: lower case, ``a-z0-9_`` only.
 
     ``Support Chat (June)`` becomes ``support_chat_june``. Empty when nothing
     usable is left, which the callers refuse.
@@ -263,27 +266,6 @@ def name_from(value: str) -> str:
 def _file_stem(file_name: str) -> str:
     # Browsers send a bare name, but some clients send the path they read from.
     return PurePosixPath(file_name.replace("\\", "/")).stem
-
-
-def resolve_scope(requested: str | None, file_name: str) -> str:
-    """The scope the turns go under: an existing database, or a new name.
-
-    The requested name, or the file's name without one, is first matched as
-    given, so ``Sales-DB`` is found from a pick or from ``sales-db.json`` even
-    though its name would not survive :func:`name_from`.
-    """
-    source = (requested or "").strip() or _file_stem(file_name).strip()
-    if source:
-        existing = uploads_dal.find_database_name(source)
-        if existing is not None:
-            return existing
-    name = name_from(source)
-    if not name:
-        raise InvalidUploadError(
-            "Cannot make a scope name from "
-            f"{source or file_name!r}; give database_name with letters or digits."
-        )
-    return uploads_dal.find_database_name(name) or name
 
 
 def resolve_conversation_id(requested: str | None, file_name: str) -> str:
@@ -333,8 +315,7 @@ def _own_transcript(scope: str, name: str, owner: str, file_name: str) -> str:
         if owners.get(candidate) is None:
             return candidate
     raise InvalidUploadError(
-        f"Too many other users' transcripts are named {name!r} in {scope!r}; "
-        "give a conversation_id."
+        f"Too many other users' transcripts are named {name!r}; give a conversation_id."
     )
 
 
@@ -343,13 +324,12 @@ def _own_upload_scope(
 ) -> str | None:
     """The scope holding the file *owner* is sending again, under one of *names*.
 
-    For an upload that names no scope: the file may be in one picked when it
-    was first uploaded, which the file's name would not lead back to, and
+    A file uploaded before 1.6 is in a scope picked then or named after it, and
     replacing it must reach that copy rather than write a second. *file_name*
     is the file whose copy counts; ``None`` counts any under *names*, for an
     id the caller chose. ``None`` when there is no such scope. Raises
-    :class:`AmbiguousScopeError` when there are several: writing to the file's
-    own scope then would add a copy beside them, not replace one.
+    :class:`AmbiguousScopeError` when there are several: writing to
+    :data:`UPLOADS_SCOPE` then would add a copy beside them, not replace one.
     """
     scopes = {
         upload["database_name"]
@@ -365,7 +345,6 @@ def upload_conversation(
     *,
     raw: bytes,
     file_name: str,
-    database_name: str | None,
     conversation_id: str | None,
     replace: bool,
     uploaded_by: str,
@@ -376,9 +355,9 @@ def upload_conversation(
     and only they may replace it. An id taken from the file's name moves past
     other users' transcripts of that name (:func:`_own_transcript`); one asked
     for by name is refused with :class:`ConversationOwnedError` instead, since
-    the caller chose it. With no *database_name*, a file the uploader already
-    has in one scope goes back to it, and one they have in several is refused
-    with :class:`AmbiguousScopeError` (:func:`_own_upload_scope`).
+    the caller chose it. It goes to :data:`UPLOADS_SCOPE`, or back to the scope
+    the uploader already has it in; one they have in several is refused with
+    :class:`AmbiguousScopeError` (:func:`_own_upload_scope`).
 
     Everything that can be refused is refused before anything is written, so a
     rejected file leaves no row and no scope behind. A failed ingest is undone
@@ -396,13 +375,14 @@ def upload_conversation(
     turns = parse_transcript(raw)
     transcript = resolve_conversation_id(conversation_id, file_name)
     named = bool((conversation_id or "").strip())
-    scope = (database_name or "").strip() and resolve_scope(database_name, file_name)
-    if not scope:
-        scope = _own_upload_scope(
+    scope = (
+        _own_upload_scope(
             uploaded_by,
             [transcript] if named else _candidates(transcript),
             None if named else file_name,
-        ) or resolve_scope(None, file_name)
+        )
+        or UPLOADS_SCOPE
+    )
     if not named:
         transcript = _own_transcript(scope, transcript, uploaded_by, file_name)
     with share_scope(scope):
@@ -643,6 +623,6 @@ def _forget_vectors(
             failed.append(label)
     if failed:
         raise VectorCleanupError(
-            f"Could not clear the {', '.join(failed)} vectors of {conversation_id!r} "
-            f"in {database_name!r}; the upload and its turns are kept. Try again."
+            f"Could not clear the {', '.join(failed)} vectors of {conversation_id!r}"
+            "; the upload and its turns are kept. Try again."
         )

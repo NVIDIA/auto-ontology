@@ -23,6 +23,7 @@ from fastapi.testclient import TestClient
 
 from auto_ontology.dal.conversation_uploads import DeletedUpload
 from auto_ontology.dal.documents import DeletedDocument, DocumentInProgressError
+from auto_ontology.dal.uploaded_files import UPLOADS_SCOPE
 from auto_ontology.server import owners
 from auto_ontology.server.conversation_uploads import service
 from auto_ontology.server.documents import router as files_router
@@ -87,7 +88,6 @@ DOCUMENT = {
 PUBLIC_UPLOAD = {
     "id": "u1",
     "kind": "conversation",
-    "database_name": "launch_plan",
     "name": "launch_plan",
     "file_name": "Launch Plan.json",
     "file_type": "JSON",
@@ -108,7 +108,6 @@ PUBLIC_UPLOAD = {
 PUBLIC_DOCUMENT = {
     "id": "d1",
     "kind": "document",
-    "database_name": "sales",
     "name": "Q3.pdf",
     "file_name": "Q3.pdf",
     "file_type": "PDF",
@@ -180,14 +179,13 @@ def test_an_admin_upload_is_ingested_and_returned(
     upload = MagicMock(return_value=UPLOAD)
     monkeypatch.setattr(service, "upload_conversation", upload)
 
-    response = _post(client, data={"database_name": "Sales"}, params={"replace": True})
+    response = _post(client, params={"replace": True})
 
     assert response.status_code == 201
     assert response.json()["data"]["status"] == "ingested"
     upload.assert_called_once_with(
         raw=TRANSCRIPT,
         file_name="Launch Plan.json",
-        database_name="Sales",
         conversation_id=None,
         replace=True,
         uploaded_by="admin-1",
@@ -454,7 +452,7 @@ def test_reading_a_missing_upload_is_404(
     assert client.get("/api/documents/nope").status_code == 404
 
 
-def test_deleting_reports_whether_the_scope_went_too(
+def test_deleting_a_transcript_says_what_went(
     client: TestClient, role: list[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(
@@ -471,8 +469,6 @@ def test_deleting_reports_whether_the_scope_went_too(
     assert response.json()["data"] == {
         "id": "u1",
         "kind": "conversation",
-        "database_name": "launch_plan",
-        "scope_removed": True,
     }
 
 
@@ -586,9 +582,7 @@ def test_reading_a_file_needs_the_permission(
         f"/api/documents/{path}/chunks",
     ):
         assert client.get(url).status_code == 403
-    search = client.get(
-        "/api/documents/search", params={"database_name": "d", "query": "q"}
-    )
+    search = client.get("/api/documents/search", params={"query": "q"})
     assert search.status_code == 403
 
 
@@ -625,7 +619,6 @@ def _post_document(client: TestClient, **kw: Any):
     return client.post(
         "/api/documents",
         files={"file": ("notes.txt", b"some notes", "text/plain")},
-        data={"database_name": "sales"},
         **kw,
     )
 
@@ -634,7 +627,6 @@ def _post_document(client: TestClient, **kw: Any):
 def handed_over(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
     send = MagicMock(return_value=proxy.QueuedDocument(DOCUMENT, created=True))
     monkeypatch.setattr(proxy, "send_document", send)
-    monkeypatch.setattr(service.uploads_dal, "find_database_name", lambda name: name)
     return send
 
 
@@ -649,7 +641,7 @@ def test_a_document_is_accepted_or_was_there_already(
     assert response.status_code == status
     assert response.json() == {"data": PUBLIC_DOCUMENT}
     sent = handed_over.call_args.args[1]
-    assert (sent.name, sent.database_name) == ("notes.txt", "sales")
+    assert (sent.name, sent.database_name) == ("notes.txt", UPLOADS_SCOPE)
     assert (sent.uploaded_by, sent.replace) == ("admin-1", True)
 
 
@@ -751,8 +743,6 @@ def test_deleting_a_document_says_what_went(
         "data": {
             "id": "d1",
             "kind": "document",
-            "database_name": "sales",
-            "scope_removed": True,
         }
     }
 
@@ -800,11 +790,11 @@ def test_search_answers_with_every_field_of_a_hit(
 
     response = client.get(
         "/api/documents/search",
-        params={"database_name": "sales", "query": "revenue", "k": 3},
+        params={"query": "revenue", "k": 3},
     )
 
     assert response.json() == {"data": [asdict(Hit())]}
-    search.assert_called_once_with("sales", "revenue", 3)
+    search.assert_called_once_with("revenue", 3)
 
 
 def test_the_old_routes_are_gone() -> None:

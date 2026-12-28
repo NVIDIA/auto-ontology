@@ -19,7 +19,6 @@ import {
 
 const base = {
 	id: '1',
-	database_name: 'sales',
 	name: 'report',
 	size_bytes: 10,
 	error: null,
@@ -119,7 +118,7 @@ describe('conversation states', () => {
 describe('what a row says about its kind', () => {
 	it('marks a conversation private and a document shared', () => {
 		expect(visibilityLabel(conversation())).toBe('Private to uploader');
-		expect(visibilityLabel(uploadedDocument())).toBe('Shared in this database');
+		expect(visibilityLabel(uploadedDocument())).toBe('Shared with everyone');
 	});
 
 	it('shows the extension, or a dash without one', () => {
