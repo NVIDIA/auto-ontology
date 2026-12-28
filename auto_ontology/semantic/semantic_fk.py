@@ -786,12 +786,14 @@ def select_semantic_fk_join_defaults(database_name: str) -> int:
         if grouped.get(pair) != current.get(pair)
         for row in grouped.get(pair, []) + current.get(pair, [])
     }
-    applied = 0
-    for component, count in _independent_defaults(grouped):
-        if component.isdisjoint(changed) and set_semantic_fk_join_defaults(
-            sorted(component), enabled & component
-        ):
-            applied += count
+    stable = [
+        (component, count)
+        for component, count in _independent_defaults(grouped)
+        if component.isdisjoint(changed)
+    ]
+    # A single conflict should cost one more batch, not a round trip per
+    # pair. Split only a batch that still conflicts, never a shared edge.
+    applied = _apply_default_batches(stable, enabled)
     if applied < len(grouped):
         logger.warning(
             "Semantic FK defaults: applied %d of %d table pairs after catalog changes",
@@ -799,6 +801,23 @@ def select_semantic_fk_join_defaults(database_name: str) -> int:
             len(grouped),
         )
     return applied
+
+
+def _apply_default_batches(
+    components: list[tuple[set[tuple[str, str]], int]],
+    enabled: set[tuple[str, str]],
+) -> int:
+    if not components:
+        return 0
+    edges = {edge for component, _ in components for edge in component}
+    if set_semantic_fk_join_defaults(sorted(edges), enabled & edges):
+        return sum(count for _, count in components)
+    if len(components) == 1:
+        return 0
+    mid = len(components) // 2
+    return _apply_default_batches(components[:mid], enabled) + _apply_default_batches(
+        components[mid:], enabled
+    )
 
 
 def _independent_defaults(

@@ -1922,7 +1922,8 @@ def test_second_conflict_does_not_cancel_an_independent_default() -> None:
         ) as write,
     ):
         assert semantic_fk.select_semantic_fk_join_defaults("database") == 1
-    assert write.call_count == 3
+    # First batch, refreshed batch, then each independent half.
+    assert write.call_count == 4
 
 
 def test_retry_does_not_split_transitively_shared_choices() -> None:
