@@ -227,7 +227,12 @@ def _describe_table(row: dict[str, Any], columns: list[str]) -> str:
         f"Description: {row.get('description') or '(none)'}",
         f"Primary key: {row['pk_column']} ({row.get('data_type') or ''})",
     ]
-    lowest = stringify_sample_values(row.get("distinct_values"), max_len=30)
+    # Stale values are a hint for the shortlist, not evidence for the model.
+    lowest = (
+        None
+        if row.get("distinct_values_stale")
+        else stringify_sample_values(row.get("distinct_values"), max_len=30)
+    )
     if lowest:
         lines.append(f"Lowest key values: {', '.join(lowest)}")
     if columns:

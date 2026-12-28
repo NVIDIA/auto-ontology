@@ -80,7 +80,7 @@ from auto_ontology.dal.attributes import (
     set_semantic_fk_join_defaults,
 )
 from auto_ontology.dal.datasources import store_column_distinct_values
-from auto_ontology.dal.pii import pii_tagged_column_ids
+from auto_ontology.dal.pii import clear_values_of_pii_columns, pii_tagged_column_ids
 from auto_ontology.connectors.db_errors import is_infrastructure_error
 from auto_ontology.dal.term_families import fetch_table_families
 from auto_ontology.infra.feature_flags import is_flag_enabled
@@ -97,6 +97,7 @@ from auto_ontology.semantic.visit_enter import (
     execute_fk_check,
     probe_ascending_distinct_values,
     record_probe_skip,
+    settle_fk_column,
 )
 from auto_ontology.utils.embedding import get_embed_params
 from auto_ontology.utils.llm_invoke import (
@@ -369,6 +370,8 @@ def _resolve_semantic_fks(
             # merge_semantic_fk verifies against the catalog before writing
             # rather than trust the filter alone, and logs its own rejection.
             if attr_id and merge_semantic_fk(col["id"], attr_id, trace.evidence()):
+                if keys is not None:
+                    settle_fk_column(keys.connector, col["id"])
                 logger.debug(
                     "resolve_semantic_fks [resolved]: %s.%s → attr %s",
                     col.get("table_name"),
@@ -633,6 +636,19 @@ def _format_sample_values(raw: Any) -> str:
     return "sample_values: " + ", ".join(values)
 
 
+def _store_key_values(
+    table_id: str, column_id: str, column_name: str, values: list[Any]
+) -> None:
+    """Store values read during FK resolution, unless the column is PII by now.
+
+    Its tags were read when resolution began. A tag added since then may have
+    had its clean-up run before this write, so the clean-up is repeated after
+    it; a tag added later still finds the values and clears them itself.
+    """
+    store_column_distinct_values(table_id, {column_name: values})
+    clear_values_of_pii_columns([column_id])
+
+
 class _KeyIndex:
     """The run's candidate key columns and their ascending distinct values.
 
@@ -695,8 +711,8 @@ class _KeyIndex:
             if cached is not None:
                 return cached or None
             if probed or (probed is not None and row.get("distinct_values_stale")):
-                store_column_distinct_values(
-                    row["table_id"], {row["column_name"]: probed}
+                _store_key_values(
+                    row["table_id"], row["column_id"], row["column_name"], probed
                 )
             with self._lock:
                 self._values[attribute_id] = probed or []
@@ -723,7 +739,7 @@ class _KeyIndex:
         )
         if probed is None:
             return
-        store_column_distinct_values(col["table_id"], {col["name"]: probed})
+        _store_key_values(col["table_id"], col["id"], col["name"], probed)
         col["distinct_values"] = dump_sample_values(probed)
         col["distinct_values_stale"] = False
 
@@ -1608,11 +1624,17 @@ def _full_counts(
                     f" over {limit} values" if limit else "",
                     type(exc).__name__,
                 )
+                timed_out = _timed_out(exc, sql)
+                if timed_out:
+                    # Before the return below: a retry the spent budget refused
+                    # has to leave the column to the next run.
+                    _record_fk_timeout(
+                        keys.connector, "FK containment", col, target, exc
+                    )
                 if limit:
                     return None
-                if not _timed_out(exc, sql):
+                if not timed_out:
                     break
-                _record_fk_timeout(keys.connector, "FK containment", col, target, exc)
                 if not capped:
                     return None
                 continue

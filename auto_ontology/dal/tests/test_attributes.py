@@ -2632,3 +2632,21 @@ def test_a_json_columns_key_names_are_never_shown_as_all(world) -> None:
     )
 
     assert "values (examples, not all): " in _column_result(world, "accounts.profile")
+
+
+def test_a_key_tagged_pii_during_resolution_keeps_no_values(world: World) -> None:
+    from auto_ontology.semantic import semantic_fk
+
+    table_id = world.table("people")
+    column_id = world.column("people", "ssn", 1)
+    pii = get_or_create_tag(name=PII_TAG_NAME)
+    _link(s.tag_target, tag_id=pii["id"], column_id=column_id)
+
+    semantic_fk._store_key_values(table_id, column_id, "ssn", ["123"])
+
+    (row,) = store().query_read(
+        select(s.catalog_column.c.distinct_values).where(
+            s.catalog_column.c.id == column_id
+        )
+    )
+    assert row["distinct_values"] is None

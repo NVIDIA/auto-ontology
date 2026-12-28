@@ -77,6 +77,13 @@ def test_format_sample_values_handles_legacy_json_string_and_native_list() -> No
     )
 
 
+@pytest.fixture(autouse=True)
+def pii_cleanup() -> Iterator[MagicMock]:
+    """The clean-up after a key-value write needs a catalog; record it instead."""
+    with patch.object(semantic_fk, "clear_values_of_pii_columns") as cleanup:
+        yield cleanup
+
+
 def _key_row(
     attr_id: str,
     table_id: str,
@@ -2445,3 +2452,35 @@ def test_a_column_the_budget_refused_is_left_to_the_next_run(fk_run: Any) -> Non
     assert visit_enter.deferred_fk_column_ids("Shop") == {"source-column"}
     fk_run.breaker.reset("shop")
     assert visit_enter.deferred_fk_column_ids("shop") == frozenset()
+
+
+def test_a_capped_retry_the_budget_refuses_leaves_the_column_waiting(
+    fk_run: Any,
+) -> None:
+    from auto_ontology.semantic import visit_enter
+
+    connector = _warehouse(probe=[1], counts=TimeoutError("cancelled"))
+    keys = _keys([_key_row("attr", "t", [1])], connector)
+    limit = visit_enter._MAX_FK_CHECK_SECONDS
+    clock = iter([0, limit])  # the full count alone spends the budget
+    with patch.object(visit_enter.time, "monotonic", lambda: next(clock, limit)):
+        assert semantic_fk._full_counts(keys, _fk_column([1]), "attr") is None
+
+    assert connector.execute.call_count == 1
+    assert visit_enter.deferred_fk_column_ids("shop") == {"source-column"}
+    visit_enter.settle_fk_column(connector, "source-column")
+    assert visit_enter.deferred_fk_column_ids("shop") == frozenset()
+
+
+def test_values_read_again_are_checked_for_a_new_pii_tag(
+    fk_run: Any, pii_cleanup: MagicMock
+) -> None:
+    connector = _warehouse(probe=[888], counts=(1, 1))
+    stale_key = {**_key_row("attr", "t", [777]), "distinct_values_stale": True}
+    keys = _keys([stale_key], connector)
+    keys.values("attr")
+    keys.refresh_source({**_fk_column([777]), "distinct_values_stale": True})
+    assert [c.args[0] for c in pii_cleanup.call_args_list] == [
+        ["attr-column"],
+        ["source-column"],
+    ]

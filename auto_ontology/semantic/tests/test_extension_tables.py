@@ -11,6 +11,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from auto_ontology.semantic.extension_tables import (
+    _describe_table,
     accept_extensions,
     resolve_extension_tables,
     shortlist_parents,
@@ -265,3 +266,9 @@ def test_shortlist_claims_no_containment_on_stale_values(stale: str) -> None:
 
     assert picked["table_name"] == "clients"
     assert picked["values_contained"] is False
+
+
+def test_stale_key_values_are_not_shown_to_the_model() -> None:
+    row = _row("clients", values='["ACC-001"]')
+    assert "ACC-001" in _describe_table(row, [])
+    assert "ACC-001" not in _describe_table({**row, "distinct_values_stale": True}, [])

@@ -255,7 +255,9 @@ def test_descriptions_follow_the_description_generation_flag(
     assert store["describe"].called is enabled
 
 
-def test_a_table_whose_columns_all_wait_still_gets_a_term(store) -> None:
+def test_a_table_whose_columns_all_wait_still_gets_a_term(
+    store: dict[str, MagicMock],
+) -> None:
     store["unlinked"].return_value = [
         _unlinked("employee_project", "employee_id"),
         _unlinked("employee_project", "project_id"),

@@ -583,6 +583,11 @@ class _SamplingCircuitBreaker:
         with self._lock:
             self._fk_deferred[self._key(connector)].add(column_id)
 
+    def settle_fk(self, connector: "SQLDatabase", column_id: str) -> None:
+        """Forget a deferral: the column was linked after all."""
+        with self._lock:
+            self._fk_deferred[self._key(connector)].discard(column_id)
+
     def deferred_fks(self, database_name: str) -> frozenset[str]:
         with self._lock:
             return frozenset(self._fk_deferred.get(database_name.casefold(), ()))
@@ -660,6 +665,11 @@ def execute_fk_check(connector: "SQLDatabase", sql: str) -> pd.DataFrame:
 def defer_fk_column(connector: "SQLDatabase", column_id: str) -> None:
     """Leave an FK column whose check the spent budget refused to the next run."""
     _sampling_breaker.defer_fk(connector, column_id)
+
+
+def settle_fk_column(connector: "SQLDatabase", column_id: str) -> None:
+    """Take back a deferral once the column's relationship is stored."""
+    _sampling_breaker.settle_fk(connector, column_id)
 
 
 def deferred_fk_column_ids(database_name: str) -> frozenset[str]:
