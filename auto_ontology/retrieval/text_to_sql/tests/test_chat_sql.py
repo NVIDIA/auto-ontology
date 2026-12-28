@@ -344,3 +344,34 @@ def test_mariadb_executable_comments_are_refused() -> None:
 def test_replace_named_columns_and_tables_pass() -> None:
     assert_read_only_sql("SELECT replace FROM t", "postgres")
     assert_read_only_sql("SELECT a FROM replace", "postgres")
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT NEXT VALUE FOR dbo.seq",
+        "SELECT NEXT VALUE FOR OtherDb.dbo.seq",
+        "SELECT NEXT VALUE FOR dbo.seq OVER (ORDER BY id) FROM dbo.t",
+    ],
+)
+def test_execute_chat_sql_rejects_next_value_for_before_execution(sql: str) -> None:
+    calls: list[str] = []
+    connector = SimpleNamespace(
+        database_name="Shop",
+        dialect="tsql",
+        execute=lambda q, **_: calls.append(q),
+    )
+    with pytest.raises(ReadOnlyViolation, match="NextValueFor"):
+        execute_chat_sql(connector, sql)
+    assert calls == []
+
+
+def test_execute_chat_sql_allows_ordinary_tsql_select() -> None:
+    calls: list[str] = []
+    connector = SimpleNamespace(
+        database_name="Shop",
+        dialect="tsql",
+        execute=lambda q, **_: calls.append(q),
+    )
+    execute_chat_sql(connector, "SELECT id FROM dbo.t")
+    assert calls == ["SELECT id FROM dbo.t"]

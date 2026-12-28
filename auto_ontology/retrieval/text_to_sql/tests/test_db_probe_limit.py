@@ -156,3 +156,73 @@ def test_only_oracle_falls_back_when_sqlglot_cannot_parse(dialect: str) -> None:
     # Elsewhere the parse error reaches ProbeExecutor.run as a probe error.
     with pytest.raises(SqlglotError):
         _ensure_limit("SELECT a FROM t WHERE (", 6, dialect)
+
+
+@pytest.mark.parametrize(
+    ("sql", "expected"),
+    [
+        (
+            "SELECT a FROM t1 UNION SELECT a FROM t2",
+            "SELECT TOP 6 * FROM (SELECT a FROM t1 UNION SELECT a FROM t2) AS _probe",
+        ),
+        (
+            "SELECT a FROM t1 INTERSECT SELECT a FROM t2",
+            "SELECT TOP 6 * FROM (SELECT a FROM t1 INTERSECT SELECT a FROM t2) AS _probe",
+        ),
+        (
+            "WITH c AS (SELECT 1 AS a) SELECT a FROM c UNION SELECT 2 AS a",
+            "WITH c AS (SELECT 1 AS a) SELECT TOP 6 * FROM "
+            "(SELECT a FROM c UNION SELECT 2 AS a) AS _probe",
+        ),
+        (
+            "SELECT a FROM t1 UNION SELECT a FROM t2 ORDER BY a",
+            "SELECT a FROM t1 UNION SELECT a FROM t2 ORDER BY a "
+            "OFFSET 0 ROWS FETCH NEXT 6 ROWS ONLY",
+        ),
+        (
+            "SELECT a FROM t1 INTERSECT SELECT a FROM t2 ORDER BY a",
+            "SELECT a FROM t1 INTERSECT SELECT a FROM t2 ORDER BY a "
+            "OFFSET 0 ROWS FETCH NEXT 6 ROWS ONLY",
+        ),
+        (
+            "SELECT a FROM t1 EXCEPT SELECT a FROM t2 ORDER BY a",
+            "SELECT a FROM t1 EXCEPT SELECT a FROM t2 ORDER BY a "
+            "OFFSET 0 ROWS FETCH NEXT 6 ROWS ONLY",
+        ),
+        (
+            "SELECT a FROM t1 UNION SELECT a FROM t2 ORDER BY a OFFSET 10 ROWS",
+            "SELECT a FROM t1 UNION SELECT a FROM t2 ORDER BY a "
+            "OFFSET 10 ROWS FETCH NEXT 6 ROWS ONLY",
+        ),
+        (
+            "SELECT a FROM t1 UNION SELECT a FROM t2 ORDER BY a "
+            "OFFSET 10 ROWS FETCH NEXT 3 ROWS ONLY",
+            "SELECT a FROM t1 UNION SELECT a FROM t2 ORDER BY a "
+            "OFFSET 10 ROWS FETCH NEXT 3 ROWS ONLY",
+        ),
+        (
+            "SELECT a FROM t1 UNION SELECT a FROM t2 ORDER BY a "
+            "OFFSET 10 ROWS FETCH NEXT 50 ROWS ONLY",
+            "SELECT a FROM t1 UNION SELECT a FROM t2 ORDER BY a "
+            "OFFSET 10 ROWS FETCH NEXT 6 ROWS ONLY",
+        ),
+        (
+            "SELECT 1 AS a UNION SELECT 2 AS a ORDER BY a OPTION(RECOMPILE)",
+            "SELECT 1 AS a UNION SELECT 2 AS a ORDER BY a "
+            "OFFSET 0 ROWS FETCH NEXT 6 ROWS ONLY OPTION(RECOMPILE)",
+        ),
+        (
+            "SELECT 1 AS a UNION SELECT 2 AS a OPTION(RECOMPILE, MAXDOP 1)",
+            "SELECT TOP 6 * FROM (SELECT 1 AS a UNION SELECT 2 AS a) AS _probe "
+            "OPTION(RECOMPILE, MAXDOP 1)",
+        ),
+        (
+            "SELECT 1 AS a UNION SELECT 2 AS a ORDER BY a "
+            "OFFSET 5 ROWS FETCH NEXT 3 ROWS ONLY OPTION(RECOMPILE)",
+            "SELECT 1 AS a UNION SELECT 2 AS a ORDER BY a "
+            "OFFSET 5 ROWS FETCH NEXT 3 ROWS ONLY OPTION(RECOMPILE)",
+        ),
+    ],
+)
+def test_tsql_set_operations_get_valid_row_caps(sql: str, expected: str) -> None:
+    assert _ensure_limit(sql, 6, "tsql") == expected

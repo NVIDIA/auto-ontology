@@ -120,6 +120,10 @@ def test_allows_missing_database_with_one_connector() -> None:
     connector = _connector("only")
 
     assert resolve_connector_from_tables([{"name": "orders"}], [connector]) is connector
+    with pytest.raises(ValueError, match="do not identify a database"):
+        resolve_connector_from_tables(
+            [{"name": "orders"}], [connector], allow_single_fallback=False
+        )
 
 
 def test_resolves_target_database_to_canonical_connector_name() -> None:

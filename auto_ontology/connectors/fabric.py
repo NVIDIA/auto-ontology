@@ -61,12 +61,12 @@ from sqlglot.errors import SqlglotError
 from sqlglot.tokens import TokenType
 
 from auto_ontology.catalog.constants import TableTypes
+from auto_ontology.connectors._odbc import DEFAULT_DRIVER, odbc_value, sqlstate
 from auto_ontology.connectors.base import SQLDatabase, StatementTimeout
 
 logger = logging.getLogger(__name__)
 
 DEFAULT_PORT = 1433
-DEFAULT_DRIVER = "ODBC Driver 18 for SQL Server"
 DEFAULT_LOGIN_TIMEOUT_S = 30
 
 AUTH_SERVICE_PRINCIPAL = "service_principal"
@@ -222,25 +222,20 @@ def _parse_connection_string(connection_string: str) -> dict[str, Any]:
     }
 
 
-def _odbc_value(value: str) -> str:
-    """Brace-quote an ODBC attribute value so ``;`` or ``}`` cannot end it early."""
-    return "{" + value.replace("}", "}}") + "}"
-
-
 def _odbc_connection_string(settings: dict[str, Any]) -> str:
     """Build the driver connection string; credentials only on the driver path."""
     parts = [
-        f"Driver={_odbc_value(settings['driver'])}",
+        f"Driver={odbc_value(settings['driver'])}",
         f"Server=tcp:{settings['host']},{settings['port']}",
-        f"Database={_odbc_value(settings['database'])}",
+        f"Database={odbc_value(settings['database'])}",
         "Encrypt=yes",
         "TrustServerCertificate=no",
     ]
     if settings["auth"] == AUTH_SERVICE_PRINCIPAL:
         parts += [
             "Authentication=ActiveDirectoryServicePrincipal",
-            f"UID={_odbc_value(settings['client_id'])}",
-            f"PWD={_odbc_value(settings['secret'])}",
+            f"UID={odbc_value(settings['client_id'])}",
+            f"PWD={odbc_value(settings['secret'])}",
         ]
     return ";".join(parts) + ";"
 
@@ -263,12 +258,6 @@ def _import_pyodbc() -> Any:
     return pyodbc
 
 
-def _sqlstate(error: BaseException) -> str | None:
-    """pyodbc puts the SQLSTATE first in ``args``."""
-    args = getattr(error, "args", ())
-    return args[0] if args and isinstance(args[0], str) else None
-
-
 # ODBC's mapping of SQL Server's "Invalid object name" (error 208). It is the
 # one signal that distinguishes "this Fabric item genuinely has none of the
 # catalog view this read depends on" -- an endpoint that does not expose
@@ -282,7 +271,7 @@ _UNSUPPORTED_FEATURE_SQLSTATE = "42S02"
 
 def _is_unsupported_feature(error: BaseException) -> bool:
     """Whether *error* says the catalog view/table a metadata read needs is absent."""
-    return _sqlstate(error) == _UNSUPPORTED_FEATURE_SQLSTATE
+    return sqlstate(error) == _UNSUPPORTED_FEATURE_SQLSTATE
 
 
 # The principal reached the database but may not read one object: SQL Server
@@ -297,10 +286,10 @@ _ACCESS_DENIED_NATIVE = re.compile(r"\((?:229|230)\)")
 
 def _is_access_denied(error: BaseException) -> bool:
     """Whether *error* is a permission denial on an object, not on the login."""
-    sqlstate = _sqlstate(error)
-    if sqlstate == _ACCESS_DENIED_SQLSTATE:
+    state = sqlstate(error)
+    if state == _ACCESS_DENIED_SQLSTATE:
         return True
-    return sqlstate == "42000" and bool(_ACCESS_DENIED_NATIVE.search(str(error)))
+    return state == "42000" and bool(_ACCESS_DENIED_NATIVE.search(str(error)))
 
 
 def _has_limit_keyword(sql: str, dialect: str, tree: exp.Expression) -> bool:
@@ -584,12 +573,12 @@ class FabricDatabase(SQLDatabase):
                     pyodbc, statement, parameters, timeout_s, started
                 )
             except pyodbc.Error as exc:
-                if _sqlstate(exc) not in _CONNECTION_LOST_SQLSTATES:
+                if sqlstate(exc) not in _CONNECTION_LOST_SQLSTATES:
                     raise
                 logger.warning(
                     "Fabric connection to %s dropped (%s); reconnecting once",
                     self._database_name,
-                    _sqlstate(exc),
+                    sqlstate(exc),
                 )
                 self._reset_connection()
             try:
@@ -597,7 +586,7 @@ class FabricDatabase(SQLDatabase):
                     pyodbc, statement, parameters, timeout_s, started
                 )
             except pyodbc.Error as exc:
-                if _sqlstate(exc) in _CONNECTION_LOST_SQLSTATES:
+                if sqlstate(exc) in _CONNECTION_LOST_SQLSTATES:
                     self._reset_connection()
                 raise
         finally:
@@ -627,7 +616,7 @@ class FabricDatabase(SQLDatabase):
         try:
             return self._run(sql, parameters, remaining)
         except pyodbc.Error as exc:
-            if timeout_s is not None and _sqlstate(exc) in _TIMEOUT_SQLSTATES:
+            if timeout_s is not None and sqlstate(exc) in _TIMEOUT_SQLSTATES:
                 raise StatementTimeout.since(timeout_s, started) from exc
             raise
 
@@ -697,7 +686,7 @@ class FabricDatabase(SQLDatabase):
                     "Fabric database %s: no permission to read %s (%s); skipping it",
                     self._database_name,
                     what,
-                    _sqlstate(exc),
+                    sqlstate(exc),
                 )
                 return pd.DataFrame(columns=columns)
             if not _is_unsupported_feature(exc):

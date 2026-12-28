@@ -82,6 +82,7 @@ def _build_state(payload: AgentRequest) -> AgentState:
         )
 
     connectors = payload.get("connectors", [])
+    unavailable_connectors = list(payload.get("unavailable_connectors") or [])
     # Only querying needs a warehouse. Without that exemption a database that
     # holds transcripts and no tables could not be asked anything, which is the
     # case conversation search exists for.
@@ -118,7 +119,7 @@ def _build_state(payload: AgentRequest) -> AgentState:
             initial_path_state["target_db"] = resolve_target_database_name(
                 target_db, connectors
             )
-    elif len(connectors) == 1:
+    elif len(connectors) == 1 and not unavailable_connectors:
         connector_db = getattr(connectors[0], "database_name", None)
         if connector_db:
             initial_path_state["target_db"] = connector_db
@@ -141,6 +142,7 @@ def _build_state(payload: AgentRequest) -> AgentState:
         "memory_owner": payload.get("user_id"),
         "calculation_only": bool(payload.get("calculation_only")),
         "connectors": connectors,
+        "unavailable_connectors": unavailable_connectors,
         "messages": [HumanMessage(content=processing_question)],
         "path_state": initial_path_state,
         "decision": "",

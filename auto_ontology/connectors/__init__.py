@@ -16,6 +16,7 @@ from auto_ontology.connectors.mysql import MySQLDatabase
 from auto_ontology.connectors.oracle import OracleDatabase
 from auto_ontology.connectors.postgres import PostgresDatabase
 from auto_ontology.connectors.registry import (
+    get_connector_snapshot,
     get_connectors,
     invalidate_connectors_cache,
 )
@@ -38,6 +39,7 @@ __all__ = [
     "SnowflakeDatabase",
     "SQLiteDatabase",
     "TrinoDatabase",
+    "get_connector_snapshot",
     "get_connectors",
     "invalidate_connectors_cache",
 ]

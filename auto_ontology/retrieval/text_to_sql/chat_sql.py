@@ -60,6 +60,7 @@ _WRITE_NODES: tuple[type[exp.Expression], ...] = tuple(
         "Copy",
         "Into",
         "Lock",
+        "NextValueFor",
         "Grant",
         "Revoke",
         "Set",

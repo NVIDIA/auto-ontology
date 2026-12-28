@@ -311,6 +311,58 @@ def _declare_fk(world: World, source: str, target: str, *names: str | None) -> N
             _link(s.column__foreign_key_constraint, **pair, constraint_name=name)
 
 
+def test_filtered_sql_server_composite_fk_survives_ingestion_and_join_path(
+    world: World,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import pandas as pd
+
+    from auto_ontology.catalog.write import populate_fks
+    from auto_ontology.connectors.mssql import MSSQLDatabase
+
+    world.table("customers", pk=["tenant_id", "customer_id"])
+    world.table("orders")
+    for table in ("orders", "customers"):
+        world.column(table, "tenant_id", 1)
+        world.column(table, "customer_id", 2)
+    world.attribute("customer-id", owner="customers.customer_id")
+    world.references("orders.customer_id", "customer-id")
+
+    def read_keys(sql: str, parameters: list[str]) -> pd.DataFrame:
+        assert "OBJECT_NAME(fk.constraint_object_id) AS constraint_name" in sql
+        assert parameters == ["public", "public"]
+        return pd.DataFrame(
+            [
+                {
+                    "table_schema": "public",
+                    "table_name": "orders",
+                    "column_name": col,
+                    "referenced_schema": "public",
+                    "referenced_table": "customers",
+                    "referenced_column": col,
+                    "constraint_name": "fk_customer",
+                }
+                for col in ("tenant_id", "customer_id")
+            ]
+        )
+
+    monkeypatch.setattr(MSSQLDatabase, "ping", lambda self: None)
+    db = MSSQLDatabase(
+        f"mssql://reader:secret@db.example.com/{world.prefix}-shopdb",
+        schemas=["public"],
+    )
+    monkeypatch.setattr(db, "_list_user_schemas", lambda: ["public"])
+    monkeypatch.setattr(db, "execute", read_keys)
+    populate_fks(db.get_fks(), db.database_name)
+
+    [hop] = a.find_join_path(
+        world.columns["orders.customer_id"], world.columns["customers.customer_id"]
+    )
+    assert [
+        (pair["source_column"], pair["target_column"]) for pair in [hop, *hop["also"]]
+    ] == [("customer_id", "customer_id"), ("tenant_id", "tenant_id")]
+
+
 def test_a_hop_over_a_declared_composite_key_carries_its_other_columns(
     world: World,
 ) -> None:

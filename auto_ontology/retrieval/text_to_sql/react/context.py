@@ -245,6 +245,7 @@ class ToolContext:
     connectors: list[SQLDatabase]
     database_name: str | None = None
     database_chosen: bool = True
+    unavailable_connectors: list[str] = field(default_factory=list)
     memory_owner: str | None = None
     calculation_answers: bool = True
     information_answers: bool = False

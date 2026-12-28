@@ -36,6 +36,10 @@ class AgentRequest(TypedDict):
     processing_question: NotRequired[str]
     path_state: NotRequired[dict]
     connectors: NotRequired[list[SQLDatabase]]
+    # Configured connections that failed to load during this snapshot (possibly
+    # containing empty strings for env-only URLs whose database name is unknown).
+    # Non-empty means the loaded list is a partial subset, not the full scope.
+    unavailable_connectors: NotRequired[list[str]]
     target_db: NotRequired[str]
     # True forces a KumoRFM prediction, False forbids one, None lets the agent
     # choose when KumoRFM is configured.
@@ -91,6 +95,7 @@ class AgentState(TypedDict):
     messages: list[HumanMessage]
     decision: str
     connectors: list[SQLDatabase]
+    unavailable_connectors: NotRequired[list[str]]
     path_state: dict
     prediction_override: NotRequired[bool | None]
     calculation: NotRequired[bool]

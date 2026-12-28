@@ -898,6 +898,32 @@ def test_every_collection_is_tried_and_a_failure_is_raised(
     ]
 
 
+def test_invalid_embedding_dimensions_preserve_upload_for_retry(
+    monkeypatch: pytest.MonkeyPatch, shared: list[str]
+) -> None:
+    """All stores must be cleared before the upload and its turns can go."""
+    import auto_ontology.vdb as vdb
+
+    monkeypatch.setenv("EMBED_DIMENSIONS", "invalid")
+    monkeypatch.setattr(
+        vdb, "get_postgres_connection_string", lambda: "postgresql://test/db"
+    )
+    _held(monkeypatch)
+    failed: list[str] = []
+    monkeypatch.setattr(
+        service.uploads_dal, "fail_delete", lambda held, *, error: failed.append(error)
+    )
+    monkeypatch.setattr(
+        service.uploads_dal, "delete_upload", lambda held: pytest.fail("rows deleted")
+    )
+    with pytest.raises(ValueError, match="EMBED_DIMENSIONS"):
+        vdb.get_conversation_vdb()
+    with pytest.raises(service.VectorCleanupError, match="turn, graph, path") as exc:
+        service.delete_conversation_upload("u1")
+    assert failed == [str(exc.value)]
+    assert shared == ["scope", "/scope"]
+
+
 _VERSION = datetime(2026, 12, 1, 9, 30, tzinfo=timezone.utc)
 
 

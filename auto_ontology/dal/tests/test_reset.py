@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import os
 import uuid
+from collections.abc import Iterator
 from contextlib import contextmanager
 
 import pytest
@@ -44,6 +45,7 @@ from sqlalchemy import select  # noqa: E402
 from auto_ontology.dal import reset as r  # noqa: E402
 from auto_ontology.dal import schema as s  # noqa: E402
 from auto_ontology.dal.session import store, write_transaction  # noqa: E402
+from auto_ontology.vdb import get_semantic_vdb  # noqa: E402
 
 
 class _Rollback(Exception):
@@ -374,6 +376,24 @@ def test_the_semantic_reset_leaves_the_catalog_standing(world) -> None:
     assert _exists(s.catalog_column, shop.column)
 
 
+def test_a_scoped_reset_uses_default_dimensions_when_unset(
+    world, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A deployment without an explicit embedding dimension can reset a scope.
+
+    Scoped only: the unscoped form would empty the real semantic collection.
+    """
+    _, make = world
+    shop = make("shop")
+    term = shop.term("Order")
+    monkeypatch.setattr(r, "get_semantic_vdb", get_semantic_vdb)
+    monkeypatch.delenv("EMBED_DIMENSIONS", raising=False)
+
+    r.delete_semantic_layer(shop.name)
+
+    assert not _exists(s.term, term)
+
+
 def test_delete_all_data_removes_the_semantic_rows_too(world) -> None:
     """Order matters: semantic rows are identified *through* the catalog.
 
@@ -437,3 +457,73 @@ def test_resetting_a_database_that_does_not_exist_is_harmless(world) -> None:
     r.delete_all_data(f"{shop.prefix}-no-such-database")
 
     assert _exists(s.catalog_database, shop.id)
+
+
+@pytest.mark.parametrize("backend", ["catalog", "vault", "unreachable"])
+def test_delayed_disconnect_preserves_replacement(
+    world, stub_vdbs, monkeypatch: pytest.MonkeyPatch, backend: str
+) -> None:
+    from auto_ontology.dal.connections import insert_connection
+
+    _, make = world
+    shop = make("replacement")
+    term = shop.term("Order")
+    upload = _add(
+        s.conversation_upload,
+        database_id=shop.id,
+        conversation_id="new",
+        file_name="new.txt",
+        size_bytes=100,
+        status="ingested",
+    )
+    original_lock = r.hold_scope
+
+    @contextmanager
+    def after_recreation(name: str) -> Iterator[None]:
+        # The new save wins the lock while an old delete is queued.
+        insert_connection(
+            database_name=name,
+            connection='{"type":"mssql"}' if backend == "catalog" else "",
+        )
+        with original_lock(name):
+            yield
+
+    def vault_check(name: str) -> bool:
+        assert name == shop.name
+        if backend == "unreachable":
+            raise RuntimeError("Vault unavailable")
+        return backend == "vault"
+
+    monkeypatch.setattr(r, "hold_scope", after_recreation)
+    monkeypatch.setattr(r, "has_secret", vault_check)
+    if backend == "unreachable":
+        with pytest.raises(RuntimeError, match="Vault unavailable"):
+            r.delete_all_data(shop.name, only_if_disconnected=True)
+    else:
+        assert r.delete_all_data(shop.name, only_if_disconnected=True) == r.ResetResult(
+            shop.name, 0, 0
+        )
+    assert _exists(s.catalog_database, shop.id)
+    assert _exists(s.catalog_table, shop.table)
+    assert _exists(s.term, term)
+    assert _exists(s.conversation_upload, upload)
+    for vdb in stub_vdbs.values():
+        assert vdb.deleted_databases == []
+        assert not vdb.deleted_all
+
+
+def test_disconnect_cleanup_requires_a_name_and_clears_detached_scope(
+    world, stub_vdbs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from auto_ontology.dal.connections import clear_connection, insert_connection
+
+    _, make = world
+    shop = make("detached")
+    insert_connection(database_name=shop.name, connection='{"type":"mssql"}')
+    clear_connection(database_name=shop.name)
+    monkeypatch.setattr(r, "has_secret", lambda _: False)
+    with pytest.raises(ValueError):
+        r.delete_all_data(None, only_if_disconnected=True)
+    r.delete_all_data(shop.name, only_if_disconnected=True)
+    assert not _exists(s.catalog_database, shop.id)
+    assert all(vdb.deleted_databases == [shop.name] for vdb in stub_vdbs.values())
