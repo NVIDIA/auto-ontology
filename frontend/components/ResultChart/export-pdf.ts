@@ -7,8 +7,8 @@ const SCREEN_ONLY = '[data-chart-screen-only]';
 /**
  * Save one chart as a PDF through the browser's print dialog ("Save as PDF").
  * The chart is cloned into a hidden frame that carries the page's styles and
- * theme, so the theme colours and fonts it uses resolve there exactly as on
- * screen; the frame prints just the chart, with its buttons removed.
+ * accent, always in the light theme, so its colours and fonts resolve there as
+ * on a light screen; the frame prints just the chart, with its buttons removed.
  */
 export function printChartAsPdf(figure: HTMLElement, title: string): void {
 	const frame = document.createElement('iframe');
@@ -33,11 +33,14 @@ export function printChartAsPdf(figure: HTMLElement, title: string): void {
 	const root = document.documentElement;
 	doc.open();
 	doc.write(
-		`<!DOCTYPE html><html class="${root.className}" ${[...root.attributes]
-			.filter((a) => a.name.startsWith('data-'))
+		`<!DOCTYPE html><html class="${root.className}" data-theme="light" ${[...root.attributes]
+			.filter((a) => a.name.startsWith('data-') && a.name !== 'data-theme')
 			.map((a) => `${a.name}="${a.value.replace(/"/g, '&quot;')}"`)
 			.join(' ')}><head><meta charset="utf-8"><title></title>${head}` +
+			// The page is printed on white paper whatever the screen theme, and Chrome drops
+			// background colours (the legend swatches) unless told to keep them.
 			`<style>@page{margin:16mm}body{margin:0;background:#fff}` +
+			`*{-webkit-print-color-adjust:exact;print-color-adjust:exact}` +
 			`.result-chart{box-shadow:none;margin:0}</style></head><body></body></html>`,
 	);
 	doc.close();
