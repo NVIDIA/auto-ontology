@@ -2104,10 +2104,15 @@ def test_generated_scale_requires_unchanged_single_owner(
     assert "below 240101" not in table["columns"][0]["description"]
 
 
-def test_referenced_cutoff_belongs_to_displayed_target(world: World) -> None:
+@pytest.mark.parametrize("aligned", [True, False])
+def test_referenced_cutoff_belongs_to_displayed_target(
+    world: World, aligned: bool
+) -> None:
     world.table("orders")
     world.column("orders", "code")
     keys = sorted([world.attribute(k) for k in ("alpha", "omega")])
+    if aligned:
+        keys.reverse()
     for key, table, cutoff in zip(keys, ["z_days", "a_days"], [300, 100], strict=True):
         world.table(table)
         cid = world.column(table, "id")
@@ -2120,11 +2125,13 @@ def test_referenced_cutoff_belongs_to_displayed_target(world: World) -> None:
         store().query_write(
             s.column_attribute.update()
             .where(s.column_attribute.c.id == key)
-            .values(description=f"Keys below {cutoff} are archived.")
+            .values(description=f"Keys below {cutoff} are archived.", certified=True)
         )
     (orders,) = d.fetch_tables_by_ids([world.tables["orders"]])
     line = react_catalog._column_line(orders["columns"][0], {})
     assert "references public.a_days.id" in line and "below 300" not in line
+    if aligned:
+        assert "below 100" in line
 
 
 @pytest.mark.parametrize("reviewed", [True, False])

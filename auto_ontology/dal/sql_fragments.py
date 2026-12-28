@@ -44,11 +44,13 @@ def _non_blank(column: ColumnElement) -> ColumnElement:
     return func.nullif(func.trim(func.coalesce(column, "")), "")
 
 
-def _attribute_description(column_id: ColumnElement, link_table) -> ColumnElement:
+def _attribute_description(
+    column_id: ColumnElement, link_table, *, attribute_id: bool = False
+) -> ColumnElement:
     """First non-blank ColumnAttribute description reachable via *link_table*."""
     attribute = s.column_attribute
     return (
-        select(attribute.c.description)
+        select(attribute.c.id if attribute_id else attribute.c.description)
         .select_from(
             link_table.join(attribute, attribute.c.id == link_table.c.attribute_id)
         )

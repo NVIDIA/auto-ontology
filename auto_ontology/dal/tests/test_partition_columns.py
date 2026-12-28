@@ -95,7 +95,7 @@ def _row(table_id: str, partition_columns: Any, column_name: str = "order_id") -
         "own_description": None,
         "own_certified": False,
         "owned_attribute": None,
-        "multiple_references": False,
+        "reference_mismatch": False,
         "reviewed_owner": False,
         "referenced_attribute": None,
         "attribute_certified": False,

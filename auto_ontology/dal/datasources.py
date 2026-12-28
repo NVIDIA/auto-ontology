@@ -1216,11 +1216,12 @@ def fetch_columns_for_table(
     return table
 
 
-def _semantic_fk_target_expr() -> ColumnElement:
+def _semantic_fk_target_expr(*, attribute_id: bool = False) -> ColumnElement:
     """``schema.table.column`` a catalog column's semantic FK lands on.
 
     The FK points at an attribute; the column that owns the attribute is the
-    target. Correlated on ``catalog_column``.
+    target. Correlated on ``catalog_column``. With *attribute_id*, return the
+    exact attribute behind the displayed target rather than its label.
     """
     semantic_owner = s.column__has_attribute.alias("semantic_fk_owner")
     semantic_target = s.catalog_column.alias("semantic_fk_target")
@@ -1228,7 +1229,9 @@ def _semantic_fk_target_expr() -> ColumnElement:
     semantic_schema = s.catalog_schema.alias("semantic_fk_schema")
     return (
         select(
-            func.concat_ws(
+            semantic_owner.c.attribute_id
+            if attribute_id
+            else func.concat_ws(
                 ".",
                 semantic_schema.c.name,
                 semantic_table.c.name,
@@ -1259,6 +1262,7 @@ def _semantic_fk_target_expr() -> ColumnElement:
             semantic_schema.c.name,
             semantic_table.c.name,
             semantic_target.c.name,
+            semantic_owner.c.attribute_id,
         )
         .limit(1)
         .scalar_subquery()
@@ -1343,6 +1347,16 @@ def fetch_tables_by_ids(table_ids: list[str]) -> list[dict[str, Any]]:
         .offset(1)
         .exists()
     )
+    # Only pay for the second comparison when more than one FK exists.
+    mismatch = case(
+        (
+            ambiguous,
+            _semantic_fk_target_expr(attribute_id=True).is_distinct_from(
+                _attribute_description(s.catalog_column.c.id, links, attribute_id=True)
+            ),
+        ),
+        else_=False,
+    )
     owned = s.column__has_attribute
     attr = s.column_attribute
     reviewed = (
@@ -1388,7 +1402,7 @@ def fetch_tables_by_ids(table_ids: list[str]) -> list[dict[str, Any]]:
                 s.catalog_column.c.is_nullable,
                 s.catalog_column.c.is_not_useful,
                 semantic_fk_target.label("semantic_fk"),
-                ambiguous.label("multiple_references"),
+                mismatch.label("reference_mismatch"),
                 reviewed.label("reviewed_owner"),
             )
             .select_from(
@@ -1452,7 +1466,7 @@ def fetch_tables_by_ids(table_ids: list[str]) -> list[dict[str, Any]]:
                 attribute = own
             if not attribute and (attribute := row["referenced_attribute"]):
                 if SCALE_RULE.search(attribute):
-                    if row["multiple_references"]:
+                    if row["reference_mismatch"]:
                         attribute = None
                     elif (
                         not attribute.startswith(("Scale of ", "Referenced scale: "))
