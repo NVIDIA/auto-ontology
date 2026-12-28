@@ -26,6 +26,9 @@ def _no_table_keys(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         "auto_ontology.semantic.pipeline.fetch_table_keys", lambda _db: []
     )
+    monkeypatch.setattr(
+        "auto_ontology.semantic.pipeline.fetch_table_column_names", lambda _db: []
+    )
 
 
 def test_table_failure_message_caps_names_but_retains_the_full_list() -> None:

@@ -56,6 +56,7 @@ from auto_ontology.semantic.description_values import apply_description_values
 from auto_ontology.semantic.domain import DomainSummary
 from auto_ontology.semantic.embed import _MAX_EMBEDDED_JSON_SAMPLE_LEN, SemanticEmbedder
 from auto_ontology.semantic.fk_suggester import (
+    ColumnTableIndex,
     KeyTableIndex,
     declared_pk_column_names,
     suggest_potential_foreign_keys,
@@ -1707,12 +1708,16 @@ def process_table(
     sample_values_from_descriptions: bool = False,
     commit_slot: AbstractContextManager[None] | None = None,
     key_tables: KeyTableIndex | None = None,
+    column_tables: ColumnTableIndex | None = None,
 ) -> ProcessTableResult:
     """Build taxonomy nodes for one table: Term and ColumnAttributes.
 
     ``key_tables`` indexes the database's single-column-keyed tables by name
     (see :func:`~auto_ontology.semantic.fk_suggester.build_key_table_index`),
     so FK detection can nominate a column named after one of them.
+    ``column_tables`` indexes every table by its column names (see
+    :func:`~auto_ontology.semantic.fk_suggester.build_column_table_index`), so
+    it can nominate a repeating text column named like another table's.
 
     ``probe_distinct_values`` mirrors the "Distinct Column Sample Values" setting,
     read once per run by the caller. It gates only the per-column ``SELECT
@@ -1849,6 +1854,7 @@ def process_table(
             columns_profiling_samples,
             extract_description_values=values_from_descriptions,
             key_tables=key_tables,
+            column_tables=column_tables,
         )
     if values_from_descriptions and fk_suggestions.description_values:
         try:

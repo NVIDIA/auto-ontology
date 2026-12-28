@@ -2,24 +2,34 @@
 # All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Same-name FK regressions using only synthetic, in-memory data."""
+"""Dual-role column regressions using only synthetic, in-memory data."""
 
 from collections.abc import Iterator
-from contextlib import closing, nullcontext
+from typing import Any
+from contextlib import nullcontext
 from unittest.mock import MagicMock, patch
 
-import pandas as pd
 import pytest
 from sqlalchemy import Connection, create_engine, select
 
-from auto_ontology.connectors.base import SQLDatabase
-from auto_ontology.connectors.duckdb import DuckDBDatabase
 from auto_ontology.dal import attributes, datasources
 from auto_ontology.dal import schema as s
 from auto_ontology.dal.sql_fragments import column_description_expr
 from auto_ontology.retrieval.text_to_sql.react import catalog
 from auto_ontology.semantic import semantic_fk as fk
-from auto_ontology.semantic.tests.test_semantic_fk import _zone_key, _zone_source
+
+
+def _zone_key(table: str, column: str, attribute_id: str) -> dict[str, Any]:
+    return {
+        "attribute_id": attribute_id,
+        "column_id": f"{table}.{column}",
+        "column_name": column,
+        "data_type": "VARCHAR",
+        "distinct_values": None,
+        "table_id": table,
+        "table_name": table,
+        "schema_name": None,
+    }
 
 
 @pytest.fixture
@@ -117,84 +127,3 @@ def test_reload_candidates_after_connector_change_or_catalog_write(change: str) 
             connector = MagicMock()
         second = fk._KeyIndex("warehouse", connector, previous=first, probe=False)
         assert second.values("key") == ["west "]
-
-
-@pytest.mark.parametrize(
-    "change",
-    ["duplicate", "orphan", "timeout", "valid", "main-duplicate", "main-valid"],
-)
-def test_one_catalog_lookup_but_fresh_same_name_proof(change: str) -> None:
-    both_main = change.startswith("main-")
-    with closing(DuckDBDatabase(":memory:", read_only=False)) as db:
-        db.execute("""
-            CREATE TABLE zones AS SELECT 'west' AS ZoneName;
-            CREATE TABLE hosts AS SELECT * FROM zones;
-            CREATE TABLE sessions AS SELECT * FROM zones;
-        """)
-        execute = fk.execute_capped
-        scans = 0
-
-        def run(connector: SQLDatabase, sql: str) -> pd.DataFrame:
-            nonlocal scans
-            if "HAVING" in sql.upper():
-                scans += 1
-                if scans == 2 and change == "timeout":
-                    raise TimeoutError("second uniqueness scan")
-            return execute(connector, sql)
-
-        def merge(
-            column: str,
-            *_args: object,
-            expected_owner: str,
-            expected_declarations: frozenset[str],
-        ) -> bool:
-            assert not expected_declarations
-            assert expected_owner == _zone_key("zones", "ZoneName", "key")["column_id"]
-            if column == "hosts.ZoneName":
-                if change in {"duplicate", "main-duplicate"}:
-                    db.execute("INSERT INTO zones VALUES ('west')")
-                elif change == "orphan":
-                    db.execute("INSERT INTO sessions VALUES ('mars')")
-            return True
-
-        with (
-            patch.object(fk, "_WORKERS", 1),
-            patch.object(fk, "is_flag_enabled", return_value=True),
-            patch.object(fk, "_resolve_connector", return_value=db),
-            patch.object(fk, "_build_retriever", return_value=MagicMock()),
-            patch.object(fk, "_resolve_via_vdb", return_value="key"),
-            patch.object(fk, "pii_tagged_column_ids", return_value=set()),
-            patch.object(fk, "not_useful_column_ids", return_value=set()),
-            patch.object(fk, "fetch_table_families", return_value=[]),
-            patch.object(fk, "select_semantic_fk_join_defaults"),
-            patch.object(fk, "execute_capped", side_effect=run),
-            patch.object(fk, "merge_semantic_fk", side_effect=merge) as written,
-            patch.object(fk, "_judge_by_meaning", return_value=(True, "zone")),
-            patch.object(
-                fk,
-                "find_unlinked_fk_columns",
-                return_value=[_zone_source("hosts"), _zone_source("sessions")]
-                if both_main
-                else [_zone_source("hosts")],
-            ),
-            patch.object(
-                fk,
-                "find_named_columns_without_semantic_fk",
-                return_value=[] if both_main else [_zone_source("sessions")],
-            ),
-            patch.object(
-                fk,
-                "fetch_value_key_candidates",
-                return_value=[_zone_key("zones", "ZoneName", "key")],
-            ) as lookup,
-        ):
-            deferred = set()
-            count = fk.resolve_semantic_fks("warehouse", deferred_column_ids=deferred)
-        lookup.assert_called_once_with("warehouse")
-        assert scans == (1 if change == "orphan" else 2)
-        assert deferred == ({"sessions.ZoneName"} if change == "timeout" else set())
-        expected = [("hosts.ZoneName", "key")]
-        if change in {"valid", "main-valid"}:
-            expected.append(("sessions.ZoneName", "key"))
-        assert count == len(expected)
-        assert [call.args[:2] for call in written.call_args_list] == expected

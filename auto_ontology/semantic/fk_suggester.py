@@ -18,6 +18,7 @@ from auto_ontology.utils.llm_invoke import (
     get_llm_client,
     invoke_with_structured_output,
 )
+from auto_ontology.utils.column_types import is_string_type
 from auto_ontology.utils.sample_values import stringify_sample_values
 from auto_ontology.semantic.models import (
     DescriptionValues,
@@ -173,6 +174,54 @@ def name_rule_target(
     return f"{schema}.{name}" if schema else name
 
 
+#: Column name -> the (schema, table) pairs that have a column of that name.
+ColumnTableIndex = Mapping[str, set[tuple[str, str]]]
+
+
+def build_column_table_index(
+    rows: Iterable[dict[str, Any]],
+) -> dict[str, set[tuple[str, str]]]:
+    """Index every table of a database by the names of its columns.
+
+    *rows* carry ``name``, ``schema_name`` and ``columns``, as
+    :func:`~auto_ontology.dal.datasources.fetch_table_column_names` returns
+    them.
+    """
+    index: dict[str, set[tuple[str, str]]] = {}
+    for row in rows:
+        table = (row.get("schema_name") or "", row.get("name") or "")
+        for column in row.get("columns") or []:
+            if column:
+                index.setdefault(column, set()).add(table)
+    return index
+
+
+def same_name_rule_tables(
+    column: dict[str, Any],
+    table: dict[str, Any],
+    column_tables: ColumnTableIndex,
+    *,
+    is_unique: bool | None,
+) -> list[str]:
+    """The other tables with a column named like *column*, when it is a text
+    column that repeats its values.
+
+    ``sessions_v.ZoneName`` holding ``eu-west`` once per session names a row
+    of ``zone_v``, whose ``ZoneName`` lists each zone once. The model reads
+    such a label as a description, so it is never nominated, and a column
+    with an attribute is never resolved. A unique column is left out: it is
+    the key others refer to. So is one whose uniqueness is unknown.
+    """
+    name = column.get("name") or ""
+    if is_unique is not False or not is_string_type(column.get("data_type")):
+        return []
+    own = (table.get("schema_name") or "", table.get("name") or "")
+    return sorted(
+        f"{schema}.{other}" if schema else other
+        for schema, other in column_tables.get(name, set()) - {own}
+    )
+
+
 def declared_pk_column_names(table: dict[str, Any]) -> set[str]:
     pk = table.get("pk") or []
     if isinstance(pk, str):
@@ -255,6 +304,7 @@ def suggest_potential_foreign_keys(
     *,
     extract_description_values: bool = False,
     key_tables: KeyTableIndex | None = None,
+    column_tables: ColumnTableIndex | None = None,
 ) -> PotentialFkResult:
     """Ask the LLM which undeclared columns may be foreign keys.
 
@@ -431,6 +481,31 @@ def suggest_potential_foreign_keys(
             PotentialFkSuggestion(
                 column_name=name,
                 rationale=f"named after table {target}, which a single column keys",
+            )
+        )
+
+    # *column_tables* (see build_column_table_index) adds a repeating text
+    # column that shares its name with a column of another table, such as
+    # sessions_v.ZoneName and zone_v.ZoneName. Also only a nomination.
+    for col in candidates:
+        name = col.get("name", "")
+        if name in seen or name in not_useful or not column_tables:
+            continue
+        others = same_name_rule_tables(
+            col,
+            table,
+            column_tables,
+            is_unique=(profiling.get(name) or {}).get("is_unique"),
+        )
+        if not others:
+            continue
+        seen.add(name)
+        name_only.add(name)
+        shown = ", ".join(others[:3]) + (", …" if len(others) > 3 else "")
+        filtered.append(
+            PotentialFkSuggestion(
+                column_name=name,
+                rationale=f"repeating text column named like a column of {shown}",
             )
         )
 

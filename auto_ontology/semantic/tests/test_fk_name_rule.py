@@ -10,8 +10,10 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from auto_ontology.semantic.fk_suggester import (
+    build_column_table_index,
     build_key_table_index,
     name_rule_target,
+    same_name_rule_tables,
     suggest_potential_foreign_keys,
 )
 from auto_ontology.semantic.models import FkAndPkResult
@@ -175,3 +177,53 @@ def test_a_column_named_after_a_keyed_table_is_nominated(
     assert "main.account" in result.suggestions[0].rationale
     # Without the index nothing is added.
     assert suggest_potential_foreign_keys(table, ctx).suggestions == []
+
+
+_COLUMN_TABLES = build_column_table_index(
+    [
+        {"name": "zone_v", "schema_name": "main", "columns": ["ZoneName", "Id"]},
+        {"name": "hosts_v", "schema_name": "main", "columns": ["ZoneName"]},
+        {"name": "sessions_v", "schema_name": "main", "columns": ["ZoneName"]},
+    ]
+)
+_SESSIONS = {"name": "sessions_v", "schema_name": "main"}
+
+
+@pytest.mark.parametrize(
+    ("data_type", "is_unique", "expected"),
+    [
+        ("VARCHAR", False, ["main.hosts_v", "main.zone_v"]),
+        # A column without repeats is a key itself, not a reference.
+        ("VARCHAR", True, []),
+        # Unknown uniqueness nominates nothing.
+        ("VARCHAR", None, []),
+        # Integer columns are left to the model and the table-name rule.
+        ("INTEGER", False, []),
+    ],
+)
+def test_same_name_rule_nominates_repeating_text_columns(
+    data_type: str, is_unique: bool | None, expected: list[str]
+) -> None:
+    column = {"name": "ZoneName", "data_type": data_type}
+
+    assert (
+        same_name_rule_tables(column, _SESSIONS, _COLUMN_TABLES, is_unique=is_unique)
+        == expected
+    )
+
+
+def test_same_name_rule_needs_another_table_with_the_name() -> None:
+    column = {"name": "Id", "data_type": "VARCHAR"}
+
+    assert same_name_rule_tables(
+        column, _SESSIONS, _COLUMN_TABLES, is_unique=False
+    ) == ["main.zone_v"]
+    assert (
+        same_name_rule_tables(
+            {"name": "Note", "data_type": "VARCHAR"},
+            _SESSIONS,
+            _COLUMN_TABLES,
+            is_unique=False,
+        )
+        == []
+    )

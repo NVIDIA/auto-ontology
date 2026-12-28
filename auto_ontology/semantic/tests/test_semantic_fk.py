@@ -1431,6 +1431,30 @@ def test_guard_passes_names_that_share_a_word_without_a_query() -> None:
     keys.connector.execute.assert_not_called()
 
 
+@pytest.mark.parametrize("accepted", [True, False])
+def test_guard_sends_a_same_named_text_column_to_the_judge(accepted: bool) -> None:
+    # book_authors.Name and users.Name can share every first name.
+    keys = _guard_keys(column_name="Name")
+    col = {**_fk_column(["Ann"], name="Name"), "data_type": "VARCHAR"}
+
+    with patch(
+        "auto_ontology.semantic.semantic_fk._judge_by_meaning",
+        return_value=(accepted, "reason"),
+    ) as judge:
+        assert semantic_fk._passes_coincidence_guard(keys, col, "attr") is accepted
+    judge.assert_called_once_with(col, "attr", keys.target("attr"))
+    keys.connector.execute.assert_not_called()
+
+
+def test_guard_passes_a_same_named_integer_column_without_the_judge() -> None:
+    keys = _guard_keys(column_name="cust_id")
+    col = {**_fk_column([1], name="cust_id"), "data_type": "INTEGER"}
+
+    with patch("auto_ontology.semantic.semantic_fk._judge_by_meaning") as judge:
+        assert semantic_fk._passes_coincidence_guard(keys, col, "attr")
+    judge.assert_not_called()
+
+
 def test_guard_passes_a_key_that_leaves_gaps_in_the_range() -> None:
     keys = _guard_keys(
         pd.DataFrame({"low": [1], "high": [100]}), pd.DataFrame({"held": [40]})
@@ -2493,188 +2517,6 @@ def test_an_inferred_fk_whose_join_returned_rows_records_it() -> None:
             method="value_confirmed", containment=0.9, join_verified=True
         ),
     )
-
-
-# --------------------------------------------------------------------------
-# A text key the key step read as a description (GFN's zone_v.ZoneName)
-# --------------------------------------------------------------------------
-
-
-def _zone_key(table: str, column: str, attribute_id: str) -> dict[str, Any]:
-    return {
-        "attribute_id": attribute_id,
-        "column_id": f"{table}.{column}",
-        "column_name": column,
-        "data_type": "VARCHAR",
-        "distinct_values": None,
-        "table_id": table,
-        "table_name": table,
-        "schema_name": None,
-    }
-
-
-def _zone_source(table: str, column: str = "ZoneName") -> dict[str, Any]:
-    return {
-        "id": f"{table}.{column}",
-        "name": column,
-        "data_type": "VARCHAR",
-        "distinct_values": None,
-        "table_id": table,
-        "table_name": table,
-        "schema_name": None,
-    }
-
-
-def _link_zones(
-    duplicate_zone: bool = False,
-    refers: bool = True,
-    families: list[dict[str, Any]] | None = None,
-    merge_effect: Any = None,
-    stats_zones: list[str] | None = None,
-) -> list[tuple[str, str]]:
-    """Run the same-name pass over zone_v, three views and a stray one.
-
-    With *stats_zones*, a ``zone_stats_v`` holding one row per listed zone is
-    a second key on ``ZoneName``.
-    """
-    connector = DuckDBDatabase(":memory:", read_only=False)
-    try:
-        if stats_zones is not None:
-            connector.execute(
-                'CREATE TABLE zone_stats_v ("ZoneName" VARCHAR);'
-                + "".join(
-                    f"INSERT INTO zone_stats_v VALUES ('{zone}');"
-                    for zone in stats_zones
-                )
-            )
-        connector.execute(
-            'CREATE TABLE zone_v ("ZoneName" VARCHAR, "Name" VARCHAR);'
-            "INSERT INTO zone_v VALUES ('eu-west', 'a'), ('us-east', 'b'), "
-            "('ap-south', 'c');"
-            + ("INSERT INTO zone_v VALUES ('eu-west', 'd');" if duplicate_zone else "")
-            + "".join(
-                f'CREATE TABLE {view} ("ZoneName" VARCHAR, "Name" VARCHAR);'
-                f"INSERT INTO {view} VALUES ('eu-west', 'a'), ('us-east', 'b');"
-                for view in ("sessions_v", "hosts_v", "queue_v")
-            )
-            + 'CREATE TABLE stray_v ("ZoneName" VARCHAR);'
-            "INSERT INTO stray_v VALUES ('eu-west'), ('mars-1');"
-        )
-        stats = ["zone_stats_v"] if stats_zones is not None else []
-        keys = _keys(
-            [
-                _zone_key("zone_v", "ZoneName", "attr-zone"),
-                _zone_key("zone_v", "Name", "attr-name"),
-            ]
-            + [_zone_key(table, "ZoneName", "attr-stats") for table in stats],
-            connector,
-        )
-        sources = [
-            _zone_source(table)
-            for table in (
-                "zone_v",
-                "sessions_v",
-                "hosts_v",
-                "queue_v",
-                "stray_v",
-                *stats,
-            )
-        ]
-        with (
-            # Probe the DuckDB values, but never persist synthetic profiles.
-            patch.object(semantic_fk, "store_column_distinct_values"),
-            patch(
-                "auto_ontology.semantic.semantic_fk."
-                "find_named_columns_without_semantic_fk",
-                side_effect=lambda _database, names: [
-                    source for source in sources if source["name"] in names
-                ],
-            ) as find,
-            patch(
-                "auto_ontology.semantic.semantic_fk.merge_semantic_fk",
-                return_value=True,
-                side_effect=merge_effect,
-            ) as merge,
-            patch(
-                "auto_ontology.semantic.semantic_fk._judge_by_meaning",
-                return_value=(refers, "zone names identify zones"),
-            ),
-            patch(
-                "auto_ontology.semantic.semantic_fk.fetch_table_families",
-                return_value=families or [],
-            ),
-        ):
-            semantic_fk.link_same_named_text_keys("database", keys)
-        if stats_zones is None:
-            assert sorted(find.call_args.args[1]) == ["Name", "ZoneName"]
-        return [(c.args[0], c.args[1]) for c in merge.call_args_list]
-    finally:
-        connector.close()
-
-
-def test_views_are_linked_to_a_text_key_they_share_a_name_with() -> None:
-    assert _link_zones() == [
-        ("sessions_v.ZoneName", "attr-zone"),
-        ("hosts_v.ZoneName", "attr-zone"),
-        ("queue_v.ZoneName", "attr-zone"),
-    ]
-
-
-def test_a_text_key_with_a_repeated_value_links_nothing() -> None:
-    assert _link_zones(duplicate_zone=True) == []
-
-
-def test_matching_values_are_not_linked_when_the_meaning_differs() -> None:
-    # authors.name and users.name can share every first name.
-    assert _link_zones(refers=False) == []
-
-
-def test_of_two_same_named_keys_the_one_holding_the_others_values_is_used() -> None:
-    # zone_stats_v has one row per zone, so it is unique too, but it holds
-    # only zones zone_v has: it refers to zone_v like the other views.
-    assert _link_zones(stats_zones=["eu-west", "us-east"]) == [
-        ("sessions_v.ZoneName", "attr-zone"),
-        ("hosts_v.ZoneName", "attr-zone"),
-        ("queue_v.ZoneName", "attr-zone"),
-        ("zone_stats_v.ZoneName", "attr-zone"),
-    ]
-
-
-@pytest.mark.parametrize(
-    "stats_zones",
-    [["eu-west", "us-east", "ap-south"], ["eu-west", "mars-1"]],
-    ids=["same-values", "overlapping"],
-)
-def test_same_named_keys_with_no_superset_link_nothing(stats_zones: list[str]) -> None:
-    assert _link_zones(stats_zones=stats_zones) == []
-
-
-def test_a_same_name_key_in_another_family_is_refused() -> None:
-    # hosts_v's family has its own zone table, so zone_v is another family's copy.
-    families = [
-        {"table_id": "zone_v", "family_id": "new", "base_name": "zone_v"},
-        {"table_id": "hosts_v", "family_id": "old", "base_name": "hosts_v"},
-        {"table_id": "old_zone_v", "family_id": "old", "base_name": "zone_v"},
-    ]
-
-    assert _link_zones(families=families) == [
-        ("sessions_v.ZoneName", "attr-zone"),
-        ("queue_v.ZoneName", "attr-zone"),
-    ]
-
-
-def test_a_failed_merge_does_not_stop_the_other_links() -> None:
-    def merge(column_id: str, _attribute_id: str, _evidence: Any) -> bool:
-        if column_id == "sessions_v.ZoneName":
-            raise RuntimeError("write failed")
-        return True
-
-    # The failed one is still attempted; the ones after it are not skipped.
-    assert _link_zones(merge_effect=merge) == [
-        ("sessions_v.ZoneName", "attr-zone"),
-        ("hosts_v.ZoneName", "attr-zone"),
-        ("queue_v.ZoneName", "attr-zone"),
-    ]
 
 
 def test_a_marker_phrase_echoed_from_the_sql_is_not_a_timeout() -> None:

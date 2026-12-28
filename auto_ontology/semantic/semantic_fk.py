@@ -74,7 +74,6 @@ from auto_ontology.dal.attributes import (
     fetch_semantic_fk_join_groups,
     fetch_value_key_candidates,
     find_column_attribute_by_column_id,
-    find_named_columns_without_semantic_fk,
     find_unlinked_fk_columns,
     merge_semantic_fk,
     not_useful_column_ids,
@@ -231,19 +230,6 @@ def resolve_semantic_fks(
     created = _resolve_semantic_fks(
         database_name, excluded_table_ids, new_index, deferred_column_ids
     )
-    # Needs the warehouse: without its checks a shared name proves nothing.
-    if is_flag_enabled("semantic_fk_validation_enabled"):
-        connector = _resolve_connector(database_name)
-        if connector is not None:
-            try:
-                created += link_same_named_text_keys(
-                    database_name,
-                    new_index(connector),
-                    excluded_table_ids,
-                    deferred_column_ids=deferred_column_ids,
-                )
-            except Exception:
-                logger.exception("resolve_semantic_fks [same name]: pass failed")
     select_semantic_fk_join_defaults(database_name)
     return created
 
@@ -483,208 +469,6 @@ def _merge_inference(
             or None
         )
     return merge_semantic_fk(column_id, attribute_id, evidence)
-
-
-class _TextProposal(NamedTuple):
-    column: dict[str, Any]
-    attribute_id: str
-    rationale: str | None
-    label: str
-
-
-def link_same_named_text_keys(
-    database_name: str,
-    keys: _KeyIndex,
-    excluded_table_ids: frozenset[str] = frozenset(),
-    *,
-    deferred_column_ids: set[str] | None = None,
-) -> int:
-    """Link text columns that share their name with another table's text key.
-
-    The key step reads a unique text column such as ``zone_v.ZoneName`` as a
-    description, so the views carrying ``ZoneName`` are never nominated as FKs
-    and the main pass never sees them. Here each text key column is matched
-    with every same-named text column of another table. When several keys
-    carry a name, only the one holding the others' values is used
-    (:func:`_master_key`); with none, the name is skipped and logged. An edge is stored only when the key holds every
-    one of the column's values, the join check, including its uniqueness
-    check on the target, passes, and an LLM shown names and descriptions but
-    no values judges that the column refers to the target: two tables of
-    different people can share every first name. As in the main pass, a target
-    that is another family's copy of a table the column's family has is
-    refused (:meth:`_Families.crosses`). Returns the number of edges written.
-    """
-    by_name: dict[str, list[dict[str, Any]]] = {}
-    for row in keys.targets():
-        # An edge references the attribute, not the one owner we can verify.
-        if row.get("shared_attribute"):
-            continue
-        if is_string_type(row.get("data_type")):
-            by_name.setdefault(row["column_name"], []).append(row)
-    targets: dict[str, dict[str, Any]] = {}
-    pending: list[str] = []
-    for name, rows in by_name.items():
-        if len(rows) == 1:
-            targets[name] = rows[0]
-            continue
-        election = _Trace()
-        master = _master_key(keys, rows, trace=election)
-        if master is None and election.unchecked:
-            # Avoid permanent fallback attachment while the target is unknown.
-            pending.append(name)
-            continue
-        tables = ", ".join(sorted(row["table_name"] for row in rows))
-        if master is None:
-            logger.info(
-                "resolve_semantic_fks [same name]: %s skipped, no one of its "
-                "%d keys holds the others' values (%s)",
-                name,
-                len(rows),
-                tables,
-            )
-            continue
-        logger.info(
-            "resolve_semantic_fks [same name]: %s keyed on %s, which holds the "
-            "values of every other key (%s)",
-            name,
-            master["table_name"],
-            tables,
-        )
-        targets[name] = master
-    families = (
-        _Families(fetch_table_families(database_name)) if targets or pending else None
-    )
-    proposals: list[_TextProposal] = []
-    for col in find_named_columns_without_semantic_fk(
-        database_name, [*targets, *pending]
-    ):
-        if col["name"] not in targets:
-            if (
-                deferred_column_ids is not None
-                and col["table_id"] not in excluded_table_ids
-                and is_string_type(col.get("data_type"))
-                and any(
-                    row["table_id"] not in excluded_table_ids
-                    and row["table_id"] != col["table_id"]
-                    and not (
-                        families and families.crosses(col["table_id"], row["table_id"])
-                    )
-                    for row in by_name.get(col["name"], ())
-                )
-            ):
-                deferred_column_ids.add(str(col["id"]))
-            continue
-        target = targets[col["name"]]
-        if col["table_id"] in excluded_table_ids or target["table_id"] in (
-            excluded_table_ids
-        ):
-            continue
-        if col["table_id"] == target["table_id"] or not is_string_type(
-            col.get("data_type")
-        ):
-            continue
-        if families is not None and families.crosses(
-            col["table_id"], target["table_id"]
-        ):
-            continue
-        attribute_id = target["attribute_id"]
-        label = (
-            f"{col['table_name']}.{col['name']} -> "
-            f"{target['table_name']}.{target['column_name']}"
-        )
-        trace = _Trace()
-        counts = _full_counts(keys, col, attribute_id, capped=False, trace=trace)
-        if trace.unchecked:
-            if deferred_column_ids is not None:
-                deferred_column_ids.add(str(col["id"]))
-            continue
-        if counts is None or counts.matched != counts.total:
-            logger.info("resolve_semantic_fks [same name]: %s values not held", label)
-            continue
-        try:
-            accepted, rationale = _judge_by_meaning(col, attribute_id, target)
-        except Exception:
-            logger.exception(
-                "resolve_semantic_fks [same name]: %s context unavailable", label
-            )
-            if deferred_column_ids is not None:
-                deferred_column_ids.add(str(col["id"]))
-            continue
-        if accepted is None:
-            if deferred_column_ids is not None:
-                deferred_column_ids.add(str(col["id"]))
-            continue
-        if not accepted:
-            logger.info(
-                "resolve_semantic_fks [same name]: %s not stored by meaning (%s)",
-                label,
-                rationale or "no rationale",
-            )
-            continue
-        proposals.append(_TextProposal(col, attribute_id, rationale, label))
-
-    # Do not cache any positive proof while meaning decisions are pending.
-    # The pass-local index shares target scans by comparison mode. Check the
-    # actual matches per source just before writing, not just one join hit.
-    written = 0
-    for col, attribute_id, rationale, label in proposals:
-        verified = _join_returns_rows(keys, col, attribute_id, full_coverage=True)
-        if verified is not True:
-            if verified is None and deferred_column_ids is not None:
-                deferred_column_ids.add(str(col["id"]))
-            continue
-        evidence = SemanticFkEvidence(
-            method="value_confirmed",
-            containment=1.0,
-            join_verified=True,
-            rationale=(rationale or "").strip() or None,
-        )
-        try:
-            merged = _merge_inference(col["id"], attribute_id, evidence, keys)
-        except Exception:
-            logger.exception("resolve_semantic_fks [same name]: %s merge failed", label)
-            continue
-        if merged is None and deferred_column_ids is not None:
-            deferred_column_ids.add(str(col["id"]))
-        if merged:
-            logger.info("resolve_semantic_fks [same name]: %s linked", label)
-            written += 1
-    return written
-
-
-def _master_key(
-    keys: _KeyIndex, rows: list[dict[str, Any]], *, trace: _Trace | None = None
-) -> dict[str, Any] | None:
-    """The one of several same-named text keys that holds every other's values
-    and more, such as ``zone_v`` over a one-row-per-zone ``zone_stats_v``.
-
-    ``None`` when no key does: two keys with the same values, overlapping
-    ones, or unrelated ones say nothing about which a column refers to. A
-    count that cannot run is unknown, not evidence of strict containment.
-    """
-
-    def holds(outer: dict[str, Any], inner: dict[str, Any]) -> bool | None:
-        counts = _full_counts(
-            keys,
-            {
-                "name": inner["column_name"],
-                "table_name": inner["table_name"],
-                "schema_name": inner.get("schema_name"),
-            },
-            outer["attribute_id"],
-            capped=False,
-            trace=trace,
-        )
-        return None if counts is None else counts.matched == counts.total
-
-    for candidate in rows:
-        others = [row for row in rows if row is not candidate]
-        if all(
-            holds(candidate, other) is True and holds(other, candidate) is False
-            for other in others
-        ):
-            return candidate
-    return None
 
 
 def _edge(row: dict[str, Any]) -> tuple[str, str]:
@@ -1608,31 +1392,43 @@ def _passes_coincidence_guard(
     as compilation reads none of its values: unless the names share a word,
     the meaning decides. An edge the meaning keeps is traced as
     ``meaning_judged``, with the judgement's reason.
+
+    A text column named exactly like its target key always goes to the
+    meaning: ``book_authors.Name`` and ``users.Name`` can share every first
+    name, and the shared name is the only reason the column was nominated.
     """
     target = keys.target(attribute_id)
     if target is None:
         return True
-    if _names_share_a_word(
+    same_text_name = (
+        is_string_type(col.get("data_type"))
+        and str(col.get("name") or "").lower() == str(target["column_name"]).lower()
+    )
+    if not same_text_name and _names_share_a_word(
         str(col.get("name") or ""),
         str(target["column_name"]),
         str(target["table_name"]),
     ):
         return True
-    if col.get("is_pii"):
-        reason = "the FK is tagged PII, so its range is not read"
+    if same_text_name:
+        reason = "a text column named like its key, so equal labels prove nothing"
+    elif col.get("is_pii"):
+        reason = (
+            "the FK is tagged PII, so its range is not read, and the names "
+            "share no word"
+        )
     else:
         share = _dense_key_share(keys.connector, col, target)
         if share is None or share < _DENSE_KEY_SHARE:
             return True
-        reason = f"key holds {share:.0%} of the FK's range"
+        reason = f"key holds {share:.0%} of the FK's range and the names share no word"
     label = (
         f"{col.get('table_name')}.{col.get('name')} -> "
         f"{target['table_name']}.{target['column_name']}"
     )
     accepted, rationale = _judge_by_meaning(col, attribute_id, target)
     logger.info(
-        "resolve_semantic_fks [coincidence]: %s — %s and the names share no "
-        "word; %s by meaning (%s)",
+        "resolve_semantic_fks [coincidence]: %s — %s; %s by meaning (%s)",
         label,
         reason,
         "kept" if accepted else "not stored",
