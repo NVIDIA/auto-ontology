@@ -248,7 +248,10 @@ def _rejection(
     again = _grouped_scalar_note(statement, dialect) + (pending_refusal or again)
     if ctx.submit_sql is not None:
         # A cached empty result can still warn without probing for a grader.
-        if aggregate:
+        # A zero aggregate may be valid; allow an unchanged retry.
+        if aggregate and (
+            ctx.cost_status is not None or ctx.can_run_queries is not None
+        ):
             return None
         return _unchecked(outcome, "no extra queries were run before grading", again)
     if ctx.cost_status is not None or ctx.can_run_queries is not None:

@@ -244,12 +244,26 @@ def submit(
         and (refusal := precision.submit_refusal(ctx, check.statement))
     ):
         return refusal, None
+    witness = count_witness(
+        sql, getattr(connector, "dialect", ""), check.statement, fanouts
+    )
     if fanout_refusal:
         # Keep filter feedback separate from the persistent grain refusal.
         # One retry after an execution error, never after successful execution.
         attempts = ctx.count_diagnostics.get(diagnostic_key)
-        if attempts == 2 or not can_probe_count(
-            ctx, connector, check.statement, retry=attempts is not None
+        can_verify = (
+            witness is not None
+            and ctx.calculation_answers
+            and ctx.submit_sql is None
+            and ctx.cost_status is None
+            and ctx.can_run_queries is None
+            and getattr(connector, "supports_statement_timeout", False) is True
+        )
+        if attempts == 2 or not (
+            can_verify
+            or can_probe_count(
+                ctx, connector, check.statement, retry=attempts is not None
+            )
         ):
             ctx.count_diagnostics.setdefault(diagnostic_key, 0)
             return fanout_refusal, None
@@ -284,9 +298,6 @@ def submit(
                     "Accepted without running it: no budget left for a query.",
                     submission,
                 )
-            witness = count_witness(
-                sql, getattr(connector, "dialect", ""), check.statement, fanouts
-            )
             if witness:
                 try:
                     measured = run_count_check(connector, sql, witness)
@@ -294,10 +305,14 @@ def submit(
                     if measured.count_error:
                         ctx.count_errors[diagnostic_key] = measured.count_error
                         return measured.count_error, None
-                    ctx.count_errors.pop(diagnostic_key, None)
+                    if measured.count_error is not None:
+                        ctx.count_errors.pop(diagnostic_key, None)
+                        fanout_refusal = None
+                    elif prior_error:
+                        return prior_error, None
                     db_response = response_for_frame(sql, connector, measured.frame)
-                    fanout_refusal = None
                 except Exception as exc:  # noqa: BLE001 — preserve the ordinary SQL error path
+                    logger.warning("ReAct count verification failed", exc_info=True)
                     db_response = QueryResponse(
                         result=None, sliced=False, error=str(exc)
                     )

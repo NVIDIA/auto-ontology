@@ -519,7 +519,28 @@ def count_witness(
     while alias in names:
         suffix += 1
         alias = f"__ao_entities_{suffix}"
-    extra = f", COUNT(DISTINCT {key.sql(dialect=dialect, comments=False)}) AS {alias} "
+    # COUNT(column) excludes NULLs, including null-extended outer rows.
+    # Count distinct parents over exactly those same contributing rows.
+    parent = key.sql(dialect=dialect, comments=False)
+    argument = projection.unalias().this
+    contributing_key = parent
+    if isinstance(argument, exp.Column):
+        if (
+            not isinstance(argument.this, exp.Identifier)
+            or argument.db
+            or argument.catalog
+        ):
+            return None
+        value = argument.sql(dialect=dialect, comments=False)
+        contributing_key = f"CASE WHEN {value} IS NOT NULL THEN {parent} END"
+    comparison = f"COUNT(DISTINCT {contributing_key})"
+    if dialect == "sqlite":
+        # A declared SQLite PRIMARY KEY can contain NULL. A negative sentinel
+        # marks a group whose identity is unknown, never a count mismatch.
+        comparison = (
+            f"CASE WHEN COUNT(*) = COUNT({parent}) THEN {comparison} ELSE -1 END"
+        )
+    extra = f", {comparison} AS {alias} "
     return CountWitness(
         sql[:at] + extra + sql[at:], index, alias, len(statement.expressions), finding
     )
@@ -532,7 +553,11 @@ def run_count_check(connector: SQLDatabase, sql: str, witness: CountWitness) -> 
         raise ValueError("Missing count verification result")
     if frame.iloc[:, [witness.index, -1]].isna().any().any():
         raise ValueError("Incomplete count verification result")
-    mismatch = (frame.iloc[:, witness.index] != frame.iloc[:, -1]).any()
+    reference = frame.iloc[:, -1]
+    known = reference >= 0
+    mismatch = ((frame.iloc[:, witness.index] != reference) & known).any()
+    if not mismatch and not known.all():
+        return SqlRun(sql, connector, frame.iloc[:, :-1])
     error = (
         (
             "Not accepted. The count differs from the distinct parent count in the same result. "

@@ -303,6 +303,19 @@ def test_cached_empty_rows_still_warn_before_grading_without_probes(
     assert len(_executed(ctx)) == 1
 
 
+@pytest.mark.parametrize("expr", ["COUNT(*)", "SUM(amount)"])
+def test_cached_aggregate_warns_once_before_grading_without_probing(
+    ctx: ToolContext, expr: str
+) -> None:
+    sql = TYPE_MISMATCH.replace("order_id", expr + " AS n")
+    run_sql_module.run_sql(ctx, sql)
+    ctx.submit_sql = lambda _: pytest.fail("unexpected grading")
+    note, answer = loop.submit(ctx, sql)
+    assert answer is None and "zero count" in note
+    assert loop.submit(ctx, sql)[1] is not None
+    assert len(_executed(ctx)) == 1
+
+
 def test_a_zero_count_is_accepted_where_queries_are_charged(
     ctx: ToolContext,
 ) -> None:

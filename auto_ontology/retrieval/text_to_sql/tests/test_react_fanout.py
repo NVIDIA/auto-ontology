@@ -1400,6 +1400,56 @@ def test_verification_cannot_bypass_execution_policy(
     )
 
 
+@pytest.mark.parametrize("cached", [False, True])
+@pytest.mark.parametrize("status", ["open", "closed"])
+def test_count_witness_uses_only_contributing_rows(
+    measured: ToolContext, cached: bool, status: str
+) -> None:
+    measured.question = f"Count orders with {status} lines"
+    sql = (
+        "SELECT COUNT(l.line_no) AS n FROM orders o LEFT JOIN lines l "
+        f"ON l.order_ref = o.id AND l.status = '{status}'"
+    )
+    if cached:
+        run_sql_module.run_sql(measured, sql)
+    measured.last_answer_attempt = True
+    note, answer = loop.submit(measured, sql)
+    if status == "open":
+        assert answer is None and "distinct parent count" in note
+    else:
+        assert answer and answer.db_response.result == ['[{"n":1}]']
+    assert len(measured.connectors[0].executed) == 1
+
+
+def test_sqlite_nullable_key_cannot_supply_a_verdict(measured: ToolContext) -> None:
+    measured.question = "Count orders with zone A"
+    measured.connectors = [
+        SQLiteConnector("""
+        CREATE TABLE orders(id TEXT PRIMARY KEY, zone TEXT);
+        CREATE TABLE lines(line_no INTEGER PRIMARY KEY, order_ref TEXT);
+        INSERT INTO orders VALUES (NULL, 'A'), ('x','B');
+        INSERT INTO lines VALUES (1,'x'), (2,'x');
+    """)
+    ]
+    sql = "SELECT COUNT(*) AS n FROM orders o LEFT JOIN lines l ON l.order_ref=o.id WHERE o.zone='A'"
+    run_sql_module.run_sql(measured, sql)
+    assert measured.last_run and measured.last_run.count_error is None
+    measured.last_answer_attempt = True
+    _, answer = loop.submit(measured, sql)
+    assert answer and answer.db_response.result == ['[{"n":1}]']
+
+
+def test_verification_is_independent_of_filter_diagnosis(
+    measured: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_EMPTY_RESULT_CHECK", "false")
+    measured.connectors[0].supports_statement_timeout = True
+    sql = "SELECT COUNT(*) AS n" + JOINED + " AND l.line_no != 11"
+    _, answer = loop.submit(measured, sql)
+    assert answer and answer.db_response.result == ['[{"n":2}]']
+    assert len(measured.connectors[0].executed) == 1
+
+
 def test_measurement_is_not_reused_for_different_sql(measured: ToolContext) -> None:
     measured.last_answer_attempt = True
     sql = "SELECT COUNT(*) AS n" + JOINED
