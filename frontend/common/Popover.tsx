@@ -272,7 +272,9 @@ export const Popover = ({
 	// Keeps the panel inside the window's bottom edge, whatever opened it. One that does not fit
 	// where it was put hangs the other side of its trigger when that has more room (`auto` and
 	// `below`), and one that fits on neither side takes the room it has and scrolls.
+	const sideSettled = useRef(false);
 	useLayoutEffect(() => {
+		if (position == null) sideSettled.current = false;
 		const rect = triggerRect;
 		const panel = panelRef.current;
 		if (placement === 'side' || position == null || rect == null || panel == null) return;
@@ -280,9 +282,17 @@ export const Popover = ({
 		const natural = Math.max(panel.offsetHeight, panel.scrollHeight);
 		if (position.top != null) {
 			const room = window.innerHeight - EDGE_MARGIN - position.top;
-			if (natural <= room) return;
+			if (natural <= room) {
+				sideSettled.current = true;
+				return;
+			}
 			const above = rect.top - GAP - EDGE_MARGIN;
-			if (above > room) {
+			// Which side it hangs on is settled once, as it opens: a panel that grows afterwards
+			// (a tree row expanding) scrolls in the room it has rather than flipping over its trigger.
+			if (sideSettled.current) {
+				setPosition({ ...position, maxHeight: room, overflowY: 'auto' });
+			} else if (above > room) {
+				sideSettled.current = true;
 				setPosition({
 					...position,
 					top: undefined,
@@ -438,15 +448,20 @@ export const Popover = ({
 					<div
 						ref={panelRef}
 						data-popover-panel
-						// `--popover-room` is the height from the panel's top edge to the window's bottom
-						// edge, for content that sizes itself to the room it has: calc(var(--popover-room) - 40px).
+						// `--popover-room` is the room the panel has on the side it settled: from its top
+						// edge to the window's bottom, or, hung above its trigger, from its bottom edge up
+						// to the window's top. For content that sizes itself to it: calc(var(--popover-room) - 40px).
 						style={{
 							...position,
 							...(position.top != null
 								? ({
 										'--popover-room': `${window.innerHeight - position.top}px`,
 									} as React.CSSProperties)
-								: {}),
+								: position.bottom != null
+									? ({
+											'--popover-room': `${window.innerHeight - EDGE_MARGIN - position.bottom}px`,
+										} as React.CSSProperties)
+									: {}),
 						}}
 						onKeyDown={menu ? handleMenuKeyDown : undefined}
 						className={`fixed z-[1000] ${surfaceClassName} ${panelClassName}`}
