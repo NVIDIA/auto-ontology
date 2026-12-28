@@ -41,7 +41,12 @@ from auto_ontology.dal.datasources import (
     fetch_col_table_contexts,
     fetch_composite_foreign_keys,
 )
-from auto_ontology.dal.session import IN_QUERY_BATCH, store, write_transaction
+from auto_ontology.dal.session import (
+    IN_QUERY_BATCH,
+    savepoint,
+    store,
+    write_transaction,
+)
 from auto_ontology.dal.sql_attribute_reviews import CERTIFIED_STATUSES
 from auto_ontology.dal.tags import PII_TAG_NAME
 from auto_ontology.dal.term_families import attribute_family_prefix
@@ -1269,6 +1274,10 @@ def fetch_semantic_fk_join_groups(database_name: str) -> list[dict[str, Any]]:
     return [dict(row) for row in store().query_read(statement)]
 
 
+class _MissingJoinDefault(Exception):
+    """Roll back this batch without aborting a surrounding transaction."""
+
+
 def set_semantic_fk_join_defaults(
     edges: list[tuple[str, str]],
     enabled: set[tuple[str, str]],
@@ -1290,8 +1299,20 @@ def set_semantic_fk_join_defaults(
             )
         )
     )
-    with write_transaction():
-        return bool(store().query_write(statement.returning(literal(1))))
+    # A selected edge can disappear even while UPDATE waits on a concurrent
+    # delete. Updating the runner-up alone would leave no active default.
+    fk = s.column__semantic_fk
+    try:
+        with savepoint():
+            rows = store().query_write(
+                statement.returning(fk.c.column_id, fk.c.attribute_id)
+            )
+            updated = {(row["column_id"], row["attribute_id"]) for row in rows}
+            if not enabled <= updated:
+                raise _MissingJoinDefault
+            return bool(updated)
+    except _MissingJoinDefault:
+        return False
 
 
 def _column_path_select(link_table):
