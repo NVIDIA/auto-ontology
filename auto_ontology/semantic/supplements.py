@@ -557,7 +557,9 @@ def digest_supplements(database_name: str) -> SupplementDigestCounts:
 
     pendings = [p for p in _map(classify, supplements) if p is not None]
     for pending in pendings:
-        replace_supplement_notes(pending.prompt_id, catalog.tables, pending.notes)
+        replace_supplement_notes(
+            pending.prompt_id, catalog.tables, pending.notes, pending.content
+        )
     if not pendings or is_cancelled():
         return counts
     redescribed, not_redescribed = _redescribe(pendings, catalog)
@@ -921,12 +923,31 @@ def _define(pending: _Pending, catalog: _Catalog, database_name: str) -> _Pendin
     )
 
 
+def _parsed(expression: str) -> exp.Expression | None:
+    try:
+        return sqlglot.parse_one(expression)
+    except SQL_ERRORS:
+        return None
+
+
 def _tables_read(attr: _SqlAttribute, catalog: _Catalog) -> set[str]:
-    return {
-        table.id
-        for name in (attr.table, *attr.other_tables)
-        if (table := catalog.table(name))
-    }
+    """Ids of the tables the attribute names and those its SQL reads."""
+    names = [attr.table, *attr.other_tables]
+    if (tree := _parsed(attr.expression)) is not None:
+        ctes = {cte.alias_or_name.lower() for cte in tree.find_all(exp.CTE)}
+        names += [
+            f"{t.db}.{t.name}" if t.db else t.name
+            for t in tree.find_all(exp.Table)
+            if t.name.lower() not in ctes
+        ]
+    return {table.id for name in names if (table := catalog.table(name))}
+
+
+def _columns_read(expression: str) -> set[str]:
+    """The column names *expression* reads, lowercased; its words when it does not parse."""
+    if (tree := _parsed(expression)) is None:
+        return {w.lower() for w in _WORD_RE.findall(expression)}
+    return {column.name.lower() for column in tree.find_all(exp.Column)}
 
 
 def _touched(pending: _Pending, catalog: _Catalog) -> set[str]:
@@ -1015,8 +1036,8 @@ def _term_for(
     owned = {term["term_id"] for term in table.terms}
     read = Counter(
         attribute_terms[aid]
-        for word in {w.lower() for w in _WORD_RE.findall(attr.expression)}
-        if (column := table.columns.get(word))
+        for name in _columns_read(attr.expression)
+        if (column := table.columns.get(name))
         for aid in column.attribute_ids
         if attribute_terms.get(aid) in owned
     )
@@ -1035,7 +1056,10 @@ def _write_sql_attribute(
     entry: dict[str, Any] = {
         "name": attr.name,
         "expression": attr.expression,
-        "tables": [attr.table, *attr.other_tables],
+        "tables": sorted(
+            catalog.tables[table_id].qualified
+            for table_id in _tables_read(attr, catalog)
+        ),
     }
     table = catalog.table(attr.table)
     if table is None:

@@ -197,7 +197,7 @@ def mark_supplement_failed(
 
 
 def _live_prompt_ids(prompt_ids: Iterable[str]) -> set[str]:
-    """Those of *prompt_ids* that still name a Supplement."""
+    """Those of *prompt_ids* that still name a Supplement; a blank one is as good as deleted."""
     ids = list(prompt_ids)
     if not ids:
         return set()
@@ -208,7 +208,8 @@ def _live_prompt_ids(prompt_ids: Iterable[str]) -> set[str]:
         return set()
     rows = store().query_read(
         select(cast(_PROMPTS.c.id, Text).label("id")).where(
-            cast(_PROMPTS.c.id, Text).in_(ids)
+            cast(_PROMPTS.c.id, Text).in_(ids),
+            func.trim(func.coalesce(_PROMPTS.c.content, "")) != "",
         )
     )
     return {row["id"] for row in rows}
@@ -422,17 +423,36 @@ def fetch_attribute_terms(attribute_ids: Iterable[str]) -> dict[str, str]:
 
 
 def replace_supplement_notes(
-    prompt_id: str, table_ids: Iterable[str], notes: list[dict[str, Any]]
+    prompt_id: str,
+    table_ids: Iterable[str],
+    notes: list[dict[str, Any]],
+    content: str | None = None,
 ) -> int:
     """Replace a Supplement's notes on *table_ids* with *notes*.
 
     *table_ids* are the tables of the database being compiled, so a digest
     for one database leaves the Supplement's notes on another alone. Each note
     carries ``table_id``, ``column_id`` (``None`` for a table note) and
-    ``text``. Returns the number of notes written.
+    ``text``. With *content*, the notes are replaced only while the
+    Supplement's text is still *content*, checked under a lock on it, so a
+    digest of an older text never overwrites a newer one's. Returns the
+    number of notes written.
     """
     ids = list(table_ids)
     with write_transaction():
+        if content is not None and not store().query_write(
+            select(_PROMPTS.c.id)
+            .where(
+                cast(_PROMPTS.c.id, Text) == prompt_id, _PROMPTS.c.content == content
+            )
+            .with_for_update()
+        ):
+            logger.info(
+                "Supplements: %s changed or was deleted during the digest; its "
+                "notes are left to the next one",
+                prompt_id,
+            )
+            return 0
         if ids:
             store().query_write(
                 delete(s.supplement_note).where(

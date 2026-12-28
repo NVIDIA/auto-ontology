@@ -297,6 +297,41 @@ def test_notes_of_a_deleted_supplement_are_purged(world, prompts) -> None:
     assert [n["text"] for n in sup.fetch_notes_for_tables([table])[table]] == [kept]
 
 
+def test_notes_of_a_blanked_supplement_are_purged(world, prompts) -> None:
+    table = world.tables["zones"]
+    pid = _prompt("x")
+    sup.replace_supplement_notes(
+        pid, [table], [{"table_id": table, "column_id": None, "text": "x"}]
+    )
+    store().query_write(
+        text("UPDATE frontend.prompts SET content = '  ' WHERE id = CAST(:id AS uuid)"),
+        {"id": pid},
+    )
+
+    assert sup.delete_orphan_supplement_notes() == 1
+
+
+def test_notes_of_an_older_text_do_not_replace_the_newer(world, prompts) -> None:
+    table = world.tables["zones"]
+    pid = _prompt("new text")
+    sup.replace_supplement_notes(
+        pid,
+        [table],
+        [{"table_id": table, "column_id": None, "text": "new"}],
+        "new text",
+    )
+
+    written = sup.replace_supplement_notes(
+        pid,
+        [table],
+        [{"table_id": table, "column_id": None, "text": "old"}],
+        "old text",
+    )
+
+    assert written == 0
+    assert [n["text"] for n in sup.fetch_notes_for_tables([table])[table]] == ["new"]
+
+
 @pytest.fixture
 def sql_attributes():
     """Make SqlAttributes by name; deleted after the test."""

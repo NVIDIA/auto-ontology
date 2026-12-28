@@ -289,8 +289,10 @@ def test_notes_are_resolved_and_stored(dal: dict[str, MagicMock]) -> None:
 
     sup.digest_supplements("gfn")
 
-    prompt_id, table_ids, notes = dal["replace_supplement_notes"].call_args.args
-    assert prompt_id == "p1"
+    prompt_id, table_ids, notes, content = dal[
+        "replace_supplement_notes"
+    ].call_args.args
+    assert prompt_id == "p1" and content == _PAID
     assert set(table_ids) == {"t:balance_v", "t:sessions", "t:zones", "t:empty"}
     assert notes == [
         {
@@ -421,6 +423,44 @@ def test_the_named_term_wins(dal: dict[str, MagicMock]) -> None:
     sup.digest_supplements("gfn")
 
     assert dal["create_sql_attribute"].call_args.kwargs["term_id"] == "term:zone"
+
+
+def test_output_aliases_do_not_choose_the_term(dal: dict[str, MagicMock]) -> None:
+    expression = (
+        "SELECT zone AS High_SeatsDesired, COUNT(*) AS Highest_SeatsDesired "
+        "FROM gfn.balance_v GROUP BY zone"
+    )
+    _classified(
+        dal,
+        _Classification(
+            sql_attributes=[_paid_tiers().model_copy(update={"expression": expression})]
+        ),
+    )
+
+    sup.digest_supplements("gfn")
+
+    assert dal["create_sql_attribute"].call_args.kwargs["term_id"] == "term:zone"
+
+
+def test_the_tables_recorded_are_those_the_sql_reads(dal: dict[str, MagicMock]) -> None:
+    expression = (
+        "SELECT COUNT(*) FROM gfn.balance_v b JOIN gfn.sessions s ON s.zone_id = b.zone"
+    )
+    _classified(
+        dal,
+        _Classification(
+            sql_attributes=[
+                _paid_tiers().model_copy(
+                    update={"expression": expression, "other_tables": []}
+                )
+            ]
+        ),
+    )
+
+    sup.digest_supplements("gfn")
+
+    (entry,) = _recorded(dal)["sql_attributes"]
+    assert entry["tables"] == ["gfn.balance_v", "gfn.sessions"]
 
 
 def test_a_rejected_sql_attribute_is_recorded_not_raised(
