@@ -54,6 +54,7 @@ The URL scheme selects the connector:
 | Trino         | `trino://`                  | yes           |
 | BigQuery      | `bigquery://`               | yes           |
 | Apache Kyuubi | `kyuubi://`                 | yes           |
+| Apache Pinot  | `pinot://`                  | yes           |
 | HeavyDB       | `heavydb://`                | yes           |
 | Microsoft Fabric | `fabric://`              | yes           |
 | DuckDB        | `duckdb://`                 | no            |
@@ -106,6 +107,39 @@ downgrading:
 2. Remove any `bigquery://` entries from `CONNECTION_STRINGS`.
 
 After upgrading again, recreate the connections and re-ingest them.
+
+### Apache Pinot
+
+A Pinot connection points at the **broker**, which runs queries, and reads
+table schemas from the **controller**. The controller defaults to the broker's
+host on port 9000; set `controller=` when it lives elsewhere. The URL path is
+the Pinot database (`default` when omitted, and the only one on clusters
+before Pinot 1.1):
+
+```text
+pinot://broker.example.com:8099/default
+pinot://admin:SECRET@broker:8099/default?controller=https://controller:9443
+pinot://broker.example.com:443/analytics?token=SECRET
+```
+
+Credentials are HTTP basic auth, or a bearer token in `token=`. In the UI, a
+password entered with no user is sent as a bearer token. As with Trino, a
+connection with credentials uses https unless it sets `http_scheme=http`, and
+an `http://` controller is refused without that setting, because the
+controller receives the same credentials as the broker. Queries run on the
+multi-stage engine, which supports joins; add `multistage=false`, or turn off
+Multi-Stage Engine in the UI, for a cluster that does not run it. For a
+cluster with a self-signed or private-CA certificate, add `verify_ssl=false`, or
+turn off Verify TLS Certificate in the UI. As for every engine, the connection
+is named after its database, and a blank Database means `default`, so a second
+Pinot cluster whose tables are also in `default` cannot be added beside the
+first. Upsert and
+dedup tables report their `primaryKeyColumns` as primary keys. Pinot has no foreign keys, views or
+query history. Nullability is read only from schemas that enable column-based
+null handling, and is unknown otherwise. A query the broker answers with any
+exception, or with a partial result, fails rather than returning the rows it
+got. A GROUP BY that reaches Pinot's `numGroupsLimit` returns its rows with a
+logged warning, since the groups past the limit are left out.
 
 ### Microsoft Fabric
 
