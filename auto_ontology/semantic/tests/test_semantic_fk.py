@@ -1879,6 +1879,30 @@ def test_declared_fk_wins_over_an_inferred_one_in_the_other_direction() -> None:
     )
 
 
+@pytest.mark.parametrize("raced_again", [False, True])
+def test_stale_winner_retries_only_unchanged_table_pairs(raced_again: bool) -> None:
+    first = _pair_row("orders.buyer", "customers.id")
+    second = _pair_row("orders.sku", "products.id")
+    with (
+        patch.object(
+            semantic_fk,
+            "fetch_semantic_fk_join_groups",
+            side_effect=[[first, second], [second]],
+        ),
+        patch.object(
+            semantic_fk,
+            "set_semantic_fk_join_defaults",
+            side_effect=[False, not raced_again],
+        ) as write,
+    ):
+        assert semantic_fk.select_semantic_fk_join_defaults("database") == int(
+            not raced_again
+        )
+    assert write.call_count == 2
+    key = ("orders.sku-column", "products.id-attribute")
+    assert write.call_args.args == ([key], {key})
+
+
 def test_each_table_pair_gets_its_own_default() -> None:
     rows = [
         _pair_row("orders.customer_id", "customers.id"),

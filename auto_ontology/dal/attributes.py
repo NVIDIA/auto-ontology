@@ -1206,9 +1206,16 @@ def merge_semantic_fk(
     with write_transaction():
         if expected_owner is not None:
             owners = s.column__has_attribute
+            # The source may have acquired a declared FK since nomination.
+            declared = (
+                select(1)
+                .select_from(s.column__foreign_key)
+                .where(s.column__foreign_key.c.source_column_id == src_column_id)
+                .exists()
+            )
             rows = store().query_read(
                 select(owners.c.column_id)
-                .where(owners.c.attribute_id == tgt_attr_id)
+                .where(owners.c.attribute_id == tgt_attr_id, ~declared)
                 .order_by(owners.c.column_id)
                 .with_for_update(read=True, key_share=True)
             )
@@ -1328,12 +1335,12 @@ def fetch_semantic_fk_join_groups(database_name: str) -> list[dict[str, Any]]:
 def set_semantic_fk_join_defaults(
     edges: list[tuple[str, str]],
     enabled: set[tuple[str, str]],
-) -> None:
-    """Atomically enable exactly *enabled* among the ``(column_id, attribute_id)`` *edges*."""
+) -> bool:
+    """Set this batch atomically. False means no row was updated; recheck the election."""
     if not enabled <= set(edges):
         raise ValueError("Enabled semantic FKs must be among the edges being set")
     if not edges:
-        return
+        return True
     edge_key = tuple_(
         s.column__semantic_fk.c.column_id, s.column__semantic_fk.c.attribute_id
     )
@@ -1350,18 +1357,18 @@ def set_semantic_fk_join_defaults(
         # An import can add an owner while we wait for a preference. Do not
         # turn off the usable defaults on behalf of an ineligible winner.
         chosen = s.column__semantic_fk.alias("chosen")
-        stale = (
-            select(1)
+        eligible = (
+            select(func.count())
             .select_from(chosen)
             .where(
                 tuple_(chosen.c.column_id, chosen.c.attribute_id).in_(sorted(enabled)),
-                ~_unambiguous_inference(chosen),
+                _unambiguous_inference(chosen),
             )
-            .exists()
+            .scalar_subquery()
         )
-        statement = statement.where(~stale)
+        statement = statement.where(eligible == len(enabled))
     with write_transaction():
-        store().query_write(statement)
+        return bool(store().query_write(statement.returning(literal(1))))
 
 
 def _column_path_select(link_table):

@@ -2080,7 +2080,7 @@ def test_columns_map_is_empty_for_an_empty_list() -> None:
 # --------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("change", ["stable", "moved", "shared"])
+@pytest.mark.parametrize("change", ["stable", "moved", "shared", "declared"])
 def test_merge_requires_the_checked_owner(world: World, change: str) -> None:
     world.table("customers")
     original = world.column("customers", "id")
@@ -2090,7 +2090,10 @@ def test_merge_requires_the_checked_owner(world: World, change: str) -> None:
     if change != "stable":
         world.table("other")
         new = world.column("other", "id")
-        _link(s.column__has_attribute, column_id=new, attribute_id=attr)
+        if change == "declared":
+            _link(s.column__foreign_key, source_column_id=src, target_column_id=new)
+        else:
+            _link(s.column__has_attribute, column_id=new, attribute_id=attr)
     if change == "moved":
         store().query_write(
             s.column__has_attribute.delete().where(

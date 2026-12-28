@@ -399,7 +399,10 @@ def _resolve_semantic_fks(
             # mechanism that let Term nodes leak across databases elsewhere.
             # merge_semantic_fk verifies against the catalog before writing
             # rather than trust the filter alone, and logs its own rejection.
-            if attr_id and _merge_inference(col["id"], attr_id, trace.evidence(), keys):
+            if attr_id:
+                merged = _merge_inference(col["id"], attr_id, trace.evidence(), keys)
+                if not merged:
+                    return merged
                 logger.debug(
                     "resolve_semantic_fks [resolved]: %s.%s → attr %s",
                     col.get("table_name"),
@@ -449,12 +452,15 @@ def _merge_inference(
     attribute_id: str,
     evidence: SemanticFkEvidence | None,
     keys: _KeyIndex | None,
-) -> bool:
+) -> bool | None:
     # Bind the proof to the indexed physical column, not just its movable attribute.
     target = keys.target(attribute_id) if keys is not None else None
     if target and (owner := target.get("column_id")):
-        return merge_semantic_fk(
-            column_id, attribute_id, evidence, expected_owner=owner
+        # A refused owner-bound write is inconclusive, not a negative match.
+        # Keep the source available for the next pass's live catalog read.
+        return (
+            merge_semantic_fk(column_id, attribute_id, evidence, expected_owner=owner)
+            or None
         )
     return merge_semantic_fk(column_id, attribute_id, evidence)
 
@@ -618,6 +624,8 @@ def link_same_named_text_keys(
         except Exception:
             logger.exception("resolve_semantic_fks [same name]: %s merge failed", label)
             continue
+        if merged is None and deferred_column_ids is not None:
+            deferred_column_ids.add(str(col["id"]))
         if merged:
             logger.info("resolve_semantic_fks [same name]: %s linked", label)
             written += 1
@@ -745,8 +753,28 @@ def select_semantic_fk_join_defaults(database_name: str) -> int:
             " (declared)" if selected.get("is_declared_fk") else "",
         )
 
-    set_semantic_fk_join_defaults(edges, enabled)
-    return len(grouped)
+    if set_semantic_fk_join_defaults(edges, enabled):
+        return len(grouped)
+
+    # A selected edge disappeared or became ambiguous while we waited for
+    # a preference. Retry independent, unchanged pairs once, without asking
+    # the model again. Never toggle a shared edge of a changed pair.
+    current = _join_default_groups(fetch_semantic_fk_join_groups(database_name))
+    changed = {
+        _edge(row)
+        for pair in grouped.keys() | current.keys()
+        if grouped.get(pair) != current.get(pair)
+        for row in grouped.get(pair, []) + current.get(pair, [])
+    }
+    stable = [
+        group
+        for group in grouped.values()
+        if not any(_edge(row) in changed for row in group)
+    ]
+    retry = [_edge(row) for group in stable for row in group]
+    if retry and set_semantic_fk_join_defaults(retry, enabled.intersection(retry)):
+        return len(stable)
+    return 0
 
 
 def _pair_label(group: list[dict[str, Any]]) -> str:
