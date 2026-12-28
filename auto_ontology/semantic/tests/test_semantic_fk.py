@@ -2616,6 +2616,10 @@ _LOST = psycopg.OperationalError("server closed the connection unexpectedly")
 _SLOW = TimeoutError("statement timeout")
 _MISMATCH = psycopg.errors.UndefinedFunction("operator does not exist: integer = text")
 _DENIED = psycopg.errors.InsufficientPrivilege("permission denied for table customers")
+_PHRASE = RuntimeError(
+    "Conversion failed when converting the varchar value 'gateway timeout' to data "
+    "type int."
+)
 
 
 def _held(matched: int, total: int = 100) -> pd.DataFrame:
@@ -2763,6 +2767,7 @@ def _compile_fks(
         pytest.param([_MISMATCH, _held(2)], "rejected", id="too-few-as-text"),
         pytest.param([_MISMATCH, _LOST, _LOST], "deferred", id="lost-as-text"),
         pytest.param([_MISMATCH, _MISMATCH], "rejected", id="sql-error"),
+        pytest.param([_PHRASE, _PHRASE], "rejected", id="value-says-timeout"),
         pytest.param([_DENIED, _DENIED], "rejected", id="permission-denied"),
         pytest.param([_held(0, 0)], "rejected", id="column-has-no-values"),
         pytest.param([pd.DataFrame()], "rejected", id="count-returns-no-row"),

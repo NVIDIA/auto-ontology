@@ -199,6 +199,11 @@ _TIMEOUT_NAMES_SQL = (
         "HTTPSConnectionPool(host='h', port=443): Read timed out.",
         "java.net.SocketTimeoutException: no response",
         "[HYT00] [Microsoft][ODBC Driver 18 for SQL Server]Query timeout expired",
+        # pyodbc puts its whole message in quotes.
+        "('HYT00', '[HYT00] [Microsoft][ODBC Driver 18 for SQL Server]Query timeout "
+        "expired (0) (SQLExecDirectW)')",
+        "Couldn't finish: the query timed out and can't be resumed",
+        "Timed out while casting the value 'abc'",
         "Code: 159. DB::Exception: (TIMEOUT_EXCEEDED)",
     ],
 )
@@ -268,12 +273,42 @@ def test_an_echoed_statement_that_names_timeout_plainly_is_not_a_timeout(
 
 
 @pytest.mark.parametrize("statement", [None, 'SELECT "status_ref" FROM "orders"'])
-def test_a_quoted_value_is_not_a_timeout(statement: str | None) -> None:
-    error = (
-        "Conversion failed when converting the varchar value 'TIMEOUT' to data type int"
-    )
-
-    assert not is_timeout_error(error, statement)
+@pytest.mark.parametrize(
+    "value", ["TIMEOUT", "request timeout expired", "it's timed out"]
+)
+@pytest.mark.parametrize(
+    "message",
+    [
+        "Conversion failed when converting the varchar value '{}' to data type int.",
+        "('22018', \"[22018] [Microsoft][ODBC Driver 18 for SQL Server][SQL Server]"
+        "Conversion failed when converting the varchar value '{}' to data type int. "
+        '(245) (SQLExecDirectW)")',
+        'invalid input syntax for type double precision: "{}"\nLINE 1: SELECT 1',
+        "Conversion Error: Could not convert string '{}' to INT32",
+        'Conversion Error: invalid timestamp field format: "{}", expected format is '
+        "(YYYY-MM-DD HH:MM:SS)",
+        'Conversion Error: time field value out of range: "{}", expected format is '
+        "([YYYY-MM-DD ]HH:MM:SS[.MS])",
+        "Code: 6. DB::Exception: Cannot parse string '{}' as Int32",
+        "Truncated incorrect DOUBLE value: '{}'",
+        "Cannot cast '{}' to BIGINT",
+    ],
+    ids=[
+        "sqlserver",
+        "sqlserver-pyodbc",
+        "postgres",
+        "duckdb",
+        "duckdb-timestamp",
+        "duckdb-time",
+        "clickhouse",
+        "mysql",
+        "trino",
+    ],
+)
+def test_a_quoted_value_is_not_a_timeout(
+    message: str, value: str, statement: str | None
+) -> None:
+    assert not is_timeout_error(message.format(value), statement)
 
 
 def test_a_very_long_word_is_classified_quickly() -> None:
@@ -282,6 +317,8 @@ def test_a_very_long_word_is_classified_quickly() -> None:
 
     assert not is_timeout_error(word)
     assert is_timeout_error(f"{word}timeout")
+    # Quoted values that never end.
+    assert not is_timeout_error("value 'x " * 10_000)
     assert time.monotonic() - started < 2
 
 

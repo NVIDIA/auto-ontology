@@ -87,6 +87,16 @@ _TIMEOUT = re.compile(
 )
 _QUOTES = frozenset("\"'`")
 
+# The value a conversion failed on, which may be a whole phrase: ``the varchar
+# value 'gateway timeout'``. Not everything in quotes: pyodbc quotes its whole
+# message, real timeouts included. The limits keep a long text from costing a scan
+# to its end for every quote that is not closed.
+_UNCONVERTED_VALUE = re.compile(
+    r"""\b(?:value(?: out of range)?|string|literal|format|cast|"""
+    r"""syntax for [\w ]{1,40})[: ]+"""
+    r"""(["'`]).{0,1000}?\1(?!\w)"""
+)
+
 
 def _collapse(text: str) -> str:
     """Lowercase *text* and reduce every run of whitespace to one space.
@@ -177,7 +187,8 @@ def is_timeout_error(error: BaseException | str, statement: str | None = None) -
     ``TIMEOUT_EXCEEDED`` elsewhere is a diagnosis even when a table is
     called ``timeout_exceeded_events``. So is a plain ``timeout`` without
     quotes, which is how servers report one, while a word in quotes is always
-    a name or a value (``converting the varchar value 'TIMEOUT'``).
+    a name or a value, and so is a phrase that could not be converted
+    (``converting the varchar value 'gateway timeout'``).
     """
     sent = _collapse(statement or "")
     names = {word for _, word, _, _ in _TIMEOUT.findall(sent)}
@@ -186,6 +197,7 @@ def is_timeout_error(error: BaseException | str, statement: str | None = None) -
     text = _diagnosis(error)
     if sent:
         text = text.replace(sent, " ")
+    text = _UNCONVERTED_VALUE.sub(" ", text)
 
     def is_echo(before: str, word: str, marker: str, after: str) -> bool:
         quoted = (before in _QUOTES, after in _QUOTES)
