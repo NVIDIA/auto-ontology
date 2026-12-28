@@ -96,6 +96,7 @@ from auto_ontology.semantic.visit_enter import (
     ascending_probe_refused,
     defer_fk_column,
     deferred_fk_column_ids,
+    discard_ascending_probe,
     execute_fk_check,
     probe_ascending_distinct_values,
     record_probe_skip,
@@ -732,6 +733,12 @@ class _KeyIndex:
                 if not _store_key_values(
                     row["table_id"], row["column_id"], row["column_name"], probed
                 ):
+                    discard_ascending_probe(
+                        self.connector,
+                        row.get("schema_name"),
+                        row["table_name"],
+                        row["column_name"],
+                    )
                     probed = []
                 if not probed:  # empty now, or tagged: the old list is void
                     row["distinct_values"] = None
@@ -765,6 +772,9 @@ class _KeyIndex:
         if probed is None:
             return
         if not _store_key_values(col["table_id"], col["id"], col["name"], probed):
+            discard_ascending_probe(
+                self.connector, col.get("schema_name"), col["table_name"], col["name"]
+            )
             col.update(is_pii=True, distinct_values=None, sample_values=None)
             return
         col["distinct_values"] = dump_sample_values(probed)
@@ -1059,8 +1069,19 @@ def _confirm_by_values(
         # values: it may back the LLM's pick, but cannot overrule the LLM, set
         # a share for the chance check, or reject a key for the value search.
         trim = is_padded(fk_values) or keys.padded(attribute_id)
+        # When the pick's outdated values are all there is and no count comes
+        # back either, the pick is undecided, not refuted.
+        outdated = col.get("distinct_values_stale") or (
+            key_values is None
+            and (keys.target(attribute_id) or {}).get("distinct_values_stale")
+        )
         counts = _full_counts(
-            keys, col, attribute_id, trim=trim, capped=attribute_id == selected
+            keys,
+            col,
+            attribute_id,
+            trim=trim,
+            capped=attribute_id == selected,
+            defer=attribute_id == selected and bool(outdated),
         )
         full = counts.matched / counts.total if counts else None
         if full is None or full < MIN_CONTAINMENT:
@@ -1204,15 +1225,14 @@ def _match_by_values_only(
     )
     if not selected:
         return None
-    share: float | None = next(
-        share for share, row, _ in scored if row["attribute_id"] == selected
-    )
+    share = next(share for share, row, _ in scored if row["attribute_id"] == selected)
     if col_stale or selected in outdated:
         counts = _full_counts(
             keys,
             col,
             selected,
             trim=is_padded(fk_values) or keys.padded(selected),
+            capped=False,  # a subset of the values would not confirm the pick
             defer=True,
         )
         if counts is None or counts.matched / counts.total < MIN_CONTAINMENT:
@@ -1224,8 +1244,7 @@ def _match_by_values_only(
                 selected,
             )
             return None
-        # A capped count's share is over an arbitrary subset of the values.
-        share = counts.matched / counts.total if counts.complete else None
+        share = counts.matched / counts.total
     if trace is not None:
         trace.method = "value_match"
         trace.containment = share
@@ -1678,8 +1697,8 @@ def _full_counts(
     retried once over at most :data:`_CAPPED_FK_VALUES` distinct FK values,
     unless *capped* is false, and never as text, which would cost as much
     again; when that retry fails too, for any reason, there is no count. A
-    capped count that reached the cap is not ``complete``. With *defer*, a count
-    that times out leaves *col* to the next run. ``None`` when the
+    capped count that reached the cap is not ``complete``. With *defer*, *col* is
+    left to the next run when timeouts leave no count at all. ``None`` when the
     target is unknown, the query cannot run, or *col* holds no values.
     """
     target = keys.target(attribute_id)
@@ -1721,8 +1740,9 @@ def _full_counts(
                         col,
                         target,
                         exc,
-                        defer=defer,
                     )
+                if defer and (limit or (timed_out and not capped)):
+                    defer_fk_column(keys.connector, col["id"])
                 if limit:
                     return None
                 if not timed_out:

@@ -2511,6 +2511,10 @@ def test_values_of_a_column_tagged_pii_meanwhile_are_dropped(
     keys.refresh_source(col)
 
     assert keys.stored() == []
+    # Nor does the run's shared probe result keep them.
+    probes = fk_run.breaker._probes["shop"]
+    assert len(probes) == 2
+    assert all(probe.result() is None for probe in probes.values())
     assert col["is_pii"] is True
     assert col["distinct_values"] is None and col["sample_values"] is None
     assert [c.args[0] for c in may_write.call_args_list] == [
@@ -2613,3 +2617,54 @@ def test_a_key_read_as_empty_is_not_offered_on_its_old_values(fk_run: Any) -> No
     assert [row["attribute_id"] for row, _ in keys.unread()] == ["attr"]
     keys.refresh_stale()
     assert keys.stored() == [] and keys.unread() == []
+
+
+@pytest.mark.parametrize("stale", ["source", "key"])
+@pytest.mark.parametrize(
+    ("retry", "waits"),
+    [(TimeoutError("cancelled"), True), ((1000, 10), False), ((1000, 1000), False)],
+)
+def test_a_pick_on_outdated_values_waits_only_when_no_count_comes_back(
+    fk_run: Any, stale: str, retry: Any, waits: bool
+) -> None:
+    from auto_ontology.semantic import visit_enter
+
+    key, col = _key_row("attr", "t", [1, 2]), _fk_column([1, 2])
+    (col if stale == "source" else key)["distinct_values_stale"] = True
+    connector = _warehouse(probe=TimeoutError("cancelled"), counts=(1, 1))
+    counts: list[str] = []
+
+    def execute(sql: str, **_: Any) -> pd.DataFrame:
+        if not sql.startswith("SELECT DISTINCT"):
+            counts.append(sql)
+            if len(counts) == 2 and not isinstance(retry, Exception):
+                return pd.DataFrame([{"total": retry[0], "matched": retry[1]}])
+        raise TimeoutError("cancelled")
+
+    connector.execute.side_effect = execute
+    keys = _keys([key], connector)
+    keys.refresh_source(col)
+
+    found = _pick(col, keys)
+
+    assert found == ("attr" if retry == (1000, 1000) else None)
+    deferred = visit_enter.deferred_fk_column_ids("shop")
+    assert deferred == ({"source-column"} if waits else set())
+
+
+def test_a_capped_count_does_not_confirm_a_key_found_by_outdated_values(
+    fk_run: Any,
+) -> None:
+    from auto_ontology.semantic import visit_enter
+
+    values = ["ACC-001", "ACC-002"]
+    key = _key_row("attr", "t", values, table_name="crm_accounts")
+    key["distinct_values_stale"] = True
+    connector = _warehouse(probe=TimeoutError("x"), counts=TimeoutError("cancelled"))
+    keys = _keys([key], connector)
+    with patch.object(semantic_fk, "_llm_pick_hit", return_value="attr"):
+        assert not semantic_fk._match_by_values_only(
+            _fk_column(values, name="acct_ref"), values, keys, semantic_fk._NO_FAMILIES
+        )
+    assert connector.execute.call_count == 2  # the key read and one full count
+    assert visit_enter.deferred_fk_column_ids("shop") == {"source-column"}

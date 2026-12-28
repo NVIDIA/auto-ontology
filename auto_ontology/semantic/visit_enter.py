@@ -580,6 +580,17 @@ class _SamplingCircuitBreaker:
             refused = self._probes_refused.get(self._key(connector), ())
             return (kind, table, column) in refused
 
+    def discard_probe(
+        self, connector: "SQLDatabase", kind: str, table: str, column: str
+    ) -> None:
+        """Drop the values a finished probe read, without allowing another."""
+        emptied: Future[list[Any] | None] = Future()
+        emptied.set_result(None)
+        with self._lock:
+            probes = self._probes.get(self._key(connector), {})
+            if (kind, table, column) in probes:
+                probes[(kind, table, column)] = emptied
+
     def fk_check(self, connector: "SQLDatabase", sql: str) -> pd.DataFrame:
         """Run a query that validates an inferred FK, within the run's budget.
 
@@ -1135,6 +1146,18 @@ def ascending_probe_refused(
         return False
     return _sampling_breaker.probe_refused(
         connector, "ascending", qualified, column_name
+    )
+
+
+def discard_ascending_probe(
+    connector: "SQLDatabase",
+    schema_name: str | None,
+    table_name: str,
+    column_name: str,
+) -> None:
+    """Forget the values read from a column that turned out to be tagged PII."""
+    _sampling_breaker.discard_probe(
+        connector, "ascending", connector.qualify(schema_name, table_name), column_name
     )
 
 
