@@ -509,6 +509,20 @@ def test_referenced_scale_keeps_owner_and_direction_under_clipping(
     assert tool._compact_scale(text, len(expected) - 1) == text
 
 
+def test_late_scale_label_does_not_prevent_compaction(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    text = (
+        "Referenced scale: Higher scores mean earlier delivery. Delay risk is High below 30, "
+        "Medium from 30 through 69, and Low at 70 or above. Timeliness and delay risk use the same cutoffs in opposite directions."
+    )
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_CLIP_CATALOG", "true")
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_MAX_DESCRIPTION_CHARS", "200")
+    shown = tool._described(text, False, data_type="INT")
+    assert shown.startswith("Referenced scale: ") and "High <30" in shown
+    assert shown.endswith("opposite directions.") and len(shown) <= 200
+
+
 def test_a_separate_comparison_after_or_above_keeps_its_operand(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

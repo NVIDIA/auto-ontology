@@ -43,7 +43,7 @@ def dal() -> Iterator[dict[str, MagicMock]]:
         patch(f"{_MODULE}.fetch_semantic_fk_ends", return_value=[]) as ends,
         patch(
             f"{_MODULE}.store_attribute_descriptions",
-            side_effect=lambda descriptions: len(descriptions),
+            side_effect=lambda descriptions, **kwargs: len(descriptions),
         ) as store,
         patch(f"{_MODULE}.describe_columns") as describe,
     ):

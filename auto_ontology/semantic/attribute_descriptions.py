@@ -178,6 +178,7 @@ def _describe_round(
         reask_prompt=prompt_for,
     )
     descriptions: dict[str, str] = {}
+    scale_sources: dict[str, dict[str, Any]] = {}
     for name, text in generated.items():
         for row in by_column[name]:
             source = _distinct(_text(row.get("column_description")), name)
@@ -199,8 +200,11 @@ def _describe_round(
                 if referrers.get(row["attribute_id"]):
                     prefix += f"Scale of {owner}: "
                 description = prefix + source
+                scale_sources[row["attribute_id"]] = row
             if description:
                 descriptions[row["attribute_id"]] = description
+    if scale_sources:
+        return store_attribute_descriptions(descriptions, scale_sources=scale_sources)
     return store_attribute_descriptions(descriptions)
 
 

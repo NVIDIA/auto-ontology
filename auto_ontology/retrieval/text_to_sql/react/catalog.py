@@ -601,7 +601,8 @@ def _compact_scale(text: str, limit: int) -> str:
         return text
     # Preserve the exact ownership markers and charge both to the same budget.
     marker = re.match(
-        r"(?:Format of \w+\.\w+: [\w./%-]+\. )?(?:Scale of \w+\.\w+: )?", text
+        r"(?:Referenced scale: )?(?:Format of \w+\.\w+: [\w./%-]+\. )?(?:Scale of \w+\.\w+: )?",
+        text,
     )
     prefix = marker.group() if marker else ""
     prose = text[len(prefix) :]

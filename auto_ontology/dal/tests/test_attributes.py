@@ -2046,6 +2046,64 @@ def test_late_reference_does_not_turn_a_target_scale_into_a_local_rule(
     )
 
 
+@pytest.mark.parametrize(
+    "change", ["shared", "replace", "edit", "format", "late_share"]
+)
+def test_generated_scale_requires_unchanged_single_owner(
+    world: World, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    from auto_ontology.semantic import attribute_descriptions as stage
+
+    world.table("days")
+    src = world.column(
+        "days", "code", description="Keys below 240101 are archived.", format="YYMMDD"
+    )
+    attr = world.attribute("day", owner="days.code")
+    _link(s.column_attribute__term, attribute_id=attr, term_id=world.term("Day"))
+    world.database("another")
+    world.table("history", database="another")
+    other = world.column(
+        "history",
+        "date_key",
+        description="Keys below 20240101 are archived.",
+        format="YYYYMMDD",
+    )
+    links = s.column__has_attribute
+    if change == "shared":
+        _link(links, attribute_id=attr, column_id=other)
+
+    def generate(*args, **kwargs):
+        if change == "replace":
+            store().query_write(links.delete().where(links.c.attribute_id == attr))
+        if change in ("replace", "late_share"):
+            _link(links, attribute_id=attr, column_id=other)
+        if change in ("edit", "format"):
+            data = (
+                {"format": "YYYYMMDD"}
+                if change == "format"
+                else {"description": "Keys below 230101 are archived."}
+            )
+            store().query_write(
+                s.catalog_column.update()
+                .where(s.catalog_column.c.id == src)
+                .values(**data)
+            )
+        return {"code": "Calendar day."}
+
+    monkeypatch.setattr(stage, "describe_columns", generate)
+    assert stage.describe_column_attributes(f"{world.prefix}-shopdb") == 0
+    assert (
+        store().query_read(
+            select(s.column_attribute.c.description).where(
+                s.column_attribute.c.id == attr
+            )
+        )[0]["description"]
+        is None
+    )
+    (table,) = d.fetch_tables_by_ids([world.tables["history"]])
+    assert "below 240101" not in table["columns"][0]["description"]
+
+
 def test_semantic_fk_ends_name_the_owning_column(describable) -> None:
     (end,) = a.fetch_semantic_fk_ends(f"{describable.prefix}-shopdb")
 
