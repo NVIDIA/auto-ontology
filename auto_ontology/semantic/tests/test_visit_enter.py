@@ -1134,6 +1134,63 @@ def test_process_table_marks_a_wide_llm_junction() -> None:
     mock_mark.assert_called_once_with("line")
 
 
+@pytest.mark.parametrize("role", ["name", "declared", "model", "uuid"])
+def test_name_hint_is_not_a_second_junction_role(role: str) -> None:
+    from auto_ontology.semantic import fk_suggester, visit_enter
+    from auto_ontology.semantic.models import FkAndPkResult, PotentialFkSuggestion
+
+    table = {"id": "line", "name": "order_product", "schema_name": "public"}
+    fks = [{"source_column": "order_id", "target_table": "orders"}]
+    if role == "declared":
+        fks.append({"source_column": "product_id", "target_table": "products"})
+    ctx = {
+        "columns": [
+            {"name": "order_id", "data_type": "integer"},
+            {
+                "name": "product_id",
+                "data_type": "uuid" if role == "uuid" else "integer",
+            },
+            {"name": "quantity", "data_type": "integer"},
+        ],
+        "fks": fks,
+    }
+    keyed = fk_suggester.build_key_table_index(
+        [{"name": "product", "schema_name": "public", "pk": ["id"]}]
+    )
+    decision = FkAndPkResult(
+        is_junction_table=True,
+        fk_suggestions=[PotentialFkSuggestion(column_name="product_id")]
+        if role == "model"
+        else [],
+    )
+    with (
+        patch.object(fk_suggester, "get_llm_client"),
+        patch.object(
+            fk_suggester, "invoke_with_structured_output", return_value=decision
+        ),
+        patch.object(visit_enter, "_resolve_connector", return_value=MagicMock()),
+        patch.object(
+            visit_enter,
+            "calculate_columns_profiling",
+            return_value={"product_id": {"is_unique": False}},
+        ),
+        patch.object(visit_enter, "set_not_useful_columns"),
+        patch.object(visit_enter, "column_attribute_specs", return_value=[]) as specs,
+        patch.object(visit_enter, "mark_table_as_junction") as mark,
+    ):
+        process_table(
+            table,
+            ctx,
+            domain_summary=None,
+            key_tables=keyed,
+            probe_key_values=False,
+            generate_descriptions=False,
+        )
+
+    assert specs.call_args.kwargs["suggested_fk_columns"] == {"order_id", "product_id"}
+    assert mark.called is (role != "name")
+
+
 def test_process_table_does_not_mark_a_junction_when_the_flag_is_off() -> None:
     from auto_ontology.semantic.models import PotentialFkResult
 
@@ -1167,6 +1224,44 @@ def test_process_table_does_not_mark_a_junction_when_the_flag_is_off() -> None:
         process_table(table, ctx, domain_summary=None, mark_junction_tables=False)
 
     mock_mark.assert_not_called()
+
+
+@pytest.mark.parametrize("validation", [True, False])
+def test_same_name_nomination_needs_fk_validation(validation: bool) -> None:
+    from auto_ontology.semantic.models import PotentialFkResult
+
+    table = {"id": "t1", "name": "sessions_v", "schema_name": "main"}
+    ctx = {"columns": [{"name": "ZoneName", "data_type": "VARCHAR"}], "fks": []}
+
+    with (
+        patch(
+            "auto_ontology.semantic.visit_enter.suggest_potential_foreign_keys",
+            return_value=PotentialFkResult(),
+        ) as suggest,
+        patch(
+            "auto_ontology.semantic.visit_enter._resolve_connector",
+            return_value=MagicMock(),
+        ),
+        patch(
+            "auto_ontology.semantic.visit_enter.calculate_columns_profiling",
+            return_value={},
+        ),
+        patch("auto_ontology.semantic.visit_enter.set_not_useful_columns"),
+        patch(
+            "auto_ontology.semantic.visit_enter.column_attribute_specs", return_value=[]
+        ),
+    ):
+        process_table(
+            table,
+            ctx,
+            domain_summary=None,
+            probe_key_values=validation,
+            generate_descriptions=False,
+            same_name_keys={},
+        )
+
+    is_key = suggest.call_args.kwargs["is_same_name_key"]
+    assert (is_key is not None) is validation
 
 
 @pytest.mark.parametrize(("generate", "expected_calls"), [(True, 1), (False, 0)])

@@ -58,7 +58,7 @@ def attach_unmatched_fk_columns(
     excluded_table_ids: frozenset[str] = frozenset(),
     deferred_column_ids: frozenset[str] = frozenset(),
 ) -> int:
-    """Attach every unlinked suspected FK column of *database_name*.
+    """Attach unlinked suspected FK columns that do not need more verification.
 
     The term step assigns every column it is given, so once all tables went
     through ``process_table`` a column with no ColumnAttribute is a suspected

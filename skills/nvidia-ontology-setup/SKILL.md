@@ -104,7 +104,8 @@ This skill does not cover Astra GitOps.
 
 For running the whole stack on one machine. In the repository root, the user
 copies `.env.example` to `.env` and fills in `AUTH_SECRET`, `APP_URL`,
-`AUTO_ONTOLOGY_ADMIN_EMAIL`, and `AUTO_ONTOLOGY_ADMIN_PASSWORD` (all required).
+`POSTGRES_PASSWORD`, `PGADMIN_PASSWORD`, `AUTO_ONTOLOGY_ADMIN_EMAIL`, and
+`AUTO_ONTOLOGY_ADMIN_PASSWORD` (all required; the example ships no secrets).
 Then:
 
 ```bash
@@ -129,6 +130,9 @@ If sign-in or MCP login fails, check both with `docker compose ps -a` and
 `docker compose logs frontend-migrate`. Read the `frontend-migrate` log even
 when it exited 0: it has finished without an error before while leaving MCP
 login broken.
+
+Only the UI is published on every network interface; the other ports are bound
+to `127.0.0.1`.
 
 | Service | URL |
 | --- | --- |

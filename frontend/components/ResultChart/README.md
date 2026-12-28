@@ -119,7 +119,7 @@ A carousel holds 2 to 12 line charts and pages between them.
 | `ChartBlock.tsx`                         | entry: parse a raw fence, pick chart / KPI / carousel, or fall back |
 | `types.ts`                               | the zod spec schemas and exported types                             |
 | `parse.ts`                               | parse + validate specs; `fenceBareSpecs`, `toNumber`                |
-| `normalize.ts`                           | safe axis defaults, top-N truncation, KPI degeneration              |
+| `normalize.ts`                           | safe axis defaults, KPI degeneration                                |
 | `scale.ts`, `geometry.ts`                | domains, formatting, plot geometry                                  |
 | `renderers/`                             | per-type primitive marks (axis, bar, hbar, line)                    |
 | `ResultChart.tsx`                        | the SVG shell: maps marks, tooltips, gradient fills, toolbar        |
