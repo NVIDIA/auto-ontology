@@ -324,17 +324,7 @@ class _ScopeCheck:
             return None
         parent = parents[0]
         detail = next(a for a in self.sources if a != parent)
-        if once and once.group().startswith((".", "?")):
-            # Bind across a sentence boundary only if the request names both
-            # sides. A second mention can mean the opposite endpoint, but a
-            # detail name can itself contain the parent name.
-            rest = target_text[match.end() :].replace("_", " ")
-            detail_name = self.sources[detail].name.lower().replace("_", " ")
-            rest, mentions = re.subn(rf"\b{re.escape(detail_name)}\b", " ", rest)
-            if not mentions or re.search(
-                rf"\b{re.escape(target.removesuffix('s'))}s?\b", rest
-            ):
-                return None
+        filters = target_text[match.end() :]
         if group is not None:
             # Require the same direct parent column in the projection,
             # GROUP BY and question. Do not infer expressions or ordinals.
@@ -359,8 +349,21 @@ class _ScopeCheck:
             name = dimension.name.lower().replace("_", " ")
             if group_text != name and not group_text.startswith(f"{name} with "):
                 return None
+            # Only the trailing filter, not the grouping column, can name the detail.
+            filters += group_text.removeprefix(name)
         elif len(projections) != 1:
             return None
+        if once and once.group().startswith((".", "?")):
+            # Bind across a sentence boundary only if the request names both
+            # sides. A second mention can mean the opposite endpoint, but a
+            # detail name can itself contain the parent name.
+            rest = filters.replace("_", " ")
+            detail_name = self.sources[detail].name.lower().replace("_", " ")
+            rest, mentions = re.subn(rf"\b{re.escape(detail_name)}\b", " ", rest)
+            if not mentions or re.search(
+                rf"\b{re.escape(target.removesuffix('s'))}s?\b", rest
+            ):
+                return None
         return count, parent, detail
 
     # -- columns ---------------------------------------------------------

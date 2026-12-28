@@ -918,6 +918,9 @@ def test_count_with_one_row_per_order(
         "How many orders are there by zone with open lines?",
         "How many orders are there with open lines by zone?",
         "How many orders have open rather than closed lines by zone?",
+        "Count orders by zone with open lines. Count each order once.",
+        "How many orders have open lines by zone? Count each order once.",
+        "Count orders by zone with open lines, counting each order once.",
     ],
 )
 def test_grouped_order_count_with_filter(orders: ToolContext, question: str) -> None:
@@ -935,6 +938,11 @@ def test_grouped_order_count_with_filter(orders: ToolContext, question: str) -> 
     [
         ("How many lines are there by zone with status open?", "true"),
         ("How many orders are there by zone code with open lines?", "true"),
+        (
+            "Count orders by zone with lines for another order. Count each order once.",
+            "true",
+        ),
+        ("Count orders by zone with open invoices. Count each order once.", "true"),
         ("How many orders are there by zone with open lines?", "false"),
     ],
 )
