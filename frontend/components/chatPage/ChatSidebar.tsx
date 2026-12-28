@@ -341,8 +341,15 @@ export const ChatSidebar = ({
 		return sortBy === 'name' ? [{ label: 'All', items: sorted }] : groupConversations(sorted);
 	}, [conversations, query, sortBy, direction]);
 
-	// Select all covers what the list shows: a search narrows it, so it never picks hidden chats.
-	const visibleIds = useMemo(() => groups.flatMap((g) => g.items.map((c) => c.id)), [groups]);
+	// Select all and Delete cover only the rows the list shows: a search or a collapsed group
+	// hides chats, and a chat the user cannot see must never be deleted.
+	const visibleIds = useMemo(
+		() =>
+			groups
+				.filter((g) => g.label === 'All' || !collapsedGroups.has(g.label))
+				.flatMap((g) => g.items.map((c) => c.id)),
+		[groups, collapsedGroups],
+	);
 	const selectedVisible = visibleIds.filter((id) => selectedIds.has(id));
 	const allSelected = visibleIds.length > 0 && selectedVisible.length === visibleIds.length;
 
@@ -481,10 +488,10 @@ export const ChatSidebar = ({
 										theme={ButtonTheme.DangerOutline}
 										size={Size.SMALL}
 										type="button"
-										disabled={selectedIds.size === 0}
+										disabled={selectedVisible.length === 0}
 										onClick={() => setConfirmBulkDelete(true)}
 									>
-										Delete ({selectedIds.size})
+										Delete ({selectedVisible.length})
 									</Button>
 								</>
 							) : (
@@ -587,17 +594,17 @@ export const ChatSidebar = ({
 				<ConfirmModal
 					open={confirmBulkDelete}
 					title={
-						selectedIds.size === 1
-							? `Delete '${conversations.find((c) => selectedIds.has(c.id))?.title ?? 'conversation'}'`
+						selectedVisible.length === 1
+							? `Delete '${conversations.find((c) => c.id === selectedVisible[0])?.title ?? 'conversation'}'`
 							: 'Delete Conversations'
 					}
 					message={`Are you sure you want to delete ${
-						selectedIds.size === 1
+						selectedVisible.length === 1
 							? 'this conversation'
-							: `these ${selectedIds.size} conversations`
+							: `these ${selectedVisible.length} conversations`
 					}? This action cannot be undone.`}
 					onConfirm={() => {
-						const ids = [...selectedIds];
+						const ids = selectedVisible;
 						setConfirmBulkDelete(false);
 						exitSelecting();
 						void onDeleteMany(ids);

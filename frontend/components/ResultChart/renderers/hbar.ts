@@ -5,7 +5,7 @@ import { projectX } from '../geometry';
 import { GAIN, LOSS } from '../palette';
 import { toNumber } from '../parse';
 import { formatValue, formatValueFull } from '../scale';
-import { formatCategory, horizontalAxis, truncateMiddle } from './axis';
+import { formatCategories, horizontalAxis, truncateMiddle } from './axis';
 import type { Mark, RenderInput } from './types';
 
 /**
@@ -15,7 +15,7 @@ import type { Mark, RenderInput } from './types';
  */
 export function renderHbar({ spec, box, min, max, colors, fmt }: RenderInput): Mark[] {
 	const marks: Mark[] = horizontalAxis(box, min, max, fmt);
-	const cats = spec.data.map((row) => formatCategory(String(row[spec.x.key] ?? '')));
+	const cats = formatCategories(spec.data.map((row) => String(row[spec.x.key] ?? '')));
 	const diverging = spec.type === 'delta';
 	const baseX = projectX(Math.max(min, 0), box, min, max);
 	const band = box.h / Math.max(cats.length, 1);

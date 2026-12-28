@@ -27,7 +27,7 @@ import { seriesColor } from './palette';
 import { toNumber } from './parse';
 import { computeDomain, formatValue } from './scale';
 import { RENDERERS, type Mark } from './renderers';
-import { dateRange, formatCategory } from './renderers/axis';
+import { dateRange, formatCategories } from './renderers/axis';
 import { ChartToolbar, ExportMenu, ZoomControls } from './ChartToolbar';
 import { ChartDataTable } from './ChartDataTable';
 import { KpiTiles } from './ChartKpi';
@@ -108,18 +108,18 @@ export const ResultChart: FC<{ spec: ChartSpec }> = ({ spec: fullSpec }) => {
 		);
 		const height = chartHeight(spec);
 		const horizontal = spec.type === 'hbar' || spec.type === 'delta';
+		const rawCategories = spec.data.map((row) => String(row[spec.x.key] ?? ''));
 
 		let box = plotBox(height, PAD.l, PAD.r, PAD.b, width);
 		if (spec.type === 'bar') {
 			// Category names are drawn slanted (-50 degrees) and cut to 16 characters, or 10
-			// when there are more than 6 bars: leave the room they hang down into, so they
-			// don't run over the "Show Data" link below the chart.
+			// when there are more than 6 bars; dates are never cut. Leave the room they hang
+			// down into, so they don't run over the "Show Data" link below the chart.
 			const limit = spec.data.length <= 6 ? 16 : 10;
-			const longest = Math.min(
-				limit,
-				Math.max(
-					0,
-					...spec.data.map((row) => formatCategory(String(row[spec.x.key] ?? '')).length),
+			const longest = Math.max(
+				0,
+				...formatCategories(rawCategories, true).map((cat, i) =>
+					cat === rawCategories[i] ? Math.min(limit, cat.length) : cat.length,
 				),
 			);
 			box = plotBox(
@@ -138,10 +138,7 @@ export const ResultChart: FC<{ spec: ChartSpec }> = ({ spec: fullSpec }) => {
 			// Category names are cut to 22 characters in the middle: leave room for the longest.
 			const longestCat = Math.min(
 				22,
-				Math.max(
-					0,
-					...spec.data.map((row) => formatCategory(String(row[spec.x.key] ?? '')).length),
-				),
+				Math.max(0, ...formatCategories(rawCategories).map((cat) => cat.length)),
 			);
 			box = plotBox(
 				height,

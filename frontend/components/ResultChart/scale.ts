@@ -55,7 +55,9 @@ function zoomDomain(lo: number, hi: number): { min: number; max: number } {
 		const step = unit * magnitude;
 		const min = Math.max(0, Math.floor((lo - pad) / step) * step);
 		const max = Math.ceil((hi + pad) / step) * step;
-		if ((max - min) / step <= 6) return { min, max };
+		// Rounding can leave a candidate that misses the data when the values differ by only a few
+		// floating-point units; such a one is skipped, and the fallback below holds the data.
+		if (max > min && min <= lo && max >= hi && (max - min) / step <= 6) return { min, max };
 	}
 	return { min: 0, max: niceCeil(hi * 1.08) };
 }
@@ -131,19 +133,18 @@ function headlineCompact(abs: number): string {
  * value, puts "$" in front of both.
  */
 export function kpiHeadline(raw: string, format?: ValueFormat): { text: string; exact?: string } {
-	const cleaned = raw
-		.trim()
-		.replace(/^(-?)\$/, '$1')
-		.replace(/,/g, '');
+	// Both "-$950" and "$-950" are read: the signs are taken off independently.
+	const negative = /^\s*(-\s*\$?|\$\s*-)/.test(raw);
+	const cleaned = raw.trim().replace(/[$,]/g, '').replace(/^-/, '');
 	const n = Number(cleaned);
 	if (cleaned === '' || !Number.isFinite(n)) return { text: raw };
-	const money = format === 'currency' || raw.trim().replace(/^-/, '').startsWith('$');
+	const money = format === 'currency' || raw.includes('$');
 	const prefix = money ? '$' : '';
-	const sign = n < 0 ? '-' : '';
-	const plain = raw.trim().replace(/^-?\$?/, '');
-	if (Math.abs(n) < 1e6) return { text: money ? `${sign}${prefix}${plain}` : raw };
+	const sign = negative && n !== 0 ? '-' : '';
+	const plain = raw.trim().replace(/^[-$\s]+/, '');
+	if (n < 1e6) return { text: money ? `${sign}${prefix}${plain}` : raw };
 	return {
-		text: `${sign}${prefix}${headlineCompact(Math.abs(n))}`,
+		text: `${sign}${prefix}${headlineCompact(n)}`,
 		exact: `${sign}${prefix}${plain}`,
 	};
 }

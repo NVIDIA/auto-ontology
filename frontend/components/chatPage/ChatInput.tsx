@@ -6,6 +6,7 @@
 
 import {
 	useCallback,
+	useEffect,
 	useRef,
 	useState,
 	type KeyboardEvent,
@@ -23,6 +24,9 @@ type ChatInputProps = {
 	placeholder?: string;
 	/** `hero`: the rounded box inside the empty-state greeting, not the bottom bar. */
 	variant?: 'bar' | 'hero';
+	/** Text a refused send left behind, taken back into the field if it is empty. */
+	draft?: string | null;
+	onDraftUsed?: () => void;
 };
 
 export const ChatInput = ({
@@ -31,6 +35,8 @@ export const ChatInput = ({
 	isLoading,
 	placeholder = 'Ask AO anything about your data...',
 	variant = 'bar',
+	draft = null,
+	onDraftUsed,
 }: ChatInputProps) => {
 	const textareaRef = useRef<HTMLTextAreaElement>(null);
 	// Track whether the textarea currently has any non-whitespace text so the
@@ -45,6 +51,18 @@ export const ChatInput = ({
 		el.style.height = 'auto';
 		el.style.height = `${Math.min(el.scrollHeight, 200)}px`;
 	};
+
+	useEffect(() => {
+		if (draft === null) return;
+		const el = textareaRef.current;
+		if (el && !el.value.trim()) {
+			el.value = draft;
+			el.style.height = 'auto';
+			el.style.height = `${Math.min(el.scrollHeight, 200)}px`;
+			setHasText(true);
+		}
+		onDraftUsed?.();
+	}, [draft, onDraftUsed]);
 
 	const handleInput = useCallback((e: FormEvent<HTMLTextAreaElement>) => {
 		resetHeight();

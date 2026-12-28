@@ -4,7 +4,7 @@
 import { projectY } from '../geometry';
 import { toNumber } from '../parse';
 import { formatValueFull } from '../scale';
-import { formatCategory, truncate, verticalAxis } from './axis';
+import { formatCategories, truncate, verticalAxis } from './axis';
 import type { Mark, RenderInput } from './types';
 
 /**
@@ -14,7 +14,9 @@ import type { Mark, RenderInput } from './types';
  */
 export function renderBar({ spec, box, min, max, colors, fmt }: RenderInput): Mark[] {
 	const marks: Mark[] = verticalAxis(box, min, max, fmt);
-	const cats = spec.data.map((row) => formatCategory(String(row[spec.x.key] ?? '')));
+	const raw = spec.data.map((row) => String(row[spec.x.key] ?? ''));
+	const cats = formatCategories(raw);
+	const axisCats = formatCategories(raw, true);
 	const baselineY = projectY(Math.max(min, 0), box, min, max);
 	const band = box.w / Math.max(cats.length, 1);
 	const seriesCount = spec.series.length;
@@ -44,13 +46,13 @@ export function renderBar({ spec, box, min, max, colors, fmt }: RenderInput): Ma
 
 	const step = cats.length <= 10 ? 1 : Math.ceil(cats.length / 8);
 	const labelLimit = cats.length <= 6 ? 16 : 11;
-	cats.forEach((cat, i) => {
+	axisCats.forEach((cat, i) => {
 		if (i % step !== 0) return;
 		marks.push({
 			kind: 'text',
 			x: box.x0 + band * i + band / 2,
 			y: box.y0 + 22,
-			text: truncate(cat, labelLimit),
+			text: cat === raw[i] ? truncate(cat, labelLimit) : cat,
 			anchor: 'end',
 			variant: 'cat',
 			rotate: -50,

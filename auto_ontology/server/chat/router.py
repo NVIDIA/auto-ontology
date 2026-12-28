@@ -88,8 +88,8 @@ from auto_ontology.dal import datasources as datasources_dal
 from auto_ontology.dal.terms import semantic_layer_calculated
 from auto_ontology.infra.feature_flags import is_flag_enabled
 from auto_ontology.retrieval.text_to_sql.visualization import (
+    Visualization,
     analyze_and_visualize,
-    generate_table_title,
 )
 from auto_ontology.server.chat.helpers import (
     NODE_LABELS,
@@ -350,13 +350,15 @@ def _build_charts_event(slot: _Slot, answer: dict[str, Any]) -> dict[str, Any] |
     if not sql_response_from_db:
         return None
 
-    charts: list[dict[str, Any]] | None = None
+    # A result shown as a table gets its short title from the same model call that
+    # chose the table, so it never waits for a call of its own.
+    visualization = Visualization()
     llm = _non_reasoning_llm or _reasoning_llm
     if llm is not None:
         try:
             is_visualization_enabled = is_flag_enabled("visualization_enabled")
             if is_visualization_enabled:
-                charts = analyze_and_visualize(
+                visualization = analyze_and_visualize(
                     llm=llm,
                     question=slot.question,
                     sql=str(answer.get("sql_code") or ""),
@@ -365,20 +367,12 @@ def _build_charts_event(slot: _Slot, answer: dict[str, Any]) -> dict[str, Any] |
         except Exception:  # noqa: BLE001 — charts are best-effort
             logger.exception("Chart generation failed")
 
-    # A result shown as a table gets a short title, like a chart has.
-    table_title: str | None = None
-    if not charts and llm is not None:
-        table_title = generate_table_title(
-            llm,
-            slot.question,
-            str(answer.get("sql_code") or ""),
-            sql_response_from_db,
-        )
-
     if slot.cancelled.is_set():
         return None
 
-    built = build_result_message(sql_response_from_db, charts, table_title)
+    built = build_result_message(
+        sql_response_from_db, visualization.charts, visualization.table_title
+    )
     if built is None:
         return None
     content, sql_response = built

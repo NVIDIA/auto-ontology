@@ -89,6 +89,12 @@ export const ChatView = () => {
 	// null = still checking; false = semantic layer missing (block the chat area).
 	const [semanticReady, setSemanticReady] = useState<boolean | null>(null);
 	const loadedFocusRef = useRef<string | null>(null);
+	// Advances on every focus change, so a slow load for a conversation that was left and returned
+	// to is told apart from the load under way for it now.
+	const loadSeqRef = useRef(0);
+	// Text a refused first question leaves behind: its input has unmounted by then, so the input
+	// that mounts in its place takes the text back.
+	const [refusedDraft, setRefusedDraft] = useState<string | null>(null);
 	// Chats left behind while their answer was still being worked on. The agent keeps running
 	// server-side, so each is watched on its own stream just to know when it is done, which
 	// lets the history list show it as busy meanwhile.
@@ -219,18 +225,21 @@ export const ChatView = () => {
 
 	useEffect(() => {
 		if (!focusId) {
+			if (loadedFocusRef.current !== null) loadSeqRef.current += 1;
 			loadedFocusRef.current = null;
 			return;
 		}
 		if (loadedFocusRef.current === focusId) return;
 		loadedFocusRef.current = focusId;
+		loadSeqRef.current += 1;
+		const loadSeq = loadSeqRef.current;
 		clearConversation();
 
 		// A load belongs to the conversation it was asked for, not to this run of the effect:
 		// the effect also re-runs when a callback's identity changes, and that run returns early
 		// because the load is already under way. Cancelling by run would drop its result and
 		// leave the skeleton up for good, so a load is stale only once the focus has moved on.
-		const isStale = () => loadedFocusRef.current !== focusId;
+		const isStale = () => loadSeqRef.current !== loadSeq;
 		const loadFocused = async () => {
 			setMessageListLoading(true);
 			try {
@@ -460,6 +469,15 @@ export const ChatView = () => {
 		[activeConvId, sendMessage, refreshConversations, updateFocusInUrl],
 	);
 
+	const handleInputSend = useCallback(
+		async (text: string): Promise<boolean> => {
+			const accepted = await handleSend(text);
+			if (!accepted) setRefusedDraft(text);
+			return accepted;
+		},
+		[handleSend],
+	);
+
 	// Asks a failed answer's question again: drops that answer and its question, then sends it anew.
 	const handleRetry = useCallback(
 		(messageId: string) => {
@@ -654,7 +672,9 @@ export const ChatView = () => {
 									emptyInput={
 										<ChatInput
 											variant="hero"
-											onSend={handleSend}
+											onSend={handleInputSend}
+											draft={refusedDraft}
+											onDraftUsed={() => setRefusedDraft(null)}
 											onStop={stopGeneration}
 											isLoading={isLoading}
 										/>
@@ -663,7 +683,9 @@ export const ChatView = () => {
 
 								{!isEmptyState && (
 									<ChatInput
-										onSend={handleSend}
+										onSend={handleInputSend}
+										draft={refusedDraft}
+										onDraftUsed={() => setRefusedDraft(null)}
 										onStop={stopGeneration}
 										isLoading={isLoading}
 										placeholder="Ask a follow-up about this…"

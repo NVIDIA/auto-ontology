@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { describe, expect, it } from 'vitest';
-import { dateRange, formatCategory } from './renderers/axis';
+import { dateRange, formatCategories } from './renderers/axis';
 import { computeDomain, kpiHeadline, niceCeil, tickCount, ticks } from './scale';
 
 describe('niceCeil', () => {
@@ -41,18 +41,47 @@ describe('ticks', () => {
 	});
 });
 
-describe('formatCategory', () => {
-	it('reads ISO dates as words', () => {
-		expect(formatCategory('2013-01-01')).toBe('Jan 2013');
-		expect(formatCategory('2013-02-01T00:00:00.000')).toBe('Feb 2013');
-		expect(formatCategory('2013-01-15')).toBe('15 Jan 2013');
-		expect(formatCategory('2013-07')).toBe('Jul 2013');
+describe('formatCategories', () => {
+	it('reads an axis of month starts as months', () => {
+		expect(formatCategories(['2013-01-01', '2013-02-01T00:00:00.000', '2013-07'])).toEqual([
+			'Jan 2013',
+			'Feb 2013',
+			'Jul 2013',
+		]);
+	});
+
+	it('keeps the day of a month start on a daily axis', () => {
+		expect(formatCategories(['2026-10-31', '2026-11-01T00:00:00.000', '2026-11-02'])).toEqual([
+			'31 Oct 2026',
+			'1 Nov 2026',
+			'2 Nov 2026',
+		]);
+	});
+
+	it('shows the time on an hourly axis', () => {
+		const hours = [
+			'2026-12-18T00:00:00.000',
+			'2026-12-18T17:00:00.000',
+			'2026-12-18 18:30:00+02:00',
+		];
+		expect(formatCategories(hours)).toEqual([
+			'18 Dec 2026, 00:00',
+			'18 Dec 2026, 17:00',
+			'18 Dec 2026, 18:30',
+		]);
+		expect(formatCategories(hours, true)).toEqual(['00:00', '17:00', '18:30']);
+		expect(formatCategories(['2026-12-18T23:00:00', '2026-12-19T01:00:00'], true)).toEqual([
+			'18 Dec 23:00',
+			'19 Dec 01:00',
+		]);
 	});
 
 	it('leaves everything else alone', () => {
-		expect(formatCategory('Black and orange tape')).toBe('Black and orange tape');
-		expect(formatCategory('2013')).toBe('2013');
-		expect(formatCategory('2013-13-01')).toBe('2013-13-01');
+		expect(formatCategories(['Black and orange tape', '2013', '2013-13-01'])).toEqual([
+			'Black and orange tape',
+			'2013',
+			'2013-13-01',
+		]);
 	});
 });
 
@@ -93,5 +122,22 @@ describe('kpiHeadline', () => {
 		expect(kpiHeadline('12,345')).toEqual({ text: '12,345' });
 		expect(kpiHeadline('Archer Lamble')).toEqual({ text: 'Archer Lamble' });
 		expect(kpiHeadline('—')).toEqual({ text: '—' });
+	});
+});
+
+describe('kpiHeadline signs', () => {
+	it('reads the currency and minus signs in either order', () => {
+		expect(kpiHeadline('-$950').text).toBe('-$950');
+		expect(kpiHeadline('$-950').text).toBe('-$950');
+		expect(kpiHeadline('$-4,437,119.20').text).toBe('-$4.44M');
+	});
+});
+
+describe('zoomDomain through computeDomain', () => {
+	it('keeps the data inside when values differ by rounding only', () => {
+		const { min, max } = computeDomain([1500000000000, 1500000000000.0002], false, true);
+		expect(min).toBeLessThanOrEqual(1500000000000);
+		expect(max).toBeGreaterThanOrEqual(1500000000000.0002);
+		expect(max).toBeGreaterThan(min);
 	});
 });
