@@ -12842,6 +12842,11 @@
           "database_name": {
             "title": "Database Name",
             "type": "string"
+          },
+          "legacy_copy_cleared": {
+            "default": true,
+            "title": "Legacy Copy Cleared",
+            "type": "boolean"
           }
         },
         "required": ["database_name"],
@@ -14088,6 +14093,11 @@
           "database_name": {
             "title": "Database Name",
             "type": "string"
+          },
+          "legacy_copy_cleared": {
+            "default": true,
+            "title": "Legacy Copy Cleared",
+            "type": "boolean"
           },
           "sso_federation": {
             "title": "Sso Federation",

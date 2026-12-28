@@ -225,30 +225,58 @@ def in_write_transaction() -> bool:
     return _active.get() is not None
 
 
+class WriteTransaction:
+    """Phase signal for one :func:`write_transaction` block.
+
+    ``commit_attempted`` flips immediately before the commit call.
+    An exception with it still false is pre-commit: the block
+    rolled back and a retry starts from the same state. An
+    exception after it flips is ambiguous: the commit may have
+    landed and only its acknowledgment was lost, so a caller whose
+    work is keyed by name must not blindly run it again. Nested
+    blocks share the outermost signal, since they share its commit.
+    """
+
+    def __init__(self) -> None:
+        self.commit_attempted = False
+
+
+_active_transaction: ContextVar[WriteTransaction | None] = ContextVar(
+    "_active_write_transaction", default=None
+)
+
+
 @contextmanager
-def write_transaction() -> Iterator[None]:
+def write_transaction() -> Iterator[WriteTransaction]:
     """Run every :func:`store` query in the block in one transaction.
 
     Commits on clean exit, rolls back on any exception. Nesting reuses the
     outermost transaction so the whole block stays a single unit of work —
-    ``model_interchange``'s import depends on this.
+    ``model_interchange``'s import depends on this. Yields the
+    :class:`WriteTransaction` phase signal for callers that must tell
+    a pre-commit failure from a lost commit acknowledgment.
     """
-    if _active.get() is not None:
-        yield
+    active = _active_transaction.get()
+    if _active.get() is not None and active is not None:
+        yield active
         return
 
     with get_engine().connect() as connection:
         transaction = connection.begin()
+        state = WriteTransaction()
         token = _active.set(StoreConn(connection))
+        state_token = _active_transaction.set(state)
         try:
-            yield
+            yield state
         except BaseException:
             transaction.rollback()
             raise
         else:
+            state.commit_attempted = True
             transaction.commit()
         finally:
             _active.reset(token)
+            _active_transaction.reset(state_token)
 
 
 @contextmanager

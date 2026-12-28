@@ -35,15 +35,23 @@ from auto_ontology.connectors.registry import (
 )
 from auto_ontology.connectors.vault import (
     delete_secrets,
+    has_secret,
     is_vault_configured,
+    read_secret_strict,
     write_secret,
 )
 from auto_ontology.server.ingestion.proxy import trigger_ingest, trigger_reset
 from auto_ontology.server.chat.worker import refresh_chat_workers
+from auto_ontology.dal.scope_lock import hold_connection_writer
 from auto_ontology.dal.connections import (
+    ConnectionRecordState,
+    canonical_database_name,
     clear_connection,
+    connection_exists,
+    database_name_key,
+    find_connection_records,
     insert_connection,
-    list_connections,
+    select_connection_record,
 )
 
 logger = logging.getLogger(__name__)
@@ -90,22 +98,233 @@ SECRET_FIELDS = frozenset(
 
 
 def _database_already_connected(database_name: str) -> bool:
-    """True if a UI-managed connection already exists for this database."""
+    """True if a UI-managed connection already exists for this database.
+
+    Only same-name records are read: an unrelated Vault failure must not
+    block creating a connection, but a same-name record that cannot be
+    read refuses, since overwriting it could destroy a live secret. A
+    same-name row with no connection and no secret (a delete whose reset
+    has not run) does not block.
+    """
     return any(
-        str(conn.get("database") or "").strip().lower() == database_name.lower()
-        for conn in list_connections()
+        record.state is not ConnectionRecordState.EMPTY_ROW
+        for record in find_connection_records(database_name)
     )
 
 
+def _refuse_split_identity(record: Any, database_name: str) -> None:
+    """Refuse a variant row plus a canonical-name orphan secret.
+
+    The addressed name carries two identities; acting on the variant
+    row would write/delete the wrong one. Addressing the exact
+    stored spelling is the escape hatch: it acts on that identity
+    only, and the orphan can then be removed by its own name.
+    """
+    canonical_name = canonical_database_name(database_name)
+    if (
+        record is not None
+        and record.name != canonical_name
+        and database_name != record.name
+        and is_vault_configured()
+        and has_secret(canonical_name)
+    ):
+        raise ValueError(
+            f"Database name {canonical_name!r} is ambiguous: connection "
+            f"{record.name!r} and a stored secret under {canonical_name!r} "
+            "both carry it; remove one identity first"
+        )
+
+
 def _stored_connection(database_name: str) -> dict[str, Any] | None:
-    """The stored connection for a catalog database, or ``None`` if there is none."""
-    return next(
-        (
-            conn
-            for conn in list_connections()
-            if str(conn.get("database") or "").strip() == database_name
-        ),
-        None,
+    """The stored connection for a catalog database, or ``None`` if there is none.
+
+    Only this name's records are read, strictly: an unrelated Vault
+    failure cannot block managing a healthy connection, and this
+    record's own failure raises instead of reviving a stale catalog
+    copy or hiding it. Matching is canonical (trimmed,
+    case-insensitive), so a legacy padded row stays readable and
+    editable under its canonical name; the returned ``database`` is
+    the actual stored identity, which update/toggle commit under.
+    A stored payload naming a genuinely different database must not
+    be acted on under this name.
+    """
+    records = find_connection_records(database_name)
+    record = select_connection_record(records, database_name)
+    _refuse_split_identity(record, database_name)
+    if record is None:
+        return None
+    if record.state in (
+        ConnectionRecordState.UNREADABLE,
+        ConnectionRecordState.CORRUPT,
+    ):
+        raise ConnectionError(
+            f"Connection {database_name!r} could not be read from the store"
+        )
+    if record.connection is None:
+        return None
+    if database_name_key(record.connection.get("database")) != database_name_key(
+        database_name
+    ):
+        return None
+    return {**record.connection, "database": record.name}
+
+
+def _catalog_payload_present(database_name: str) -> str | None:
+    """Exact catalog row state: ``"present"``, ``"blank"``, ``"absent"``.
+
+    ``None`` when the re-read itself fails: outcome unknown. Row
+    absent is distinct from row blank: a secret with no catalog
+    row is not enumerated, so claiming success would hide an
+    invisible connection. This is
+    the reconcile read for ack-loss -- an exception from a remote
+    write means the outcome is unknown, never that it did not
+    apply, so no compensation or success/failure report may be
+    decided until authoritative state is read back. The writer
+    lock held by every caller makes the readback atomic against
+    same-name writers.
+    """
+    try:
+        records = find_connection_records(database_name)
+    except Exception:
+        return None
+    for record in records:
+        if record.name == database_name:
+            return "present" if record.stored_payload else "blank"
+    return "absent"
+
+
+def _commit_connection(database_name: str, updated: dict[str, Any]) -> bool:
+    """Persist *updated*, returning whether any legacy catalog copy is gone.
+
+    With Vault, the write order follows which copy is redundant, so no
+    intermediate state leaves an obsolete-but-readable catalog copy: a
+    genuine Vault miss (or the forgiving list reader on a lookup error)
+    must never revive the old flag and credentials behind a committed
+    change.
+
+    A secret already exists, so the catalog copy is redundant: blank it
+    first (update-only, never an upsert, so it cannot resurrect a
+    deleted row). Blanking failure, or a row that is already gone,
+    aborts before anything commits. A Vault write failure after that
+    leaves the old secret authoritative and the catalog blank: the
+    consistent old state.
+
+    No secret yet, so the catalog copy is the sole copy (a legacy
+    connection migrating to Vault): write Vault first, then blank. If
+    blanking fails, roll back by deleting the just-written secret and
+    raise, leaving the old copy authoritative and nothing committed;
+    only if that rollback also fails is the committed change reported
+    with ``legacy_copy_cleared`` false, as before.
+
+    Every failure here is reconciled by authoritative re-read before
+    deciding: an exception means outcome unknown, not "not applied".
+    Blanking that committed but lost its acknowledgment must not
+    trigger compensation deleting the only remaining copy, and a
+    rollback delete that applied but lost its acknowledgment must
+    not be reported as a committed change.
+    """
+    if not is_vault_configured():
+        insert_connection(
+            connection=json.dumps(updated),
+            database_name=database_name,
+        )
+        return True
+    if has_secret(database_name):
+        if not clear_connection(database_name=database_name):
+            raise ConnectionError(
+                f"Connection {database_name!r} changed underneath this "
+                "write; nothing was saved, retry"
+            )
+        try:
+            write_secret(database_name, updated)
+        except Exception:
+            # Ack-loss reconcile by content: if the new secret
+            # landed, this is a commit -- reporting failure would
+            # skip cache refresh and re-ingest, and a retry would
+            # see stored == updated and never re-ingest.
+            try:
+                landed = read_secret_strict(database_name)
+            except Exception:
+                raise ConnectionError(
+                    f"Connection {database_name!r} save outcome is "
+                    "unknown: the Vault write and its re-read both "
+                    "failed; retry"
+                ) from None
+            if landed != updated:
+                raise
+        return True
+    try:
+        write_secret(database_name, updated)
+    except Exception:
+        # No secret existed before, so existence now proves this
+        # write landed despite the lost acknowledgment.
+        try:
+            landed = has_secret(database_name)
+        except Exception:
+            raise ConnectionError(
+                f"Connection {database_name!r} save outcome is unknown: "
+                "the Vault write and its re-read both failed; retry"
+            ) from None
+        if not landed:
+            raise
+    try:
+        cleared = clear_connection(database_name=database_name)
+    except Exception:
+        cleared = False
+    if cleared:
+        return True
+    # Reconcile before compensating: blanking may have committed
+    # and lost only its acknowledgment, in which case the secret
+    # is the only remaining copy and deleting it would destroy
+    # the connection.
+    payload_present = _catalog_payload_present(database_name)
+    if payload_present == "blank":
+        return True
+    if payload_present == "absent":
+        raise ConnectionError(
+            f"Connection {database_name!r} changed underneath this "
+            "write: its catalog row is gone, so the saved secret "
+            "would not be listed; retry"
+        )
+    if payload_present is None:
+        # Cannot tell whether the catalog copy remains; the change
+        # is committed in Vault and readers prefer the secret, so
+        # report it with the cleanup warning and keep the secret.
+        logger.warning(
+            "connection %r committed in Vault; whether the legacy "
+            "catalog copy was blanked is unknown, retry to clean it up",
+            database_name,
+        )
+        return False
+    # The catalog copy genuinely remains: it must not sit
+    # obsolete-but-readable behind the new secret. Undo the Vault
+    # write so the old copy is simply current again.
+    try:
+        delete_secrets(database_name)
+    except Exception:
+        try:
+            secret_remains = has_secret(database_name)
+        except Exception:
+            raise ConnectionError(
+                f"Connection {database_name!r} save outcome is unknown: "
+                "rolling the Vault write back and re-reading both "
+                "failed; retry"
+            ) from None
+        if secret_remains:
+            logger.exception(
+                "connection %r committed in Vault, blanking the legacy "
+                "catalog copy failed and rolling the secret back failed "
+                "too; retry to clean it up",
+                database_name,
+            )
+            return False
+        # The rollback delete applied and lost only its
+        # acknowledgment: the old catalog copy is authoritative
+        # again, so this is an honest failure, not a commit.
+    raise ConnectionError(
+        f"Connection {database_name!r} could not be saved: blanking "
+        "the legacy catalog copy failed, so the change was rolled "
+        "back; retry"
     )
 
 
@@ -384,6 +603,80 @@ def _refresh_connection_caches() -> None:
             logger.exception("Failed to refresh the %s cache", name)
 
 
+def _normalize_sso_federation(
+    connection: dict[str, Any], *, stored: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    """Validate ``sso_federation`` on write and store it as a real bool.
+
+    The runtime parser rejects unrecognised values, so accepting one here
+    would acknowledge a write that then fails chat requests service-wide.
+    Normalising accepted spellings (``"on"``, ``1``) to a bool also keeps
+    Settings and older readers in agreement with the effective mode.
+    Per-user auth is Databricks-only, so an enabled flag on another type
+    is rejected rather than stored where it could be acted on.
+
+    On an edit (*stored* given) the flag follows the blank-secret rule:
+    the form cannot represent an unrecognised stored value (the API
+    reports it as null plus ``sso_federation_invalid``), so omitting the
+    field preserves the stored value instead of silently turning
+    per-user auth off. An incoming ``false`` over an unrecognised stored
+    value is rejected for the same reason: ``false`` is what the form
+    synthesises for a value it could not seed, so it cannot be told
+    apart from an unrelated edit. Turning federation off from an invalid
+    state is the toggle endpoint's job, where the choice is explicit.
+    Ticking it on (``true``) requires an explicit action, so that repair
+    is allowed here.
+    """
+    # Local import, as in _refresh_connection_caches: databricks_oauth
+    # reaches back into the server package.
+    from auto_ontology.connectors.databricks_oauth import (
+        is_databricks_connection,
+        uses_sso_federation,
+    )
+
+    # The invalid marker and cleanup flag are API output, never stored
+    # config; a client echoing the whole connection back must not
+    # persist either.
+    connection = {
+        key: value
+        for key, value in connection.items()
+        if key not in ("sso_federation_invalid", "legacy_copy_cleared")
+    }
+
+    if stored is not None and "sso_federation" in stored:
+        try:
+            stored_enabled = uses_sso_federation(stored)
+        except ValueError:
+            stored_enabled = None
+        if "sso_federation" not in connection:
+            if stored_enabled is None or (
+                stored_enabled and not is_databricks_connection(stored)
+            ):
+                # Preserve the invalid value exactly: chat stays blocked
+                # (fail-closed) and Settings keeps warning, rather than
+                # this edit silently choosing a credential mode.
+                return {**connection, "sso_federation": stored["sso_federation"]}
+            return {**connection, "sso_federation": stored_enabled}
+        if stored_enabled is None:
+            try:
+                incoming_enabled = uses_sso_federation(connection)
+            except ValueError:
+                incoming_enabled = None
+            if incoming_enabled is False:
+                raise ValueError(
+                    "sso_federation has an unrecognised stored value; "
+                    "use the SSO federation toggle to turn it off "
+                    "explicitly instead of a general edit"
+                )
+
+    if "sso_federation" not in connection:
+        return connection
+    enabled = uses_sso_federation(connection)
+    if enabled and not is_databricks_connection(connection):
+        raise ValueError("sso_federation is only supported for Databricks connections")
+    return {**connection, "sso_federation": enabled}
+
+
 def test_connection(
     connection: dict[str, Any], *, replacing: str | None = None
 ) -> list[str]:
@@ -406,28 +699,42 @@ def test_connection(
     testing a different host needs the credential typed again, so a test cannot
     be used to send a stored credential to a server of the caller's choosing.
     """
-    database_name = str(connection.get("database") or "").strip()
+    database_name = canonical_database_name(connection.get("database"))
     if not database_name:
         raise ValueError("Database name is required")
+    # Test what create would store: canonical name, not the padded form.
+    connection = {**connection, "database": database_name}
 
     if replacing is None:
         if _database_already_connected(database_name):
             raise ValueError(
                 f"A connection for database {database_name!r} already exists"
             )
+        connection = _normalize_sso_federation(connection)
     else:
         stored = _stored_connection(replacing)
         if stored is None:
             raise LookupError(f"No connection found for database {replacing!r}")
-        if database_name != replacing:
+        if database_name_key(database_name) != database_name_key(replacing):
             raise ValueError("A connection's database name cannot be changed")
         stored_type = str(stored.get("type") or "").strip()
         incoming_type = str(connection.get("type") or "").strip()
         if incoming_type and stored_type and incoming_type != stored_type:
             raise ValueError("A connection's type cannot be changed")
         connection = _with_stored_secrets(
-            {**connection, "type": stored_type or incoming_type}, stored
+            {
+                **connection,
+                "type": stored_type or incoming_type,
+                # Test the destination save would write: the stored
+                # identity's spelling, not the caller's alias.
+                "database": canonical_database_name(stored.get("database")),
+            },
+            stored,
         )
+        # Test must mirror save: an omitted flag preserves the stored
+        # credential mode, and a synthesised false over an invalid
+        # stored value fails here rather than after a green test.
+        connection = _normalize_sso_federation(connection, stored=stored)
 
     requested_schema = str(connection.get("schema") or "").strip()
 
@@ -476,7 +783,7 @@ def _validate_required_fields(connection: dict[str, Any]) -> None:
         validate_connection_string(build_connection_string(connection))
 
 
-def create_connection(
+def _create_connection(
     *,
     connection: dict[str, Any],
 ) -> dict[str, Any]:
@@ -486,10 +793,15 @@ def create_connection(
     # turns it into ``schemas``. Storing the raw field too would leave two sources of
     # truth for what gets ingested, so drop it.
     connection = {key: value for key, value in connection.items() if key != "schema"}
+    connection = _normalize_sso_federation(connection)
 
-    database_name = str(connection.get("database"))
+    # Trim at the create boundary: a padded name stored as-is became
+    # the catalog key and then could not be edited, because every
+    # later comparison trimmed one side only.
+    database_name = canonical_database_name(connection.get("database"))
     if not database_name:
         raise ValueError("Database name is required")
+    connection = {**connection, "database": database_name}
 
     # Raises InvalidTableFilterError (a ValueError) -> 422, rather than storing
     # a pattern that can never be honoured.
@@ -502,13 +814,17 @@ def create_connection(
 
     # With Vault configured, store credentials in Vault and keep them off the
     # catalog row; otherwise fall back to persisting the JSON on the row.
+    # The row goes first either way: an insert failure after the Vault
+    # write would orphan an invisible secret, while a Vault failure
+    # after the insert leaves a harmless connection-less row that does
+    # not block a retry.
     vault_configured = is_vault_configured()
-    if vault_configured:
-        write_secret(database_name, connection)
     insert_connection(
         connection=json.dumps(connection) if not vault_configured else "",
         database_name=database_name,
     )
+    if vault_configured:
+        write_secret(database_name, connection)
 
     _refresh_connection_caches()
 
@@ -517,7 +833,7 @@ def create_connection(
     return connection
 
 
-def update_connection(
+def _update_connection(
     *,
     database_name: str,
     connection: dict[str, Any],
@@ -543,46 +859,54 @@ def update_connection(
     if stored is None:
         raise LookupError(f"No connection found for database {database_name!r}")
 
-    incoming_database = str(connection.get("database") or "").strip()
-    if incoming_database and incoming_database != database_name:
+    incoming_database = canonical_database_name(connection.get("database"))
+    if incoming_database and database_name_key(incoming_database) != database_name_key(
+        database_name
+    ):
         raise ValueError("A connection's database name cannot be changed")
+    # Commit under the actual stored identity (a legacy padded row
+    # keeps its row/secret key); the payload carries the canonical name.
+    actual_name = str(stored.get("database") or database_name)
+    # Payload name from the stored identity, not the caller's alias
+    # spelling: database is the physical destination, and an alias
+    # edit must not silently retarget it.
+    canonical_name = canonical_database_name(actual_name)
 
     stored_type = str(stored.get("type") or "").strip()
     incoming_type = str(connection.get("type") or "").strip()
     if incoming_type and stored_type and incoming_type != stored_type:
         raise ValueError("A connection's type cannot be changed")
 
-    updated = _with_stored_secrets(
-        {
-            **connection,
-            "type": stored_type or incoming_type,
-            "database": database_name,
-        },
-        stored,
+    updated = _normalize_sso_federation(
+        _with_stored_secrets(
+            {
+                **connection,
+                "type": stored_type or incoming_type,
+                "database": canonical_name,
+            },
+            stored,
+        ),
+        stored=stored,
     )
     _validate_required_fields(updated)
     _check_odbc_connects(updated)
 
-    if is_vault_configured():
-        write_secret(database_name, updated)
-        # Blank out any credentials the row still carries from before Vault was
-        # configured, so there is only ever one copy of them.
-        insert_connection(connection="", database_name=database_name)
-    else:
-        insert_connection(
-            connection=json.dumps(updated),
-            database_name=database_name,
-        )
+    # Commit first; cleanup failure must not skip cache refresh or the
+    # re-ingest, or a retry would compare against itself and skip forever.
+    # The cleanup result is reported, like the toggle reports it: success
+    # must not claim the obsolete catalog copy is gone when it is not,
+    # since a later Vault miss would revive its old flag and credentials.
+    legacy_copy_cleared = _commit_connection(actual_name, updated)
 
     _refresh_connection_caches()
 
     if _ingest_scope(updated) != _ingest_scope(stored):
         trigger_ingest(updated)
 
-    return updated
+    return {**updated, "legacy_copy_cleared": legacy_copy_cleared}
 
 
-def set_sso_federation(*, database_name: str, enabled: bool) -> dict[str, Any]:
+def _set_sso_federation(*, database_name: str, enabled: bool) -> dict[str, Any]:
     """Toggle "authenticate as signed-in user" on an existing connection.
 
     Deliberately narrow: it rewrites only the ``sso_federation`` flag on the
@@ -592,31 +916,36 @@ def set_sso_federation(*, database_name: str, enabled: bool) -> dict[str, Any]:
     """
     connection = _stored_connection(database_name)
     if connection is None:
-        raise ValueError(f"No connection found for database {database_name!r}")
+        raise LookupError(f"No connection found for database {database_name!r}")
 
-    updated = {**connection, "sso_federation": enabled}
+    updated = _normalize_sso_federation({**connection, "sso_federation": enabled})
 
-    if is_vault_configured():
-        write_secret(database_name, updated)
-    else:
-        insert_connection(
-            connection=json.dumps(updated),
-            database_name=database_name,
-        )
+    actual_name = str(connection.get("database") or database_name)
+    legacy_copy_cleared = _commit_connection(actual_name, updated)
 
     # Connectors cache the credential, chat workers hold connectors, and the
     # chat endpoint caches this very flag, so all three have to be rebuilt for
     # the change to take effect on the next question rather than after a TTL.
     _refresh_connection_caches()
 
-    return {"database_name": database_name, "sso_federation": enabled}
+    return {
+        "database_name": canonical_database_name(database_name),
+        "sso_federation": enabled,
+        "legacy_copy_cleared": legacy_copy_cleared,
+    }
 
 
-def delete_connection(database_name: str) -> dict[str, str] | None:
+def _delete_connection(database_name: str) -> dict[str, str] | None:
     """Delete a UI-managed connection and tear down its ingested database graph.
 
-    ``None`` when no connection carries that name, which the route turns into a
-    404.
+    ``None`` when no connection carries that name, which the route
+    turns into a 404. An empty catalog row alone is not a connection
+    and is not evidence of a prior detach -- an ingested
+    env-managed database is exactly such a row -- so a repeat
+    DELETE does not re-queue graph cleanup for it. If a first
+    cleanup was lost, operator reset is the recovery verb; a
+    durable detach tombstone would be needed to make repeat
+    DELETE safe, which is a maintainer schema decision.
 
     Removing the record is done here rather than delegated to the ingestion
     service: a connection is a catalog row carrying connection metadata, and
@@ -628,19 +957,129 @@ def delete_connection(database_name: str) -> dict[str, str] | None:
     It is the slow half, and failing it leaves stale data rather than a
     connection that comes back from the dead.
     """
-    if _stored_connection(database_name) is None:
-        return None
+    canonical_name = canonical_database_name(database_name)
+    # Exactly one identity: canonical matching is an equivalence
+    # class (straße/strasse share a key), and deleting every match
+    # would destroy distinct connections. Ambiguity refuses here,
+    # before anything is cleared, unsecreted, or reset. The caller's
+    # original spelling goes to the selector, as on every other verb:
+    # trimming first would make the unpadded sibling the apparent
+    # exact match for a padded request and delete the wrong identity.
+    records = find_connection_records(database_name)
+    record = select_connection_record(records, database_name)
+    _refuse_split_identity(record, database_name)
+    # No record: an orphan secret may still carry the identity. An
+    # exact-spelling secret wins, mirroring the selector; otherwise
+    # the canonical orphan is the identity, as before.
+    orphan_name = None
+    if record is None:
+        if (
+            database_name != canonical_name
+            and is_vault_configured()
+            and has_secret(database_name)
+        ):
+            orphan_name = database_name
+        elif connection_exists(canonical_name):
+            orphan_name = canonical_name
+        else:
+            # No connection (empty row only, or nothing): not ours to
+            # delete, and no graph cleanup is queued. See docstring.
+            return None
 
-    # Vault first: `list_connections` prefers a secret over the row, so failing
-    # after the row is cleared would resurrect the connection, while failing
-    # after the secret is gone cannot.
+    # Catalog first, then the secret. Clearing failure deletes nothing
+    # and errors honestly. A secret-delete failure is reconciled by
+    # re-read below: exception does not mean not applied. The reverse order could
+    # resurrect a deleted connection from its obsolete catalog copy
+    # when the clear failed after the secret was gone. The actual
+    # stored name is cleared, so a legacy padded identity is removed;
+    # only that identity's secret is deleted, never a variant's. With
+    # no record, the identity is the orphan secret resolved above.
+    actual_name = record.name if record is not None else (orphan_name or canonical_name)
+    # Snapshot the other live identities in this equivalence class
+    # before deleting, from the same read: the queued cleanup must
+    # tell a sibling that already existed (proceed) from a successor
+    # created since (stand down), and the name alone cannot. The
+    # canonical orphan secret the exact-spelling escape hatch leaves
+    # behind counts as pre-existing too.
+    preexisting = {
+        r.name
+        for r in records
+        if r.state is not ConnectionRecordState.EMPTY_ROW and r.name != actual_name
+    }
+    # Canonical of the actual identity, matching how the reset guard
+    # recomputes it live; canonicalizing the requested alias instead
+    # would snapshot a different name than the guard looks for.
+    actual_canonical = canonical_database_name(actual_name)
+    if (
+        actual_canonical != actual_name
+        and actual_canonical not in preexisting
+        and is_vault_configured()
+        and has_secret(actual_canonical)
+    ):
+        preexisting.add(actual_canonical)
+    cleared = record is not None and clear_connection(database_name=actual_name)
+
     if is_vault_configured():
-        delete_secrets(database_name)
-
-    clear_connection(database_name=database_name)
+        try:
+            delete_secrets(actual_name)
+        except Exception:
+            # Ack-loss reconcile: if the secret is gone, the delete
+            # landed and cleanup must still queue -- repeat DELETE
+            # cannot resume it, because the blanked row plus absent
+            # secret is indistinguishable from an env database. If
+            # the secret remains, the identity is intact and the
+            # failure is retryable as before. A failed re-read
+            # propagates; the durable-tombstone residual for that
+            # double failure is documented in the docstring.
+            if has_secret(actual_name):
+                raise
+            logger.warning(
+                "Vault delete for %r lost its acknowledgment but the "
+                "secret is gone; queueing graph cleanup",
+                actual_name,
+            )
 
     _refresh_connection_caches()
 
-    trigger_reset(database_name)
+    if cleared:
+        trigger_reset(actual_name, preexisting_identities=sorted(preexisting))
+    else:
+        # Secret-only orphan: no catalog row ever carried this identity,
+        # so there is no ingested graph of its own to tear down. The
+        # reset is keyed by name alone, and queueing one could erase a
+        # same-name successor created and ingested before it runs.
+        logger.info(
+            "deleted orphaned Vault secret for %r; no catalog row, "
+            "so no ingestion reset queued",
+            canonical_name,
+        )
 
-    return {"database_name": database_name}
+    return {"database_name": canonical_name}
+
+
+# Writers serialize per name (see hold_connection_writer): the row and
+# Vault halves of a create/update/toggle/delete, including any
+# compensating rollback, must not interleave with another writer of
+# the same name or with a queued reset of it.
+
+
+def create_connection(*, connection: dict[str, Any]) -> dict[str, Any]:
+    with hold_connection_writer(canonical_database_name(connection.get("database"))):
+        return _create_connection(connection=connection)
+
+
+def update_connection(
+    *, database_name: str, connection: dict[str, Any]
+) -> dict[str, Any]:
+    with hold_connection_writer(database_name):
+        return _update_connection(database_name=database_name, connection=connection)
+
+
+def set_sso_federation(*, database_name: str, enabled: bool) -> dict[str, Any]:
+    with hold_connection_writer(database_name):
+        return _set_sso_federation(database_name=database_name, enabled=enabled)
+
+
+def delete_connection(database_name: str) -> dict[str, str] | None:
+    with hold_connection_writer(database_name):
+        return _delete_connection(database_name)

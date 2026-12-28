@@ -59,6 +59,7 @@ export const ConnectionInfoCard = ({
 		connection.connection.type === ConnectionType.DATABRICKS ? connection.connection : null;
 	const showSsoFederation = databricks != null && onSsoFederationChange != null;
 	const ssoFederationOn = databricks?.sso_federation === true;
+	const ssoFederationInvalid = connection.connection.sso_federation_invalid === true;
 
 	return (
 		<article className="flex h-fit flex-col rounded-lg border border-divider bg-surface-default">
@@ -94,14 +95,19 @@ export const ConnectionInfoCard = ({
 					)}
 				</div>
 			</header>
-			{showSsoFederation && (
+			{(showSsoFederation || ssoFederationInvalid) && (
 				<div className="border-t border-divider px-4 py-3">
 					<label className="flex cursor-pointer items-start gap-2">
 						<Checkbox
 							checked={ssoFederationOn}
-							disabled={disabled || ssoFederationPending}
+							disabled={
+								disabled ||
+								ssoFederationPending ||
+								databricks == null ||
+								onSsoFederationChange == null
+							}
 							onChange={(checked) =>
-								onSsoFederationChange(connection.database_name, checked)
+								onSsoFederationChange?.(connection.database_name, checked)
 							}
 							data-testid={`sso-federation-${connection.database_name}`}
 							aria-label="SSO federation"
@@ -111,9 +117,11 @@ export const ConnectionInfoCard = ({
 								Authenticate as Signed-In User
 							</span>
 							<span className="block text-xs text-secondary">
-								{ssoFederationOn
-									? 'Chat runs SQL with each user’s own Databricks privileges.'
-									: 'Chat runs SQL with this connection’s stored access token.'}
+								{ssoFederationInvalid
+									? 'Invalid sso_federation value. Chat is blocked until this is fixed.'
+									: ssoFederationOn
+										? 'Chat runs SQL with each user’s own Databricks privileges.'
+										: 'Chat runs SQL with this connection’s stored access token.'}
 							</span>
 						</span>
 					</label>

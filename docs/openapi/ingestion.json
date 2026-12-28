@@ -14,6 +14,15 @@
         "title": "HTTPValidationError",
         "type": "object"
       },
+      "ResetMode": {
+        "description": "Why a reset is running.\n\n``DELETE_CLEANUP``: queued by a connection delete; the successor\nguard applies, because a same-name connection created since the\ndelete owns the graph now. ``OPERATOR_RESET``: an operator asked\nto wipe this database's ingested data (``POST /ingest/delete``);\nno guard, and the connection identity row/secret are preserved.",
+        "enum": [
+          "delete_cleanup",
+          "operator_reset"
+        ],
+        "title": "ResetMode",
+        "type": "string"
+      },
       "SemanticRunningResponse": {
         "additionalProperties": true,
         "description": "The ingestion service's own status endpoint: whether a compilation pass\nis executing right now, when the last one finished successfully, and when\nit last failed (only set if more recent than the last success).",
@@ -178,7 +187,7 @@
     },
     "/ingest/delete": {
       "post": {
-        "description": "Trigger a non-blocking reset of a database's ingested data.\n\n``database_name`` is required: this endpoint always targets one database.",
+        "description": "Trigger a non-blocking reset of a database's ingested data.\n\n``database_name`` is required: this endpoint always targets one database.\nBy default this is delete-cleanup, the guarded variant: it stands\ndown if a same-name successor connection exists. A legacy sender\nthat supplies only the name (a pre-mode API replica mid-rollout)\nis asking for exactly that cleanup, so missing mode must never\nselect the unguarded operation. ``mode=operator_reset`` is the\nexplicit operator verb: it wipes the ingested data even for a\nconnected database, preserving the connection identity, and must\nbe asked for by name. The delete path\nsnapshots the other live identities in the name's equivalence\nclass (``preexisting_snapshot`` plus repeated ``preexisting``),\nso a sibling that already existed at delete time does not veto\ncleanup; without a snapshot the any-match guard applies.",
         "operationId": "ingest_delete_ingest_delete_post",
         "parameters": [
           {
@@ -188,6 +197,44 @@
             "schema": {
               "title": "Database Name",
               "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "mode",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/ResetMode",
+              "default": "delete_cleanup"
+            }
+          },
+          {
+            "in": "query",
+            "name": "preexisting_snapshot",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Preexisting Snapshot",
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
+            "name": "preexisting",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Preexisting"
             }
           }
         ],

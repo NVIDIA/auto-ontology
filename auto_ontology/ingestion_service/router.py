@@ -8,8 +8,9 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, Body, Request
+from fastapi import APIRouter, Body, Query, Request
 from fastapi.responses import JSONResponse
+from auto_ontology.dal.reset import ResetMode
 from auto_ontology.ingestion_service.history import (
     get_last_failure_if_most_recent,
     get_last_successful_run,
@@ -79,12 +80,33 @@ async def ingest_connection(connection: dict[str, Any] = Body(...)) -> dict[str,
 
 
 @router.post("/ingest/delete", status_code=202, response_model=StatusResponse)
-async def ingest_delete(database_name: str) -> dict[str, str]:
+async def ingest_delete(
+    database_name: str,
+    mode: ResetMode = ResetMode.DELETE_CLEANUP,
+    preexisting_snapshot: bool = False,
+    preexisting: list[str] | None = Query(default=None),
+) -> dict[str, str]:
     """Trigger a non-blocking reset of a database's ingested data.
 
     ``database_name`` is required: this endpoint always targets one database.
+    By default this is delete-cleanup, the guarded variant: it stands
+    down if a same-name successor connection exists. A legacy sender
+    that supplies only the name (a pre-mode API replica mid-rollout)
+    is asking for exactly that cleanup, so missing mode must never
+    select the unguarded operation. ``mode=operator_reset`` is the
+    explicit operator verb: it wipes the ingested data even for a
+    connected database, preserving the connection identity, and must
+    be asked for by name. The delete path
+    snapshots the other live identities in the name's equivalence
+    class (``preexisting_snapshot`` plus repeated ``preexisting``),
+    so a sibling that already existed at delete time does not veto
+    cleanup; without a snapshot the any-match guard applies.
     """
-    trigger_delete_ingest(database_name)
+    trigger_delete_ingest(
+        database_name,
+        ResetMode(mode),
+        preexisting_identities=(preexisting or []) if preexisting_snapshot else None,
+    )
     return {"status": "accepted"}
 
 
