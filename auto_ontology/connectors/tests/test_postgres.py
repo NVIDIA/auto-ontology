@@ -1081,6 +1081,7 @@ def test_unindexed_probes_preserve_sampling_and_rare_key_evidence(
     # Isolate the per-compilation budget from other uses of the Pagila fixture.
     breaker = visit_enter._SamplingCircuitBreaker()
     monkeypatch.setattr(visit_enter, "_sampling_breaker", breaker)
+    monkeypatch.setattr(visit_enter, "_MAX_PROBE_TIMEOUTS", 3)
     pagila.execute(
         f"CREATE TABLE {qualified} AS SELECT i % 2 AS flag, i % 3 AS status, "
         "CASE WHEN i = 1000000 THEN 'rare' "

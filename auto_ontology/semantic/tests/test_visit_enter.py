@@ -26,6 +26,7 @@ from auto_ontology.semantic.cancellation import clear_cancel, request_cancel
 from auto_ontology.semantic.visit_enter import (
     _EMPTY_COLUMN_COUNT_BATCH,
     _MAX_CONSECUTIVE_SAMPLE_FAILURES,
+    _MAX_PROBE_TIMEOUTS,
     _distinct_values_if_low_cardinality,
     _PROFILING_QUERY_TIMEOUT_SECONDS,
     _PROFILING_SAMPLE_LIMIT,
@@ -1564,7 +1565,7 @@ def test_resetting_one_database_leaves_another_run_alone() -> None:
 def test_distinct_probe_timeouts_preserve_row_sampling() -> None:
     """The probe is a full column scan; silent timeouts burn the cap per column."""
     connector = _CappedConnector(TimeoutError("cancelled"))
-    for index in range(_MAX_CONSECUTIVE_SAMPLE_FAILURES):
+    for index in range(_MAX_PROBE_TIMEOUTS):
         assert (
             _distinct_values_if_low_cardinality(
                 connector, "raw.elk_log", f"status{index}", 25
@@ -1572,7 +1573,7 @@ def test_distinct_probe_timeouts_preserve_row_sampling() -> None:
             is None
         )
     assert not _sampling_breaker.is_open(connector)
-    assert len(connector.calls) == _MAX_CONSECUTIVE_SAMPLE_FAILURES
+    assert len(connector.calls) == _MAX_PROBE_TIMEOUTS
 
 
 @patch("auto_ontology.semantic.visit_enter.calculate_columns_profiling")
@@ -1700,7 +1701,7 @@ def test_key_value_probe_of_a_column_with_no_values_returns_none_of_them(
 def test_key_probe_timeouts_stop_only_optional_probes() -> None:
     connector = _CappedConnector(TimeoutError("cancelled"))
 
-    for index in range(_MAX_CONSECUTIVE_SAMPLE_FAILURES):
+    for index in range(_MAX_PROBE_TIMEOUTS):
         assert (
             probe_ascending_distinct_values(connector, "raw", "t", f"id{index}") is None
         )
@@ -3711,7 +3712,7 @@ def test_concurrent_requests_share_one_probe(error: Exception | None) -> None:
 def test_cheap_category_probes_do_not_clear_the_key_probes_timeouts() -> None:
     """Two slow keys and a quick status column per table: the keys still stop."""
     connector = _CappedConnector()
-    for i in range(10):
+    for i in range(_MAX_PROBE_TIMEOUTS):
         connector.error = TimeoutError("cancelled")
         for key in ("k1", "k2"):
             assert (
@@ -3719,8 +3720,16 @@ def test_cheap_category_probes_do_not_clear_the_key_probes_timeouts() -> None:
             )
         connector.error = None
         assert _distinct_values_if_low_cardinality(connector, f"raw.t{i}", "s", 25)
-    assert len(connector.calls) == _MAX_CONSECUTIVE_SAMPLE_FAILURES + 10
+    assert len(connector.calls) == _MAX_PROBE_TIMEOUTS + _MAX_PROBE_TIMEOUTS
     assert not _sampling_breaker.is_open(connector)
+
+
+def test_one_large_table_with_several_keys_does_not_stop_the_probes() -> None:
+    connector = _CappedConnector(TimeoutError("cancelled"))
+    for i in range(5):
+        assert probe_ascending_distinct_values(connector, "raw", "big", f"k{i}") is None
+    connector.error = None
+    assert probe_ascending_distinct_values(connector, "raw", "small", "id") == [1, 2]
 
 
 def test_a_few_large_tables_do_not_stop_the_probes_of_the_others() -> None:
@@ -3739,9 +3748,9 @@ def test_a_query_cut_off_while_running_does_not_stop_source_sampling() -> None:
     """A proxy may drop long queries while the server takes new connections."""
     lost = Exception("2013 (HY000): Lost connection to MySQL server during query")
     connector = _CappedConnector(lost)
-    for i in range(_MAX_CONSECUTIVE_SAMPLE_FAILURES + 1):
+    for i in range(_MAX_PROBE_TIMEOUTS + 1):
         assert probe_ascending_distinct_values(connector, "raw", "t", f"id{i}") is None
-    assert len(connector.calls) == _MAX_CONSECUTIVE_SAMPLE_FAILURES
+    assert len(connector.calls) == _MAX_PROBE_TIMEOUTS
     assert not _sampling_breaker.is_open(connector)
 
 
@@ -3773,10 +3782,10 @@ def test_skipped_key_probe_cannot_disprove_a_rare_fk_value() -> None:
     from auto_ontology.semantic.fk_values import containment
 
     connector = _CappedConnector(TimeoutError("cancelled"))
-    for i in range(3):
+    for i in range(_MAX_PROBE_TIMEOUTS):
         probe_ascending_distinct_values(connector, "raw", "keys", f"c{i}")
     connector.error = None
     values = probe_ascending_distinct_values(connector, "raw", "keys", "id")
-    assert len(connector.calls) == 3
+    assert len(connector.calls) == _MAX_PROBE_TIMEOUTS
     assert values is None
     assert containment([999], values, limit=20) is None

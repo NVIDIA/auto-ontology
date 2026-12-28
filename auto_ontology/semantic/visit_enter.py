@@ -278,15 +278,16 @@ def execute_capped(connector: "SQLDatabase", sql: str) -> pd.DataFrame:
 
 
 # What the optional probes (distinct values, ascending key values) may cost one
-# source in one run. Three timeouts of one kind of probe with no success of that
-# kind between them show that its columns are too large to scan that way; a few
-# large tables among small ones do not. Each kind counts alone, because the
+# source in one run. That many timeouts of one kind of probe, with no success of
+# that kind between them, show that its columns are too large to scan that way.
+# The number is well above what one large table with several keys, or a few such
+# tables profiled together, can reach. Each kind counts alone, because the
 # DISTINCT probe can stop early where the ordered one cannot, and would keep
-# clearing its timeouts. The total time bounds what is left, scattered timeouts included; it is a
-# budget of time rather than of columns so that a source which answers quickly
-# is probed in full, however wide its tables are. A probe that is already
-# running when the budget ends is left to finish.
-_MAX_PROBE_TIMEOUTS = 3
+# clearing its timeouts. The total time bounds what is left, scattered timeouts
+# included; it is a budget of time rather than of columns so that a source which
+# answers quickly is probed in full, however wide its tables are. A probe that
+# is already running when the budget ends is left to finish.
+_MAX_PROBE_TIMEOUTS = 10
 _MAX_PROBE_SECONDS = 3 * 3600
 # What the queries that validate inferred FKs may cost one source in one run.
 # Apart from the probes' budget: an inferred FK is stored only after its join

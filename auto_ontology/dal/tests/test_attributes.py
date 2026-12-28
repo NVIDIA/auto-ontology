@@ -1530,8 +1530,11 @@ def test_key_probe_only_replaces_evidence_after_a_successful_read(world: World) 
         TimeoutError("cancelled"),
         TimeoutError("cancelled"),
     ]
-    with patch.object(
-        visit_enter, "_sampling_breaker", visit_enter._SamplingCircuitBreaker()
+    with (
+        patch.object(
+            visit_enter, "_sampling_breaker", visit_enter._SamplingCircuitBreaker()
+        ),
+        patch.object(visit_enter, "_MAX_PROBE_TIMEOUTS", 3),
     ):
         visit_enter._store_key_distinct_values(
             {"id": table_id, "schema_name": "public", "name": "orders"},
