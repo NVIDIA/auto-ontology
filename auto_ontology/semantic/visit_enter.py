@@ -33,7 +33,6 @@ from auto_ontology.connectors.db_errors import (
 from auto_ontology.dal.attributes import merge_column_attribute
 from auto_ontology.dal.datasources import (
     clear_column_values,
-    mark_column_distinct_values_stale,
     mark_table_as_junction,
     set_not_useful_columns,
     store_column_date_formats,
@@ -305,7 +304,7 @@ _SUMMARY_EXAMPLES = 5
 # What the compile summary says a skipped or failed read means, by kind.
 _SKIP_CONSEQUENCES = {
     "distinct": "sampled values only",
-    "ascending": "key values unverified, no FK is decided on any prior list",
+    "ascending": "the key values stored earlier, if any, are kept",
     "row sample": "no values were sampled",
     "random sample": "the first rows were sampled instead",
     "uniqueness": "uniqueness judged from the sample only",
@@ -375,8 +374,6 @@ class _SamplingCircuitBreaker:
         self._fk_check_seconds: dict[str, float] = defaultdict(float)
         self._fk_deferred: dict[str, set[str]] = defaultdict(set)
         self._probe_skips: dict[str, set[tuple[str, str, str, str]]] = defaultdict(set)
-        # Per source: probes a limit stopped before they were sent.
-        self._probes_refused: dict[str, set[tuple[str, str, str]]] = defaultdict(set)
         self._count_tripped: set[str] = set()
         self._unique_failures: dict[str, int] = defaultdict(int)
         self._unique_tripped: set[str] = set()
@@ -527,7 +524,7 @@ class _SamplingCircuitBreaker:
         """Share a single attempt across table profiling and lazy FK lookups.
 
         A column is probed at most once per run, whether or not that succeeds.
-        So a key whose probe failed early keeps its stale list until the next
+        So a key whose probe failed early keeps its stored list until the next
         run, even when the source recovers before FK resolution.
         Only claiming the attempt holds the lock. Independent queries can run
         concurrently and callers waiting for the same result release the lock.
@@ -546,11 +543,9 @@ class _SamplingCircuitBreaker:
                     reason = None
                 if reason:
                     self._probe_skips[key].add((kind, table, column, reason))
-                    self._probes_refused[key].add((kind, table, column))
                     return None
                 result: Future[list[Any] | None] = Future()
                 self._probes[key][(kind, table, column)] = result
-                self._probes_refused[key].discard((kind, table, column))
         if pending is not None:
             return pending.result()
 
@@ -574,14 +569,6 @@ class _SamplingCircuitBreaker:
                 self._probe_seconds[key] += time.monotonic() - started
             result.set_result(values)
         return values
-
-    def probe_refused(
-        self, connector: "SQLDatabase", kind: str, table: str, column: str
-    ) -> bool:
-        """Whether a limit kept this run from sending the probe at all."""
-        with self._lock:
-            refused = self._probes_refused.get(self._key(connector), ())
-            return (kind, table, column) in refused
 
     def discard_probe(
         self, connector: "SQLDatabase", kind: str, table: str, column: str
@@ -694,7 +681,6 @@ class _SamplingCircuitBreaker:
             self._probe_seconds.pop(key, None)
             self._fk_check_seconds.pop(key, None)
             self._fk_deferred.pop(key, None)
-            self._probes_refused.pop(key, None)
             self._probe_skips.pop(key, None)
             self._failures.pop(key, None)
             self._tripped.discard(key)
@@ -1132,26 +1118,6 @@ def probe_ascending_distinct_values(
     return _sampling_breaker.probe(connector, "ascending", qualified, column_name, sql)
 
 
-def ascending_probe_refused(
-    connector: "SQLDatabase",
-    schema_name: str | None,
-    table_name: str,
-    column_name: str,
-) -> bool:
-    """Whether a limit kept this run from reading the column's lowest values.
-
-    ``False`` when the read was tried, even if it failed: trying again next run
-    may fail the same way, so nothing should wait for it.
-    """
-    try:
-        qualified = connector.qualify(schema_name, table_name)
-    except ValueError:
-        return False
-    return _sampling_breaker.probe_refused(
-        connector, "ascending", qualified, column_name
-    )
-
-
 def discard_ascending_probe(
     connector: "SQLDatabase",
     schema_name: str | None,
@@ -1179,22 +1145,25 @@ def _store_key_distinct_values(
     connector: "SQLDatabase",
     column_names: set[str],
 ) -> None:
-    """Probe and persist the ascending distinct values of suspected key columns."""
+    """Probe and persist the ascending distinct values of suspected key columns.
+
+    When a column cannot be read again, because its probe failed or a limit
+    skipped it, the list stored by an earlier compile is kept, and FK resolution
+    goes on using it as if it were current. If the column's values changed in the
+    meantime, a relationship may be confirmed or missed on the old ones, until a
+    later compile reads the column. That is accepted: it is rare, and dropping the
+    list would cost every slow column its evidence.
+    """
     values: dict[str, list[Any]] = {}
-    unread: list[str] = []
     for column_name in sorted(column_names):
         probed = probe_ascending_distinct_values(
             connector, table.get("schema_name"), table["name"], column_name
         )
-        # A skipped read says nothing about the previous exact key list. Only a
-        # successful empty read can clear it; until then it is kept but marked,
-        # so that no later run mistakes it for current values.
-        if probed is None:
-            unread.append(column_name)
-        else:
+        # None is a failed or skipped read: keep the stored list. An empty list is
+        # a successful read of a column without values, and clears it.
+        if probed is not None:
             values[column_name] = probed
     store_column_distinct_values(table["id"], values)
-    mark_column_distinct_values_stale(table["id"], unread)
 
 
 def _catalog_names_by_label(

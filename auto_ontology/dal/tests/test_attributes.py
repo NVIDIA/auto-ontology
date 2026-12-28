@@ -1557,7 +1557,7 @@ def test_key_probe_only_replaces_evidence_after_a_successful_read(world: World) 
             set("abcdefg"),
         )
         keys = semantic_fk._KeyIndex(database, connector)
-        assert keys.values(target) is None  # kept, but not compared
+        assert keys.values(target) == [777]  # kept, and still compared
     assert connector.execute.call_count == 5
     rows = {r["name"]: r for r in a.find_unlinked_fk_columns(database)}
     assert rows["a"]["distinct_values"] == "[1]"
@@ -1566,69 +1566,6 @@ def test_key_probe_only_replaces_evidence_after_a_successful_read(world: World) 
     assert rows["f"]["distinct_values"] == "[777]"  # budget exhausted
     assert rows["h"]["distinct_values"] == "[777]"  # not requested
     assert all(r["sample_values"] == "[42]" for r in rows.values())
-    stale = {name for name, row in rows.items() if row["distinct_values_stale"]}
-    assert stale == set("cdef")
-    (key,) = a.fetch_value_key_candidates(database)
-    assert (key["distinct_values"], key["distinct_values_stale"]) == ("[777]", True)
-
-
-def test_a_stale_mark_ends_with_the_next_read_and_needs_a_list(world: World) -> None:
-    database = f"{world.prefix}-shopdb"
-    table_id = world.table("orders")
-    world.column("orders", "a", 1, distinct_values="[1]")
-    world.column("orders", "b", 2)
-
-    def marks() -> dict[str, bool]:
-        rows = a.find_unlinked_fk_columns(database)
-        return {r["name"]: bool(r["distinct_values_stale"]) for r in rows}
-
-    d.mark_column_distinct_values_stale(table_id, ["a", "b"])
-    assert marks() == {"a": True, "b": False}
-    d.store_column_distinct_values(table_id, {"a": [2]})
-    assert marks() == {"a": False, "b": False}
-    d.mark_column_distinct_values_stale(table_id, ["a"])
-    d.clear_column_values(table_id, ["a"])
-    assert marks() == {"a": False, "b": False}
-
-
-def test_skipped_source_probe_does_not_promote_a_bad_fk_pick(world: World) -> None:
-    from unittest.mock import MagicMock, patch
-
-    from auto_ontology.semantic import semantic_fk as fk, visit_enter
-
-    database = f"{world.prefix}-shopdb"
-    table_id = world.table("orders")
-    world.column("orders", "customer_ref", distinct_values="[1001, 1002, 1003]")
-    customers = world.table("customers")
-    world.column("customers", "id", distinct_values="[1001]", is_unique=True)
-    target = world.attribute("customer", owner="customers.id")
-    connector = MagicMock(dialect="postgres", database_name=database)
-    connector.qualify.return_value = "public.orders"
-    connector.execute.side_effect = TimeoutError("cancelled")
-    hit = {"metadata": {"id": target, "table_id": customers}}
-    with (
-        patch.object(
-            visit_enter, "_sampling_breaker", visit_enter._SamplingCircuitBreaker()
-        ),
-        patch.object(fk, "_vector_hits", return_value=[hit]),
-        patch.object(fk, "_llm_pick_hit", return_value=target),
-    ):
-        visit_enter._store_key_distinct_values(
-            {"id": table_id, "schema_name": "public", "name": "orders"},
-            connector,
-            {"customer_ref"},
-        )
-        (source,) = a.find_unlinked_fk_columns(database)
-        keys = fk._KeyIndex(database, connector)
-        assert source["distinct_values_stale"] is True
-        keys.refresh_source(source)
-        assert fk._resolve_via_vdb(source, MagicMock(), database, keys) is None
-        probes = [
-            call
-            for call in connector.execute.call_args_list
-            if call.args[0].startswith("SELECT DISTINCT")
-        ]
-        assert len(probes) == 1  # one attempt per run, shared with profiling
 
 
 def _mark_not_useful(column: str, world: World) -> None:
@@ -1699,7 +1636,6 @@ def test_value_key_candidates_are_unique_attribute_owners(world) -> None:
         "column_name": "id",
         "data_type": None,
         "distinct_values": "[1, 2]",
-        "distinct_values_stale": None,
         "table_id": world.tables["customers"],
         "table_name": "customers",
         "schema_name": "public",

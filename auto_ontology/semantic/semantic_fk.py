@@ -100,7 +100,6 @@ from auto_ontology.semantic.models import (
 from auto_ontology.semantic.visit_enter import (
     KEY_DISTINCT_VALUES_LIMIT,
     FkCheckBudgetExhausted,
-    ascending_probe_refused,
     defer_fk_column,
     deferred_fk_column_ids,
     discard_ascending_probe,
@@ -117,7 +116,6 @@ from auto_ontology.utils.llm_invoke import (
 )
 from auto_ontology.utils.retriever import Retriever
 from auto_ontology.utils.sample_values import (
-    dump_sample_values,
     parse_sample_values,
     stringify_sample_values,
 )
@@ -379,8 +377,6 @@ def _resolve_semantic_fks(
         _log_start(index, col)
         trace = _Trace()
         try:
-            if keys is not None:
-                keys.refresh_source(col)
             attr_id = _resolve_via_vdb(
                 col, retriever, database_name, keys, families, trace=trace
             )
@@ -812,9 +808,9 @@ class _KeyIndex:
 
     A candidate whose values were never stored — compiled before the values
     existed, or its probe failed — is probed when first compared, and the
-    result stored so the next compile need not ask again. So is one whose
-    stored values are marked stale; when that fails too, they are not compared,
-    and the full columns decide. With *probe* off
+    result stored so the next compile need not ask again. Stored values are
+    compared as they are, even when profiling could not read them again
+    (``visit_enter._store_key_distinct_values``). With *probe* off
     (the ``description_sample_values_enabled`` flag) it is never probed and
     only stored values are compared.
     """
@@ -833,11 +829,7 @@ class _KeyIndex:
             for row in fetch_value_key_candidates(database_name)
         }
         self._values: dict[str, list[Any] | None] = {
-            attribute_id: (
-                None
-                if row.get("distinct_values_stale")
-                else parse_sample_values(row.get("distinct_values"))
-            )
+            attribute_id: parse_sample_values(row.get("distinct_values"))
             for attribute_id, row in self._rows.items()
         }
         self._write_locks = {
@@ -930,7 +922,6 @@ class _KeyIndex:
             return None
         # Tagged since the candidates were fetched: not even read.
         if pii_tagged_column_ids([row["column_id"]]):
-            row["distinct_values"] = None
             with self._lock:
                 self._values[attribute_id] = []
             return None
@@ -946,7 +937,7 @@ class _KeyIndex:
             cached = self._values[attribute_id]
             if cached is not None:
                 return cached or None
-            if probed or (probed is not None and row.get("distinct_values_stale")):
+            if probed:
                 if not _store_key_values(
                     row["table_id"], row["column_id"], row["column_name"], probed
                 ):
@@ -957,75 +948,9 @@ class _KeyIndex:
                         row["column_name"],
                     )
                     probed = []
-                if not probed:  # empty now, or tagged: the old list is void
-                    row["distinct_values"] = None
             with self._lock:
                 self._values[attribute_id] = probed or []
         return probed or None
-
-    def padded(self, attribute_id: str) -> bool:
-        """Whether the key's values carry spaces, judged by a stale list if need be."""
-        values = self.values(attribute_id)
-        if values is None:
-            row = self._rows.get(attribute_id) or {}
-            values = parse_sample_values(row.get("distinct_values"))
-        return is_padded(values)
-
-    def refresh_source(self, col: dict[str, Any]) -> None:
-        """Re-read an FK column's own values when its stored ones are stale.
-
-        Updates *col* in place. A read that fails leaves it marked stale, and
-        so does a PII tag: the values of a tagged column are never read, and
-        those in hand are dropped when the tag is newer than the run.
-        """
-        if not self._probe or col.get("is_pii") or not col.get("distinct_values_stale"):
-            return
-        if pii_tagged_column_ids([col["id"]]):
-            col.update(is_pii=True, distinct_values=None, sample_values=None)
-            return
-        probed = probe_ascending_distinct_values(
-            self.connector, col.get("schema_name"), col["table_name"], col["name"]
-        )
-        if probed is None:
-            return
-        if not _store_key_values(col["table_id"], col["id"], col["name"], probed):
-            discard_ascending_probe(
-                self.connector, col.get("schema_name"), col["table_name"], col["name"]
-            )
-            col.update(is_pii=True, distinct_values=None, sample_values=None)
-            return
-        col["distinct_values"] = dump_sample_values(probed)
-        col["distinct_values_stale"] = False
-
-    def refresh_stale(self) -> None:
-        """Re-read every key whose stored values are stale, once per run.
-
-        :meth:`stored` offers a key only with values in hand, so without this a
-        stale key nothing else asked for could not be found by its values.
-        """
-        for attribute_id, row in self._rows.items():
-            if not row.get("distinct_values_stale"):
-                continue
-            try:
-                self.values(attribute_id)
-            except Exception:
-                logger.warning(
-                    "resolve_semantic_fks: re-reading %s.%s failed",
-                    row["table_name"],
-                    row["column_name"],
-                    exc_info=True,
-                )
-
-    def unread(self) -> list[tuple[dict[str, Any], list[Any]]]:
-        """Stale candidates not re-read in this run, with their old values."""
-        with self._lock:
-            return [
-                (row, values)
-                for attribute_id, row in self._rows.items()
-                if row.get("distinct_values_stale")
-                and not self._values.get(attribute_id)
-                and (values := parse_sample_values(row.get("distinct_values")))
-            ]
 
     def targets(self) -> list[dict[str, Any]]:
         """Every candidate key column's row."""
@@ -1091,7 +1016,7 @@ class _Trace:
     vector_distance: float | None = None
     join_verified: bool | None = None
     rationale: str | None = None
-    unchecked: bool = False  # An unanswered judgement is not a negative result.
+    unchecked: bool = False  # An unavailable count is not a negative result.
 
     def evidence(self) -> SemanticFkEvidence | None:
         if self.method is None:
@@ -1142,8 +1067,7 @@ def _resolve_via_vdb(
     The LLM picks among the vector-search hits; with *keys* (warehouse
     queries allowed) the pick has to be confirmed by values, and the other
     hits are tried in distance order when it is not. A column without stored
-    values cannot be compared, so its pick stands unconfirmed. One whose stored
-    values are stale is compared over the full columns only. When no hit is
+    values cannot be compared, so its pick stands unconfirmed. When no hit is
     confirmed the value-only search runs.
 
     A candidate that is another family's copy of a table the column's own
@@ -1247,7 +1171,7 @@ def _confirm_by_values(
     compared. Any other hit overrules the LLM, and only the full columns can
     show that: a key's lowest values ``1..20`` hold a sparse FK's ``1, 11``
     without the key holding the rest. The full columns also decide when the
-    stored values cannot be compared at all, or *col*'s are stale.
+    stored values cannot be compared at all.
 
     A hit on *col*'s own table is tried only as the LLM's pick, and so is every
     hit when *col*'s values are ones any surrogate key holds
@@ -1269,11 +1193,7 @@ def _confirm_by_values(
             ordered.append(hit_id)
     for attribute_id in ordered:
         key_values = keys.values(attribute_id)
-        share = (
-            None
-            if col.get("distinct_values_stale")
-            else containment(fk_values, key_values, limit=KEY_DISTINCT_VALUES_LIMIT)
-        )
+        share = containment(fk_values, key_values, limit=KEY_DISTINCT_VALUES_LIMIT)
         if share is not None and share < MIN_CONTAINMENT:
             # The pick's stored values are only the key's lowest: when they are
             # cut, the full columns decide, as for a pick they cannot compare.
@@ -1290,20 +1210,9 @@ def _confirm_by_values(
         # A count capped after a timeout covers an arbitrary subset of the FK's
         # values: it may back the LLM's pick, but cannot overrule the LLM, set
         # a share for the chance check, or reject a key for the value search.
-        trim = is_padded(fk_values) or keys.padded(attribute_id)
-        # When the pick's outdated values are all there is and no count comes
-        # back either, the pick is undecided, not refuted.
-        outdated = col.get("distinct_values_stale") or (
-            key_values is None
-            and (keys.target(attribute_id) or {}).get("distinct_values_stale")
-        )
+        trim = is_padded(fk_values) or is_padded(key_values)
         counts = _full_counts(
-            keys,
-            col,
-            attribute_id,
-            trim=trim,
-            capped=attribute_id == selected,
-            defer=attribute_id == selected and bool(outdated),
+            keys, col, attribute_id, trim=trim, capped=attribute_id == selected
         )
         full = counts.matched / counts.total if counts else None
         if full is None or full < MIN_CONTAINMENT:
@@ -1379,27 +1288,11 @@ def _match_by_values_only(
     """Pick among the key columns whose stored values hold *col*'s.
 
     Key columns in *rejected* were already refused over the full columns.
-
-    Stale values, *col*'s or a key's, may nominate a key but prove nothing: the
-    full columns have to confirm the pick. When that check cannot finish, or a
-    limit refused to re-read *col*'s stale values, *col* is left to the next run
-    unless it is linked after all.
     """
-    col_stale = bool(col.get("distinct_values_stale"))
-    if col_stale:
-        if col.get("is_pii"):
-            return None
-        if ascending_probe_refused(
-            keys.connector, col.get("schema_name"), col["table_name"], col["name"]
-        ):
-            defer_fk_column(keys.connector, col["id"])
     if is_value_search_ambiguous(str(col.get("name") or ""), fk_values):
         return None
-    keys.refresh_stale()
-    unread = keys.unread()
-    outdated = {row["attribute_id"] for row, _ in unread}
     scored: list[tuple[float, dict[str, Any], list[Any]]] = []
-    for row, values in [*keys.stored(), *unread]:
+    for row, values in keys.stored():
         if (
             row["column_id"] == col.get("id")
             or row["attribute_id"] in rejected
@@ -1414,26 +1307,14 @@ def _match_by_values_only(
     scored.sort(
         key=lambda item: (-item[0], item[1]["table_name"], item[1]["column_name"])
     )
-
-    def _evidence(share: float, row: dict[str, Any], values: list[Any]) -> str:
-        if row["attribute_id"] in outdated:
-            return (
-                f"held {share:.0%} of the foreign key's comparable values when "
-                "last read; current values unknown"
-            )
-        lowest = ", ".join(stringify_sample_values(values, max_len=30) or [])
-        return (
-            f"holds {share:.0%} of the foreign key's comparable values; "
-            f"lowest values: {lowest}"
-        )
-
     candidates = [
         {
             "metadata": {"id": row["attribute_id"], "table_id": row["table_id"]},
             "text": (
                 f"{row.get('schema_name') or ''}.{row['table_name']}."
                 f"{row['column_name']} ({row.get('data_type') or 'unknown type'}); "
-                f"{_evidence(share, row, values)}"
+                f"holds {share:.0%} of the foreign key's comparable values; "
+                f"lowest values: {', '.join(stringify_sample_values(values, max_len=30) or [])}"
             ),
         }
         for share, row, values in scored[:_VALUE_SHORTLIST_SIZE]
@@ -1445,39 +1326,20 @@ def _match_by_values_only(
         source="matched by values",
         trace=trace,
     )
-    if not selected:
-        return None
-    share = next(share for share, row, _ in scored if row["attribute_id"] == selected)
-    if col_stale or selected in outdated:
-        counts = _full_counts(
-            keys,
-            col,
-            selected,
-            trim=is_padded(fk_values) or keys.padded(selected),
-            capped=False,  # a subset of the values would not confirm the pick
-            defer=True,
-        )
-        if counts is None or counts.matched / counts.total < MIN_CONTAINMENT:
-            logger.info(
-                "resolve_semantic_fks [values-only]: %s.%s — outdated values "
-                "pointed to %s, which the full columns do not confirm; not taken",
-                col.get("table_name"),
-                col.get("name"),
-                selected,
-            )
-            return None
-        share = counts.matched / counts.total
-    if trace is not None:
+    if selected and trace is not None:
         trace.method = "value_match"
-        trace.containment = share
+        trace.containment = next(
+            share for share, row, _ in scored if row["attribute_id"] == selected
+        )
         trace.vector_distance = None
-    logger.info(
-        "resolve_semantic_fks [values-only]: %s.%s → attr %s, from %d candidate(s)",
-        col.get("table_name"),
-        col.get("name"),
-        selected,
-        len(candidates),
-    )
+    if selected:
+        logger.info(
+            "resolve_semantic_fks [values-only]: %s.%s → attr %s, from %d candidate(s)",
+            col.get("table_name"),
+            col.get("name"),
+            selected,
+            len(candidates),
+        )
     return selected
 
 
@@ -1508,7 +1370,7 @@ def _join_returns_rows(
     """
     target = keys.target(attribute_id)
     trim = is_padded(parse_sample_values(col.get("distinct_values"))) or (
-        target is not None and keys.padded(attribute_id)
+        target is not None and is_padded(keys.values(attribute_id))
     )
     if target is None:
         logger.warning(
@@ -1538,8 +1400,8 @@ def _join_returns_rows(
                 type(exc).__name__,
             )
             if _gave_up(exc, sql):
-                # Running out of time or memory is not an empty join. Leave the column eligible
-                # for verification on a later compilation.
+                # Running out of time or memory is not an empty join. Leave the
+                # column eligible for verification on a later compilation.
                 _record_fk_failure(keys.connector, "FK join", col, target, exc)
                 return None
             continue
@@ -1851,7 +1713,7 @@ def _beats_chance(
                 keys,
                 col,
                 decoy,
-                trim=trim or keys.padded(decoy),
+                trim=trim or is_padded(keys.values(decoy)),
                 capped=False,
             )
             for decoy in _decoys(keys, col, attribute_id, fk_values)
@@ -1953,7 +1815,7 @@ def _full_counts(
     trim: bool = False,
     offset: int = 0,
     capped: bool = True,
-    defer: bool = False,
+    trace: _Trace | None = None,
 ) -> _Counts | None:
     """*col*'s distinct non-null values held by the attribute's column, and all of them.
 
@@ -1964,8 +1826,7 @@ def _full_counts(
     retried once over at most :data:`_CAPPED_FK_VALUES` distinct FK values,
     unless *capped* is false, and never as text, which would cost as much
     again; when that retry fails too, for any reason, there is no count. A
-    capped count that reached the cap is not ``complete``. With *defer*, *col* is
-    left to the next run when timeouts leave no count at all. ``None`` when the
+    capped count that reached the cap is not ``complete``. ``None`` when the
     target is unknown, the query cannot run, or *col* holds no values.
     """
     target = keys.target(attribute_id)
@@ -2008,13 +1869,13 @@ def _full_counts(
                         target,
                         exc,
                     )
-                if defer and (limit or (gave_up and not capped)):
-                    defer_fk_column(keys.connector, col["id"])
                 if limit:
                     return None
                 if not gave_up:
                     break
                 if not capped:
+                    if trace is not None:
+                        trace.unchecked = True
                     return None
                 continue
             if df is None or len(df) == 0:

@@ -2721,71 +2721,6 @@ def _warehouse(*, probe: Any, counts: tuple[int, int] | Exception) -> MagicMock:
     return connector
 
 
-def _pick(col: dict, keys: Any, trace: Any = None) -> str | None:
-    with patch.object(semantic_fk, "_llm_pick_hit", return_value="attr"):
-        return semantic_fk._resolve_via_vdb(
-            col, _retriever(_hit("attr", "t")), "shop", keys, trace=trace
-        )
-
-
-def test_a_stale_key_is_read_again_before_it_can_confirm(fk_run: Any) -> None:
-    """The list says 777, the warehouse now holds 888: the old list proves nothing."""
-    connector = _warehouse(probe=[888], counts=(1, 0))
-    stale = {**_key_row("attr", "t", [777]), "distinct_values_stale": True}
-
-    assert _pick(_fk_column([777]), _keys([stale], connector)) is None
-    fk_run.store.assert_called_once_with("t", {"id": [888]})
-
-
-@pytest.mark.parametrize(("matched", "expected"), [(0, None), (100, "attr")])
-def test_a_stale_key_that_cannot_be_read_leaves_it_to_the_full_columns(
-    fk_run: Any, matched: int, expected: str | None
-) -> None:
-    connector = _warehouse(probe=TimeoutError("cancelled"), counts=(100, matched))
-    stale = {**_key_row("attr", "t", [777]), "distinct_values_stale": True}
-    keys = _keys([stale], connector)
-
-    assert _pick(_fk_column([777]), keys) == expected
-    assert keys.stored() == []  # nor does the value-only search offer it
-    fk_run.store.assert_not_called()
-
-
-@pytest.mark.parametrize(("matched", "expected"), [(0, None), (100, "attr")])
-def test_a_stale_fk_column_is_compared_over_the_full_columns(
-    fk_run: Any, matched: int, expected: str | None
-) -> None:
-    connector = _warehouse(probe=TimeoutError("cancelled"), counts=(100, matched))
-    col = {**_fk_column([777]), "distinct_values_stale": True}
-    keys = _keys([_key_row("attr", "t", [777])], connector)
-
-    keys.refresh_source(col)
-
-    assert col["distinct_values_stale"] is True
-    trace = semantic_fk._Trace()
-    assert _pick(col, keys, trace) == expected
-    if expected:
-        assert (trace.method, trace.containment) == ("value_confirmed", 1.0)
-
-
-def test_a_stale_fk_column_recovers_when_it_can_be_read(fk_run: Any) -> None:
-    connector = _warehouse(probe=[1001, 1002], counts=TimeoutError("not needed"))
-    col = {**_fk_column([777]), "distinct_values_stale": True}
-    keys = _keys([_key_row("attr", "t", [1001, 1002, 1003])], connector)
-
-    keys.refresh_source(col)
-
-    assert _pick(col, keys) == "attr"
-    fk_run.store.assert_called_once_with("table-1", {"customer_ref": [1001, 1002]})
-
-
-def test_a_stale_padded_key_is_still_compared_trimmed(fk_run: Any) -> None:
-    connector = _warehouse(probe=TimeoutError("cancelled"), counts=(10, 10))
-    stale = {**_key_row("attr", "t", [" nm01"]), "distinct_values_stale": True}
-
-    assert _pick(_fk_column(["nm01"]), _keys([stale], connector)) == "attr"
-    assert "TRIM(" in connector.execute.call_args.args[0]
-
-
 def test_fk_checks_stop_when_their_time_budget_is_spent(
     fk_run: Any, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -2819,38 +2754,6 @@ def test_fk_checks_stop_when_their_time_budget_is_spent(
     assert semantic_fk._full_counts(keys, _fk_column([1]), "attr") is not None
 
 
-def test_a_pii_tagged_fk_column_is_not_read_again(fk_run: Any) -> None:
-    connector = _warehouse(probe=[888], counts=(1, 1))
-    col = {**_fk_column([777]), "distinct_values_stale": True, "is_pii": True}
-
-    _keys([], connector).refresh_source(col)
-
-    connector.execute.assert_not_called()
-    fk_run.store.assert_not_called()
-    assert col["distinct_values_stale"] is True
-
-
-def test_the_value_only_search_reads_stale_keys_again(fk_run: Any) -> None:
-    values = ["ACC-001", "ACC-002"]
-    stale = {
-        **_key_row("attr", "t", ["OLD-1"], table_name="crm_accounts"),
-        "distinct_values_stale": True,
-    }
-    keys = _keys([stale], _warehouse(probe=values, counts=(2, 2)))
-    with patch.object(semantic_fk, "_llm_pick_hit", return_value="attr") as pick:
-        assert (
-            semantic_fk._match_by_values_only(
-                _fk_column(values, name="acct_ref"),
-                values,
-                keys,
-                semantic_fk._NO_FAMILIES,
-            )
-            == "attr"
-        )
-    assert "ACC-001" in pick.call_args.args[1][0]["text"]
-    fk_run.store.assert_called_once_with("t", {"id": values})
-
-
 def test_a_refused_range_check_leaves_the_edge_to_the_next_run(fk_run: Any) -> None:
     from auto_ontology.semantic import visit_enter
 
@@ -2881,16 +2784,16 @@ def test_a_column_the_budget_refused_is_left_to_the_next_run(fk_run: Any) -> Non
 
 
 def _resolve_orders(
-    connector: MagicMock, col: dict | None = None
+    connector: MagicMock, key_values: list | None = [1]
 ) -> tuple[int, set[str], MagicMock]:
     """Resolve one FK whose key was picked already, with the real join checks."""
-    keys = _keys([_key_row("attr", "t", [1])], connector)
+    keys = _keys([_key_row("attr", "t", key_values)], connector)
     deferred: set[str] = set()
     with (
         patch.object(
             semantic_fk,
             "find_unlinked_fk_columns",
-            return_value=[col or _fk_column([1])],
+            return_value=[_fk_column([1])],
         ),
         patch.object(semantic_fk, "_build_retriever", return_value=MagicMock()),
         patch.object(semantic_fk, "fetch_table_families", return_value=[]),
@@ -2992,12 +2895,11 @@ def test_the_key_and_fanout_checks_count_toward_the_fk_budget(
 
 
 @pytest.mark.parametrize("failing", ["pii_tagged_column_ids", "_store_key_values"])
-def test_a_catalog_error_while_refreshing_leaves_the_column_waiting(
+def test_a_catalog_error_while_reading_the_key_leaves_the_column_waiting(
     fk_run: Any, failing: str
 ) -> None:
     """The warehouse is healthy, so the column would be linked if it could be read."""
     connector = _join_warehouse(**{"SELECT DISTINCT": pd.DataFrame({"id": [1]})})
-    stale = {**_fk_column([1]), "distinct_values_stale": True}
     lookups = iter([set()])  # the run's own lookup works, the live one does not
 
     def failing_lookup(_ids: list[str]) -> set[str]:
@@ -3014,7 +2916,7 @@ def test_a_catalog_error_while_refreshing_leaves_the_column_waiting(
         patch.object(semantic_fk, "pii_tagged_column_ids", return_value=set()),
         patch.object(semantic_fk, failing, broken),
     ):
-        created, deferred, merge = _resolve_orders(connector, stale)
+        created, deferred, merge = _resolve_orders(connector, key_values=None)
 
     assert created == 0 and deferred == {"source-column"}
     merge.assert_not_called()
@@ -3093,177 +2995,29 @@ def test_a_capped_retry_the_budget_refuses_leaves_the_column_waiting(
     assert visit_enter.deferred_fk_column_ids("shop") == frozenset()
 
 
-def test_values_of_a_column_tagged_pii_meanwhile_are_dropped(
+def test_values_of_a_key_tagged_pii_meanwhile_are_dropped(
     fk_run: Any, may_write: MagicMock
 ) -> None:
     may_write.return_value.__enter__.return_value = False
     connector = _warehouse(probe=[888], counts=(1, 1))
-    stale_key = {**_key_row("attr", "t", [777]), "distinct_values_stale": True}
-    keys = _keys([stale_key], connector)
-    col = {
-        **_fk_column([777]),
-        "distinct_values_stale": True,
-        "sample_values": "[777]",
-    }
+    keys = _keys([_key_row("attr", "t", None)], connector)
 
     assert keys.values("attr") is None
-    keys.refresh_source(col)
-
     assert keys.stored() == []
     # Nor does the run's shared probe result keep them.
-    probes = fk_run.breaker._probes["shop"]
-    assert len(probes) == 2
-    assert all(probe.result() is None for probe in probes.values())
-    assert col["is_pii"] is True
-    assert col["distinct_values"] is None and col["sample_values"] is None
-    assert [c.args[0] for c in may_write.call_args_list] == [
-        "attr-column",
-        "source-column",
-    ]
+    (probe,) = fk_run.breaker._probes["shop"].values()
+    assert probe.result() is None
+    may_write.assert_called_once_with("attr-column")
     fk_run.store.assert_not_called()
 
 
-def test_a_column_tagged_pii_during_the_run_is_not_read(fk_run: Any) -> None:
+def test_a_key_tagged_pii_during_the_run_is_not_read(fk_run: Any) -> None:
     connector = _warehouse(probe=[888], counts=(1, 1))
-    stale_key = {**_key_row("attr", "t", [777]), "distinct_values_stale": True}
-    keys = _keys([stale_key], connector)
-    col = {**_fk_column([777]), "distinct_values_stale": True}
+    keys = _keys([_key_row("attr", "t", None)], connector)
 
     with patch.object(semantic_fk, "pii_tagged_column_ids", side_effect=set):
         assert keys.values("attr") is None
-        keys.refresh_source(col)
 
     connector.execute.assert_not_called()
     fk_run.store.assert_not_called()
-    assert keys.stored() == [] and keys.unread() == []
-    assert col["is_pii"] is True and col["distinct_values"] is None
-
-
-def _search_by_outdated_values(
-    fk_run: Any, stale: str, counts: Any, *, refused: bool = False, old: Any = None
-) -> tuple[str | None, frozenset[str], MagicMock, Any]:
-    """A value-only search where *stale*'s list could not be read again."""
-    from auto_ontology.semantic import visit_enter
-
-    values = ["ACC-001", "ACC-002"]
-    if refused:
-        fk_run.breaker._probe_seconds["shop"] = visit_enter._MAX_PROBE_SECONDS
-    key = _key_row("attr", "t", old or values, table_name="crm_accounts")
-    col = _fk_column(values, name="acct_ref")
-    (col if stale == "source" else key)["distinct_values_stale"] = True
-    connector = _warehouse(probe=TimeoutError("cancelled"), counts=counts)
-    keys = _keys([key], connector)
-    keys.refresh_source(col)
-    trace = semantic_fk._Trace()
-    with patch.object(semantic_fk, "_llm_pick_hit", return_value="attr") as pick:
-        found = semantic_fk._match_by_values_only(
-            col, values, keys, semantic_fk._NO_FAMILIES, trace=trace
-        )
-    return found, visit_enter.deferred_fk_column_ids("shop"), pick, trace
-
-
-@pytest.mark.parametrize("stale", ["source", "key"])
-@pytest.mark.parametrize("refused", [True, False])
-def test_outdated_values_nominate_a_key_the_full_columns_confirm(
-    fk_run: Any, stale: str, refused: bool
-) -> None:
-    found, _, pick, trace = _search_by_outdated_values(
-        fk_run, stale, (100, 98), refused=refused
-    )
-    assert found == "attr"
-    assert (trace.method, trace.containment) == ("value_match", 0.98)
-    text = pick.call_args.args[1][0]["text"]
-    assert ("current values unknown" in text) is (stale == "key")
-    assert ("ACC-001" in text) is (stale == "source")
-
-
-@pytest.mark.parametrize("stale", ["source", "key"])
-@pytest.mark.parametrize(
-    ("counts", "waits"), [((100, 0), False), (TimeoutError("cancelled"), True)]
-)
-def test_outdated_values_the_full_columns_do_not_confirm_link_nothing(
-    fk_run: Any, stale: str, counts: Any, waits: bool
-) -> None:
-    """Refuted is final; a check that could not finish is tried again."""
-    found, deferred, _, trace = _search_by_outdated_values(fk_run, stale, counts)
-    assert found is None and trace.method is None
-    assert deferred == ({"source-column"} if waits else set())
-
-
-@pytest.mark.parametrize(
-    ("stale", "refused", "waits"),
-    [("source", True, True), ("source", False, False), ("key", True, False)],
-)
-def test_outdated_values_that_match_nothing(
-    fk_run: Any, stale: str, refused: bool, waits: bool
-) -> None:
-    """Only a column whose own read was refused waits.
-
-    One unread key must not hold back every unmatched column of the source: on a
-    slow one the same keys stay unread, and the columns would never be attached.
-    """
-    found, deferred, pick, _ = _search_by_outdated_values(
-        fk_run, stale, (1, 1), refused=refused, old=["ZZ-9"]
-    )
-    assert found is None
-    pick.assert_not_called()
-    assert deferred == ({"source-column"} if waits else set())
-
-
-def test_a_key_read_as_empty_is_not_offered_on_its_old_values(fk_run: Any) -> None:
-    stale = {**_key_row("attr", "t", [777]), "distinct_values_stale": True}
-    keys = _keys([stale], _warehouse(probe=[], counts=(1, 1)))
-    assert [row["attribute_id"] for row, _ in keys.unread()] == ["attr"]
-    keys.refresh_stale()
-    assert keys.stored() == [] and keys.unread() == []
-
-
-@pytest.mark.parametrize("stale", ["source", "key"])
-@pytest.mark.parametrize(
-    ("retry", "waits"),
-    [(TimeoutError("cancelled"), True), ((1000, 10), False), ((1000, 1000), False)],
-)
-def test_a_pick_on_outdated_values_waits_only_when_no_count_comes_back(
-    fk_run: Any, stale: str, retry: Any, waits: bool
-) -> None:
-    from auto_ontology.semantic import visit_enter
-
-    key, col = _key_row("attr", "t", [1, 2]), _fk_column([1, 2])
-    (col if stale == "source" else key)["distinct_values_stale"] = True
-    connector = _warehouse(probe=TimeoutError("cancelled"), counts=(1, 1))
-    counts: list[str] = []
-
-    def execute(sql: str, **_: Any) -> pd.DataFrame:
-        if not sql.startswith("SELECT DISTINCT"):
-            counts.append(sql)
-            if len(counts) == 2 and not isinstance(retry, Exception):
-                return pd.DataFrame([{"total": retry[0], "matched": retry[1]}])
-        raise TimeoutError("cancelled")
-
-    connector.execute.side_effect = execute
-    keys = _keys([key], connector)
-    keys.refresh_source(col)
-
-    found = _pick(col, keys)
-
-    assert found == ("attr" if retry == (1000, 1000) else None)
-    deferred = visit_enter.deferred_fk_column_ids("shop")
-    assert deferred == ({"source-column"} if waits else set())
-
-
-def test_a_capped_count_does_not_confirm_a_key_found_by_outdated_values(
-    fk_run: Any,
-) -> None:
-    from auto_ontology.semantic import visit_enter
-
-    values = ["ACC-001", "ACC-002"]
-    key = _key_row("attr", "t", values, table_name="crm_accounts")
-    key["distinct_values_stale"] = True
-    connector = _warehouse(probe=TimeoutError("x"), counts=TimeoutError("cancelled"))
-    keys = _keys([key], connector)
-    with patch.object(semantic_fk, "_llm_pick_hit", return_value="attr"):
-        assert not semantic_fk._match_by_values_only(
-            _fk_column(values, name="acct_ref"), values, keys, semantic_fk._NO_FAMILIES
-        )
-    assert connector.execute.call_count == 2  # the key read and one full count
-    assert visit_enter.deferred_fk_column_ids("shop") == {"source-column"}
+    assert keys.stored() == []

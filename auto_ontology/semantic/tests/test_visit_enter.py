@@ -3787,7 +3787,7 @@ def test_slow_probes_that_succeed_spend_the_runs_time_budget(
         names, _, rest = line.partition(" and ")
         assert names.count(", ") == 4
         assert "more (probe time budget exhausted)" in rest
-    assert "sampled values only" in caplog.text and "unverified" in caplog.text
+    assert "sampled values only" in caplog.text and "are kept" in caplog.text
     reset_sampling_breaker("nvdp")
     assert probe_ascending_distinct_values(connector, "raw", "t99", "id") == [1, 2]
 

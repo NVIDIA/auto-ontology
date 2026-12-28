@@ -194,14 +194,7 @@ def shortlist_parents(
                 name_rank if name_rank is not None else 2,
                 0 if by_values else 1,
                 parent["table_name"],
-                # Stale lists still shortlist a parent, but the model is told
-                # of containment only when both lists are current.
-                {
-                    **parent,
-                    "values_contained": by_values
-                    and not table.get("distinct_values_stale")
-                    and not parent.get("distinct_values_stale"),
-                },
+                {**parent, "values_contained": by_values},
             )
         )
     ranked.sort(key=lambda item: item[:3])
@@ -227,12 +220,7 @@ def _describe_table(row: dict[str, Any], columns: list[str]) -> str:
         f"Description: {row.get('description') or '(none)'}",
         f"Primary key: {row['pk_column']} ({row.get('data_type') or ''})",
     ]
-    # Stale values are a hint for the shortlist, not evidence for the model.
-    lowest = (
-        None
-        if row.get("distinct_values_stale")
-        else stringify_sample_values(row.get("distinct_values"), max_len=30)
-    )
+    lowest = stringify_sample_values(row.get("distinct_values"), max_len=30)
     if lowest:
         lines.append(f"Lowest key values: {', '.join(lowest)}")
     if columns:

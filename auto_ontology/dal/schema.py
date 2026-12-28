@@ -282,13 +282,9 @@ catalog_column = Table(
     # values, these are a contiguous bottom of the value range. Written only
     # for suspected key columns (`auto_ontology.semantic.visit_enter`), so semantic
     # FK resolution can test whether one column's values sit inside another's
-    # (`auto_ontology.semantic.fk_values`).
+    # (`auto_ontology.semantic.fk_values`). A compile that cannot read a column
+    # again keeps its list, so this can describe the data of an earlier compile.
     Column("distinct_values", Text, nullable=True),
-    # True when the last attempt to re-read `distinct_values` failed or was
-    # skipped, so the list may describe older data. The list stays, as a hint
-    # for shortlists and padding, but semantic FK resolution neither confirms
-    # nor refuses a relationship on it. NULL and false both mean current.
-    Column("distinct_values_stale", Boolean, nullable=True),
     # How the values are *written*, not what they are: 'YYMMDD', 'YYYY-MM-DD'.
     # Generic storage notation despite only date inference filling it today
     # (`auto_ontology.semantic.date_format`) -- an address or id profiler would write the
