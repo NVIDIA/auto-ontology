@@ -1224,6 +1224,44 @@ def test_process_table_does_not_mark_a_junction_when_the_flag_is_off() -> None:
     mock_mark.assert_not_called()
 
 
+@pytest.mark.parametrize("validation", [True, False])
+def test_same_name_nomination_needs_fk_validation(validation: bool) -> None:
+    from auto_ontology.semantic.models import PotentialFkResult
+
+    table = {"id": "t1", "name": "sessions_v", "schema_name": "main"}
+    ctx = {"columns": [{"name": "ZoneName", "data_type": "VARCHAR"}], "fks": []}
+
+    with (
+        patch(
+            "auto_ontology.semantic.visit_enter.suggest_potential_foreign_keys",
+            return_value=PotentialFkResult(),
+        ) as suggest,
+        patch(
+            "auto_ontology.semantic.visit_enter._resolve_connector",
+            return_value=MagicMock(),
+        ),
+        patch(
+            "auto_ontology.semantic.visit_enter.calculate_columns_profiling",
+            return_value={},
+        ),
+        patch("auto_ontology.semantic.visit_enter.set_not_useful_columns"),
+        patch(
+            "auto_ontology.semantic.visit_enter.column_attribute_specs", return_value=[]
+        ),
+    ):
+        process_table(
+            table,
+            ctx,
+            domain_summary=None,
+            probe_key_values=validation,
+            generate_descriptions=False,
+            same_name_keys={},
+        )
+
+    is_key = suggest.call_args.kwargs["is_same_name_key"]
+    assert (is_key is not None) is validation
+
+
 @pytest.mark.parametrize(("generate", "expected_calls"), [(True, 1), (False, 0)])
 def test_process_table_writes_descriptions_only_when_the_flag_is_on(
     generate: bool, expected_calls: int

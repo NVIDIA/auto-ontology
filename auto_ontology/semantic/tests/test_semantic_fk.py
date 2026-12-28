@@ -893,7 +893,7 @@ def test_a_duplicate_inserted_between_sources_rejects_the_later_one(
             assert check("orders") is True
             if insert_duplicate:
                 execute("INSERT INTO item VALUES (1)")
-            assert check("returns") is not insert_duplicate
+            assert check("returns") is (not insert_duplicate)
         duplicate_scans = [
             c for c in scans.call_args_list if "HAVING" in c.args[0].upper()
         ]

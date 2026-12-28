@@ -1736,7 +1736,8 @@ def process_table(
     :func:`~auto_ontology.semantic.fk_suggester.build_column_table_index`), so
     it can nominate a repeating text column named like another table's, when
     that column holds each value once. ``same_name_keys`` caches those checks
-    for the whole compile; without it, or a connector, nothing is nominated.
+    for the whole compile; without it, a connector, or ``probe_key_values``,
+    nothing is nominated.
 
     ``probe_distinct_values`` mirrors the "Distinct Column Sample Values" setting,
     read once per run by the caller. It gates only the per-column ``SELECT
@@ -1867,7 +1868,14 @@ def process_table(
     # --- FK detection (LLM + declared); results not written to the store ---
     declared_fks = ctx.get("fks", [])
     is_same_name_key = None
-    if connector is not None and probe_distinct_values and same_name_keys is not None:
+    # Only with validation on: a same-name nomination is linked on the
+    # strength of the value, join and meaning checks that validation runs.
+    if (
+        connector is not None
+        and probe_key_values
+        and probe_distinct_values
+        and same_name_keys is not None
+    ):
         cache = same_name_keys
 
         def is_same_name_key(schema: str, other: str, column: str) -> bool | None:
