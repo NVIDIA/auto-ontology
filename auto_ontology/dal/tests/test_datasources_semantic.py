@@ -144,10 +144,14 @@ def world():
 
     yield w
 
-    store().query_write(
-        s.catalog_database.delete().where(s.catalog_database.c.name == w.prefix)
-    )
-    for table in (s.term, s.column_attribute, s.sql_attribute, s.tag):
+    # By prefix, for the tests that build further databases next to this one.
+    for table in (
+        s.catalog_database,
+        s.term,
+        s.column_attribute,
+        s.sql_attribute,
+        s.tag,
+    ):
         store().query_write(table.delete().where(table.c.name.like(f"{w.prefix}%")))
 
 
@@ -686,44 +690,37 @@ def test_columns_whose_count_could_not_run_are_linked_by_a_later_compile(
         )
     }
     untouched = unlinked(other)
-    try:
-        # A source that is always too slow defers its columns every time.
-        for _ in range(2):
-            compile_mod.run_semantic_compilation(down.prefix)
-            assert unlinked(down) == pending
-        # A compile that cannot search for a target does not use the retry up.
-        with monkeypatch.context() as offline:
-            offline.setattr(semantic_fk, "_build_retriever", lambda _db: None)
-            compile_mod.run_semantic_compilation(down.prefix)
-        assert unlinked(down) == pending
-        extract_term.assert_not_called()
-        bridge.assert_not_called()
-        assert "transfers" in _by_name(d.fetch_all_tables_without_term(down.prefix))
-        assert unlinked(other) == untouched
-
-        count.side_effect = None
-        count.return_value = pd.DataFrame({"total": [100], "matched": [100]})
+    # A source that is always too slow defers its columns every time.
+    for _ in range(2):
         compile_mod.run_semantic_compilation(down.prefix)
+        assert unlinked(down) == pending
+    # A compile that cannot search for a target does not use the retry up.
+    with monkeypatch.context() as offline:
+        offline.setattr(semantic_fk, "_build_retriever", lambda _db: None)
+        compile_mod.run_semantic_compilation(down.prefix)
+    assert unlinked(down) == pending
+    extract_term.assert_not_called()
+    bridge.assert_not_called()
+    assert "transfers" in _by_name(d.fetch_all_tables_without_term(down.prefix))
+    assert unlinked(other) == untouched
 
-        assert nominate.call_count == 4
-        assert unlinked(down) == set()
-        edges = select(
-            s.column__semantic_fk.c.column_id, s.column__semantic_fk.c.attribute_id
-        ).where(s.column__semantic_fk.c.column_id.in_(pending))
-        assert {
-            (row["column_id"], row["attribute_id"]) for row in store().query_read(edges)
-        } == {(column, keys[down.prefix]) for column in pending}
-        # With its keys linked, the junction is found as a bridge table.
-        assert [call.args[0]["table_name"] for call in bridge.call_args_list] == [
-            "transfers"
-        ]
-        assert unlinked(other) == untouched
-    finally:
-        store().query_write(
-            s.catalog_database.delete().where(
-                s.catalog_database.c.name.in_([down.prefix, other.prefix])
-            )
-        )
+    count.side_effect = None
+    count.return_value = pd.DataFrame({"total": [100], "matched": [100]})
+    compile_mod.run_semantic_compilation(down.prefix)
+
+    assert nominate.call_count == 4
+    assert unlinked(down) == set()
+    edges = select(
+        s.column__semantic_fk.c.column_id, s.column__semantic_fk.c.attribute_id
+    ).where(s.column__semantic_fk.c.column_id.in_(pending))
+    assert {
+        (row["column_id"], row["attribute_id"]) for row in store().query_read(edges)
+    } == {(column, keys[down.prefix]) for column in pending}
+    # With its keys linked, the junction is found as a bridge table.
+    assert [call.args[0]["table_name"] for call in bridge.call_args_list] == [
+        "transfers"
+    ]
+    assert unlinked(other) == untouched
 
 
 @pytest.mark.parametrize("lost_to", ["failure", "reset"])
@@ -780,27 +777,22 @@ def test_a_table_of_only_its_own_key_columns_gets_its_term_back(
     )
     monkeypatch.setattr(reset, "_delete_semantic_vectors", lambda _db: 0)
 
-    try:
-        if lost_to == "failure":
-            with pytest.raises(pipeline.TableCompilationError):
-                pipeline.compile_semantic_layer(w.prefix)
-        else:
+    if lost_to == "failure":
+        with pytest.raises(pipeline.TableCompilationError):
             pipeline.compile_semantic_layer(w.prefix)
-            reset.delete_semantic_layer(w.prefix)
-        stored = select(s.catalog_column.c.distinct_values).where(
-            s.catalog_column.c.id.in_(columns)
-        )
-        assert all(row["distinct_values"] for row in store().query_read(stored))
-        assert "calendar" in _by_name(d.fetch_all_tables_without_term(w.prefix))
-
+    else:
         pipeline.compile_semantic_layer(w.prefix)
+        reset.delete_semantic_layer(w.prefix)
+    stored = select(s.catalog_column.c.distinct_values).where(
+        s.catalog_column.c.id.in_(columns)
+    )
+    assert all(row["distinct_values"] for row in store().query_read(stored))
+    assert "calendar" in _by_name(d.fetch_all_tables_without_term(w.prefix))
 
-        assert d.fetch_all_tables_without_term(w.prefix) == []
-        assert all(find_column_attribute_by_column_id(column) for column in columns)
-    finally:
-        store().query_write(
-            s.catalog_database.delete().where(s.catalog_database.c.id == w.db)
-        )
+    pipeline.compile_semantic_layer(w.prefix)
+
+    assert d.fetch_all_tables_without_term(w.prefix) == []
+    assert all(find_column_attribute_by_column_id(column) for column in columns)
 
 
 def test_table_keys_include_termed_tables_and_scope_to_one_database(
