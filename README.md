@@ -355,6 +355,7 @@ Who can use each source:
 | Source                             | Who can use it                                                                                     |
 | ---------------------------------- | -------------------------------------------------------------------------------------------------- |
 | Data (connected databases)         | Everyone who uses chat. With per-user Databricks sign-in, each user sees what their account allows |
+| Slack channels                     | Only members of the channel who use the app                                                        |
 | Conversations (uploads, app chats) | Only the person who uploaded the transcript or had the chat                                        |
 | Documents                          | Admins, through search. Planned for everyone once chat answers from documents                      |
 
@@ -362,8 +363,9 @@ Documents are shared, not private to the uploader, and their text is not checked
 for personal data. Upload only what every user may read.
 
 Conversation memory is off by default. Turn on **Conversation Memory** under
-**Settings → Management** to let chat use uploaded transcripts, and **Learn from
-App Chats** to add app chats. See
+**Settings → Configurations** to let chat use uploaded transcripts, **Learn from
+App Chats** to add app chats, and **Learn from Slack Channels** to add
+[Slack](./docs/slack/README.md). See
 [Uploaded files](./docs/architecture.md#uploaded-files) for how files are
 processed.
 

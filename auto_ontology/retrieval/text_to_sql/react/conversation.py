@@ -34,6 +34,7 @@ from auto_ontology.conversations.store import (
     memory_label,
     turn_anchors,
 )
+from auto_ontology.dal.uploaded_files import UPLOADS_SCOPE
 from auto_ontology.retrieval.conversation import SemanticHits, TurnHit, search_semantic
 from auto_ontology.retrieval.conversation.cutoff import (
     RecordedCutoff,
@@ -307,7 +308,11 @@ def conversation(ctx: ToolContext, query: str) -> str:
         if isinstance(ctx.memory_scope, str):
             where = "this database's past conversations"
         elif ctx.memory_scope:
-            where = "the past conversations of " + " and ".join(ctx.memory_scope)
+            # The uploads' memory has a name no user has seen.
+            where = "the past conversations of " + " and ".join(
+                "uploaded files" if memory == UPLOADS_SCOPE else memory
+                for memory in ctx.memory_scope
+            )
         else:
             where = "any past conversation"
         nothing = (
