@@ -42,9 +42,9 @@ def test_detail_listing_uses_complete_table(monkeypatch: MonkeyPatch) -> None:
 
     monkeypatch.setattr(analyze, "invoke_with_structured_output", invoke)
 
-    charts = analyze.analyze_and_visualize(object(), question, sql, response)
+    result = analyze.analyze_and_visualize(object(), question, sql, response)
 
-    assert charts is None
+    assert result.charts is None
     assert calls == [VisualizationDecisionModel]
 
 
@@ -63,14 +63,15 @@ def test_missing_render_decision_skips_chart_generation(
 
     monkeypatch.setattr(analyze, "invoke_with_structured_output", invoke)
 
-    charts = analyze.analyze_and_visualize(
+    result = analyze.analyze_and_visualize(
         object(),
         "Give me specifications of all AWS clusters",
         "SELECT name, location, gpu_count FROM cluster_passport",
         '[{"name":"a","location":"us-west","gpu_count":64}]',
     )
 
-    assert charts is None
+    assert result.charts is None
+    assert result.table_title is None
     assert calls == [VisualizationDecisionModel]
 
 
@@ -107,9 +108,36 @@ def test_comparison_continues_to_chart_generation(monkeypatch: MonkeyPatch) -> N
         "Compare GPU counts across AWS clusters",
         "SELECT name, gpu_count FROM cluster_passport",
         '[{"name":"a","gpu_count":64},{"name":"b","gpu_count":128}]',
-    )
+    ).charts
 
     assert charts is not None
     assert charts[0]["x"]["key"] == "name"
     assert charts[0]["series"][0]["key"] == "gpu_count"
     assert schemas == [VisualizationDecisionModel, VisualizationRecommendation]
+
+
+def test_table_title_comes_from_the_render_decision(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    calls: list[type[BaseModel]] = []
+
+    def invoke(
+        _llm: object,
+        _messages: list[BaseMessage],
+        schema: type[BaseModel],
+    ) -> BaseModel:
+        calls.append(schema)
+        return VisualizationDecisionModel(
+            render_as="table",
+            table_title='  "Top 20  recent invoices with customers."  ',
+        )
+
+    monkeypatch.setattr(analyze, "invoke_with_structured_output", invoke)
+
+    result = analyze.analyze_and_visualize(
+        object(), "q", "SELECT 1", '[{"invoiceid":1,"amount":2}]'
+    )
+
+    assert result.charts is None
+    assert result.table_title == "Top 20 recent invoices with customers"
+    assert calls == [VisualizationDecisionModel]

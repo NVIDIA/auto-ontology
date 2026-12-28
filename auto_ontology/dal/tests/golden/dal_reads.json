@@ -4134,6 +4134,7 @@
             "own_description": null,
             "own_description_certified": false,
             "sample_values": null,
+            "sample_values_complete": null,
             "semantic_fk": "public.customer.customer_id"
           },
           {
@@ -4148,6 +4149,7 @@
             "own_description": null,
             "own_description_certified": false,
             "sample_values": null,
+            "sample_values_complete": null,
             "semantic_fk": null
           },
           {
@@ -4162,6 +4164,7 @@
             "own_description": null,
             "own_description_certified": false,
             "sample_values": null,
+            "sample_values_complete": null,
             "semantic_fk": null
           },
           {
@@ -4176,6 +4179,7 @@
             "own_description": null,
             "own_description_certified": false,
             "sample_values": null,
+            "sample_values_complete": null,
             "semantic_fk": null
           },
           {
@@ -4190,6 +4194,7 @@
             "own_description": null,
             "own_description_certified": false,
             "sample_values": null,
+            "sample_values_complete": null,
             "semantic_fk": null
           },
           {
@@ -4204,6 +4209,7 @@
             "own_description": null,
             "own_description_certified": false,
             "sample_values": null,
+            "sample_values_complete": null,
             "semantic_fk": null
           },
           {
@@ -4218,6 +4224,7 @@
             "own_description": null,
             "own_description_certified": false,
             "sample_values": null,
+            "sample_values_complete": null,
             "semantic_fk": null
           }
         ],
@@ -4247,6 +4254,7 @@
             "own_description": null,
             "own_description_certified": false,
             "sample_values": null,
+            "sample_values_complete": null,
             "semantic_fk": null
           },
           {
@@ -4261,6 +4269,7 @@
             "own_description": null,
             "own_description_certified": false,
             "sample_values": null,
+            "sample_values_complete": null,
             "semantic_fk": null
           },
           {
@@ -4275,6 +4284,7 @@
             "own_description": null,
             "own_description_certified": false,
             "sample_values": null,
+            "sample_values_complete": null,
             "semantic_fk": null
           },
           {
@@ -4289,6 +4299,7 @@
             "own_description": null,
             "own_description_certified": false,
             "sample_values": null,
+            "sample_values_complete": null,
             "semantic_fk": null
           },
           {
@@ -4303,6 +4314,7 @@
             "own_description": null,
             "own_description_certified": false,
             "sample_values": null,
+            "sample_values_complete": null,
             "semantic_fk": null
           },
           {
@@ -4317,6 +4329,7 @@
             "own_description": null,
             "own_description_certified": false,
             "sample_values": null,
+            "sample_values_complete": null,
             "semantic_fk": null
           },
           {
@@ -4331,6 +4344,7 @@
             "own_description": null,
             "own_description_certified": false,
             "sample_values": null,
+            "sample_values_complete": null,
             "semantic_fk": null
           },
           {
@@ -4345,6 +4359,7 @@
             "own_description": null,
             "own_description_certified": false,
             "sample_values": null,
+            "sample_values_complete": null,
             "semantic_fk": null
           },
           {
@@ -4359,6 +4374,7 @@
             "own_description": null,
             "own_description_certified": false,
             "sample_values": null,
+            "sample_values_complete": null,
             "semantic_fk": null
           },
           {
@@ -4373,6 +4389,7 @@
             "own_description": null,
             "own_description_certified": false,
             "sample_values": null,
+            "sample_values_complete": null,
             "semantic_fk": null
           },
           {
@@ -4387,6 +4404,7 @@
             "own_description": null,
             "own_description_certified": false,
             "sample_values": null,
+            "sample_values_complete": null,
             "semantic_fk": null
           },
           {
@@ -4401,6 +4419,7 @@
             "own_description": null,
             "own_description_certified": false,
             "sample_values": null,
+            "sample_values_complete": null,
             "semantic_fk": null
           },
           {
@@ -4415,6 +4434,7 @@
             "own_description": null,
             "own_description_certified": false,
             "sample_values": null,
+            "sample_values_complete": null,
             "semantic_fk": null
           },
           {
@@ -4429,6 +4449,7 @@
             "own_description": null,
             "own_description_certified": false,
             "sample_values": null,
+            "sample_values_complete": null,
             "semantic_fk": null
           }
         ],

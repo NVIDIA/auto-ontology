@@ -8,7 +8,12 @@ from __future__ import annotations
 
 import pytest
 
-from auto_ontology.connectors.db_errors import is_infrastructure_error, is_session_lost
+from auto_ontology.connectors.db_errors import (
+    is_infrastructure_error,
+    is_lost_during_query,
+    is_resource_exhausted,
+    is_session_lost,
+)
 
 # Verbatim shapes seen from Thrift-based engines. The handle error arrives
 # wrapped in the driver's response repr, so matching has to survive that.
@@ -27,6 +32,22 @@ _CONNECTIVITY_ERRORS = [
     "TTransportException: Could not connect to hive.pdx-aws.data.nvidia.com:10000",
     "No connector available to execute SQL.",
     "Temporary failure in name resolution",
+    "couldn't get a connection after 30.00 sec",
+    "server closed the connection unexpectedly\n\tThis probably means the server "
+    "terminated abnormally",
+    "consuming input failed: server closed the connection unexpectedly",
+    "the connection is closed",
+    "2003 (HY000): Can't connect to MySQL server on '127.0.0.1:3306' (61)",
+    "2002 (HY000): Can't connect to local MySQL server through socket "
+    "'/tmp/mysql.sock' (2)",
+    "2005 (HY000): Unknown MySQL server host 'db.invalid' (8)",
+    "2006 (HY000): MySQL server has gone away",
+    "2013 (HY000): Lost connection to MySQL server during query",
+    "2013 (HY000): Lost connection to server during query",
+    "2055 (HY000): Lost connection to MySQL server at 'db:3306', system error: 32",
+    "query failed: 2006 (HY000): Server has gone away",
+    "('HY000', \"[HY000] [MySQL][ODBC 8.0(w) Driver]Can't connect to MySQL server "
+    "on 'db:3306' (61) (2003) (SQLDriverConnect)\")",
 ]
 
 # These are the whole point of the distinction: each one is plausibly fixed by
@@ -38,6 +59,19 @@ _SQL_ERRORS = [
     "AMBIGUOUS_REFERENCE: Reference 'id' is ambiguous",
     "Cannot cast STRING to TIMESTAMP",
     "PERMISSION_DENIED: User does not have SELECT on table raw.events",
+    # MySQL quotes the identifier it does not know, whatever it says.
+    "1054 (42S22): Unknown column 'lost connection total' in 'field list'",
+    "1054 (42S22): Unknown column 'lost connection to server during query' in "
+    "'field list'",
+    "1054 (42S22): Unknown column 'server has gone away' in 'where clause'",
+    "1054 (42S22): Unknown column 'region: lost connection to server' in 'field list'",
+    "1054 (42S22): Unknown column 'zone) server has gone away' in 'field list'",
+    "1054 (42S22): Unknown column '[MySQL][ODBC x]lost connection to server' in "
+    "'field list'",
+    "('42S22', \"[42S22] [MySQL][ODBC 8.0(w) Driver][mysqld-8.0.36]Unknown column "
+    "'[MySQL][ODBC x]lost connection to server' in 'field list' (1054)\")",
+    "1054 (42S22): Unknown column 'a] lost connection to server during query' in "
+    "'field list'",
 ]
 
 
@@ -58,6 +92,7 @@ def test_connectivity_failures_are_infrastructure_but_not_session_loss(
 
 @pytest.mark.parametrize("message", _SQL_ERRORS)
 def test_sql_errors_stay_reconstructable(message: str) -> None:
+    assert not is_lost_during_query(message)
     assert not is_infrastructure_error(message)
     assert not is_session_lost(message)
 
@@ -157,3 +192,64 @@ def test_stripping_a_literal_cannot_splice_a_marker_into_existence() -> None:
     error = "cannot resolve 'connect'ion ref'used'"
 
     assert not is_infrastructure_error(error, statement)
+
+
+def test_pool_timeout_exception_is_infrastructure() -> None:
+    """psycopg_pool's own exception type is recognised, not just its message."""
+    from psycopg_pool import PoolTimeout
+
+    assert is_infrastructure_error(PoolTimeout("no free connection"))
+
+
+def _resource_errors() -> list[Exception]:
+    """What each driver raises, built from its own exception classes."""
+    import duckdb
+    import mysql.connector.errors as mysql_errors
+    import psycopg.errors
+    from trino.exceptions import TrinoQueryError
+
+    return [
+        TrinoQueryError(
+            {
+                "errorName": "EXCEEDED_LOCAL_MEMORY_LIMIT",
+                "errorType": "INSUFFICIENT_RESOURCES",
+                "message": "Query exceeded per-node memory limit of 1GB",
+            }
+        ),
+        psycopg.errors.OutOfMemory("out of memory"),
+        psycopg.errors.DiskFull("could not write to file: No space left on device"),
+        mysql_errors.DatabaseError("The table '/tmp/#sql1' is full", errno=1114),
+        duckdb.OutOfMemoryException("failed to allocate data of size 1 GiB"),
+        RuntimeError(
+            "Code: 241. DB::Exception: Query memory limit exceeded. "
+            "(MEMORY_LIMIT_EXCEEDED) (version 25.1)"
+        ),
+        RuntimeError("400 Resources exceeded during query execution: too much memory"),
+        RuntimeError("ORA-01652: unable to extend temp segment by 128"),
+    ]
+
+
+def test_running_out_of_memory_or_disk_is_recognised() -> None:
+    """A cheaper query can still work, so the source is not treated as down."""
+    for error in _resource_errors():
+        assert is_resource_exhausted(error), error
+        assert not is_infrastructure_error(error), error
+
+
+def test_other_failures_are_not_exhausted_resources() -> None:
+    import mysql.connector.errors as mysql_errors
+    from trino.exceptions import TrinoUserError
+
+    errors = [
+        *map(RuntimeError, _SQL_ERRORS + _CONNECTIVITY_ERRORS),
+        TrinoUserError({"errorName": "TYPE_MISMATCH", "errorType": "USER_ERROR"}),
+        mysql_errors.ProgrammingError(
+            "Unknown column 'resources exceeded during query execution'", errno=1054
+        ),
+        OSError(1114, "not MySQL's 1114"),
+    ]
+    for error in errors:
+        assert not is_resource_exhausted(error), error
+
+    statement = "SELECT 1 FROM t WHERE e = '(MEMORY_LIMIT_EXCEEDED)'"
+    assert not is_resource_exhausted(RuntimeError(f"bad: {statement}"), statement)

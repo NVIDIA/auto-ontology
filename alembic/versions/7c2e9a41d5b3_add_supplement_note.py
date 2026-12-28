@@ -9,7 +9,7 @@ columns; a SEMANTIC_FK edge a Supplement stated is recorded as method
 'supplement', and a SqlAttribute it defined as source 'supplement'.
 
 Revision ID: 7c2e9a41d5b3
-Revises: 9551aa9edbb4
+Revises: e2a9c4f7b318
 Create Date: 2026-12-22 19:30:00.000000
 
 """
@@ -22,7 +22,7 @@ import sqlalchemy as sa
 
 # revision identifiers, used by Alembic.
 revision: str = "7c2e9a41d5b3"
-down_revision: Union[str, Sequence[str], None] = "9551aa9edbb4"
+down_revision: Union[str, Sequence[str], None] = "e2a9c4f7b318"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

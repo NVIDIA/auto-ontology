@@ -423,6 +423,7 @@ def test_keys_views_and_queries(fake: SimpleNamespace) -> None:
         "referenced_schema",
         "referenced_table",
         "referenced_column",
+        "constraint_name",
     ]
     assert len(fks) == 3
     assert fks.iloc[0].tolist() == [
@@ -432,6 +433,7 @@ def test_keys_views_and_queries(fake: SimpleNamespace) -> None:
         "demo",
         "Customers",
         "Id",
+        "fk",
     ]
     views = db.get_views()
     assert views.iloc[0].tolist() == ["demo", "OrderView", "create view ..."]
@@ -1059,7 +1061,7 @@ def test_a_schemaless_engine_shows_the_catalog_but_never_sends_it_as_a_schema(
     pks = db.get_pks()
     assert pks.to_records(index=False).tolist()[0][:3] == ("shop", "Customers", "Id")
     fks = db.get_fks()
-    assert fks.iloc[0].tolist()[3:] == ["shop", "Customers", "Id"]
+    assert fks.iloc[0].tolist()[3:] == ["shop", "Customers", "Id", "fk"]
     key_calls = [
         kwargs
         for name, kwargs in schemaless.conn.catalog_calls
