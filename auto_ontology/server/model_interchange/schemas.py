@@ -135,6 +135,9 @@ class ModelTerm(BaseModel):
     id: str
     name: str = ""
     description: str = ""
+    # None when the document says nothing about them, as one exported before
+    # this field existed: a replace import then keeps the stored synonyms.
+    synonyms: list[str] | None = None
     generation_status: Literal["generated", "fallback"] = "generated"
     generation_note: str | None = None
     represents: list[str] = Field(default_factory=list)

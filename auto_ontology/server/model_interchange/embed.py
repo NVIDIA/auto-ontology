@@ -154,11 +154,12 @@ def build_column_attribute_semantic_rows(
     is_unique: bool,
     sample_values: list[Any] | None,
     schema_name: str | None = None,
+    term_synonyms: list[str] | None = None,
 ) -> list[dict[str, Any]]:
     """Build semantic-layer embed rows for a ColumnAttribute."""
     return _build_rows(
         database_name,
-        {},
+        {"synonyms": term_synonyms or []},
         [
             {
                 "name": name,
