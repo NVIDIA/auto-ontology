@@ -291,6 +291,9 @@ def start_upload(
     (``conversation_upload.source_version``). Replacing a row that holds a
     newer one is refused, superseded, under the row's lock: the write would put
     back an older copy of what the row already has.
+
+    ``graph_built_at`` is cleared, which :func:`request_rebuild` does not do:
+    that is how the build tells which of the two it is for.
     """
     values = {
         "file_name": file_name,
@@ -739,7 +742,10 @@ def request_rebuild(upload_id: str) -> dict[str, Any] | None:
     :class:`NotBuildableError` when its ingest never finished: there are no
     turns to build from, and the remedy is uploading it again. One already
     waiting is left as it is. Back at ``ingested``, a graph already built
-    still answers until the new build replaces it.
+    still answers until the new build replaces it, and ``graph_built_at`` is
+    kept, so the build writes every note again. A row not built since its
+    upload, waiting or failed, has none: that build keeps the notes on
+    unchanged turns.
     """
     with write_transaction():
         locked = _lock_upload_by_id(upload_id)

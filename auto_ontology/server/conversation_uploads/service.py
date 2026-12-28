@@ -29,6 +29,9 @@ never read one back.
 
 **The graph** is built after the upload returns, by the ingestion service: an
 ``ingested`` upload is waiting for it, and the service is nudged to start.
+Replacing a transcript drops the graph and notes it had, unless every stored
+turn is unchanged and new ones only follow them: then both keep answering, a
+few turns behind, until the build replaces them.
 """
 
 from __future__ import annotations
@@ -44,6 +47,7 @@ from typing import Any
 from auto_ontology.conversations import (
     Conversation,
     Turn,
+    only_adds_turns,
     run_conversation_ingest,
     turns_from_messages,
     turns_from_sessions,
@@ -498,7 +502,9 @@ def _ingest(
     upload = started.upload
     expected = sum(1 for turn in turns if _has_text(turn))
     try:
-        if started.replacing:
+        # Turns only added at the end leave the graph and notes true, only
+        # behind: they answer until the build this queues replaces them.
+        if started.replacing and not only_adds_turns(scope, transcript, turns):
             _forget_graph(scope, transcript)
         embedded = run_conversation_ingest(
             Conversation(
@@ -560,10 +566,11 @@ def rebuild_conversation_graph(upload_id: str) -> dict[str, Any] | None:
 
 
 def _forget_graph(database_name: str, conversation_id: str) -> None:
-    """Drop the graph and notes of a transcript about to be re-ingested.
+    """Drop the graph and notes of a transcript about to be written differently.
 
-    Both cite turns by index and a re-ingest renumbers them, so until a
-    rebuild they would send retrieval to the wrong turns. None is better.
+    Both cite turns by index and quote what they said, so once a stored turn
+    is edited, moved or gone they would, until a rebuild, send retrieval to
+    the wrong turns or repeat text that was removed. None is better.
     """
     removed = uploads_dal.delete_conversation_graph(database_name, conversation_id)
     _forget_vectors(database_name, conversation_id, include_turns=False)

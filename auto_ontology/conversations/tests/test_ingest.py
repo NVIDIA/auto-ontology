@@ -24,6 +24,7 @@ import pytest
 from auto_ontology.catalog.constants import Labels
 from auto_ontology.conversations.ingest import (
     ingest_conversation,
+    only_adds_turns,
     run_conversation_ingest,
 )
 from auto_ontology.conversations.model import Conversation, Turn
@@ -79,6 +80,7 @@ def upserts() -> Iterator[list[tuple[Any, ...]]]:
             ],
         ),
         patch("auto_ontology.conversations.ingest._stored_turns", return_value={}),
+        patch("auto_ontology.conversations.ingest._delete_notes"),
     ):
         yield calls
 
@@ -129,6 +131,53 @@ def test_the_same_transcript_again_keeps_its_notes(upserts: list) -> None:
         ingest_conversation(same, database_name="beam_42")
 
     delete.assert_not_called()
+
+
+def test_a_turn_put_between_stored_ones_loses_the_notes(upserts: list) -> None:
+    """Every stored turn is unchanged, and the note on the stretch is not."""
+    stored = _stored(_conversation(3))
+    del stored[1]
+    with (
+        patch("auto_ontology.conversations.ingest._stored_turns", return_value=stored),
+        patch("auto_ontology.conversations.ingest._delete_notes") as delete,
+    ):
+        ingest_conversation(_conversation(3), database_name="beam_42")
+
+    delete.assert_called_once_with("db-1", "42")
+
+
+def test_the_first_turns_of_a_transcript_lose_any_notes_already_there(
+    upserts: list,
+) -> None:
+    with (
+        patch("auto_ontology.conversations.ingest._stored_turns", return_value={}),
+        patch("auto_ontology.conversations.ingest._delete_notes") as delete,
+    ):
+        ingest_conversation(_conversation(3), database_name="beam_42")
+
+    delete.assert_called_once_with("db-1", "42")
+
+
+@pytest.mark.parametrize(
+    ("stored", "added_only"), [(2, True), (4, True), (5, False), (0, False)]
+)
+def test_only_turns_past_the_stored_ones_are_an_addition(
+    stored: int, added_only: bool
+) -> None:
+    """No stored turns is not one: nothing says what a leftover graph was built on."""
+    with (
+        patch("auto_ontology.conversations.ingest.resolve_id", return_value="db-1"),
+        patch(
+            "auto_ontology.conversations.ingest._stored_turns",
+            return_value=_stored(_conversation(stored)),
+        ),
+    ):
+        assert only_adds_turns("beam_42", "42", _conversation(4).turns) is added_only
+
+
+def test_turns_for_a_database_that_is_not_there_are_not_an_addition() -> None:
+    with patch("auto_ontology.conversations.ingest.resolve_id", return_value=None):
+        assert not only_adds_turns("gone", "42", _conversation(1).turns)
 
 
 def test_turns_the_new_transcript_lacks_are_deleted(upserts: list) -> None:
