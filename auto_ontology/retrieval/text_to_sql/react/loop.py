@@ -313,6 +313,14 @@ def submit(
                     db_response = response_for_frame(sql, connector, measured.frame)
                 except Exception as exc:  # noqa: BLE001 — preserve the ordinary SQL error path
                     logger.warning("ReAct count verification failed", exc_info=True)
+                    if (
+                        isinstance(exc, TimeoutError)
+                        or getattr(exc, "sqlstate", None) == "57014"
+                    ):
+                        return (
+                            "Not accepted. Count unverified: the query timed out or was canceled. No count was confirmed.",
+                            None,
+                        )
                     db_response = QueryResponse(
                         result=None, sliced=False, error=str(exc)
                     )

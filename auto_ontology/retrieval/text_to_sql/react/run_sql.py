@@ -519,8 +519,8 @@ def count_witness(
     while alias in names:
         suffix += 1
         alias = f"__ao_entities_{suffix}"
-    # COUNT(column) excludes NULLs, including null-extended outer rows.
-    # Count distinct parents over exactly those same contributing rows.
+    # Nullable payloads are not evidence that a qualifying parent is missing.
+    # For a detail count on a parent-preserving join, test the joined key.
     parent = key.sql(dialect=dialect, comments=False)
     argument = projection.unalias().this
     contributing_key = parent
@@ -531,8 +531,20 @@ def count_witness(
             or argument.catalog
         ):
             return None
-        value = argument.sql(dialect=dialect, comments=False)
-        contributing_key = f"CASE WHEN {value} IS NOT NULL THEN {parent} END"
+        if joins[0].side and _requires_parent(statement, finding.detail_alias):
+            if not argument.table:
+                return None
+            if argument.table.lower() == finding.detail_alias.lower():
+                detail = [
+                    node
+                    for node in condition.find_all(exp.Column)
+                    if node.table.lower() == finding.detail_alias.lower()
+                    and node.name.lower() == finding.key.lower()
+                ]
+                if not detail or any(node != detail[0] for node in detail):
+                    return None
+                value = detail[0].sql(dialect=dialect, comments=False)
+                contributing_key = f"CASE WHEN {value} IS NOT NULL THEN {parent} END"
     comparison = f"COUNT(DISTINCT {contributing_key})"
     if dialect == "sqlite":
         # A declared SQLite PRIMARY KEY can contain NULL. A negative sentinel

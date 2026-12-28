@@ -1421,6 +1421,40 @@ def test_count_witness_uses_only_contributing_rows(
     assert len(measured.connectors[0].executed) == 1
 
 
+@pytest.mark.parametrize("argument", ["o.zone", "l.status"])
+@pytest.mark.parametrize("cached", [True, False])
+def test_nullable_payload_cannot_hide_a_qualifying_parent(
+    measured: ToolContext, argument: str, cached: bool
+) -> None:
+    db = measured.connectors[0]
+    db._conn.execute("UPDATE orders SET zone=NULL WHERE id=2")
+    db._conn.execute("UPDATE lines SET status=NULL WHERE line_no=13")
+    measured.question = "Count orders with lines"
+    sql = f"SELECT COUNT({argument}) AS n FROM orders o JOIN lines l ON l.order_ref=o.id WHERE l.line_no IN (12,13)"
+    if cached:
+        run_sql_module.run_sql(measured, sql)
+    measured.last_answer_attempt = True
+    note, answer = loop.submit(measured, sql)
+    assert answer is None and "distinct parent count" in note
+    assert len(db.executed) == 1
+
+
+def test_verification_timeout_reports_unverified_without_retry(
+    measured: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    attempts = []
+
+    def timeout(sql: str, **kwargs: Any) -> None:
+        attempts.append(sql)
+        raise TimeoutError("statement timeout")
+
+    monkeypatch.setattr(measured.connectors[0], "execute", timeout)
+    measured.last_answer_attempt = True
+    note, answer = loop.submit(measured, "SELECT COUNT(*) AS n" + JOINED)
+    assert answer is None and "unverified" in note.lower()
+    assert len(attempts) == 1
+
+
 def test_sqlite_nullable_key_cannot_supply_a_verdict(measured: ToolContext) -> None:
     measured.question = "Count orders with zone A"
     measured.connectors = [
