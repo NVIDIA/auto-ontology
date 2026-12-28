@@ -19,6 +19,7 @@ import time
 from contextlib import suppress
 from pathlib import Path
 
+import pypdfium2 as pdfium
 import pytest
 
 from auto_ontology.documents import sandbox
@@ -52,6 +53,15 @@ if "auto_ontology.documents.sandbox" in " ".join(sys.orig_argv):
 
         def parse(self, path):
             script = path.read_text()
+            if script == "environment":
+                return ParsedDocument(
+                    file_type=self.file_type,
+                    elements=tuple(
+                        Element(ElementKind.PARAGRAPH, f"{name}={value}")
+                        for name, value in os.environ.items()
+                    ),
+                    parser="fake", parser_version="1",
+                )
             if script == "refuse":
                 raise InvalidFileError("Line 3, column 7: broken")
             if script == "bug":
@@ -247,3 +257,80 @@ def test_what_a_parser_started_dies_when_the_parser_ends_by_itself(
 
     time.sleep(3.5)
     assert not survived.exists()
+
+
+def test_the_child_gets_the_parsers_settings_and_no_other_secret(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for name in ("POSTGRES_PASSWORD", "AUTH_SECRET", "EMBED_API_KEY", "VAULT_TOKEN"):
+        monkeypatch.setenv(name, "not-for-the-child")
+    monkeypatch.delenv("PARSE_API_KEY", raising=False)
+    monkeypatch.setenv("DEFAULT_MODELS_API_KEY", "shared-key")
+    monkeypatch.setenv("PARSE_ENDPOINT", "http://reader")
+    monkeypatch.setenv("https_proxy", "http://proxy")
+
+    _, chunks = _parse(_file(tmp_path, "environment"), FileType.TXT)
+
+    text = "\n".join(chunk.content for chunk in chunks)
+    assert "not-for-the-child" not in text
+    assert "DEFAULT_MODELS_API_KEY" not in text
+    assert "PARSE_API_KEY=shared-key" in text
+    assert "PARSE_ENDPOINT=http://reader" in text
+    assert "https_proxy=http://proxy" in text
+
+
+def _pdf(path: Path, pages: int) -> Path:
+    document = pdfium.PdfDocument.new()
+    for _ in range(pages):
+        document.new_page(100, 100)
+    document.save(path)
+    document.close()
+    return path
+
+
+def test_a_pdfs_pages_are_counted(tmp_path: Path) -> None:
+    assert sandbox.count_pdf_pages(_pdf(tmp_path / "a.pdf", 3)) == 3
+
+
+def test_a_broken_pdf_is_refused(tmp_path: Path) -> None:
+    path = tmp_path / "a.pdf"
+    path.write_bytes(b"%PDF-1.7\nnothing")
+
+    with pytest.raises(InvalidFileError, match="damaged"):
+        sandbox.count_pdf_pages(path)
+
+
+@pytest.mark.parametrize(
+    ("raw", "file_type", "expected"),
+    [
+        (b'[{"role": "user", "content": "hi"}]', FileType.JSON, True),
+        (b'{"orders": [1, 2]}', FileType.JSON, False),
+        (b'[{"role": "user", "content": "hi"}]', FileType.TXT, True),
+        (b"[just notes", FileType.MD, False),
+    ],
+)
+def test_a_transcript_is_found(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    raw: bytes,
+    file_type: FileType,
+    expected: bool,
+) -> None:
+    # The fake parsers hide a module this check reads.
+    monkeypatch.delenv("PYTHONPATH")
+    path = tmp_path / "upload"
+    path.write_bytes(raw)
+
+    assert sandbox.file_holds_transcript(path, file_type) is expected
+
+
+def test_a_check_has_a_time_limit_of_its_own(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(sandbox, "_CHECK_TIMEOUT_SECONDS", 1)
+    monkeypatch.setitem(os.environ, "PYTHONPATH", str(tmp_path / "slow"))
+    (tmp_path / "slow").mkdir()
+    (tmp_path / "slow" / "sitecustomize.py").write_text("import time; time.sleep(30)")
+
+    with pytest.raises(ParseFailedError, match="longer than 1 seconds"):
+        sandbox.count_pdf_pages(_pdf(tmp_path / "a.pdf", 1))

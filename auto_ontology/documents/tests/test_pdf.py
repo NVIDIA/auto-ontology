@@ -12,6 +12,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 import httpx
+import pypdfium2.raw as pdfium_c
 import pytest
 from PIL import Image, ImageOps
 
@@ -22,7 +23,8 @@ from auto_ontology.documents.errors import (
 )
 from auto_ontology.documents.model import FileType
 from auto_ontology.documents.parsers import create_parser, nemotron_parse, pdf
-from auto_ontology.documents.parsers.pdf import PdfParser, count_pages
+from auto_ontology.documents.parsers.pdf import PdfParser
+from auto_ontology.documents.parsers.pdf_file import count_pages, open_pdf
 
 Handler = Callable[[httpx.Request], httpx.Response]
 
@@ -300,8 +302,8 @@ def test_a_pdf_that_needs_a_password_is_refused(tmp_path: Path) -> None:
 
 def test_a_pdf_that_only_restricts_copying_is_read(tmp_path: Path) -> None:
     path = _pdf(tmp_path / "a.pdf", ["one", ""], user_password=b"")
-    with pdf._open(path) as document:
-        assert pdf.pdfium_c.FPDF_GetSecurityHandlerRevision(document) == 2
+    with open_pdf(path) as document:
+        assert pdfium_c.FPDF_GetSecurityHandlerRevision(document) == 2
         assert [number for number, _ in pdf._page_images(document)] == [1]
     assert count_pages(path) == 2
 

@@ -13,10 +13,8 @@ while it is processed. Nothing is recorded for a file refused here.
 
 from __future__ import annotations
 
-import json
 import logging
 import tempfile
-import threading
 import unicodedata
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
@@ -24,7 +22,6 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any, BinaryIO
 
-from auto_ontology.conversations.transcript import is_transcript
 from auto_ontology.dal import documents as documents_dal
 from auto_ontology.dal.documents import DeletedDocument, DocumentInProgressError
 from auto_ontology.dal.uploaded_files import (
@@ -37,6 +34,8 @@ from auto_ontology.documents import limits
 from auto_ontology.documents.detect import detect_file_type
 from auto_ontology.documents.errors import InvalidFileError, ParserUnavailableError
 from auto_ontology.documents.model import FileType
+from auto_ontology.documents.sandbox import count_pdf_pages, file_holds_transcript
+from auto_ontology.documents.transcripts import holds_transcript
 from auto_ontology.server.conversation_uploads import service as conversations
 from auto_ontology.server.ingestion import proxy as ingestion
 
@@ -54,9 +53,6 @@ __all__ = [
 ]
 
 _COPY_BYTES = 1024 * 1024
-
-#: pdfium is not thread-safe, and uploads are handled on several threads.
-_pdfium = threading.Lock()
 
 
 class FileTooLargeError(Exception):
@@ -102,15 +98,14 @@ def upload_file(
     """
     file_type = detect_file_type(path, file_name)
     if file_type in (FileType.JSON, FileType.TXT, FileType.MD):
-        raw = path.read_bytes()
-        if _holds_transcript(raw, file_type):
-            if len(raw) > conversations.MAX_UPLOAD_BYTES:
+        if _is_transcript(path, file_type):
+            if path.stat().st_size > conversations.MAX_UPLOAD_BYTES:
                 raise FileTooLargeError(
                     "A conversation transcript can be at most "
                     f"{conversations.MAX_UPLOAD_BYTES} bytes."
                 )
             upload = conversations.upload_conversation(
-                raw=raw,
+                raw=path.read_bytes(),
                 file_name=file_name,
                 conversation_id=conversation_id,
                 replace=replace,
@@ -139,23 +134,15 @@ def upload_file(
     return Upload(public_document(queued.document), 202 if queued.created else 200)
 
 
-def _holds_transcript(raw: bytes, file_type: FileType) -> bool:
-    """Whether *raw* is a transcript, which chat exports also save as txt or md.
+def _is_transcript(path: Path, file_type: FileType) -> bool:
+    """Whether the file is a transcript. Raises for json that is not valid.
 
-    Raises :class:`InvalidFileError` for a json file that is not valid JSON. In
-    the other two that is no fault: most of them are not JSON at all.
+    One over a transcript's limit is parsed in a child process. As objects it
+    can take gigabytes, and parsing it here would hold up every other request.
     """
-    if file_type is FileType.JSON:
-        # Imported here, as the parser is of no use to any other route.
-        from auto_ontology.documents.parsers.json_file import load_json
-
-        return is_transcript(load_json(raw))
-    try:
-        text = raw.decode("utf-8-sig").lstrip()
-        # Every transcript is an object or a list; prose is not worth parsing.
-        return text.startswith(("{", "[")) and is_transcript(json.loads(text))
-    except (ValueError, RecursionError):
-        return False
+    if path.stat().st_size > conversations.MAX_UPLOAD_BYTES:
+        return file_holds_transcript(path, file_type)
+    return holds_transcript(path.read_bytes(), file_type)
 
 
 def _bare_name(file_name: str) -> str:
@@ -183,15 +170,12 @@ def _bare_name(file_name: str) -> str:
 
 def _check_pdf(path: Path) -> None:
     """Refuse a pdf that could only fail, before it is queued."""
-    from auto_ontology.documents.parsers.pdf import count_pages
-
     if FileType.PDF.value.upper() in unavailable_types():
         raise ParserUnavailableError(
             "Reading pdf files is not set up here. An administrator should set "
             "PARSE_ENDPOINT, PARSE_MODEL and PARSE_API_KEY."
         )
-    with _pdfium:
-        pages = count_pages(path)
+    pages = count_pdf_pages(path)
     if pages > limits.max_pdf_pages():
         raise InvalidFileError(
             f"The pdf has {pages} pages, and the limit is {limits.max_pdf_pages()}. "

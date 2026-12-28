@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import sys
 import types
+from collections.abc import Iterator
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from typing import Any
@@ -20,6 +21,7 @@ from unittest.mock import MagicMock
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from starlette.datastructures import UploadFile
 
 from auto_ontology.dal.conversation_uploads import DeletedUpload
 from auto_ontology.dal.documents import DeletedDocument, DocumentInProgressError
@@ -230,6 +232,44 @@ def test_a_file_over_the_limit_is_refused_before_parsing(
 
     assert _post(client).status_code == 413
     upload.assert_not_called()
+
+
+def test_a_body_far_over_the_limit_is_read_but_not_stored(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Stored, it would fill the disk before the handler could refuse it."""
+    monkeypatch.setenv("DOCUMENTS_MAX_UPLOAD_BYTES", "4")
+    stored = 0
+    write = UploadFile.write
+
+    async def counted(file: UploadFile, data: bytes) -> None:
+        nonlocal stored
+        stored += len(data)
+        await write(file, data)
+
+    monkeypatch.setattr(UploadFile, "write", counted)
+    sent = 0
+
+    def body() -> Iterator[bytes]:
+        nonlocal sent
+        yield (
+            b'--b\r\nContent-Disposition: form-data; name="file"; filename="a.txt"\r\n\r\n'
+        )
+        for _ in range(64):
+            sent += 1
+            yield b"a" * 65536
+        yield b"\r\n--b--\r\n"
+
+    response = client.post(
+        "/api/documents",
+        content=body(),
+        headers={"Content-Type": "multipart/form-data; boundary=b"},
+    )
+
+    assert response.status_code == 413
+    assert response.json()["detail"] == "The file is larger than 4 bytes."
+    assert sent == 64
+    assert stored <= 1024 * 1024
 
 
 @pytest.mark.parametrize(

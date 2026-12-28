@@ -193,6 +193,22 @@ def test_a_transcript_has_a_lower_limit_of_its_own(
     send.assert_called_once()
 
 
+def test_json_too_large_for_a_transcript_is_not_parsed_in_this_process(
+    ingest: MagicMock, send: MagicMock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    raw = json.dumps({"orders": list(range(20))}).encode()
+    monkeypatch.setattr(service, "holds_transcript", MagicMock(return_value=False))
+
+    monkeypatch.setattr(conversations, "MAX_UPLOAD_BYTES", len(raw))
+    _upload(raw, "data.json")
+    service.holds_transcript.assert_called_once()
+
+    monkeypatch.setattr(conversations, "MAX_UPLOAD_BYTES", len(raw) - 1)
+    _upload(raw, "data.json")
+    service.holds_transcript.assert_called_once()
+    assert send.call_count == 2
+
+
 def test_broken_json_is_refused_with_its_place(
     ingest: MagicMock, send: MagicMock
 ) -> None:

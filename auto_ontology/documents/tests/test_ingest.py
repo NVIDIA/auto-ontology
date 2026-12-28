@@ -83,6 +83,7 @@ class FakeDal:
             "replaces_id": None,
             "embedding_model": None,
             "error": None,
+            "attempts": 1,
             **values,
         }
         self.documents[document_id] = row
@@ -449,6 +450,18 @@ def test_a_missing_file_asks_for_another_upload(world: World) -> None:
 
     assert row is not None
     assert row["error"] == ingest.UPLOAD_LOST
+
+
+def test_a_file_that_keeps_killing_its_worker_is_given_up(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    last = world.run(world.dal.add("last try", attempts=ingest.MAX_ATTEMPTS))
+    monkeypatch.setattr(ingest, "parse_file", lambda *_, **__: pytest.fail("read"))
+    row = world.run(world.dal.add("over", attempts=ingest.MAX_ATTEMPTS + 1))
+
+    assert last is not None and last["status"] == "ready"
+    assert row is not None
+    assert (row["status"], row["error"]) == ("failed", ingest.GAVE_UP)
 
 
 def test_a_file_without_text_fails(world: World) -> None:

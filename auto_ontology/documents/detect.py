@@ -34,6 +34,9 @@ _TEXT_TYPES = {
     ".json": FileType.JSON,
 }
 
+#: How far into a file pdfium looks for the header.
+_PDF_HEADER_WITHIN = 1024
+
 _ZIP_MAGIC = b"PK\x03\x04"
 _ZIP_ENTRY_MAGIC = b"PK\x01\x02"
 _OLE_MAGIC = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
@@ -83,7 +86,15 @@ def detect_file_type(path: Path, file_name: str) -> FileType:
             "Older Office formats are not supported. Save the file as docx or "
             "pptx and upload it again."
         )
+    # Some programs write a few bytes before the header, and readers allow it.
+    # Only for a name that says pdf: text may quote the header.
+    if _is_named_pdf(file_name) and b"%PDF-" in raw[:_PDF_HEADER_WITHIN]:
+        return FileType.PDF
     return _text_type(raw, file_name)
+
+
+def _is_named_pdf(file_name: str) -> bool:
+    return PurePosixPath(file_name).suffix.lower() == ".pdf"
 
 
 def _office_type(path: Path, raw: bytes) -> FileType:

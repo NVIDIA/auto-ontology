@@ -37,6 +37,7 @@ from auto_ontology.dal.uploaded_files import CONVERSATION, DOCUMENT
 from auto_ontology.documents.errors import DocumentError
 from auto_ontology.server.conversation_uploads import service as conversations
 from auto_ontology.server.documents import service
+from auto_ontology.server.documents.body_limit import BoundedUploadRoute
 from auto_ontology.server.identity import resolve_internal_user
 from auto_ontology.server.ingestion.proxy import (
     DocumentRefusedError,
@@ -53,7 +54,7 @@ from auto_ontology.server.responses import (
     UploadedFileResponse,
 )
 
-router = APIRouter()
+router = APIRouter(route_class=BoundedUploadRoute)
 
 #: Uploading and deleting write memory other chats read from, so
 #: they are an admin's: no owner group can grant them on one row.

@@ -912,6 +912,9 @@ document = Table(
     Column("claimed_at", DateTime(timezone=True), nullable=True),
     # Refreshed by the worker; one that stopped was left by a process that died.
     Column("heartbeat_at", DateTime(timezone=True), nullable=True),
+    # How many times a worker took the row. A file that kills its worker is
+    # taken again by the next one, and this is what ends that.
+    Column("attempts", Integer, nullable=False, server_default=text("0")),
     CheckConstraint(
         "status IN ({})".format(
             ", ".join(f"'{status.value}'" for status in DocumentStatus)

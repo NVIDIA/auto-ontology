@@ -53,6 +53,24 @@ def test_a_pdf_is_known_by_its_content(upload) -> None:
     assert detect_file_type(upload(b"%PDF-1.7\n"), "a.txt") is FileType.PDF
 
 
+@pytest.mark.parametrize("lead", [b"\n", b"\xef\xbb\xbf", b"junk\r\n", b" " * 1000])
+def test_a_pdf_may_have_bytes_before_its_header(upload, lead: bytes) -> None:
+    path = upload(lead + b"%PDF-1.7\n")
+
+    assert detect_file_type(path, "a.PDF") is FileType.PDF
+
+
+def test_text_that_quotes_a_pdf_header_is_still_text(upload) -> None:
+    path = upload(b"A pdf starts with %PDF-1.7")
+
+    assert detect_file_type(path, "a.md") is FileType.MD
+
+
+def test_a_header_too_far_in_is_not_a_pdf(upload) -> None:
+    with pytest.raises(UnsupportedFileError):
+        detect_file_type(upload(b" " * 1024 + b"%PDF-1.7\n"), "a.pdf")
+
+
 @pytest.mark.parametrize(
     ("name", "expected"),
     [

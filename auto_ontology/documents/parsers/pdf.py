@@ -11,11 +11,9 @@ one left out would be missing without anyone being told.
 from __future__ import annotations
 
 from collections.abc import Iterator
-from contextlib import contextmanager
 from pathlib import Path
 
 import pypdfium2 as pdfium
-import pypdfium2.raw as pdfium_c
 from PIL import Image
 
 from auto_ontology.documents.errors import InvalidFileError, ParseFailedError
@@ -36,30 +34,7 @@ from auto_ontology.documents.parsers.nemotron_parse import (
     parse_model,
     to_elements,
 )
-
-
-@contextmanager
-def _open(path: Path) -> Iterator[pdfium.PdfDocument]:
-    try:
-        document = pdfium.PdfDocument(path)
-    except pdfium.PdfiumError as exc:
-        if exc.err_code == pdfium_c.FPDF_ERR_PASSWORD:
-            raise InvalidFileError(
-                "This pdf is password-protected. Upload a copy without a password."
-            ) from exc
-        raise InvalidFileError("This pdf is damaged and cannot be opened.") from exc
-    try:
-        # One that opens without a password but restricts printing or copying
-        # is read like any other: whoever uploads it can already read it.
-        yield document
-    finally:
-        document.close()
-
-
-def count_pages(path: Path) -> int:
-    """How many pages the pdf at *path* has, without reading any of them."""
-    with _open(path) as document:
-        return len(document)
+from auto_ontology.documents.parsers.pdf_file import open_pdf
 
 
 class PdfParser:
@@ -70,7 +45,7 @@ class PdfParser:
 
     def parse(self, path: Path) -> ParsedDocument:
         elements: list[Element] = []
-        with ParseClient() as client, _open(path) as document:
+        with ParseClient() as client, open_pdf(path) as document:
             page_count = len(document)
             if page_count > max_pdf_pages():
                 raise InvalidFileError(

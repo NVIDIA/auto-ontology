@@ -394,6 +394,8 @@ def claim_next_document(*, stale_after_seconds: float) -> dict[str, Any] | None:
     The row carries ``stale_chunk_ids``: chunks an earlier attempt stored, whose
     vectors the caller deletes before it stores its own. They are kept until
     :func:`store_chunks`, so an attempt that dies first leaves them to be found.
+
+    ``attempts`` counts this one. Giving up is the caller's to decide.
     """
     waiting = (
         select(s.document.c.id)
@@ -421,6 +423,7 @@ def claim_next_document(*, stale_after_seconds: float) -> dict[str, Any] | None:
                 status=DocumentStatus.PARSING.value,
                 claimed_at=func.clock_timestamp(),
                 heartbeat_at=func.now(),
+                attempts=s.document.c.attempts + 1,
             )
             .returning(s.document.c.id)
         )

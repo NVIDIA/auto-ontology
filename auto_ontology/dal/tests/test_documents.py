@@ -373,6 +373,16 @@ def test_a_document_is_claimed_again_only_once_its_heartbeat_lapses(
     assert _claim(attempt)["claimed_at"] > attempt["claimed_at"]
 
 
+def test_every_start_is_counted_and_an_update_starts_from_none(scope: str) -> None:
+    first = _claim(_create(scope))
+    _lapse(first)
+    second = _claim(first)
+    assert (first["attempts"], second["attempts"]) == (1, 2)
+    assert _finish(second)
+
+    assert _create(scope, sha256="b", replace=True)["attempts"] == 0
+
+
 @pytest.mark.parametrize(
     "write",
     [

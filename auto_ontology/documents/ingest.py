@@ -47,6 +47,13 @@ logger = logging.getLogger(__name__)
 __all__ = ["UPLOAD_LOST", "run_document_ingest"]
 
 UPLOAD_LOST = "Upload lost, please upload again."
+#: How often a document is started. One that ends in an error is not started
+#: again, so a second start means the process died, perhaps because of the file.
+MAX_ATTEMPTS = 3
+GAVE_UP = (
+    f"Processing stopped unexpectedly {MAX_ATTEMPTS} times. The file may be too "
+    "large or complex to read: split it, or save it again, and upload it."
+)
 _UNEXPECTED = "The document could not be processed. Please upload it again."
 
 
@@ -99,6 +106,8 @@ def _ingest(
     from auto_ontology.dal import documents as dal
     from auto_ontology.vdb import get_document_vdb
 
+    if document["attempts"] > MAX_ATTEMPTS:
+        raise DocumentError(GAVE_UP)
     if not path.exists():
         raise DocumentError(UPLOAD_LOST)
     parsed, chunks = parse_file(
