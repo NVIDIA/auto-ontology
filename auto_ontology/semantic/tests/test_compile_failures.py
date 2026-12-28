@@ -76,6 +76,25 @@ def test_later_stages_still_run_then_the_failure_is_raised(
     assert "finished with 1 failed table(s)" in caplog.text
 
 
+def test_compile_does_not_attach_columns_with_inconclusive_key_checks(
+    monkeypatch: pytest.MonkeyPatch, stages: dict[str, MagicMock]
+) -> None:
+    monkeypatch.setattr(
+        compile_mod, "compile_semantic_layer", lambda *_args, **_kwargs: 1
+    )
+    monkeypatch.setattr(compile_mod, "is_flag_enabled", lambda _key: False)
+
+    def defer(_database: str, *, deferred_column_ids: set[str], **_kw: Any) -> int:
+        deferred_column_ids.add("retryable")
+        return 0
+
+    stages["resolve_semantic_fks"].side_effect = defer
+    assert compile_mod.run_semantic_compilation("wwi") == 1
+    assert stages["attach_unmatched_fk_columns"].call_args.kwargs[
+        "deferred_column_ids"
+    ] == frozenset({"retryable"})
+
+
 def test_fk_stages_skip_tables_that_failed_compilation(
     monkeypatch: pytest.MonkeyPatch, stages: dict[str, MagicMock]
 ) -> None:

@@ -214,6 +214,20 @@ def test_table_without_a_term_gets_one(store) -> None:
     store["merge"].assert_not_called()
 
 
+def test_inconclusive_column_is_left_unlinked(store: dict[str, MagicMock]) -> None:
+    deferred = {**_unlinked("employees", "manager_id"), "id": "deferred"}
+    other = {**_unlinked("employees", "department_id"), "id": "ready"}
+    store["unlinked"].return_value = [deferred, other]
+    with patch(f"{_MODULE}._attach_table", return_value=1) as attach:
+        assert (
+            unmatched_fks.attach_unmatched_fk_columns(
+                "hr", deferred_column_ids=frozenset({"deferred"})
+            )
+            == 1
+        )
+    assert attach.call_args.args[1] == {"department_id"}
+
+
 def test_nothing_unlinked_writes_nothing(store) -> None:
     store["unlinked"].return_value = []
 

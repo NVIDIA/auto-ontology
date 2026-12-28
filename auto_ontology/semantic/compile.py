@@ -158,8 +158,11 @@ def _run_semantic_compilation(
         logger.info("=" * 60)
         logger.info("Resolving semantic FK edges…")
         logger.info("=" * 60)
+        deferred_fk_columns: set[str] = set()
         fk_count = resolve_semantic_fks(
-            database_name, excluded_table_ids=failed_table_ids
+            database_name,
+            excluded_table_ids=failed_table_ids,
+            deferred_column_ids=deferred_fk_columns,
         )
         logger.info("Semantic FK edges created: %d", fk_count)
 
@@ -172,6 +175,7 @@ def _run_semantic_compilation(
             embedder,
             domain_summary=summary,
             excluded_table_ids=failed_table_ids,
+            deferred_column_ids=frozenset(deferred_fk_columns),
         )
         logger.info("Unmatched FK columns attached: %d", unmatched_count)
 

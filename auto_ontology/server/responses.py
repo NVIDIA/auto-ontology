@@ -27,6 +27,11 @@ from auto_ontology.server.models import (
     ColumnAttribute,
     ColumnAttributeExplorationDetails,
     ColumnExplorationDetails,
+    SlackAvailableChannel,
+    SlackChannelSync,
+    SlackConnection,
+    SlackConnectionCreated,
+    SlackConnectionTest,
     CustomAnalysis,
     DataExplorationGraph,
     DatabaseSummary,
@@ -81,6 +86,12 @@ __all__ = [
     "ConnectionListResponse",
     "ConnectionResponse",
     "ConnectionTestResponse",
+    "SlackAvailableChannelListResponse",
+    "SlackChannelSyncListResponse",
+    "SlackChannelSyncResponse",
+    "SlackConnectionCreatedResponse",
+    "SlackConnectionListResponse",
+    "SlackConnectionTestResponse",
     "CustomAnalysisPageResponse",
     "CustomAnalysisResponse",
     "DataExplorationGraphResponse",
@@ -329,6 +340,14 @@ RulePageResponse = PagedListResponse[Rule]
 UploadedFileResponse = DataResponse[UploadedFile]
 DeletedFileResponse = DataResponse[DeletedFile]
 DocumentChunkPageResponse = PagedListResponse[DocumentChunk]
+
+# Slack
+SlackConnectionListResponse = ListResponse[SlackConnection]
+SlackConnectionCreatedResponse = DataResponse[SlackConnectionCreated]
+SlackConnectionTestResponse = DataResponse[SlackConnectionTest]
+SlackChannelSyncResponse = DataResponse[SlackChannelSync]
+SlackChannelSyncListResponse = ListResponse[SlackChannelSync]
+SlackAvailableChannelListResponse = ListResponse[SlackAvailableChannel]
 
 
 class DocumentSearchResponse(_Payload):

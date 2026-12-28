@@ -56,6 +56,8 @@ from auto_ontology.semantic.description_values import apply_description_values
 from auto_ontology.semantic.domain import DomainSummary
 from auto_ontology.semantic.embed import _MAX_EMBEDDED_JSON_SAMPLE_LEN, SemanticEmbedder
 from auto_ontology.semantic.fk_suggester import (
+    ColumnTableIndex,
+    KeyTableIndex,
     declared_pk_column_names,
     suggest_potential_foreign_keys,
 )
@@ -1688,6 +1690,22 @@ def _profile_columns(
     return profiling
 
 
+def _holds_each_value_once(
+    connector: "SQLDatabase", schema_name: str, table_name: str, column: str
+) -> bool | None:
+    """Whether *column* holds each non-null value once over its whole table.
+
+    ``None`` when the count could not run (see :func:`_table_distinct_ratios`).
+    """
+    ratio = _table_distinct_ratios(
+        connector,
+        table_name,
+        connector.qualify(schema_name or None, table_name),
+        [column],
+    ).get(column)
+    return None if ratio is None else ratio >= 1.0
+
+
 def process_table(
     table: dict[str, Any],
     ctx: dict[str, Any],
@@ -1705,8 +1723,21 @@ def process_table(
     detect_date_formats: bool = True,
     sample_values_from_descriptions: bool = False,
     commit_slot: AbstractContextManager[None] | None = None,
+    key_tables: KeyTableIndex | None = None,
+    column_tables: ColumnTableIndex | None = None,
+    same_name_keys: dict[tuple[str, str, str], bool | None] | None = None,
 ) -> ProcessTableResult:
     """Build taxonomy nodes for one table: Term and ColumnAttributes.
+
+    ``key_tables`` indexes the database's single-column-keyed tables by name
+    (see :func:`~auto_ontology.semantic.fk_suggester.build_key_table_index`),
+    so FK detection can nominate a column named after one of them.
+    ``column_tables`` indexes every table by its column names (see
+    :func:`~auto_ontology.semantic.fk_suggester.build_column_table_index`), so
+    it can nominate a repeating text column named like another table's, when
+    that column holds each value once. ``same_name_keys`` caches those checks
+    for the whole compile; without it, a connector, or ``probe_key_values``,
+    nothing is nominated.
 
     ``probe_distinct_values`` mirrors the "Distinct Column Sample Values" setting,
     read once per run by the caller. It gates only the per-column ``SELECT
@@ -1836,12 +1867,32 @@ def process_table(
 
     # --- FK detection (LLM + declared); results not written to the store ---
     declared_fks = ctx.get("fks", [])
+    is_same_name_key = None
+    # Only with validation on: a same-name nomination is linked on the
+    # strength of the value, join and meaning checks that validation runs.
+    if (
+        connector is not None
+        and probe_key_values
+        and probe_distinct_values
+        and same_name_keys is not None
+    ):
+        cache = same_name_keys
+
+        def is_same_name_key(schema: str, other: str, column: str) -> bool | None:
+            key = (schema, other, column)
+            if key not in cache:
+                cache[key] = _holds_each_value_once(connector, schema, other, column)
+            return cache[key]
+
     with _step(table_name, "Detecting foreign keys"):
         fk_suggestions = suggest_potential_foreign_keys(
             table,
             ctx,
             columns_profiling_samples,
             extract_description_values=values_from_descriptions,
+            key_tables=key_tables,
+            column_tables=column_tables,
+            is_same_name_key=is_same_name_key,
         )
     if values_from_descriptions and fk_suggestions.description_values:
         try:
@@ -1896,11 +1947,15 @@ def process_table(
     # Payload-bearing junctions are wider than the pure two-key shape handled
     # by the later bridge pass. Require both the conservative LLM decision and
     # structural evidence for at least two FK roles before persisting it.
+    # A name match alone nominates a column for resolution, not a role.
     if (
         mark_junction_tables
         and len(ctx.get("columns", [])) > 2
         and fk_suggestions.is_junction_table
-        and len(all_fk_names) >= 2
+        and len(
+            declared_fk_names | (suggested_fk_names - fk_suggestions.name_rule_only)
+        )
+        >= 2
     ):
         mark_table_as_junction(table_id)
         logger.info(

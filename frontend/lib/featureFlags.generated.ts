@@ -24,9 +24,9 @@ export const FEATURE_FLAG_DEFAULTS = {
 	semantic_compilation_enabled: false,
 	visualization_enabled: true,
 	kumo_prediction_enabled: false,
-	conversation_verify_enabled: false,
 	conversation_enabled: false,
 	app_conversation_enabled: false,
+	slack_conversation_enabled: false,
 	conversation_briefing_enabled: true,
 };
 
@@ -142,27 +142,27 @@ export const FEATURE_FLAG_DETAILS: Record<FeatureFlagKey, FeatureFlagDetails> = 
 		category: "Structured - Retrieval",
 		description: "Predictive questions via KumoRFM.",
 	},
-	conversation_verify_enabled: {
-		name: "Verify Conversation Memory",
-		group: "Retrieval",
-		category: "Conversations - population",
-		description: "Double-checks memory built from past conversations against the original turns. Slower builds.",
-	},
 	conversation_enabled: {
 		name: "Conversation Memory",
-		group: "Retrieval",
+		group: "Conversation Memory",
 		category: "Conversations - retrieval",
-		description: "Lets the chat agent answer from conversation memory: the asking user's own remembered app chats and the transcripts they uploaded, never another user's.",
+		description: "Lets the chat agent answer from conversation memory: the asking user's own remembered app chats, the transcripts they uploaded and the Slack channels they are in, never another user's. Memory is double-checked against the original turns as it is built, which makes builds slower.",
 	},
 	app_conversation_enabled: {
 		name: "Learn from App Chats",
-		group: "Retrieval",
+		group: "Conversation Memory",
 		category: "Conversations - population",
 		description: "Turns app chats into conversation memory for their database once a chat has had no new answers for 30 minutes. Each chat is recalled only for the user who had it: one user's questions, answers and SQL are never shown to another. Deleting a chat removes its memory.",
 	},
+	slack_conversation_enabled: {
+		name: "Learn from Slack Channels",
+		group: "Conversation Memory",
+		category: "Conversations - population",
+		description: "Learns the Slack channels turned on below into chat memory. A channel is recalled only for its members. The bot reads only channels it was invited to, never direct messages.",
+	},
 	conversation_briefing_enabled: {
 		name: "Conversation Overview",
-		group: "Retrieval",
+		group: "Conversation Memory",
 		category: "Conversations - retrieval",
 		description: "Writes dated notes on each past conversation when its memory is built, and lets the agent list its subjects, outline and notes before searching it.",
 	},

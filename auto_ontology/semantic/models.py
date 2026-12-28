@@ -193,6 +193,10 @@ class PotentialFkResult(BaseModel):
         default_factory=list,
         description="Suspected FK columns; empty when none apply.",
     )
+    name_rule_only: set[str] = Field(
+        default_factory=set,
+        description="Columns nominated solely by the table-name rule.",
+    )
     pk_column_names: list[str] = Field(
         default_factory=list,
         description="Columns inferred to be the table's own primary key.",

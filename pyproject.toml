@@ -70,6 +70,7 @@ dependencies = [
     "docling-slim[convert-core,format-html,format-office]>=2.159.2",
     "pypdfium2>=5.16.0",
     "pillow>=13.0.0",
+    "slack-sdk>=3.53.0",
 ]
 
 [project.optional-dependencies]

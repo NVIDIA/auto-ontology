@@ -36,6 +36,7 @@ from auto_ontology.infra.gateway_auth import (  # noqa: E402
 from auto_ontology.server.chat.router import router as chat_router  # noqa: E402
 from auto_ontology.server.chat.worker import get_pool, shutdown_pool  # noqa: E402
 from auto_ontology.server.connections.router import router as connections_router  # noqa: E402
+from auto_ontology.server.slack.router import router as slack_router  # noqa: E402
 from auto_ontology.server.datasources.router import router as datasources_router  # noqa: E402
 from auto_ontology.server.documents.router import router as documents_router  # noqa: E402
 from auto_ontology.server.exploration.router import router as exploration_router  # noqa: E402
@@ -129,6 +130,7 @@ def create_app() -> FastAPI:
     )
     app.include_router(search_router, prefix="/api", tags=["search"])
     app.include_router(documents_router, prefix="/api", tags=["documents"])
+    app.include_router(slack_router, prefix="/api", tags=["slack"])
 
     return app
 
