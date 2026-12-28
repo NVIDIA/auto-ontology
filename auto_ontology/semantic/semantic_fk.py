@@ -67,7 +67,10 @@ from sqlglot import exp
 
 from auto_ontology.connectors import get_connectors
 from auto_ontology.connectors.base import SQLDatabase
-from auto_ontology.connectors.db_errors import is_infrastructure_error
+from auto_ontology.connectors.db_errors import (
+    is_infrastructure_error,
+    is_resource_exhausted,
+)
 from auto_ontology.dal.attributes import (
     SemanticFkEvidence,
     fetch_attr_column_contexts,
@@ -80,7 +83,7 @@ from auto_ontology.dal.attributes import (
     set_semantic_fk_join_defaults,
 )
 from auto_ontology.dal.datasources import store_column_distinct_values
-from auto_ontology.dal.pii import pii_tagged_column_ids
+from auto_ontology.dal.pii import pii_tagged_column_ids, writing_values_of
 from auto_ontology.dal.term_families import fetch_table_families
 from auto_ontology.infra.feature_flags import is_flag_enabled
 from auto_ontology.semantic.fk_values import (
@@ -96,8 +99,14 @@ from auto_ontology.semantic.models import (
 )
 from auto_ontology.semantic.visit_enter import (
     KEY_DISTINCT_VALUES_LIMIT,
-    execute_capped,
+    FkCheckBudgetExhausted,
+    defer_fk_column,
+    deferred_fk_column_ids,
+    discard_ascending_probe,
+    execute_fk_check,
     probe_ascending_distinct_values,
+    record_probe_skip,
+    settle_fk_column,
 )
 from auto_ontology.utils.column_types import is_string_type
 from auto_ontology.utils.embedding import get_embed_params
@@ -210,12 +219,17 @@ def resolve_semantic_fks(
 ) -> int:
     """Create semantic FKs; report inconclusive key checks through *deferred_column_ids*.
 
-    The unmatched-attribute stage skips those columns so a later compile can
-    retry them. The return value still counts the edges actually created.
+    Columns whose checks were refused or inconclusive are added to
+    *deferred_column_ids*. The unmatched-attribute stage skips them, so that a
+    later compile can decide. The return value counts the edges created.
     """
     created = _resolve_semantic_fks(
         database_name, excluded_table_ids, deferred_column_ids
     )
+    if deferred_column_ids is not None:
+        # Limits and timeouts met on the way; a column linked after all is
+        # no longer among them.
+        deferred_column_ids.update(deferred_fk_column_ids(database_name))
     select_semantic_fk_join_defaults(database_name)
     return created
 
@@ -390,6 +404,8 @@ def _resolve_semantic_fks(
                 )
                 if not merged:
                     return merged
+                if keys is not None:
+                    settle_fk_column(keys.connector, col["id"])
                 logger.debug(
                     "resolve_semantic_fks [resolved]: %s.%s → attr %s",
                     col.get("table_name"),
@@ -402,7 +418,11 @@ def _resolve_semantic_fks(
                 "resolve_semantic_fks [llm]: unexpected error for column %s",
                 col.get("id"),
             )
-        return False
+            # The catalog, the warehouse or the model failed: nothing was
+            # decided, and an attached column would never be resolved again.
+            return None
+        # No target found, but a count that did not finish may have hidden it.
+        return None if trace.unchecked else False
 
     deferred: set[str] = set()
     with ThreadPoolExecutor(max_workers=_WORKERS) as pool:
@@ -770,12 +790,28 @@ def _format_sample_values(raw: Any) -> str:
     return "sample_values: " + ", ".join(values)
 
 
+def _store_key_values(
+    table_id: str, column_id: str, column_name: str, values: list[Any]
+) -> bool:
+    """Store values read during FK resolution, unless the column is PII by now.
+
+    Its tags were read when resolution began. Returns whether the values may be
+    used: ``False`` means they were not stored and must not reach a model.
+    """
+    with writing_values_of(column_id) as allowed:
+        if allowed:
+            store_column_distinct_values(table_id, {column_name: values})
+    return allowed
+
+
 class _KeyIndex:
     """The run's candidate key columns and their ascending distinct values.
 
     A candidate whose values were never stored — compiled before the values
     existed, or its probe failed — is probed when first compared, and the
-    result stored so the next compile need not ask again. With *probe* off
+    result stored so the next compile need not ask again. Stored values are
+    compared as they are, even when profiling could not read them again
+    (``visit_enter._store_key_distinct_values``). With *probe* off
     (the ``description_sample_values_enabled`` flag) it is never probed and
     only stored values are compared.
     """
@@ -797,44 +833,55 @@ class _KeyIndex:
             attribute_id: parse_sample_values(row.get("distinct_values"))
             for attribute_id, row in self._rows.items()
         }
+        self._write_locks = {
+            attr: threading.Lock()
+            for attr, values in self._values.items()
+            if values is None
+        }
         self._lock = threading.Lock()
         self._duplicate_targets: set[tuple[str, bool, bool]] = set()
-        self._checking_targets: dict[tuple[str, bool, bool], Future[bool | None]] = {}
+        self._checking_targets: dict[
+            tuple[str, bool, bool], Future[tuple[bool | None, Exception | None]]
+        ] = {}
         self._target_check_attempts: dict[tuple[str, bool, bool], int] = {}
+        self._target_check_errors: dict[tuple[str, bool, bool], Exception | None] = {}
 
     def target(self, attribute_id: str) -> dict[str, Any] | None:
         return self._rows.get(attribute_id)
 
-    def target_key_is_unique(
+    def check_target_key(
         self, attribute_id: str, *, as_text: bool, trim: bool
-    ) -> bool | None:
-        """Return a confirmed verdict, or None if verification was inconclusive.
+    ) -> tuple[bool | None, Exception | None]:
+        """Whether the target is unique, or None and the error if inconclusive.
 
         Simultaneous callers share a scan. Later sources must not inherit
         an earlier positive result: the warehouse can change between checks.
         Only inconclusive scans consume the retry budget. A known duplicate
-        disqualifies the target for the rest of this pass.
+        disqualifies the target for the rest of this pass. Each caller gets the
+        error of the scan it waited for, or of the last one once the attempts
+        are spent.
         """
         target = self.target(attribute_id)
         if target is None:
-            return False
+            return False, None
         label = f"{target['table_name']}.{target['column_name']}"
         cache_key = (attribute_id, as_text, trim)
         with self._lock:
             if cache_key in self._duplicate_targets:
-                return False
+                return False, None
             pending = self._checking_targets.get(cache_key)
             elected = pending is None
             if pending is None:
                 attempts = self._target_check_attempts.get(cache_key, 0)
                 if attempts >= _TARGET_UNIQUENESS_ATTEMPTS:
-                    return None
+                    return None, self._target_check_errors[cache_key]
                 pending = self._checking_targets[cache_key] = Future()
         if not elected:
             return pending.result()
-        verdict = None
+        verdict: bool | None = None
+        error: Exception | None = None
         try:
-            duplicates = execute_capped(
+            duplicates = execute_fk_check(
                 self.connector,
                 _duplicate_target_key_sql(
                     self.connector, target, as_text=as_text, trim=trim
@@ -853,15 +900,17 @@ class _KeyIndex:
                 label,
                 type(exc).__name__,
             )
+            error = exc
         finally:
             with self._lock:
                 if verdict is None:
                     self._target_check_attempts[cache_key] = attempts + 1
+                    self._target_check_errors[cache_key] = error
                 elif not verdict:
                     self._duplicate_targets.add(cache_key)
-                pending.set_result(verdict)
+                pending.set_result((verdict, error))
                 del self._checking_targets[cache_key]
-        return verdict
+        return verdict, error
 
     def values(self, attribute_id: str) -> list[Any] | None:
         row = self._rows.get(attribute_id)
@@ -873,16 +922,40 @@ class _KeyIndex:
             return cached or None
         if not self._probe:
             return None
+        # Tagged since the candidates were fetched: not even read.
+        if pii_tagged_column_ids([row["column_id"]]):
+            with self._lock:
+                self._values[attribute_id] = []
+            return None
         probed = probe_ascending_distinct_values(
             self.connector,
             row.get("schema_name"),
             row["table_name"],
             row["column_name"],
         )
-        if probed:
-            store_column_distinct_values(row["table_id"], {row["column_name"]: probed})
-        with self._lock:
-            self._values[attribute_id] = probed or []
+        # Serialize writes for this key only. A failed write leaves the shared
+        # probe result available for retry without another warehouse query.
+        with self._write_locks[attribute_id]:
+            cached = self._values[attribute_id]
+            if cached:
+                return cached
+            # Another caller found the column tagged PII during this read, or
+            # the tag is found now: the run's shared result must not keep it.
+            if probed and (
+                cached is not None
+                or not _store_key_values(
+                    row["table_id"], row["column_id"], row["column_name"], probed
+                )
+            ):
+                discard_ascending_probe(
+                    self.connector,
+                    row.get("schema_name"),
+                    row["table_name"],
+                    row["column_name"],
+                )
+                probed = []
+            with self._lock:
+                self._values[attribute_id] = probed or []
         return probed or None
 
     def targets(self) -> list[dict[str, Any]]:
@@ -1145,7 +1218,12 @@ def _confirm_by_values(
         # a share for the chance check, or reject a key for the value search.
         trim = is_padded(fk_values) or is_padded(key_values)
         counts = _full_counts(
-            keys, col, attribute_id, trim=trim, capped=attribute_id == selected
+            keys,
+            col,
+            attribute_id,
+            trim=trim,
+            capped=attribute_id == selected,
+            trace=trace,
         )
         full = counts.matched / counts.total if counts else None
         if full is None or full < MIN_CONTAINMENT:
@@ -1161,6 +1239,7 @@ def _confirm_by_values(
                     counts.matched,
                     counts.total,
                     trim=trim,
+                    trace=trace,
                 )
             ):
                 if trace is not None:
@@ -1324,7 +1403,7 @@ def _join_returns_rows(
             sql = _join_probe_sql(
                 keys.connector, col, target, as_text=as_text, trim=trim
             )
-            df = execute_capped(keys.connector, sql)
+            df = execute_fk_check(keys.connector, sql)
         except Exception as exc:
             logger.info(
                 "resolve_semantic_fks [join]: %s failed%s (%s)",
@@ -1332,13 +1411,21 @@ def _join_returns_rows(
                 " as text" if as_text else "",
                 type(exc).__name__,
             )
-            if _timed_out(exc, sql):
-                # A timeout is not an empty join. Leave the column eligible
-                # for verification on a later compilation.
+            if _gave_up(exc, sql):
+                # Running out of time or memory is not an empty join. Leave the
+                # column eligible for verification on a later compilation.
+                _record_fk_failure(keys.connector, "FK join", col, target, exc)
                 return None
             continue
         if df is not None and len(df) > 0:
-            unique = keys.target_key_is_unique(attribute_id, as_text=as_text, trim=trim)
+            unique, error = keys.check_target_key(
+                attribute_id, as_text=as_text, trim=trim
+            )
+            if error is not None:
+                # Sources share the scan, but each is left without its edge.
+                _record_fk_failure(
+                    keys.connector, "FK key uniqueness", col, target, error
+                )
             if unique is not True or not (check_fanout or full_coverage):
                 return unique
             return _source_matches(
@@ -1371,7 +1458,8 @@ def _passes_coincidence_guard(
     meaning-only LLM judgement decides. A PII-tagged FK's range is never read,
     as compilation reads none of its values: unless the names share a word,
     the meaning decides. An edge the meaning keeps is traced as
-    ``meaning_judged``, with the judgement's reason.
+    ``meaning_judged``, with the judgement's reason. When the run has no time
+    left for the range queries the edge is refused, and the next run decides.
 
     A text column named exactly like its target key always goes to the
     meaning: ``book_authors.Name`` and ``users.Name`` can share every first
@@ -1398,7 +1486,10 @@ def _passes_coincidence_guard(
             "share no word"
         )
     else:
-        share = _dense_key_share(keys.connector, col, target)
+        try:
+            share = _dense_key_share(keys.connector, col, target)
+        except FkCheckBudgetExhausted:
+            return False
         if share is None or share < _DENSE_KEY_SHARE:
             return True
         reason = f"key holds {share:.0%} of the FK's range and the names share no word"
@@ -1471,10 +1562,17 @@ def _dense_key_share(
 
     ``None`` when the FK's values are not integers or a query cannot run: the
     share is defined only over an integer range.
+
+    Raises:
+        FkCheckBudgetExhausted: the run may not query the source any more.
     """
     try:
-        bounds = execute_capped(connector, _range_sql(connector, col))
+        bounds = execute_fk_check(connector, _range_sql(connector, col))
     except Exception as exc:
+        if _gave_up(exc):
+            _record_fk_failure(connector, "FK coincidence", col, target, exc)
+        if isinstance(exc, FkCheckBudgetExhausted):
+            raise
         logger.info(
             "resolve_semantic_fks [coincidence]: %s.%s range query failed (%s)",
             col.get("table_name"),
@@ -1489,10 +1587,14 @@ def _dense_key_share(
         return None
     low, high = int(low), int(high)
     try:
-        held = execute_capped(
+        held = execute_fk_check(
             connector, _keys_in_range_sql(connector, target, low, high)
         )
     except Exception as exc:
+        if _gave_up(exc):
+            _record_fk_failure(connector, "FK coincidence", col, target, exc)
+        if isinstance(exc, FkCheckBudgetExhausted):
+            raise
         logger.info(
             "resolve_semantic_fks [coincidence]: %s.%s key count failed (%s)",
             target["table_name"],
@@ -1590,6 +1692,7 @@ def _beats_chance(
     total: int,
     *,
     trim: bool = False,
+    trace: _Trace | None = None,
 ) -> bool:
     """Whether the pick's low containment is still far more than chance.
 
@@ -1603,7 +1706,7 @@ def _beats_chance(
     Every comparison is counted over all of the FK's values, like the pick's
     share: one that times out is left out rather than counted over a capped
     subset, whose rate would not be comparable. Without a comparison the pick
-    is not taken.
+    is not taken, and *trace* is marked unchecked when one did not finish.
     """
     target = keys.target(attribute_id)
     if target is None or matched < _MIN_MATCHED_VALUES:
@@ -1615,11 +1718,17 @@ def _beats_chance(
     ):
         return False
     share = matched / total
+    unfinished = _Trace()
     if not trim and _all_integers(fk_values):
         kind = "shifted values"
         comparisons = [
             lambda shift=shift: _full_counts(
-                keys, col, attribute_id, offset=shift, capped=False
+                keys,
+                col,
+                attribute_id,
+                offset=shift,
+                capped=False,
+                trace=unfinished,
             )
             for shift in _VALUE_SHIFTS
         ]
@@ -1632,6 +1741,7 @@ def _beats_chance(
                 decoy,
                 trim=trim or is_padded(keys.values(decoy)),
                 capped=False,
+                trace=unfinished,
             )
             for decoy in _decoys(keys, col, attribute_id, fk_values)
         ]
@@ -1643,6 +1753,8 @@ def _beats_chance(
         best = max(best or 0.0, counts[0] / counts[1])
         if share < _CHANCE_FACTOR * best:
             break
+    if best is None and unfinished.unchecked and trace is not None:
+        trace.unchecked = True
     beats = best is not None and share >= _CHANCE_FACTOR * best
     logger.info(
         "resolve_semantic_fks [chance]: %s.%s -> %s.%s holds %d/%d of its values "
@@ -1744,7 +1856,8 @@ def _full_counts(
     unless *capped* is false, and never as text, which would cost as much
     again; when that retry fails too, for any reason, there is no count. A
     capped count that reached the cap is not ``complete``. ``None`` when the
-    target is unknown, the query cannot run, or *col* holds no values.
+    target is unknown, the query cannot run, or *col* holds no values; *trace*
+    is marked unchecked when it is because the count did not finish.
     """
     target = keys.target(attribute_id)
     if target is None:
@@ -1763,7 +1876,7 @@ def _full_counts(
                     offset=offset,
                     limit=limit,
                 )
-                df = execute_capped(keys.connector, sql)
+                df = execute_fk_check(keys.connector, sql)
             except Exception as exc:
                 logger.info(
                     "resolve_semantic_fks [containment]: %s.%s -> %s.%s failed%s%s (%s)",
@@ -1775,11 +1888,20 @@ def _full_counts(
                     f" over {limit} values" if limit else "",
                     type(exc).__name__,
                 )
-                if limit:
-                    return None
-                if not _timed_out(exc, sql):
+                gave_up = _gave_up(exc, sql)
+                if gave_up:
+                    # Before the return below: a retry the spent budget refused
+                    # has to leave the column to the next run.
+                    _record_fk_failure(
+                        keys.connector,
+                        "FK containment",
+                        col,
+                        target,
+                        exc,
+                    )
+                if not gave_up and not limit:
                     break
-                if not capped:
+                if limit or not capped:
                     if trace is not None:
                         trace.unchecked = True
                     return None
@@ -1797,8 +1919,10 @@ def _full_counts(
     return None
 
 
-def _timed_out(exc: BaseException, statement: str | None = None) -> bool:
+def _gave_up(exc: BaseException, statement: str | None = None) -> bool:
     """Whether *exc* is the warehouse giving up, not the SQL being wrong.
+
+    It ran out of time, memory or disk, or the connection was lost.
 
     Pass the *statement* that was executed: drivers echo it in their errors, and
     a marker phrase inside the SQL is not a diagnosis.
@@ -1807,9 +1931,46 @@ def _timed_out(exc: BaseException, statement: str | None = None) -> bool:
     return (
         isinstance(exc, TimeoutError)
         or is_infrastructure_error(exc, statement)
+        or is_resource_exhausted(exc, statement)
         or "timeout" in text
         or "timed out" in text
     )
+
+
+def _record_fk_failure(
+    connector: SQLDatabase,
+    kind: str,
+    col: dict[str, Any],
+    target: dict[str, Any],
+    exc: Exception,
+) -> None:
+    """Name an FK check that could not finish in the compile summary.
+
+    Its column is left to the next run when the spent budget refused the check.
+    After any other failure the caller decides whether evidence is missing.
+    """
+    if isinstance(exc, FkCheckBudgetExhausted):
+        defer_fk_column(connector, col["id"])
+    record_probe_skip(
+        connector,
+        kind,
+        _table_label(col),
+        f"{col.get('name')} -> {_table_label(target)}.{target['column_name']}",
+        _skip_reason(exc),
+    )
+
+
+def _table_label(row: dict[str, Any]) -> str:
+    """The row's table, with its schema: another schema may hold a namesake."""
+    schema = row.get("schema_name")
+    return f"{schema}.{row['table_name']}" if schema else str(row["table_name"])
+
+
+def _skip_reason(exc: Exception) -> str:
+    """What the compile summary gives as the reason for a check that failed."""
+    if isinstance(exc, FkCheckBudgetExhausted):
+        return str(exc)
+    return type(exc).__name__
 
 
 def _text_cast_type(connector: SQLDatabase) -> str:
@@ -1938,7 +2099,7 @@ def _source_matches(
             if getattr(connector, "dialect", None) == "clickhouse":
                 # Default-filled outer rows count as matches even for absent keys.
                 sql += " SETTINGS join_use_nulls = 1"
-            result = execute_capped(connector, sql)
+            result = execute_fk_check(connector, sql)
             if result is None or result.shape != (1, 3):
                 return None
             inputs, joined, matched = result.iloc[0]
@@ -1951,6 +2112,7 @@ def _source_matches(
             "resolve_semantic_fks [join]: final join check failed (%s)",
             type(exc).__name__,
         )
+        _record_fk_failure(connector, "FK join", col, target, exc)
         return None
     return True
 

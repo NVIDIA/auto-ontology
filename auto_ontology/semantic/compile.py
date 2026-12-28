@@ -26,6 +26,7 @@ from auto_ontology.semantic.pipeline import (
     TableCompilationError,
     compile_semantic_layer,
 )
+from auto_ontology.semantic.visit_enter import report_skipped_probes
 from auto_ontology.utils.llm_invoke import limit_inflight
 
 logger = logging.getLogger(__name__)
@@ -72,7 +73,12 @@ def run_semantic_compilation(
     compile.
     """
     with limit_inflight(SEMANTIC_LLM_MAX_INFLIGHT):
-        return _run_semantic_compilation(database_name, domain_summary=domain_summary)
+        try:
+            return _run_semantic_compilation(
+                database_name, domain_summary=domain_summary
+            )
+        finally:
+            report_skipped_probes(database_name)
 
 
 def _run_semantic_compilation(
@@ -170,6 +176,12 @@ def _run_semantic_compilation(
         logger.info("=" * 60)
         logger.info("Attaching unmatched FK columns…")
         logger.info("=" * 60)
+        if deferred_fk_columns:
+            logger.warning(
+                "%d FK column(s) could not be checked in this run; left "
+                "for the next compile",
+                len(deferred_fk_columns),
+            )
         unmatched_count = attach_unmatched_fk_columns(
             database_name,
             embedder,
