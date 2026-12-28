@@ -2016,6 +2016,51 @@ def test_a_checked_edge_joins_only_through_its_checked_column(
     assert len(a.find_join_path(src, archive)) == (0 if checked else 1)
 
 
+def test_migration_pins_inferred_edges_to_their_sole_owner(world: World) -> None:
+    import importlib.util
+    from pathlib import Path
+
+    from sqlalchemy import text
+
+    path = next(
+        Path(__file__).resolve().parents[3].glob("alembic/versions/a7c3e91f2d58_*.py")
+    )
+    spec = importlib.util.spec_from_file_location("target_column_migration", path)
+    migration = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(migration)
+
+    world.table("customers", pk=["id"])
+    sole = world.column("customers", "id")
+    customer = world.attribute("customer-id", owner="customers.id")
+    world.table("archive", pk=["id"])
+    world.column("archive", "id")
+    shared = world.attribute("archived-id", owner="archive.id")
+    world.table("archive_copy", pk=["id"])
+    copy = world.column("archive_copy", "id")
+    _link(s.column__has_attribute, column_id=copy, attribute_id=shared)
+    world.table("orders")
+    inferred = world.column("orders", "cust_ref")
+    unknown = world.column("orders", "legacy_ref")
+    to_shared = world.column("orders", "archive_ref")
+    evidence = a.SemanticFkEvidence(method="value_confirmed", join_verified=True)
+    assert a.merge_semantic_fk(inferred, customer, evidence)
+    assert a.merge_semantic_fk(unknown, customer)
+    assert a.merge_semantic_fk(to_shared, shared, evidence)
+
+    store().query_write(text(migration.BACKFILL))
+
+    rows = store().query_read(
+        select(
+            s.column__semantic_fk.c.column_id, s.column__semantic_fk.c.target_column_id
+        ).where(s.column__semantic_fk.c.column_id.in_([inferred, unknown, to_shared]))
+    )
+    assert {row["column_id"]: row["target_column_id"] for row in rows} == {
+        inferred: sole,
+        unknown: None,
+        to_shared: None,
+    }
+
+
 def test_a_checked_edge_stops_joining_when_its_column_loses_the_attribute(
     world: World,
 ) -> None:
