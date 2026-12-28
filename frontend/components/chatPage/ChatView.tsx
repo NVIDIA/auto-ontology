@@ -92,6 +92,8 @@ export const ChatView = () => {
 	// Advances on every focus change, so a slow load for a conversation that was left and returned
 	// to is told apart from the load under way for it now.
 	const loadSeqRef = useRef(0);
+	// The conversation the latest send created, so a refusal can tell it from one the user chose.
+	const firstSendConvRef = useRef<string | null>(null);
 	// Text a refused first question leaves behind: its input has unmounted by then, so the input
 	// that mounts in its place takes the text back.
 	const [refusedDraft, setRefusedDraft] = useState<string | null>(null);
@@ -311,6 +313,9 @@ export const ChatView = () => {
 	}, []);
 
 	const handleNewChat = useCallback(async () => {
+		// Clearing `loadedFocusRef` below would let the focus effect skip its own bump, so a load
+		// still pending for the conversation being left must be dropped here.
+		loadSeqRef.current += 1;
 		keepWatchingInBackground(activeConvId);
 		clearConversation();
 		setActiveConvId(null);
@@ -456,6 +461,7 @@ export const ChatView = () => {
 					const title = text.slice(0, 200) || 'New conversation';
 					const created = await conversationsApi.create(title);
 					convId = created.id;
+					firstSendConvRef.current = convId;
 					loadedFocusRef.current = convId;
 					setActiveConvId(convId);
 					updateFocusInUrl(convId);
@@ -471,8 +477,18 @@ export const ChatView = () => {
 
 	const handleInputSend = useCallback(
 		async (text: string): Promise<boolean> => {
+			// A refused question goes back only to the view it was typed in: the new chat, or the
+			// conversation this send created, or the conversation it was sent to. If the user has
+			// moved to another conversation meanwhile, its composer is not the place for it.
+			const origin = activeConvIdRef.current;
+			firstSendConvRef.current = null;
 			const accepted = await handleSend(text);
-			if (!accepted) setRefusedDraft(text);
+			if (!accepted) {
+				const now = activeConvIdRef.current;
+				const sameView =
+					now === origin || (origin === null && now === firstSendConvRef.current);
+				if (sameView) setRefusedDraft(text);
+			}
 			return accepted;
 		},
 		[handleSend],
