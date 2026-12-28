@@ -221,13 +221,14 @@ export const MessageBubble = ({
 	const answerRef = useRef<HTMLDivElement>(null);
 	// A table written into the answer text gets its own card, with the same PDF/CSV actions a
 	// chart has; the rest of the text stays in the answer card above it.
-	const answerTable = useMemo(
-		() => (isUser || showCharts ? null : firstMarkdownTable(message.content)),
+	const answerParts = useMemo(
+		() => (isUser || showCharts ? null : splitAtMarkdownTable(message.content)),
 		[isUser, showCharts, message.content],
 	);
-	const answerParts = useMemo(
-		() => (answerTable ? splitAtMarkdownTable(message.content) : null),
-		[answerTable, message.content],
+	// CSV exports the very table the card shows, parsed from the same split.
+	const answerTable = useMemo(
+		() => (answerParts ? firstMarkdownTable(answerParts.table) : null),
+		[answerParts],
 	);
 	const proseText = answerParts ? answerParts.prose : message.content;
 	const showProse = showText && Boolean(proseText.trim());

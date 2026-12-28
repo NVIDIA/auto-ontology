@@ -453,10 +453,15 @@ export const ChatView = () => {
 		setRenaming(false);
 	}, [titleDraft, activeConvId, activeTitle, handleRename]);
 
+	// True while the first message of a new chat is creating its conversation, so a typed
+	// question and a starter card can't each create one.
+	const creatingConvRef = useRef(false);
 	const handleSend = useCallback(
 		async (text: string): Promise<boolean> => {
 			let convId = activeConvId;
 			if (!convId) {
+				if (creatingConvRef.current) return false;
+				creatingConvRef.current = true;
 				try {
 					const title = text.slice(0, 200) || 'New conversation';
 					const created = await conversationsApi.create(title);
@@ -467,6 +472,8 @@ export const ChatView = () => {
 					refreshConversations();
 				} catch {
 					return false;
+				} finally {
+					creatingConvRef.current = false;
 				}
 			}
 			return sendMessage(text, convId);
