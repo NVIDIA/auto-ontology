@@ -1163,7 +1163,7 @@ def test_a_turn_inside_the_cutoff_is_read_as_before(limited: ToolContext) -> Non
     assert Reference(TURNS, "h2h", "1") in limited.received
 
 
-def test_citing_a_turn_outside_the_cutoff_is_refused_once(
+def test_a_turn_outside_the_cutoff_stays_ineligible_on_retry(
     limited: ToolContext,
 ) -> None:
     # Received before the limit was stated, so the read check never saw it.
@@ -1178,7 +1178,7 @@ def test_citing_a_turn_outside_the_cutoff_is_refused_once(
         "without them, take them out of cited, then submit again."
     )
     assert limited.cutoff_refused == ("h2h#3",)
-    assert conv_module.cutoff_refusal(limited) is None
+    assert conv_module.cutoff_refusal(limited) == refused
 
 
 def test_citations_inside_the_cutoff_or_without_one_pass(
@@ -1258,6 +1258,7 @@ def test_a_note_shown_only_before_the_cutoff_is_refused(
         "Answer without them, take them out of cited, then submit again."
     )
     assert ctx.cutoff_refused == ("note",)
+    assert conv_module.cutoff_refusal(ctx) == refused
 
 
 def test_a_note_shown_within_the_cutoff_stays_citable(
@@ -1272,10 +1273,12 @@ def test_a_note_shown_within_the_cutoff_stays_citable(
     assert conv_module.cutoff_refusal(ctx) is None
 
 
-def test_the_last_answer_attempt_is_not_refused_for_the_cutoff(
+def test_the_last_attempt_still_respects_the_cutoff(
     limited: ToolContext,
 ) -> None:
     limited.last_answer_attempt = True
     limited.citations = citations(limited, ["h2h#3"])
 
-    assert conv_module.cutoff_refusal(limited) is None
+    refusal = conv_module.cutoff_refusal(limited)
+    assert refusal is not None and "May-20-2024" in refusal
+    assert "submit again" not in refusal
