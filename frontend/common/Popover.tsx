@@ -448,15 +448,20 @@ export const Popover = ({
 					<div
 						ref={panelRef}
 						data-popover-panel
-						// `--popover-room` is the height from the panel's top edge to the window's bottom
-						// edge, for content that sizes itself to the room it has: calc(var(--popover-room) - 40px).
+						// `--popover-room` is the room the panel has on the side it settled: from its top
+						// edge to the window's bottom, or, hung above its trigger, from its bottom edge up
+						// to the window's top. For content that sizes itself to it: calc(var(--popover-room) - 40px).
 						style={{
 							...position,
 							...(position.top != null
 								? ({
 										'--popover-room': `${window.innerHeight - position.top}px`,
 									} as React.CSSProperties)
-								: {}),
+								: position.bottom != null
+									? ({
+											'--popover-room': `${window.innerHeight - EDGE_MARGIN - position.bottom}px`,
+										} as React.CSSProperties)
+									: {}),
 						}}
 						onKeyDown={menu ? handleMenuKeyDown : undefined}
 						className={`fixed z-[1000] ${surfaceClassName} ${panelClassName}`}

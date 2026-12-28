@@ -40,7 +40,7 @@ import { Toast } from '@/common/Toast';
 import { ToastVariant } from '@/enums/toast';
 import { InputsSearch } from '@/common/InputsSearch';
 import { RecentSearches } from '@/common/RecentSearches';
-import { clearQueuedDiscoverySearch, peekQueuedDiscoverySearch } from '@/lib/queuedDiscoverySearch';
+import { queuedDiscoverySearch } from '@/lib/queuedDiscoverySearch';
 import { addRecentSearch, useRecentSearches } from '@/lib/recentSearches';
 import { DEFAULT_DISCOVERY_FILTERS } from '@/constants/discovery';
 import {
@@ -307,7 +307,9 @@ export const DiscoveryView = ({
 }: DiscoveryViewProps) => {
 	// A search handed over (`?q=`) is a new one; without it the page comes back as it was left.
 	// A recent search that ran with filters is queued by the dialog; it opens as a new search too.
-	const [queuedSearch] = useState<RecentSearch | null>(() => peekQueuedDiscoverySearch());
+	const [queuedSearch] = useState<RecentSearch | null>(() =>
+		initialQuery.trim() === '' ? queuedDiscoverySearch(handoverId) : null,
+	);
 	const [restored] = useState<SavedDiscovery | null>(() =>
 		initialQuery.trim() === '' && queuedSearch === null ? savedDiscovery : null,
 	);
@@ -555,7 +557,6 @@ export const DiscoveryView = ({
 	const handover = `${initialQuery}\u0000${handoverId}`;
 	const [handedOver, setHandedOver] = useState(handover);
 	// Spent once the page has opened with it, on arrival or on a hand-over while already here.
-	useEffect(() => clearQueuedDiscoverySearch(), [handedOver]);
 	const [ruleCreated, setRuleCreated] = useState(false);
 
 	// The toast dismisses itself; the link inside it is the way to the new rule.
@@ -570,7 +571,7 @@ export const DiscoveryView = ({
 	useLayoutEffect(() => cancelPendingSearch(), [handedOver]);
 	if (handover !== handedOver) {
 		setHandedOver(handover);
-		const queuedNow = peekQueuedDiscoverySearch();
+		const queuedNow = initialQuery.trim() === '' ? queuedDiscoverySearch(handoverId) : null;
 		const nextFilters = queuedNow?.filters ?? DEFAULT_DISCOVERY_FILTERS;
 		setQuery(queuedNow?.term ?? initialQuery);
 		setFilters(nextFilters);

@@ -145,5 +145,7 @@ export const useRecentSearches = (): readonly RecentSearch[] => {
 			// Blocked storage has nothing to clear.
 		}
 	}, [userId]);
-	return useSyncExternalStore(subscribe, snapshot, () => EMPTY);
+	const list = useSyncExternalStore(subscribe, snapshot, () => EMPTY);
+	// Until the effect has handed the store to this user, the list is still the last one's.
+	return ownerId === userId ? list : EMPTY;
 };
