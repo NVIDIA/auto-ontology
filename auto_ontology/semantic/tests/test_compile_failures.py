@@ -201,9 +201,12 @@ def test_fk_columns_the_budget_refused_are_not_attached(
     monkeypatch: pytest.MonkeyPatch, stages: dict[str, MagicMock]
 ) -> None:
     monkeypatch.setattr(compile_mod, "compile_semantic_layer", lambda *_a, **_k: 1)
-    monkeypatch.setattr(
-        compile_mod, "deferred_fk_column_ids", lambda _db: frozenset({"late"})
-    )
+
+    def resolve(_db: str, *, deferred_column_ids: set[str], **_k: Any) -> int:
+        deferred_column_ids.add("late")
+        return 0
+
+    monkeypatch.setattr(compile_mod, "resolve_semantic_fks", resolve)
     monkeypatch.setattr(
         compile_mod,
         "attach_unmatched_fk_columns",

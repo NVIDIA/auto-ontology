@@ -3684,8 +3684,14 @@ def test_slow_probes_that_succeed_spend_the_runs_time_budget(
     assert 0 < len(connector.calls) < 20
     assert not _sampling_breaker.is_open(connector)
     _sampling_breaker.report_probes("nvdp")
-    assert "distinct check on raw.t99.status (probe time budget" in caplog.text
-    assert "ascending check on `raw`.`t99`.id (probe time budget" in caplog.text
+    lines = [r.getMessage() for r in caplog.records if "summary" in r.getMessage()]
+    assert len(lines) == 2  # one per kind and reason, however many columns
+    assert "incomplete ascending check on `raw`.`t" in lines[0]
+    assert "incomplete distinct check on raw.t" in lines[1]
+    for line in lines:
+        names, _, rest = line.partition(" and ")
+        assert names.count(", ") == 4
+        assert "more (probe time budget exhausted)" in rest
     assert "sampled values only" in caplog.text and "unverified" in caplog.text
     reset_sampling_breaker("nvdp")
     assert probe_ascending_distinct_values(connector, "raw", "t99", "id") == [1, 2]
@@ -3752,6 +3758,20 @@ def test_a_query_cut_off_while_running_does_not_stop_source_sampling() -> None:
         assert probe_ascending_distinct_values(connector, "raw", "t", f"id{i}") is None
     assert len(connector.calls) == _MAX_PROBE_TIMEOUTS
     assert not _sampling_breaker.is_open(connector)
+
+
+def test_row_samples_cut_off_while_running_do_not_stop_source_sampling() -> None:
+    lost = Exception("2013 (HY000): Lost connection to MySQL server during query")
+    connector = _CappedConnector(lost)
+    for _ in range(_MAX_CONSECUTIVE_SAMPLE_FAILURES + 1):
+        assert _profile(TABLE, COLUMNS, connector) == {}
+        assert not _sampling_breaker.is_open(connector)
+        _sampling_breaker.record_failure(connector, lost, counting=True)
+    assert _sampling_breaker.count_is_open(connector)  # a streak of its own
+    down = Exception("2003 (HY000): Can't connect to MySQL server on 'db:3306'")
+    for _ in range(_MAX_CONSECUTIVE_SAMPLE_FAILURES):
+        _sampling_breaker.record_failure(connector, down)
+    assert _sampling_breaker.is_open(connector)
 
 
 @patch("auto_ontology.semantic.visit_enter.store_column_date_formats")

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 import threading
 import time
@@ -286,13 +287,18 @@ def execute_capped(connector: "SQLDatabase", sql: str) -> pd.DataFrame:
 # clearing its timeouts. The total time bounds what is left, scattered timeouts
 # included; it is a budget of time rather than of columns so that a source which
 # answers quickly is probed in full, however wide its tables are. A probe that
-# is already running when the budget ends is left to finish.
-_MAX_PROBE_TIMEOUTS = 10
-_MAX_PROBE_SECONDS = 3 * 3600
+# is already running when the budget ends is left to finish. The time is the sum
+# over all probes, not wall-clock time: tables are profiled in parallel, so with
+# three at once it can run out after a third of it has passed.
+_MAX_PROBE_TIMEOUTS = int(os.environ.get("SEMANTIC_PROBE_MAX_TIMEOUTS", "10"))
+_MAX_PROBE_SECONDS = int(os.environ.get("SEMANTIC_PROBE_BUDGET_SECONDS", "10800"))
 # What the queries that validate inferred FKs may cost one source in one run.
 # Apart from the probes' budget: an inferred FK is stored only after its join
 # check ran, so sharing one would let slow profiling cost a run all its FKs.
-_MAX_FK_CHECK_SECONDS = 3 * 3600
+# Summed over parallel checks in the same way.
+_MAX_FK_CHECK_SECONDS = int(os.environ.get("SEMANTIC_FK_CHECK_BUDGET_SECONDS", "10800"))
+# How many columns or tables one line of the compile summary names.
+_SUMMARY_EXAMPLES = 5
 
 # What the compile summary says a skipped or failed read means, by kind.
 _SKIP_CONSEQUENCES = {
@@ -431,8 +437,15 @@ class _SamplingCircuitBreaker:
         sample. Each adds to its own streak, which only a success of the same
         statement resets, and never to the sampling streak, so none can disable
         value sampling. The distinct and key probes go through :meth:`probe`.
+
+        A query cut off while it ran counts towards those separate streaks only.
+        A proxy can cut long queries while the source is up, so it must not stop
+        the sampling of every later table.
         """
         if not isinstance(error, TimeoutError) and not is_infrastructure_error(error):
+            return False
+        separate = counting or uniqueness or random_sample
+        if not separate and is_lost_during_query(error):
             return False
         key = self._key(connector)
         if random_sample:
@@ -511,6 +524,8 @@ class _SamplingCircuitBreaker:
         """Share a single attempt across table profiling and lazy FK lookups.
 
         A column is probed at most once per run, whether or not that succeeds.
+        So a key whose probe failed early keeps its stale list until the next
+        run, even when the source recovers before FK resolution.
         Only claiming the attempt holds the lock. Independent queries can run
         concurrently and callers waiting for the same result release the lock.
         """
@@ -591,7 +606,7 @@ class _SamplingCircuitBreaker:
             self._probe_skips[self._key(connector)].add((kind, table, column, reason))
 
     def defer_fk(self, connector: "SQLDatabase", column_id: str) -> None:
-        """Remember an FK column that a spent limit left undecided."""
+        """Remember an FK column that this run could not decide."""
         with self._lock:
             self._fk_deferred[self._key(connector)].add(column_id)
 
@@ -625,20 +640,37 @@ class _SamplingCircuitBreaker:
             self.record_failure(connector, error)
 
     def report_probes(self, database_name: str) -> None:
-        """Log every read the run skipped or lost, and forget them."""
+        """Log the reads the run skipped or lost, and forget them.
+
+        One line per kind and reason, naming a few: a spent budget can skip
+        thousands of columns. The debug log names them all.
+        """
         with self._lock:
             key = database_name.casefold()
             self._probes.pop(key, None)
             skipped = self._probe_skips.pop(key, set())
+        groups: dict[tuple[str, str], list[str]] = defaultdict(list)
         for kind, table, column, reason in sorted(skipped):
+            groups[(kind, reason)].append(f"{table}.{column}" if column else table)
+        for (kind, reason), names in sorted(groups.items()):
+            more = len(names) - _SUMMARY_EXAMPLES
             logger.warning(
-                "Compilation summary (%s): incomplete %s check on %s (%s); %s",
+                "Compilation summary (%s): incomplete %s check on %s%s (%s); %s",
                 database_name,
                 kind,
-                f"{table}.{column}" if column else table,
+                ", ".join(names[:_SUMMARY_EXAMPLES]),
+                f" and {more} more" if more > 0 else "",
                 reason,
                 _SKIP_CONSEQUENCES[kind],
             )
+            if more > 0:
+                logger.debug(
+                    "Compilation summary (%s): every incomplete %s check (%s): %s",
+                    database_name,
+                    kind,
+                    reason,
+                    ", ".join(names),
+                )
 
     def reset(self, database_name: str) -> None:
         key = database_name.casefold()
@@ -676,7 +708,7 @@ def execute_fk_check(connector: "SQLDatabase", sql: str) -> pd.DataFrame:
 
 
 def defer_fk_column(connector: "SQLDatabase", column_id: str) -> None:
-    """Leave an FK column that a spent limit left undecided to the next run."""
+    """Leave an FK column that this run could not decide to the next one."""
     _sampling_breaker.defer_fk(connector, column_id)
 
 
@@ -686,7 +718,7 @@ def settle_fk_column(connector: "SQLDatabase", column_id: str) -> None:
 
 
 def deferred_fk_column_ids(database_name: str) -> frozenset[str]:
-    """The FK columns *database_name*'s run could not decide within its limits."""
+    """The FK columns *database_name*'s run could not decide."""
     return _sampling_breaker.deferred_fks(database_name)
 
 

@@ -56,24 +56,24 @@ def attach_unmatched_fk_columns(
     *,
     domain_summary: DomainSummary | None = None,
     excluded_table_ids: frozenset[str] = frozenset(),
-    excluded_column_ids: frozenset[str] = frozenset(),
+    deferred_column_ids: frozenset[str] = frozenset(),
 ) -> int:
     """Attach every unlinked suspected FK column of *database_name*.
 
     The term step assigns every column it is given, so once all tables went
     through ``process_table`` a column with no ColumnAttribute is a suspected
     FK that resolution did not link. An attached column is never resolved again,
-    so *excluded_column_ids* names those resolution could not decide within its limits: they
-    stay unlinked for the next pass. A table left with nothing but such columns
-    still gets its Term, so that it can be found meanwhile. Returns the number of
-    ColumnAttributes written.
+    so *deferred_column_ids* names those resolution could not decide in this
+    run: they stay unlinked for the next pass. A table left with nothing but
+    such columns still gets its Term, so that it can be found meanwhile. Returns
+    the number of ColumnAttributes written.
     """
     by_table: dict[str, set[str]] = defaultdict(set)
     waiting: dict[str, set[str]] = defaultdict(set)
     for row in find_unlinked_fk_columns(
         database_name, excluded_table_ids=excluded_table_ids
     ):
-        columns = waiting if row["id"] in excluded_column_ids else by_table
+        columns = waiting if row["id"] in deferred_column_ids else by_table
         columns[row["table_id"]].add(row["name"])
     if not by_table and not waiting:
         logger.info("attach_unmatched_fk_columns: no unmatched FK columns to attach")

@@ -95,6 +95,7 @@ from auto_ontology.semantic.visit_enter import (
     FkCheckBudgetExhausted,
     ascending_probe_refused,
     defer_fk_column,
+    deferred_fk_column_ids,
     execute_fk_check,
     probe_ascending_distinct_values,
     record_probe_skip,
@@ -206,14 +207,23 @@ the schema context is genuinely insufficient. Never invent an ID.
 
 
 def resolve_semantic_fks(
-    database_name: str, *, excluded_table_ids: frozenset[str] = frozenset()
+    database_name: str,
+    *,
+    excluded_table_ids: frozenset[str] = frozenset(),
+    deferred_column_ids: set[str] | None = None,
 ) -> int:
     """Create SEMANTIC_FK edges for unlinked columns not deferred by failures.
+
+    Columns whose checks were refused or inconclusive are added to
+    *deferred_column_ids*. The unmatched-attribute stage skips them, so that a
+    later compile can decide.
 
     Runs after the taxonomy while-loop in ``compile_semantic_layer``.
     Returns the total number of SEMANTIC_FK edges created.
     """
     created = _resolve_semantic_fks(database_name, excluded_table_ids)
+    if deferred_column_ids is not None:
+        deferred_column_ids.update(deferred_fk_column_ids(database_name))
     select_semantic_fk_join_defaults(database_name)
     return created
 
@@ -1211,7 +1221,8 @@ def _join_returns_rows(keys: _KeyIndex, col: dict[str, Any], attribute_id: str) 
     Retried with both sides cast to text when the plain join fails, as it does
     when the warehouse refuses to compare the two types, but not after a
     timeout or a lost connection, which the text join would repeat at the same
-    cost; a join that runs and returns nothing is final. When either column's stored values carry
+    cost; a join that runs and returns nothing is final. A timeout proves neither, so
+    it leaves the column to the next run. When either column's stored values carry
     surrounding whitespace, the join compares trimmed text only.
     """
     target = keys.target(attribute_id)
@@ -1722,9 +1733,12 @@ def _record_fk_timeout(
 ) -> None:
     """Name an FK check the warehouse gave up on in the compile summary.
 
-    One the spent budget refused never ran, so its column is left to the next run.
+    Its column is left to the next run when the spent budget refused the check, or
+    when it was the join: that is the last evidence an otherwise confirmed edge
+    lacks. Other checks that ran out of time leave the resolver another way to
+    decide.
     """
-    if isinstance(exc, FkCheckBudgetExhausted):
+    if isinstance(exc, FkCheckBudgetExhausted) or kind == "FK join":
         defer_fk_column(connector, col["id"])
     record_probe_skip(
         connector,

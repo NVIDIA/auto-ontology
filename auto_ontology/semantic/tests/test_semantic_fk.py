@@ -2442,7 +2442,7 @@ def test_a_column_the_budget_refused_is_left_to_the_next_run(fk_run: Any) -> Non
 
     timing_out = _warehouse(probe=[1], counts=TimeoutError("cancelled"))
     keys = _keys([_key_row("attr", "t", [1])], timing_out)
-    assert not semantic_fk._join_returns_rows(keys, _fk_column([1]), "attr")
+    assert semantic_fk._full_counts(keys, _fk_column([1]), "attr") is None
     assert visit_enter.deferred_fk_column_ids("Shop") == frozenset()  # it was tried
 
     fk_run.breaker._fk_check_seconds["shop"] = visit_enter._MAX_FK_CHECK_SECONDS
@@ -2450,6 +2450,30 @@ def test_a_column_the_budget_refused_is_left_to_the_next_run(fk_run: Any) -> Non
     assert visit_enter.deferred_fk_column_ids("Shop") == {"source-column"}
     fk_run.breaker.reset("shop")
     assert visit_enter.deferred_fk_column_ids("shop") == frozenset()
+
+
+@pytest.mark.parametrize(
+    ("answer", "waits"), [(TimeoutError("cancelled"), True), ((0, 0), False)]
+)
+def test_only_a_join_that_times_out_leaves_the_column_waiting(
+    fk_run: Any, answer: Any, waits: bool
+) -> None:
+    connector = _warehouse(probe=[1], counts=answer)
+    if not waits:
+        connector.execute.side_effect = lambda *_a, **_k: pd.DataFrame()
+    keys = _keys([_key_row("attr", "t", [1])], connector)
+
+    def resolve(database_name: str, _excluded: frozenset[str]) -> int:
+        assert not semantic_fk._join_returns_rows(keys, _fk_column([1]), "attr")
+        return 0
+
+    deferred: set[str] = set()
+    with (
+        patch.object(semantic_fk, "_resolve_semantic_fks", resolve),
+        patch.object(semantic_fk, "select_semantic_fk_join_defaults"),
+    ):
+        semantic_fk.resolve_semantic_fks("Shop", deferred_column_ids=deferred)
+    assert deferred == ({"source-column"} if waits else set())
 
 
 def test_a_capped_retry_the_budget_refuses_leaves_the_column_waiting(

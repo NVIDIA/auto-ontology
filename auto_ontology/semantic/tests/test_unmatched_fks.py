@@ -73,6 +73,11 @@ def _unlinked(table: str, name: str) -> dict:
 @pytest.fixture
 def store() -> Iterator[dict[str, MagicMock]]:
     terms: dict[str, list[dict]] = {"employees": [{"id": "t1", "name": "Employee"}]}
+
+    def create_term(name: str, _description: str, table_id: str, **_: object) -> tuple:
+        terms.setdefault(table_id, []).append({"id": "t2", "name": name})
+        return "t2", name
+
     with (
         patch(f"{_MODULE}.fetch_table_by_id", side_effect=_TABLES.get),
         patch(f"{_MODULE}.fetch_table_context", side_effect=_CONTEXTS.__getitem__),
@@ -88,7 +93,7 @@ def store() -> Iterator[dict[str, MagicMock]]:
         ) as commit_merge,
         patch(
             "auto_ontology.semantic.visit_enter.upsert_table_term",
-            return_value=("t2", "Employee Assignment"),
+            side_effect=create_term,
         ) as upsert,
         patch(f"{_MODULE}.extract_term") as extract,
         patch(f"{_MODULE}.find_unlinked_fk_columns") as unlinked,
@@ -279,7 +284,7 @@ def test_a_table_whose_columns_all_wait_still_gets_a_term(
     waiting = frozenset(row["id"] for row in store["unlinked"].return_value)
 
     assert (
-        unmatched_fks.attach_unmatched_fk_columns("hr", excluded_column_ids=waiting)
+        unmatched_fks.attach_unmatched_fk_columns("hr", deferred_column_ids=waiting)
         == 0
     )
 
@@ -287,3 +292,12 @@ def test_a_table_whose_columns_all_wait_still_gets_a_term(
     assert store["upsert"].call_args.args[2] == "employee_project"
     store["commit_merge"].assert_not_called()
     store["merge"].assert_not_called()
+
+    # The next compile linked one column and refuted the other: that one joins
+    # the Term made above, and no second Term appears.
+    store["unlinked"].return_value = [_unlinked("employee_project", "project_id")]
+    assert unmatched_fks.attach_unmatched_fk_columns("hr") == 1
+    store["upsert"].assert_called_once()
+    (attached,) = store["merge"].call_args_list
+    assert attached.kwargs["term_name"] == "Employee Assignment"
+    assert attached.kwargs["source_column"] == "project_id"
