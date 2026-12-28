@@ -94,6 +94,7 @@ from auto_ontology.semantic.visit_enter import (
     KEY_DISTINCT_VALUES_LIMIT,
     execute_capped,
     probe_ascending_distinct_values,
+    record_probe_skip,
 )
 from auto_ontology.utils.embedding import get_embed_params
 from auto_ontology.utils.llm_invoke import (
@@ -650,6 +651,11 @@ class _KeyIndex:
             attribute_id: parse_sample_values(row.get("distinct_values"))
             for attribute_id, row in self._rows.items()
         }
+        self._write_locks = {
+            attr: threading.Lock()
+            for attr, values in self._values.items()
+            if values is None
+        }
         self._lock = threading.Lock()
 
     def target(self, attribute_id: str) -> dict[str, Any] | None:
@@ -671,10 +677,18 @@ class _KeyIndex:
             row["table_name"],
             row["column_name"],
         )
-        if probed:
-            store_column_distinct_values(row["table_id"], {row["column_name"]: probed})
-        with self._lock:
-            self._values[attribute_id] = probed or []
+        # Serialize writes for this key only. A failed write leaves the shared
+        # probe result available for retry without another warehouse query.
+        with self._write_locks[attribute_id]:
+            cached = self._values[attribute_id]
+            if cached is not None:
+                return cached or None
+            if probed:
+                store_column_distinct_values(
+                    row["table_id"], {row["column_name"]: probed}
+                )
+            with self._lock:
+                self._values[attribute_id] = probed or []
         return probed or None
 
     def stored(self) -> list[tuple[dict[str, Any], list[Any]]]:
@@ -1104,6 +1118,7 @@ def _join_returns_rows(keys: _KeyIndex, col: dict[str, Any], attribute_id: str) 
                 type(exc).__name__,
             )
             if _timed_out(exc, sql):
+                _record_fk_timeout(keys.connector, "FK join", col, target, exc)
                 break
             continue
         if df is not None and len(df) > 0:
@@ -1517,6 +1532,7 @@ def _full_counts(
                     return None
                 if not _timed_out(exc, sql):
                     break
+                _record_fk_timeout(keys.connector, "FK containment", col, target, exc)
                 if not capped:
                     return None
                 continue
@@ -1545,6 +1561,23 @@ def _timed_out(exc: BaseException, statement: str | None = None) -> bool:
         or is_infrastructure_error(exc, statement)
         or "timeout" in text
         or "timed out" in text
+    )
+
+
+def _record_fk_timeout(
+    connector: SQLDatabase,
+    kind: str,
+    col: dict[str, Any],
+    target: dict[str, Any],
+    exc: Exception,
+) -> None:
+    """Name an FK check the warehouse gave up on in the compile summary."""
+    record_probe_skip(
+        connector,
+        kind,
+        str(col.get("table_name")),
+        f"{col.get('name')} -> {target['table_name']}.{target['column_name']}",
+        type(exc).__name__,
     )
 
 

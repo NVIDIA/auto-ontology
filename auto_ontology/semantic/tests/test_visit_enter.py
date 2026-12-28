@@ -10,6 +10,7 @@ import os
 import re
 import uuid
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, nullcontext
 from datetime import date, datetime
 from decimal import Decimal
@@ -1560,27 +1561,18 @@ def test_resetting_one_database_leaves_another_run_alone() -> None:
     )
 
 
-def test_distinct_probe_timeouts_stop_the_probes_but_not_the_samples() -> None:
-    """The probe is a full column scan; silent timeouts burn the cap per column.
-
-    They have a streak of their own: the row samples of later tables go on.
-    """
-    connector = _CappedConnector()
-    dead = _CappedConnector(TimeoutError("cancelled"))
-    for _ in range(_MAX_CONSECUTIVE_SAMPLE_FAILURES):
+def test_distinct_probe_timeouts_preserve_row_sampling() -> None:
+    """The probe is a full column scan; silent timeouts burn the cap per column."""
+    connector = _CappedConnector(TimeoutError("cancelled"))
+    for index in range(_MAX_CONSECUTIVE_SAMPLE_FAILURES):
         assert (
-            _distinct_values_if_low_cardinality(dead, "`raw`.`elk_log`", "status", 25)
+            _distinct_values_if_low_cardinality(
+                connector, "raw.elk_log", f"status{index}", 25
+            )
             is None
         )
-
-    assert _sampling_breaker.distinct_is_open(connector)
     assert not _sampling_breaker.is_open(connector)
-    calls = len(dead.calls)
-    assert (
-        _distinct_values_if_low_cardinality(dead, "`raw`.`elk_log`", "status", 25)
-        is None
-    )
-    assert len(dead.calls) == calls
+    assert len(connector.calls) == _MAX_CONSECUTIVE_SAMPLE_FAILURES
 
 
 @patch("auto_ontology.semantic.visit_enter.calculate_columns_profiling")
@@ -1705,13 +1697,15 @@ def test_key_value_probe_of_a_column_with_no_values_returns_none_of_them(
     assert not _sampling_breaker.is_open(connector)
 
 
-def test_key_value_probe_failure_counts_toward_the_breaker() -> None:
+def test_key_probe_timeouts_stop_only_optional_probes() -> None:
     connector = _CappedConnector(TimeoutError("cancelled"))
 
-    for _ in range(_MAX_CONSECUTIVE_SAMPLE_FAILURES):
-        assert probe_ascending_distinct_values(connector, "raw", "t", "id") is None
+    for index in range(_MAX_CONSECUTIVE_SAMPLE_FAILURES):
+        assert (
+            probe_ascending_distinct_values(connector, "raw", "t", f"id{index}") is None
+        )
 
-    assert _sampling_breaker.is_open(connector)
+    assert not _sampling_breaker.is_open(connector)
     calls = len(connector.calls)
     assert probe_ascending_distinct_values(connector, "raw", "t", "id") is None
     assert len(connector.calls) == calls
@@ -3649,3 +3643,121 @@ def test_a_never_analyzed_partitioned_table_is_counted_not_read_as_empty() -> No
     finally:
         with engine.begin() as conn:
             conn.execute(sa.text(f"DROP TABLE {table}"))
+
+
+@pytest.mark.parametrize(
+    "error",
+    [ConnectionError("Connection refused"), TimeoutError("connection timed out")],
+)
+def test_optional_probe_connection_failure_stops_source_sampling(
+    error: Exception,
+) -> None:
+    connector = _CappedConnector(error)
+    for index in range(_MAX_CONSECUTIVE_SAMPLE_FAILURES):
+        assert (
+            probe_ascending_distinct_values(connector, "raw", "t", f"id{index}") is None
+        )
+    assert _sampling_breaker.is_open(connector)
+
+
+def test_a_source_that_answers_quickly_is_probed_in_full() -> None:
+    connector = _CappedConnector()
+    for i in range(40):
+        assert _distinct_values_if_low_cardinality(connector, "raw.t", f"c{i}", 25)
+        assert probe_ascending_distinct_values(connector, "raw", "t", f"c{i}")
+    assert len(connector.calls) == 80
+
+
+def test_slow_probes_that_succeed_spend_the_runs_time_budget(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    connector = _CappedConnector()
+    clock = iter(range(0, 1_000_000, 100))
+    with patch(
+        "auto_ontology.semantic.visit_enter.time.monotonic", lambda: next(clock)
+    ):
+        for i in range(100):
+            _distinct_values_if_low_cardinality(connector, f"raw.t{i}", "status", 25)
+            probe_ascending_distinct_values(connector, "raw", f"t{i}", "id")
+    assert 0 < len(connector.calls) < 20
+    assert not _sampling_breaker.is_open(connector)
+    _sampling_breaker.report_probes("nvdp")
+    assert "distinct check on raw.t99.status (probe time budget" in caplog.text
+    assert "ascending check on `raw`.`t99`.id (probe time budget" in caplog.text
+    assert "sampled values only" in caplog.text and "unverified" in caplog.text
+    reset_sampling_breaker("nvdp")
+    assert probe_ascending_distinct_values(connector, "raw", "t99", "id") == [1, 2]
+
+
+@pytest.mark.parametrize("error", [None, TimeoutError("cancelled")])
+def test_concurrent_requests_share_one_probe(error: Exception | None) -> None:
+    connector = _CappedConnector(error)
+
+    def read(_: int) -> list[Any] | None:
+        return probe_ascending_distinct_values(connector, "raw", "t", "id")
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        results = list(pool.map(read, range(16)))
+    assert results == [None if error else [1, 2]] * 16
+    assert len(connector.calls) == 1
+    connector.error = None
+    assert probe_ascending_distinct_values(connector, "raw", "t", "id2") == [1, 2]
+    reset_sampling_breaker("nvdp")
+    assert read(0) == [1, 2]
+    assert len(connector.calls) == 3
+
+
+def test_probe_timeouts_accumulate_across_types_and_tables() -> None:
+    connector = _CappedConnector()
+    for i in range(3):
+        connector.error = TimeoutError("cancelled")
+        assert probe_ascending_distinct_values(connector, "raw", f"t{i}", "id") is None
+        if i < 2:
+            connector.error = None
+            assert _distinct_values_if_low_cardinality(
+                connector, f"raw.t{i}", "status", 25
+            )
+    connector.error = None
+    assert (
+        _distinct_values_if_low_cardinality(connector, "raw.healthy", "status", 25)
+        is None
+    )
+    assert len(connector.calls) == 5
+    assert not _sampling_breaker.is_open(connector)
+
+
+@patch("auto_ontology.semantic.visit_enter.store_column_date_formats")
+@patch("auto_ontology.semantic.visit_enter.store_column_uniqueness")
+@patch("auto_ontology.semantic.visit_enter.store_column_sample_values")
+def test_every_category_of_a_wide_table_gets_its_full_list(
+    *_mocks: MagicMock,
+) -> None:
+    names = list("abcdefgh")
+    connector = _CountingConnector(_full_sample(**{n: "common" for n in names}))
+    result = _profile(TABLE, _typed(*names, data_type="text"), connector)
+    assert all("y" in result[n]["sample_values"] for n in names)
+
+
+def test_the_summary_names_a_table_whose_sample_was_lost(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    connector = _CappedConnector(TimeoutError("cancelled"))
+    _profile(TABLE, COLUMNS, connector)
+    _sampling_breaker.report_probes("nvdp")
+    assert "row sample check on `raw`.`elk_log` (TimeoutError)" in caplog.text
+    caplog.clear()
+    _sampling_breaker.report_probes("nvdp")
+    assert "Compilation summary" not in caplog.text
+
+
+def test_skipped_key_probe_cannot_disprove_a_rare_fk_value() -> None:
+    from auto_ontology.semantic.fk_values import containment
+
+    connector = _CappedConnector(TimeoutError("cancelled"))
+    for i in range(3):
+        probe_ascending_distinct_values(connector, "raw", "keys", f"c{i}")
+    connector.error = None
+    values = probe_ascending_distinct_values(connector, "raw", "keys", "id")
+    assert len(connector.calls) == 3
+    assert values is None
+    assert containment([999], values, limit=20) is None
