@@ -840,42 +840,46 @@ class _KeyIndex:
         }
         self._lock = threading.Lock()
         self._duplicate_targets: set[tuple[str, bool, bool]] = set()
-        self._checking_targets: dict[tuple[str, bool, bool], Future[bool | None]] = {}
+        self._checking_targets: dict[
+            tuple[str, bool, bool], Future[tuple[bool | None, Exception | None]]
+        ] = {}
         self._target_check_attempts: dict[tuple[str, bool, bool], int] = {}
-        self._target_check_errors: dict[tuple[str, bool, bool], Exception] = {}
+        self._target_check_errors: dict[tuple[str, bool, bool], Exception | None] = {}
 
     def target(self, attribute_id: str) -> dict[str, Any] | None:
         return self._rows.get(attribute_id)
 
-    def target_key_is_unique(
+    def check_target_key(
         self, attribute_id: str, *, as_text: bool, trim: bool
-    ) -> bool | None:
-        """Return a confirmed verdict, or None if verification was inconclusive.
+    ) -> tuple[bool | None, Exception | None]:
+        """Whether the target is unique, or None and the error if inconclusive.
 
         Simultaneous callers share a scan. Later sources must not inherit
         an earlier positive result: the warehouse can change between checks.
         Only inconclusive scans consume the retry budget. A known duplicate
-        disqualifies the target for the rest of this pass. After ``None``,
-        :meth:`target_check_error` tells every caller why.
+        disqualifies the target for the rest of this pass. Each caller gets the
+        error of the scan it waited for, or of the last one once the attempts
+        are spent.
         """
         target = self.target(attribute_id)
         if target is None:
-            return False
+            return False, None
         label = f"{target['table_name']}.{target['column_name']}"
         cache_key = (attribute_id, as_text, trim)
         with self._lock:
             if cache_key in self._duplicate_targets:
-                return False
+                return False, None
             pending = self._checking_targets.get(cache_key)
             elected = pending is None
             if pending is None:
                 attempts = self._target_check_attempts.get(cache_key, 0)
                 if attempts >= _TARGET_UNIQUENESS_ATTEMPTS:
-                    return None
+                    return None, self._target_check_errors[cache_key]
                 pending = self._checking_targets[cache_key] = Future()
         if not elected:
             return pending.result()
-        verdict = None
+        verdict: bool | None = None
+        error: Exception | None = None
         try:
             duplicates = execute_fk_check(
                 self.connector,
@@ -896,24 +900,17 @@ class _KeyIndex:
                 label,
                 type(exc).__name__,
             )
-            with self._lock:
-                self._target_check_errors[cache_key] = exc
+            error = exc
         finally:
             with self._lock:
                 if verdict is None:
                     self._target_check_attempts[cache_key] = attempts + 1
+                    self._target_check_errors[cache_key] = error
                 elif not verdict:
                     self._duplicate_targets.add(cache_key)
-                pending.set_result(verdict)
+                pending.set_result((verdict, error))
                 del self._checking_targets[cache_key]
-        return verdict
-
-    def target_check_error(
-        self, attribute_id: str, *, as_text: bool, trim: bool
-    ) -> Exception | None:
-        """Why the last failed uniqueness scan of this target did not finish."""
-        with self._lock:
-            return self._target_check_errors.get((attribute_id, as_text, trim))
+        return verdict, error
 
     def values(self, attribute_id: str) -> list[Any] | None:
         row = self._rows.get(attribute_id)
@@ -940,19 +937,23 @@ class _KeyIndex:
         # probe result available for retry without another warehouse query.
         with self._write_locks[attribute_id]:
             cached = self._values[attribute_id]
-            if cached is not None:
-                return cached or None
-            if probed:
-                if not _store_key_values(
+            if cached:
+                return cached
+            # Another caller found the column tagged PII during this read, or
+            # the tag is found now: the run's shared result must not keep it.
+            if probed and (
+                cached is not None
+                or not _store_key_values(
                     row["table_id"], row["column_id"], row["column_name"], probed
-                ):
-                    discard_ascending_probe(
-                        self.connector,
-                        row.get("schema_name"),
-                        row["table_name"],
-                        row["column_name"],
-                    )
-                    probed = []
+                )
+            ):
+                discard_ascending_probe(
+                    self.connector,
+                    row.get("schema_name"),
+                    row["table_name"],
+                    row["column_name"],
+                )
+                probed = []
             with self._lock:
                 self._values[attribute_id] = probed or []
         return probed or None
@@ -1417,16 +1418,14 @@ def _join_returns_rows(
                 return None
             continue
         if df is not None and len(df) > 0:
-            unique = keys.target_key_is_unique(attribute_id, as_text=as_text, trim=trim)
-            if unique is None:
+            unique, error = keys.check_target_key(
+                attribute_id, as_text=as_text, trim=trim
+            )
+            if error is not None:
                 # Sources share the scan, but each is left without its edge.
-                error = keys.target_check_error(
-                    attribute_id, as_text=as_text, trim=trim
+                _record_fk_failure(
+                    keys.connector, "FK key uniqueness", col, target, error
                 )
-                if error is not None:
-                    _record_fk_failure(
-                        keys.connector, "FK key uniqueness", col, target, error
-                    )
             if unique is not True or not (check_fanout or full_coverage):
                 return unique
             return _source_matches(

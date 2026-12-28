@@ -951,8 +951,8 @@ def test_concurrent_uniqueness_checks_share_one_scan(
     lock = threading.Lock()
     start = threading.Barrier(4)
 
-    class WatchedFuture(Future[bool | None]):
-        def result(self, timeout: float | None = None) -> bool | None:
+    class WatchedFuture(Future[Any]):
+        def result(self, timeout: float | None = None) -> Any:
             nonlocal waiters
             with lock:
                 waiters += 1
@@ -973,7 +973,9 @@ def test_concurrent_uniqueness_checks_share_one_scan(
 
     def work(_i: int) -> bool | None:
         start.wait(3)
-        return keys.target_key_is_unique("attr", as_text=True, trim=True)
+        verdict, error = keys.check_target_key("attr", as_text=True, trim=True)
+        assert (error is not None) == (outcome is None)
+        return verdict
 
     with ThreadPoolExecutor(4) as pool:
         assert list(pool.map(work, range(4))) == [outcome] * 4
@@ -999,9 +1001,14 @@ def test_timeout_allows_one_later_key_check_without_caching_a_rejection(
         "execute_fk_check",
         side_effect=[TimeoutError("busy"), second, pd.DataFrame()],
     ) as run:
-        assert keys.target_key_is_unique("attr", as_text=True, trim=True) is None
-        assert keys.target_key_is_unique("attr", as_text=True, trim=True) is retry
-        assert keys.target_key_is_unique("attr", as_text=True, trim=True) is retry
+        verdicts = [
+            keys.check_target_key("attr", as_text=True, trim=True) for _ in range(3)
+        ]
+        assert [verdict for verdict, _ in verdicts] == [None, retry, retry]
+        # Each keeps its own scan's error; the third finds the attempts spent.
+        assert [str(error) for _, error in verdicts] == (
+            ["busy"] + (["still busy"] if retry is None else ["None"]) * 2
+        )
         assert run.call_count == (3 if retry is True else 2)
 
 
@@ -3106,3 +3113,27 @@ def test_a_pick_without_a_finished_chance_comparison_is_undecided() -> None:
 
     assert _seller_pick(keys, trace=trace) is None
     assert trace.unchecked
+
+
+def test_a_read_that_finishes_after_the_key_is_tagged_pii_is_dropped(
+    fk_run: Any,
+) -> None:
+    """A second caller sees the tag while the first caller's read is running."""
+    connector = _warehouse(probe=[888], counts=(1, 1))
+    keys = _keys([_key_row("attr", "t", None)], connector)
+    answer = connector.execute.side_effect
+
+    def execute(sql: str, **kwargs: Any) -> pd.DataFrame:
+        with patch.object(
+            semantic_fk, "pii_tagged_column_ids", return_value={"attr-column"}
+        ):
+            assert keys.values("attr") is None
+        return answer(sql, **kwargs)
+
+    connector.execute.side_effect = execute
+    with patch.object(semantic_fk, "pii_tagged_column_ids", return_value=set()):
+        assert keys.values("attr") is None
+
+    (probe,) = fk_run.breaker._probes["shop"].values()
+    assert probe.result() is None
+    fk_run.store.assert_not_called()
