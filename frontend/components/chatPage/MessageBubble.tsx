@@ -217,7 +217,8 @@ export const MessageBubble = ({
 	const showText = Boolean(message.content.trim()) && !showQueryResults;
 	const sources = useMemo(() => (message.sql ? sourcesOf(message.sql) : []), [message.sql]);
 
-	const tableCardRef = useRef<HTMLDivElement>(null);
+	// The PDF takes the whole answer, the written text and the table, not the table alone.
+	const answerRef = useRef<HTMLDivElement>(null);
 	// A table written into the answer text gets its own card, with the same PDF/CSV actions a
 	// chart has; the rest of the text stays in the answer card above it.
 	const answerTable = useMemo(
@@ -281,7 +282,7 @@ export const MessageBubble = ({
 							<MessageMeta name="AO Agent" timestamp={message.timestamp} />
 						</div>
 					)}
-					<>
+					<div ref={answerRef} className="flex flex-col">
 						{(showProse || showQueryResults || !answerParts) && (
 							<div className="relative flex flex-col gap-4 rounded-[20px] rounded-tl-md bg-surface-default p-4 text-body">
 								{showProse && (
@@ -303,7 +304,6 @@ export const MessageBubble = ({
 						)}
 						{answerParts && answerTable && (
 							<div
-								ref={tableCardRef}
 								className={`flex flex-col gap-4 rounded-[20px] bg-surface-default p-4 text-body ${
 									showProse ? 'mt-2' : 'rounded-tl-md'
 								}`}
@@ -322,9 +322,9 @@ export const MessageBubble = ({
 												size={Size.REGULAR}
 												iconPosition="left"
 												onClick={() => {
-													if (tableCardRef.current)
+													if (answerRef.current)
 														printChartAsPdf(
-															tableCardRef.current,
+															answerRef.current,
 															'AO Agent answer',
 														);
 												}}
@@ -355,7 +355,7 @@ export const MessageBubble = ({
 								{sources.length > 0 && <SourceLinks sources={sources} />}
 							</div>
 						)}
-					</>
+					</div>
 					{(showText || onRetry) && (
 						<div className="mt-2 flex h-6 items-center gap-2">
 							{onRetry && (

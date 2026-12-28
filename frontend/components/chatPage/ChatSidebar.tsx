@@ -360,7 +360,7 @@ export const ChatSidebar = ({
 		listRef.current
 			?.querySelector<HTMLElement>('[aria-current="true"]')
 			?.scrollIntoView({ block: 'nearest' });
-	}, [activeId, sidebarLoading, groups]);
+	}, [activeId, sidebarLoading, groups, collapsed]);
 
 	// Sits on its own row above the list, on the right.
 	const selectToggle =

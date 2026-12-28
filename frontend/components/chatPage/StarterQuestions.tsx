@@ -5,12 +5,8 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { fetchStarterQuestions, type StarterQuestion } from '@/api/chat';
-
-type StarterQuestionsProps = {
-	/** Asks the question; resolves false when it was refused. */
-	onAsk: (text: string) => Promise<boolean>;
-};
+import { fetchStarterQuestions } from '@/api/chat';
+import type { StarterQuestion, StarterQuestionsProps } from '@/types/chat';
 
 /**
  * Four questions under the empty chat's input, built by the backend from the connected

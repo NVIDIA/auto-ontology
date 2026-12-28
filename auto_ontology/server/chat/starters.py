@@ -33,13 +33,23 @@ from auto_ontology.dal.session import store
 StarterKind = Literal["trend", "ranking", "comparison", "kpi"]
 KIND_ORDER: tuple[StarterKind, ...] = ("trend", "ranking", "comparison", "kpi")
 
-_NUMERIC = {"numeric", "decimal", "double precision", "real", "money", "bigint"}
+_NUMERIC = {
+    "numeric",
+    "decimal",
+    "double precision",
+    "real",
+    "money",
+    "bigint",
+    "integer",
+    "smallint",
+}
 _DATES = {"date", "timestamp without time zone", "timestamp with time zone"}
 _TEXT = {"character varying", "text", "character"}
 # Attributes that are bookkeeping or ratios, not something to total or trend.
 _NOT_A_MEASURE = re.compile(
     r"\b(id|rate|percentage|percent|ratio|number|code|days|position|"
-    r"latitude|longitude|version|order|unit|per|limit|margin|weight|height|width|"
+    r"latitude|longitude|version|(?:sort|display|sequence)\s+order|unit|per|limit|"
+    r"margin|weight|height|width|"
     r"depth|temperature|expected|average|lead|discount)\b",
     re.I,
 )
@@ -158,21 +168,28 @@ def _distances(
     return seen
 
 
+def _words(name: str) -> str:
+    """An attribute name with camelCase split into words ("salesRegionId" reads
+    "sales Region Id"), so word-boundary checks see the "Id"."""
+    return re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", name)
+
+
 def _measure_score(a: _Attr) -> int:
     """How much a number reads as an additive business value (0: not a measure).
 
     Only quantities that mean something when summed qualify: a unit or retail
     price does not, an extended price or an amount does.
     """
-    if a.datatype not in _NUMERIC or _NOT_A_MEASURE.search(a.name):
+    name = _words(a.name)
+    if a.datatype not in _NUMERIC or _NOT_A_MEASURE.search(name):
         return 0
-    if re.search(r"tax", a.name, re.I):
+    if re.search(r"tax", name, re.I):
         return 1
-    if re.search(r"(revenue|sales|extended|profit)", a.name, re.I):
+    if re.search(r"(revenue|sales|extended|profit)", name, re.I):
         return 5
-    if re.search(r"amount", a.name, re.I):
+    if re.search(r"amount", name, re.I):
         return 4
-    if re.search(r"(total|value|quantity|balance|cost)", a.name, re.I):
+    if re.search(r"(total|value|quantity|balance|cost)", name, re.I):
         return 3
     return 0
 
@@ -287,7 +304,14 @@ def build_starters(
         cats = reachable(m, category_attrs, 2)
         if not cats or not dated_near:
             return None
-        return f"Compare total {m.phrase} by {cats[0].term.lower()} and year"
+        # A lookup term (a package type) names its own category; an entity's
+        # attribute (a customer's region) is the category, not the entity.
+        label = (
+            cats[0].term.lower()
+            if _LOOKUP_TERM.search(cats[0].term)
+            else cats[0].phrase
+        )
+        return f"Compare total {m.phrase} by {label} and year"
 
     take("ranking", by_value, ranking)
     take("trend", dated, trend)

@@ -211,10 +211,13 @@ export const ResultChart: FC<{ spec: ChartSpec }> = ({ spec }) => {
 								<linearGradient
 									key={i}
 									id={`${gradPrefix}-area-${i}`}
+									// The series' own top and bottom, shared by every path of it, so a gap
+									// that splits the area never moves zero within a path.
+									gradientUnits="userSpaceOnUse"
 									x1="0"
-									y1="0"
+									y1={split.top}
 									x2="0"
-									y2="1"
+									y2={split.bottom}
 								>
 									<stop offset="0" stopColor={GAIN} stopOpacity={0.6} />
 									<stop offset={zero} stopColor={GAIN} stopOpacity={0} />

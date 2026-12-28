@@ -10,7 +10,9 @@ import type {
 	ResultEvent,
 	ChartsEvent,
 	ErrorEvent,
+	StarterQuestion,
 } from '@/types/chat';
+import { requests } from './requests';
 
 const getResponseErrorMessage = async (res: Response): Promise<string> => {
 	const fallback = `Server responded with ${res.status}`;
@@ -228,16 +230,9 @@ export const cancelChat = async (conversationId: string): Promise<void> => {
 	});
 };
 
-export type StarterQuestion = {
-	/** The visual the question is shaped to produce. */
-	kind: 'trend' | 'ranking' | 'comparison' | 'kpi';
-	text: string;
-};
-
 /** Suggested first questions, built by the backend from the connected semantic layer. */
 export const fetchStarterQuestions = async (): Promise<StarterQuestion[]> => {
-	const res = await fetch('/api/chat/starter-questions');
-	if (!res.ok) throw new Error(`Starter questions failed: ${res.status}`);
-	const body = (await res.json()) as { questions: StarterQuestion[] };
-	return body.questions;
+	const res = await requests.get<{ questions: StarterQuestion[] }>('chat/starter-questions');
+	if (res.error) throw new Error(res.message ?? 'Starter questions failed');
+	return res.questions;
 };

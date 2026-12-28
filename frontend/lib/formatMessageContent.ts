@@ -184,18 +184,28 @@ export const firstMarkdownTable = (
 
 /**
  * An answer's text cut around its first markdown table: the prose before and after it, and
- * the table's own markdown. Null when there is no table (or the text has code fences, whose
- * contents are not split).
+ * the table's own markdown. Fenced code blocks are skipped, never cut into, and stay in the
+ * prose. Null when there is no table outside a fence.
  */
 export const splitAtMarkdownTable = (input: string): { prose: string; table: string } | null => {
-	if (input.includes('```')) return null;
 	const lines = input.split('\n');
-	const start = lines.findIndex(
-		(line, i) =>
-			TABLE_ROW_RE.test(line) &&
+	let inFence = false;
+	let start = -1;
+	for (let i = 0; i < lines.length; i++) {
+		if (/^\s*```/.test(lines[i])) {
+			inFence = !inFence;
+			continue;
+		}
+		if (
+			!inFence &&
+			TABLE_ROW_RE.test(lines[i]) &&
 			i + 1 < lines.length &&
-			TABLE_SEPARATOR_RE.test(lines[i + 1]),
-	);
+			TABLE_SEPARATOR_RE.test(lines[i + 1])
+		) {
+			start = i;
+			break;
+		}
+	}
 	if (start < 0) return null;
 	let end = start + 2;
 	while (end < lines.length && TABLE_ROW_RE.test(lines[end])) end++;
