@@ -986,7 +986,7 @@ class _Trace:
     unchecked: bool = False
 
     def no_answer(self) -> None:
-        """The embedding service, the vector store or the model did not answer.
+        """The embedding service, the vector store or the model gave no usable answer.
 
         Not a reason to defer a column by itself, but a check that was already
         pending stays so until it has run.
@@ -2192,6 +2192,8 @@ def _llm_pick_hit(
             selected,
             col.get("id"),
         )
+        if trace is not None:
+            trace.no_answer()
         return None
 
     if trace is not None:

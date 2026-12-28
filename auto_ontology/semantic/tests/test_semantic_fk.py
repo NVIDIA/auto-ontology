@@ -2844,7 +2844,14 @@ def test_a_low_capped_share_defers_only_a_pick_the_chance_check_could_take(
 @pytest.mark.parametrize("was_pending", [True, False])
 @pytest.mark.parametrize(
     "outage",
-    ["no-embedding-key", "embedding", "vector-search", "model", "meaning-check"],
+    [
+        "no-embedding-key",
+        "embedding",
+        "vector-search",
+        "model",
+        "unknown-pick",
+        "meaning-check",
+    ],
 )
 def test_a_pending_check_stays_pending_until_it_has_run(
     outage: str, was_pending: bool
@@ -2862,15 +2869,20 @@ def test_a_pending_check_stays_pending_until_it_has_run(
         "embedding": patch(f"{module}._vector_hits", side_effect=ValueError("503")),
         "vector-search": _vector_store(_STORE_DOWN, _STORE_DOWN),
         "model": patch(f"{module}._llm_pick_hit", _REAL_PICK),
+        "unknown-pick": patch(f"{module}._llm_pick_hit", _REAL_PICK),
         "meaning-check": patch(f"{module}._dense_key_share", return_value=1.0),
     }[outage]
+    # An id that was not among the candidates is no answer either.
+    is_unknown = outage == "unknown-pick"
+    answer = semantic_fk.FkHitSelection(selected_id="made-up") if is_unknown else None
+    matched = 2 if outage in ("model", "unknown-pick") else 100
     with (
         patch(f"{module}.get_llm_client"),
         patch(f"{module}.fetch_attr_column_contexts", return_value={}),
-        patch(f"{module}.invoke_with_structured_output", return_value=None),
+        patch(f"{module}.invoke_with_structured_output", return_value=answer),
     ):
         links, deferred = _compile_fks(
-            _source(MagicMock(return_value=_held(2 if outage == "model" else 100))),
+            _source(MagicMock(return_value=_held(matched))),
             columns=[column],
             outage=down,
         )
