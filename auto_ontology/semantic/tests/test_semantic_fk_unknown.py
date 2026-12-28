@@ -80,6 +80,37 @@ def test_master_key_requires_confirmed_reverse_noncontainment(
     assert (master["attribute_id"] if master else None) == expected
 
 
+@pytest.mark.parametrize("excluded", [{"zones", "stats"}, {"stats"}])
+def test_unavailable_election_requires_a_possible_target(excluded: set[str]) -> None:
+    keys = MagicMock()
+    keys.targets.return_value = [
+        _zone_key(t, "ZoneName", t) for t in ("zones", "stats")
+    ]
+    sources = [_zone_source(t) for t in ("zones", "sessions")]
+    deferred: set[str] = set()
+    with (
+        patch.object(semantic_fk, "fetch_table_families", return_value=[]),
+        patch.object(
+            semantic_fk,
+            "find_named_columns_without_semantic_fk",
+            side_effect=lambda _, names: [c for c in sources if c["name"] in names],
+        ),
+        patch.object(
+            semantic_fk, "execute_capped", side_effect=TimeoutError("warehouse")
+        ),
+    ):
+        assert (
+            semantic_fk.link_same_named_text_keys(
+                "db",
+                keys,
+                excluded_table_ids=frozenset(excluded),
+                deferred_column_ids=deferred,
+            )
+            == 0
+        )
+    assert deferred == (set() if "zones" in excluded else {"sessions.ZoneName"})
+
+
 @pytest.mark.parametrize("outcome", ["timeout", "tie", "empty"])
 def test_target_election_defers_only_unavailable_names(outcome: str) -> None:
     import pandas as pd

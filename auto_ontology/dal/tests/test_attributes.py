@@ -528,6 +528,31 @@ def test_a_hop_carries_each_sides_data_type(world) -> None:
     ]
 
 
+@pytest.mark.parametrize(
+    "method", ["value_confirmed", "value_match", "meaning_judged", "llm_pick"]
+)
+def test_inferred_path_cannot_expand_to_new_owner(world: World, method: str) -> None:
+    world.table("customers", pk=["id"])
+    original = world.column("customers", "id")
+    attr = world.attribute("customer-id", owner="customers.id")
+    world.table("orders")
+    source = world.column("orders", "buyer")
+    world.references("orders.buyer", "customer-id", method=method, join_verified=True)
+    assert len(a.find_join_path(source, original)) == 1
+    world.table("unrelated", pk=["id"])
+    other = world.column("unrelated", "id")
+    _link(s.column__has_attribute, column_id=other, attribute_id=attr)
+    assert not a.find_join_path(source, other)
+    assert not a.find_join_path(other, source)
+    assert not a.find_join_path(source, original)
+    store().query_write(
+        s.column__has_attribute.delete().where(
+            s.column__has_attribute.c.column_id == other
+        )
+    )
+    assert len(a.find_join_path(source, original)) == 1
+
+
 def test_join_path_uses_only_the_selected_parallel_semantic_fk(world) -> None:
     world.table("customers", pk=["id"])
     world.column("customers", "id")

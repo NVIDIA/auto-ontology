@@ -1427,6 +1427,30 @@ def _identifies_rows(column: FromClause, table: FromClause) -> ColumnElement[boo
     )
 
 
+def _unambiguous_inference(edge: FromClause) -> ColumnElement[bool]:
+    """An inferred FK names an attribute, not which owner passed validation.
+
+    Do not extend its proof to owners added after compilation. Leave declared
+    and legacy relationships on their existing paths.
+    """
+    owners = s.column__has_attribute.alias("inferred_owners")
+    multiple = (
+        select(1)
+        .select_from(owners)
+        .where(owners.c.attribute_id == edge.c.attribute_id)
+        .correlate(edge)
+        .offset(1)
+        .exists()
+    )
+    return or_(
+        edge.c.method.is_(None),
+        edge.c.method.not_in(
+            ("value_confirmed", "value_match", "meaning_judged", "llm_pick")
+        ),
+        ~multiple,
+    )
+
+
 _SEMANTIC_TABLE_EDGES = (
     select(
         _fk_table.c.id.label("fk_table_id"),
@@ -1461,6 +1485,7 @@ _SEMANTIC_TABLE_EDGES = (
     .where(
         _fk_schema.c.database_id == bindparam("database_id"),
         _owner_schema.c.database_id == bindparam("database_id"),
+        _unambiguous_inference(s.column__semantic_fk),
         s.column__semantic_fk.c.use_in_join_paths.is_(True),
     )
     .distinct()
@@ -1721,6 +1746,7 @@ def find_connected_junction_tables(
             junction_table.c.id != target_table.c.id,
             junction_schema.c.database_id == target_schema.c.database_id,
             s.column__semantic_fk.c.use_in_join_paths.is_(True),
+            _unambiguous_inference(s.column__semantic_fk),
         )
     )
 
@@ -1983,6 +2009,8 @@ def find_shared_hub_bridge(col_a_id: str, col_b_id: str) -> dict:
             fk_b.c.column_id == col_b_id,
             fk_a.c.use_in_join_paths.is_(True),
             fk_b.c.use_in_join_paths.is_(True),
+            _unambiguous_inference(fk_a),
+            _unambiguous_inference(fk_b),
             # The shared target must identify the hub table's rows, not be
             # just any attribute the two columns happen to share -- see the
             # docstring above.
@@ -2096,6 +2124,8 @@ def find_anchor_hub_siblings(
             s.catalog_table.c.id == anchor_table_id,
             s.column__semantic_fk.c.use_in_join_paths.is_(True),
             sibling_fk.c.use_in_join_paths.is_(True),
+            _unambiguous_inference(s.column__semantic_fk),
+            _unambiguous_inference(sibling_fk),
             # The hub column must be the hub table's own declared PK -- the
             # same discipline find_shared_hub_bridge applies.
             hub_col.c.name == any_(hub_table.c.pk),

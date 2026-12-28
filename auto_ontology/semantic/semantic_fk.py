@@ -510,7 +510,9 @@ def link_same_named_text_keys(
             tables,
         )
         targets[name] = master
-    families = _Families(fetch_table_families(database_name)) if targets else None
+    families = (
+        _Families(fetch_table_families(database_name)) if targets or pending else None
+    )
     proposals: list[_TextProposal] = []
     for col in find_named_columns_without_semantic_fk(
         database_name, [*targets, *pending]
@@ -520,6 +522,14 @@ def link_same_named_text_keys(
                 deferred_column_ids is not None
                 and col["table_id"] not in excluded_table_ids
                 and is_string_type(col.get("data_type"))
+                and any(
+                    row["table_id"] not in excluded_table_ids
+                    and row["table_id"] != col["table_id"]
+                    and not (
+                        families and families.crosses(col["table_id"], row["table_id"])
+                    )
+                    for row in by_name.get(col["name"], ())
+                )
             ):
                 deferred_column_ids.add(str(col["id"]))
             continue
