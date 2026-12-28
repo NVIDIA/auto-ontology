@@ -30,8 +30,9 @@ by this database.
 
 Each database digests a Supplement once per text, so one naming tables of
 two databases is digested by the compile of each. The digest of a new text
-first removes the SQL attributes the old one wrote in that database, and the
-next digest removes those of a deleted Supplement. A Supplement whose digest
+first removes the SQL attributes the old one wrote in that database, before
+it searches the catalog, and the next digest removes those of a deleted
+Supplement; one a person certified or edited is kept. A Supplement whose digest
 left something undone — an SQL attribute whose table has no Term, a
 description rewrite that failed — is recorded as failed instead, with its classification and what it
 finished, and the next compile resumes from there: it asks the model nothing
@@ -54,6 +55,7 @@ from langchain_core.messages import HumanMessage, SystemMessage
 from pydantic import BaseModel, Field
 
 from auto_ontology.dal.attributes import fetch_semantic_fk_ends
+from auto_ontology.dal.session import write_transaction
 from auto_ontology.dal.supplements import (
     delete_orphan_supplement_notes,
     fetch_attribute_terms,
@@ -71,6 +73,7 @@ from auto_ontology.dal.supplements import (
     set_attribute_description,
     set_attribute_description_suggestion,
     set_term_description,
+    unlink_curated_supplement_sql_attributes,
 )
 from auto_ontology.retrieval.text_to_sql.react.context import ToolContext
 from auto_ontology.retrieval.text_to_sql.react.information import information
@@ -89,6 +92,7 @@ from auto_ontology.utils.llm_invoke import (
     get_llm_client,
     invoke_with_structured_output,
 )
+from auto_ontology.vdb import get_semantic_vdb
 
 logger = logging.getLogger(__name__)
 
@@ -448,10 +452,21 @@ class SupplementDigestCounts:
 
 
 def remove_deleted_supplements() -> None:
-    """Remove the notes and SqlAttributes of Supplements that were deleted."""
+    """Remove the notes and SqlAttributes of Supplements that were deleted.
+
+    A SqlAttribute a person certified or edited is released from its
+    Supplement first, and kept.
+    """
+    if released := unlink_curated_supplement_sql_attributes():
+        logger.info(
+            "Supplements: kept %d certified or edited SqlAttribute(s) apart from "
+            "their Supplements",
+            released,
+        )
     if removed := delete_orphan_supplement_notes():
         logger.info("Supplements: removed %d note(s) of deleted Supplements", removed)
-    if removed := _delete_sql_attributes(fetch_orphan_supplement_sql_attributes()):
+    orphans = fetch_orphan_supplement_sql_attributes()
+    if removed := len(orphans) - len(_delete_sql_attributes(orphans)):
         logger.info(
             "Supplements: removed %d SqlAttribute(s) of deleted Supplements", removed
         )
@@ -482,6 +497,19 @@ def digest_supplements(database_name: str) -> SupplementDigestCounts:
         try:
             if state is not None:
                 return _resume(supplement, state, catalog)
+            # Before the searches: they would show the old text's SQL
+            # attributes as definitions, which the new drafts must not repeat.
+            if failed := _delete_sql_attributes(
+                fetch_supplement_sql_attributes(supplement["id"], database_name)
+            ):
+                mark_supplement_failed(
+                    supplement["id"],
+                    database_name,
+                    supplement["content"],
+                    "removing the SQL attributes of its earlier text failed: "
+                    + ", ".join(failed),
+                )
+                return None
             return _classify(supplement, catalog, database_name)
         except Exception as exc:
             logger.exception("Supplements: classifying %s failed", supplement["id"])
@@ -525,11 +553,6 @@ def digest_supplements(database_name: str) -> SupplementDigestCounts:
         for aid in column.attribute_ids
     )
 
-    for pending in pendings:
-        if pending.redo is None and not is_cancelled():
-            _delete_sql_attributes(
-                fetch_supplement_sql_attributes(pending.prompt_id, database_name)
-            )
     written: set[str] = set()
     for pending in pendings:
         if is_cancelled():
@@ -548,16 +571,12 @@ def digest_supplements(database_name: str) -> SupplementDigestCounts:
             else:
                 entry = _attempt(
                     {"name": attr.name, "expression": attr.expression},
-                    lambda attr=attr: _write_sql_attribute(
-                        attr, catalog, attribute_terms, database_name
+                    lambda attr=attr, pending=pending: _write_and_link(
+                        attr, pending.prompt_id, catalog, attribute_terms, database_name
                     ),
                 )
             if entry.get("id"):
                 written.add(query)
-                if not done:
-                    link_supplement_sql_attribute(
-                        pending.prompt_id, database_name, entry["id"]
-                    )
             sql_entries.append(entry)
         names = set(pending.redescribed_before) | {
             name for key in pending.note_keys() for name in redescribed.get(key, [])
@@ -622,17 +641,41 @@ def _attempt(
         return {**base, "error": f"writing failed: {exc}", "retry": True}
 
 
-def _delete_sql_attributes(attribute_ids: list[str]) -> int:
-    """Delete the SqlAttributes, with their embeddings; returns how many went."""
-    deleted = 0
+def _write_and_link(
+    attr: _SqlAttribute,
+    prompt_id: str,
+    catalog: _Catalog,
+    attribute_terms: dict[str, str],
+    database_name: str,
+) -> dict[str, Any]:
+    """Write the SqlAttribute and link it to its Supplement, or neither.
+
+    The embedding is written by another engine, so a failed link deletes it
+    before the transaction rolls the attribute back.
+    """
+    with write_transaction():
+        entry = _write_sql_attribute(attr, catalog, attribute_terms, database_name)
+        if entry.get("id"):
+            try:
+                link_supplement_sql_attribute(prompt_id, database_name, entry["id"])
+            except Exception:
+                get_semantic_vdb().delete_by_id(entry["id"])
+                raise
+    return entry
+
+
+def _delete_sql_attributes(attribute_ids: list[str]) -> list[str]:
+    """Delete the SqlAttributes, with their embeddings; returns the ids that failed."""
+    failed = []
     for attribute_id in attribute_ids:
         try:
-            deleted += delete_sql_attribute(attribute_id) is not None
+            delete_sql_attribute(attribute_id)
         except Exception:
             logger.exception(
                 "Supplements: deleting SqlAttribute %s failed", attribute_id
             )
-    return deleted
+            failed.append(attribute_id)
+    return failed
 
 
 def _query_key(expression: str) -> str:

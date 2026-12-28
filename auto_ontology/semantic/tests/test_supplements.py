@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import json
+from contextlib import nullcontext
 from typing import Any
 from unittest.mock import MagicMock
 
@@ -130,6 +131,9 @@ def dal(monkeypatch: pytest.MonkeyPatch) -> dict[str, MagicMock]:
         "link_supplement_sql_attribute": MagicMock(),
         "fetch_supplement_sql_attributes": MagicMock(return_value=[]),
         "fetch_orphan_supplement_sql_attributes": MagicMock(return_value=[]),
+        "unlink_curated_supplement_sql_attributes": MagicMock(return_value=0),
+        "write_transaction": MagicMock(side_effect=nullcontext),
+        "get_semantic_vdb": MagicMock(),
         "is_cancelled": MagicMock(return_value=False),
         "information": MagicMock(return_value="No matches for 'x'."),
         "get_llm_client": MagicMock(),
@@ -1022,15 +1026,50 @@ def test_the_sql_attributes_of_deleted_supplements_are_removed(dal) -> None:
     dal["delete_sql_attribute"].assert_called_once_with("gone1")
 
 
-def test_a_failed_removal_does_not_stop_the_digest(dal) -> None:
+def test_a_failed_removal_keeps_the_supplement_pending(dal) -> None:
     dal["fetch_supplement_sql_attributes"].return_value = ["old1"]
     dal["delete_sql_attribute"].side_effect = RuntimeError("db down")
     _classified(dal, _Classification(sql_attributes=[_paid_tiers()]))
 
     counts = sup.digest_supplements("gfn")
 
-    assert counts.supplements == 1
-    dal["create_sql_attribute"].assert_called_once()
+    assert counts.supplements == 0
+    dal["invoke_with_structured_output"].assert_not_called()
+    dal["create_sql_attribute"].assert_not_called()
+    args = dal["mark_supplement_failed"].call_args.args
+    assert "old1" in args[3] and len(args) == 4
+
+
+def test_the_old_sql_attributes_go_before_the_searches(dal) -> None:
+    order: list[str] = []
+    dal["fetch_supplement_sql_attributes"].return_value = ["old1"]
+    dal["delete_sql_attribute"].side_effect = lambda aid: order.append("delete")
+    dal["invoke_with_structured_output"].side_effect = lambda *_: (
+        order.append("classify") or _Classification()
+    )
+
+    sup.digest_supplements("gfn")
+
+    assert order[:2] == ["delete", "classify"]
+
+
+def test_curated_sql_attributes_are_released_before_any_removal(dal) -> None:
+    dal["fetch_undigested_supplements"].return_value = []
+
+    sup.digest_supplements("gfn")
+
+    dal["unlink_curated_supplement_sql_attributes"].assert_called_once()
+
+
+def test_a_failed_link_takes_the_sql_attribute_back(dal) -> None:
+    dal["link_supplement_sql_attribute"].side_effect = RuntimeError("db down")
+    _classified(dal, _Classification(sql_attributes=[_paid_tiers()]))
+
+    counts = sup.digest_supplements("gfn")
+
+    assert counts.supplements == 0
+    dal["get_semantic_vdb"].return_value.delete_by_id.assert_called_once_with("sa1")
+    assert "retried next compile" in dal["mark_supplement_failed"].call_args.args[3]
 
 
 def test_a_query_another_supplement_wrote_is_not_written_again(dal) -> None:

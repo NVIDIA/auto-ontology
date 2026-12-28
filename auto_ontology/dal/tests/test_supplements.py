@@ -33,11 +33,17 @@ def require_schema():
 
 @pytest.fixture
 def prompts():
-    """``frontend.prompts`` as Prisma creates it, emptied around each test."""
-    try:
-        store().query_read("SELECT id, content, digests FROM frontend.prompts LIMIT 1")
-    except Exception as exc:  # noqa: BLE001
-        pytest.skip(f"frontend.prompts with a digests column unavailable: {exc}")
+    """``frontend.prompts`` with the columns the digest uses, emptied around each test.
+
+    Prisma owns the table; a store it never migrated gets a minimal one.
+    """
+    store().query_write("CREATE SCHEMA IF NOT EXISTS frontend")
+    store().query_write(
+        "CREATE TABLE IF NOT EXISTS frontend.prompts ("
+        "id uuid PRIMARY KEY DEFAULT gen_random_uuid(), "
+        "content text NOT NULL DEFAULT '', "
+        "digests jsonb NOT NULL DEFAULT '{}'::jsonb)"
+    )
     store().query_write("DELETE FROM frontend.prompts")
     yield
     store().query_write("DELETE FROM frontend.prompts")
@@ -338,6 +344,30 @@ def test_a_deleted_sql_attribute_drops_its_link(prompts, sql_attributes) -> None
     )
 
     assert sup.fetch_supplement_sql_attributes(pid, "gfn") == []
+
+
+@pytest.mark.parametrize(
+    "curated",
+    [{"certified": True}, {"modified": func.now()}],
+    ids=["certified", "edited"],
+)
+def test_a_curated_sql_attribute_is_released_from_its_supplement(
+    prompts, sql_attributes, curated
+) -> None:
+    pid = _prompt("x")
+    plain, kept = (sql_attributes(f"supp_link_{uuid.uuid4().hex}") for _ in range(2))
+    sup.link_supplement_sql_attribute(pid, "gfn", plain)
+    sup.link_supplement_sql_attribute(pid, "gfn", kept)
+    store().query_write(
+        s.sql_attribute.update().where(s.sql_attribute.c.id == kept).values(**curated)
+    )
+
+    assert sup.fetch_supplement_sql_attributes(pid, "gfn") == [plain]
+    assert sup.unlink_curated_supplement_sql_attributes() == 1
+    store().query_write(
+        text("DELETE FROM frontend.prompts WHERE id = CAST(:id AS uuid)"), {"id": pid}
+    )
+    assert sup.fetch_orphan_supplement_sql_attributes() == [plain]
 
 
 # --------------------------------------------------------------------------

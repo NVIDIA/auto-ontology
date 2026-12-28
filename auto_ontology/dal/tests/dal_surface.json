@@ -389,7 +389,8 @@
     "replace_supplement_notes": "(prompt_id: 'str', table_ids: 'Iterable[str]', notes: 'list[dict[str, Any]]') -> 'int'",
     "set_attribute_description": "(attribute_id: 'str', description: 'str') -> 'bool'",
     "set_attribute_description_suggestion": "(attribute_id: 'str', suggestion: 'str') -> 'None'",
-    "set_term_description": "(term_id: 'str', description: 'str') -> 'bool'"
+    "set_term_description": "(term_id: 'str', description: 'str') -> 'bool'",
+    "unlink_curated_supplement_sql_attributes": "() -> 'int'"
   },
   "tags": {
     "apply_labels_now_matched": "(*, rule_id: 'str', tag_ids: 'list[str]', targets: 'dict[str, Select]') -> 'int'",

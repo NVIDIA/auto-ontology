@@ -30,10 +30,12 @@ from sqlalchemy import (
     insert,
     literal,
     not_,
+    or_,
     select,
     table,
     update,
 )
+from sqlalchemy import Select
 from sqlalchemy.dialects.postgresql import JSONB, aggregate_order_by
 from sqlalchemy.exc import ProgrammingError
 
@@ -201,23 +203,52 @@ def link_supplement_sql_attribute(
     )
 
 
+def _curated_sql_attributes() -> Select:
+    """Ids of the SqlAttributes a person certified or edited."""
+    attr = s.sql_attribute
+    return select(attr.c.id).where(
+        or_(attr.c.certified.is_(True), attr.c.modified.is_not(None))
+    )
+
+
+def unlink_curated_supplement_sql_attributes() -> int:
+    """Release the SqlAttributes a person certified or edited from their Supplements.
+
+    No digest deletes them after that: a curated attribute outlives a change
+    to, or the deletion of, the text it was drafted from. Returns how many.
+    """
+    link = s.supplement_sql_attribute
+    rows = store().query_write(
+        delete(link)
+        .where(link.c.attribute_id.in_(_curated_sql_attributes()))
+        .returning(link.c.attribute_id)
+    )
+    return len(rows)
+
+
 def fetch_supplement_sql_attributes(prompt_id: str, database_name: str) -> list[str]:
-    """Ids of the SqlAttributes the Supplement's digests for *database_name* wrote."""
+    """Ids of the uncurated SqlAttributes the Supplement's digests for *database_name* wrote."""
     link = s.supplement_sql_attribute
     return [
         row["attribute_id"]
         for row in store().query_read(
             select(link.c.attribute_id).where(
-                link.c.prompt_id == prompt_id, link.c.database_name == database_name
+                link.c.prompt_id == prompt_id,
+                link.c.database_name == database_name,
+                link.c.attribute_id.not_in(_curated_sql_attributes()),
             )
         )
     ]
 
 
 def fetch_orphan_supplement_sql_attributes() -> list[str]:
-    """Ids of the SqlAttributes written for Supplements that were deleted."""
+    """Ids of the uncurated SqlAttributes written for Supplements that were deleted."""
     link = s.supplement_sql_attribute
-    rows = store().query_read(select(link.c.prompt_id, link.c.attribute_id))
+    rows = store().query_read(
+        select(link.c.prompt_id, link.c.attribute_id).where(
+            link.c.attribute_id.not_in(_curated_sql_attributes())
+        )
+    )
     gone = {row["prompt_id"] for row in rows} - _live_prompt_ids(
         row["prompt_id"] for row in rows
     )
