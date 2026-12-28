@@ -733,6 +733,7 @@ class _KeyIndex:
                     row["table_id"], row["column_id"], row["column_name"], probed
                 ):
                     probed = []
+                if not probed:  # empty now, or tagged: the old list is void
                     row["distinct_values"] = None
             with self._lock:
                 self._values[attribute_id] = probed or []
@@ -788,20 +789,16 @@ class _KeyIndex:
                     exc_info=True,
                 )
 
-    def refused(self) -> list[tuple[dict[str, Any], list[Any]]]:
-        """Stale candidates a limit kept from being re-read, with their old values."""
-        return [
-            (row, values)
-            for row in self._rows.values()
-            if row.get("distinct_values_stale")
-            and (values := parse_sample_values(row.get("distinct_values")))
-            and ascending_probe_refused(
-                self.connector,
-                row.get("schema_name"),
-                row["table_name"],
-                row["column_name"],
-            )
-        ]
+    def unread(self) -> list[tuple[dict[str, Any], list[Any]]]:
+        """Stale candidates not re-read in this run, with their old values."""
+        with self._lock:
+            return [
+                (row, values)
+                for attribute_id, row in self._rows.items()
+                if row.get("distinct_values_stale")
+                and not self._values.get(attribute_id)
+                and (values := parse_sample_values(row.get("distinct_values")))
+            ]
 
     def stored(self) -> list[tuple[dict[str, Any], list[Any]]]:
         """Candidates with values already in hand; never probes."""
@@ -1138,55 +1135,62 @@ def _match_by_values_only(
 ) -> str | None:
     """Pick among the key columns whose stored values hold *col*'s.
 
-    Key columns in *rejected* were already refused over the full columns. The
-    search rests on stored values alone, so stale ones cannot start it.
+    Key columns in *rejected* were already refused over the full columns.
 
-    When a limit refused to re-read *col*'s stale values, or those of a key
-    whose old ones hold *col*'s, the search is incomplete rather than negative:
-    *col* is left to the next run unless it is linked after all.
+    Stale values, *col*'s or a key's, may nominate a key but prove nothing: the
+    full columns have to confirm the pick. When that check cannot finish, or a
+    limit refused to re-read *col*'s stale values, *col* is left to the next run
+    unless it is linked after all.
     """
-    if col.get("distinct_values_stale"):
-        if not col.get("is_pii") and ascending_probe_refused(
+    col_stale = bool(col.get("distinct_values_stale"))
+    if col_stale:
+        if col.get("is_pii"):
+            return None
+        if ascending_probe_refused(
             keys.connector, col.get("schema_name"), col["table_name"], col["name"]
         ):
             defer_fk_column(keys.connector, col["id"])
-        return None
     if is_value_search_ambiguous(str(col.get("name") or ""), fk_values):
         return None
     keys.refresh_stale()
-
-    def _holding(
-        candidates: list[tuple[dict[str, Any], list[Any]]],
-    ) -> list[tuple[float, dict[str, Any], list[Any]]]:
-        found = []
-        for row, values in candidates:
-            if (
-                row["column_id"] == col.get("id")
-                or row["attribute_id"] in rejected
-                or families.crosses(col.get("table_id"), row["table_id"])
-            ):
-                continue
-            share = containment(fk_values, values, limit=KEY_DISTINCT_VALUES_LIMIT)
-            if share is not None and share >= MIN_CONTAINMENT:
-                found.append((share, row, values))
-        return found
-
-    if _holding(keys.refused()):
-        defer_fk_column(keys.connector, col["id"])
-    scored = _holding(keys.stored())
+    unread = keys.unread()
+    outdated = {row["attribute_id"] for row, _ in unread}
+    scored: list[tuple[float, dict[str, Any], list[Any]]] = []
+    for row, values in [*keys.stored(), *unread]:
+        if (
+            row["column_id"] == col.get("id")
+            or row["attribute_id"] in rejected
+            or families.crosses(col.get("table_id"), row["table_id"])
+        ):
+            continue
+        share = containment(fk_values, values, limit=KEY_DISTINCT_VALUES_LIMIT)
+        if share is not None and share >= MIN_CONTAINMENT:
+            scored.append((share, row, values))
     if not scored:
         return None
     scored.sort(
         key=lambda item: (-item[0], item[1]["table_name"], item[1]["column_name"])
     )
+
+    def _evidence(share: float, row: dict[str, Any], values: list[Any]) -> str:
+        if row["attribute_id"] in outdated:
+            return (
+                f"held {share:.0%} of the foreign key's comparable values when "
+                "last read; current values unknown"
+            )
+        lowest = ", ".join(stringify_sample_values(values, max_len=30) or [])
+        return (
+            f"holds {share:.0%} of the foreign key's comparable values; "
+            f"lowest values: {lowest}"
+        )
+
     candidates = [
         {
             "metadata": {"id": row["attribute_id"], "table_id": row["table_id"]},
             "text": (
                 f"{row.get('schema_name') or ''}.{row['table_name']}."
                 f"{row['column_name']} ({row.get('data_type') or 'unknown type'}); "
-                f"holds {share:.0%} of the foreign key's comparable values; "
-                f"lowest values: {', '.join(stringify_sample_values(values, max_len=30) or [])}"
+                f"{_evidence(share, row, values)}"
             ),
         }
         for share, row, values in scored[:_VALUE_SHORTLIST_SIZE]
@@ -1198,20 +1202,41 @@ def _match_by_values_only(
         source="matched by values",
         trace=trace,
     )
-    if selected and trace is not None:
-        trace.method = "value_match"
-        trace.containment = next(
-            share for share, row, _ in scored if row["attribute_id"] == selected
-        )
-        trace.vector_distance = None
-    if selected:
-        logger.info(
-            "resolve_semantic_fks [values-only]: %s.%s → attr %s, from %d candidate(s)",
-            col.get("table_name"),
-            col.get("name"),
+    if not selected:
+        return None
+    share: float | None = next(
+        share for share, row, _ in scored if row["attribute_id"] == selected
+    )
+    if col_stale or selected in outdated:
+        counts = _full_counts(
+            keys,
+            col,
             selected,
-            len(candidates),
+            trim=is_padded(fk_values) or keys.padded(selected),
+            defer=True,
         )
+        if counts is None or counts.matched / counts.total < MIN_CONTAINMENT:
+            logger.info(
+                "resolve_semantic_fks [values-only]: %s.%s — outdated values "
+                "pointed to %s, which the full columns do not confirm; not taken",
+                col.get("table_name"),
+                col.get("name"),
+                selected,
+            )
+            return None
+        # A capped count's share is over an arbitrary subset of the values.
+        share = counts.matched / counts.total if counts.complete else None
+    if trace is not None:
+        trace.method = "value_match"
+        trace.containment = share
+        trace.vector_distance = None
+    logger.info(
+        "resolve_semantic_fks [values-only]: %s.%s → attr %s, from %d candidate(s)",
+        col.get("table_name"),
+        col.get("name"),
+        selected,
+        len(candidates),
+    )
     return selected
 
 
@@ -1257,7 +1282,9 @@ def _join_returns_rows(keys: _KeyIndex, col: dict[str, Any], attribute_id: str) 
                 type(exc).__name__,
             )
             if _timed_out(exc, sql):
-                _record_fk_timeout(keys.connector, "FK join", col, target, exc)
+                _record_fk_timeout(
+                    keys.connector, "FK join", col, target, exc, defer=True
+                )
                 break
             continue
         if df is not None and len(df) > 0:
@@ -1640,6 +1667,7 @@ def _full_counts(
     trim: bool = False,
     offset: int = 0,
     capped: bool = True,
+    defer: bool = False,
 ) -> _Counts | None:
     """*col*'s distinct non-null values held by the attribute's column, and all of them.
 
@@ -1650,7 +1678,8 @@ def _full_counts(
     retried once over at most :data:`_CAPPED_FK_VALUES` distinct FK values,
     unless *capped* is false, and never as text, which would cost as much
     again; when that retry fails too, for any reason, there is no count. A
-    capped count that reached the cap is not ``complete``. ``None`` when the
+    capped count that reached the cap is not ``complete``. With *defer*, a count
+    that times out leaves *col* to the next run. ``None`` when the
     target is unknown, the query cannot run, or *col* holds no values.
     """
     target = keys.target(attribute_id)
@@ -1687,7 +1716,12 @@ def _full_counts(
                     # Before the return below: a retry the spent budget refused
                     # has to leave the column to the next run.
                     _record_fk_timeout(
-                        keys.connector, "FK containment", col, target, exc
+                        keys.connector,
+                        "FK containment",
+                        col,
+                        target,
+                        exc,
+                        defer=defer,
                     )
                 if limit:
                     return None
@@ -1730,15 +1764,16 @@ def _record_fk_timeout(
     col: dict[str, Any],
     target: dict[str, Any],
     exc: Exception,
+    *,
+    defer: bool = False,
 ) -> None:
     """Name an FK check the warehouse gave up on in the compile summary.
 
     Its column is left to the next run when the spent budget refused the check, or
-    when it was the join: that is the last evidence an otherwise confirmed edge
-    lacks. Other checks that ran out of time leave the resolver another way to
-    decide.
+    with *defer*: the check was the last evidence a chosen key lacked. Other checks
+    that ran out of time leave the resolver another way to decide.
     """
-    if isinstance(exc, FkCheckBudgetExhausted) or kind == "FK join":
+    if defer or isinstance(exc, FkCheckBudgetExhausted):
         defer_fk_column(connector, col["id"])
     record_probe_skip(
         connector,
