@@ -1218,6 +1218,29 @@ def test_inferred_join_allows_partial_coverage_only_when_not_claiming_full(
     )
 
 
+def test_oracle_coverage_includes_non_null_space_only_input() -> None:
+    keys = _join_keys(pd.DataFrame([[3, 3, 2]]), dialect="oracle")
+    keys.connector.text_cast_type = "VARCHAR2(4000)"
+    assert (
+        semantic_fk._source_matches(
+            keys.connector,
+            _fk_column([1]),
+            {
+                "table_name": "target_table",
+                "schema_name": "public",
+                "column_name": "id",
+            },
+            as_text=False,
+            trim=True,
+            full_coverage=True,
+        )
+        is False
+    )
+    sql = keys.connector.execute.call_args.args[0]
+    assert sql.count('WHERE s."customer_ref" IS NOT NULL') == 2
+    assert 'TRIM(CAST(s."customer_ref" AS VARCHAR2(4000)))' in sql
+
+
 def test_oracle_fanout_check_keeps_aggregates_in_separate_query_blocks() -> None:
     keys = _join_keys(
         pd.DataFrame({"hit": [1]}),

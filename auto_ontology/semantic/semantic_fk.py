@@ -2011,6 +2011,9 @@ def _source_matches(
         source = connector.qualify(col.get("schema_name"), col["table_name"])
         parent = connector.qualify(target.get("schema_name"), target["table_name"])
         left, right = _join_operands(connector, col, target, as_text=as_text, trim=trim)
+        # Count the raw population. Oracle turns a space-only value into NULL
+        # when trimmed: that is a missing match, not a missing input.
+        raw, _ = _join_operands(connector, col, target, as_text=False)
         # SQLite can choose a different collation when the parent comes first.
         predicates = [f"{left} = {right}"]
         if getattr(connector, "dialect", None) == "sqlite":
@@ -2019,10 +2022,10 @@ def _source_matches(
             # Oracle rejects a scalar subquery beside an ungrouped aggregate.
             sql = (
                 "SELECT i.inputs, j.joined_rows, j.matched_rows FROM "
-                f"(SELECT COUNT(*) AS inputs FROM {source} s WHERE {left} IS NOT NULL) i "
+                f"(SELECT COUNT(*) AS inputs FROM {source} s WHERE {raw} IS NOT NULL) i "
                 f"CROSS JOIN (SELECT COUNT(*) AS joined_rows, COUNT({right}) AS matched_rows "
                 f"FROM {source} s LEFT JOIN {parent} t ON {predicate} "
-                f"WHERE {left} IS NOT NULL) j"
+                f"WHERE {raw} IS NOT NULL) j"
             )
             if getattr(connector, "dialect", None) == "clickhouse":
                 # Default-filled outer rows count as matches even for absent keys.
