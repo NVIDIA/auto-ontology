@@ -8,22 +8,58 @@ import type { Mark } from './types';
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
-/**
- * Read an ISO date category as words: "2013-01-01" -> "Jan 2013" (the first of a month stands
- * for the month), "2013-01-15" -> "15 Jan 2013", "2013-01" -> "Jan 2013". Anything that is not
- * an ISO date is returned unchanged.
- */
-export function formatCategory(text: string): string {
-	const match = /^(\d{4})-(\d{2})(?:-(\d{2}))?(?:[T ][\d:.]+(?:Z|[+-]\d{2}:?\d{2})?)?$/.exec(
-		text.trim(),
-	);
-	if (!match) return text;
+interface IsoDate {
+	year: string;
+	month: number;
+	day: number | null;
+	/** "HH:MM", or null when there is no time or it is midnight. */
+	time: string | null;
+}
+
+function parseIsoDate(text: string): IsoDate | null {
+	const match =
+		/^(\d{4})-(\d{2})(?:-(\d{2}))?(?:[T ](\d{2}):(\d{2})[\d:.]*(?:Z|[+-]\d{2}:?\d{2})?)?$/.exec(
+			text.trim(),
+		);
+	if (!match) return null;
 	const month = Number(match[2]);
-	if (month < 1 || month > 12) return text;
-	const day = match[3] ? Number(match[3]) : 1;
-	return day === 1
-		? `${MONTHS[month - 1]} ${match[1]}`
-		: `${day} ${MONTHS[month - 1]} ${match[1]}`;
+	if (month < 1 || month > 12) return null;
+	const time =
+		match[4] && `${match[4]}:${match[5]}` !== '00:00' ? `${match[4]}:${match[5]}` : null;
+	return { year: match[1], month, day: match[3] ? Number(match[3]) : null, time };
+}
+
+/**
+ * Read the ISO date categories of one axis as words. The format is chosen for the whole axis,
+ * because a single label cannot tell a month from its first day: when every date falls on the
+ * first of a month the axis is monthly ("Jan 2013"); otherwise each date shows its day
+ * ("1 Jan 2013", "15 Jan 2013"), and its time when any date carries one ("18 Dec 2026, 17:00").
+ * Anything that is not an ISO date is returned unchanged.
+ *
+ * `short` is for axis labels, which are cut to 11 characters: an intraday axis drops the year
+ * ("18 Dec 17:00"), and the date too when every point falls on the same day ("17:00").
+ */
+export function formatCategories(texts: string[], short = false): string[] {
+	const dates = texts.map(parseIsoDate);
+	const parsed = dates.filter((d): d is IsoDate => d != null);
+	const intraday = parsed.some((d) => d.time != null);
+	const monthly = !intraday && parsed.every((d) => d.day == null || d.day === 1);
+	const sameDay =
+		parsed.length > 0 &&
+		parsed.every(
+			(d) =>
+				d.year === parsed[0].year && d.month === parsed[0].month && d.day === parsed[0].day,
+		);
+	return dates.map((d, i) => {
+		if (!d) return texts[i];
+		const month = `${MONTHS[d.month - 1]} ${d.year}`;
+		if (monthly) return month;
+		const date = `${d.day ?? 1} ${month}`;
+		if (!intraday) return date;
+		const time = d.time ?? '00:00';
+		if (!short) return `${date}, ${time}`;
+		return sameDay ? time : `${d.day ?? 1} ${MONTHS[d.month - 1]} ${time}`;
+	});
 }
 
 /** Truncate a label to `max` characters with an ellipsis. */
