@@ -22,7 +22,7 @@ from collections import Counter
 from collections.abc import Callable, Iterable
 from typing import Any
 
-from sqlalchemy import Table, any_, case, func, literal, select, tuple_, update
+from sqlalchemy import Table, and_, any_, case, func, literal, select, tuple_, update
 from sqlalchemy.dialects.postgresql import ARRAY, insert
 
 from auto_ontology.catalog.constants import Props
@@ -242,12 +242,14 @@ def _export_catalog(database_ids: list[str]) -> list[dict[str, Any]]:
 
 def _export_foreign_keys(database_ids: list[str]) -> list[dict[str, Any]]:
     target = s.catalog_column.alias("fk_target")
+    member = s.column__foreign_key_constraint
     return [
         dict(r)
         for r in store().query_read(
             select(
                 s.catalog_column.c.id.label("source_column_id"),
                 target.c.id.label("target_column_id"),
+                member.c.constraint_name,
             )
             .select_from(
                 _catalog_join()
@@ -256,6 +258,16 @@ def _export_foreign_keys(database_ids: list[str]) -> list[dict[str, Any]]:
                     s.column__foreign_key.c.source_column_id == s.catalog_column.c.id,
                 )
                 .join(target, target.c.id == s.column__foreign_key.c.target_column_id)
+                # One row per key a pair belongs to; a pair with no name once.
+                .outerjoin(
+                    member,
+                    and_(
+                        member.c.source_column_id
+                        == s.column__foreign_key.c.source_column_id,
+                        member.c.target_column_id
+                        == s.column__foreign_key.c.target_column_id,
+                    ),
+                )
             )
             .where(_database_scope(database_ids))
             .distinct()
@@ -548,6 +560,7 @@ def assemble_export_document(
         ModelForeignKey(
             source_column_id=str(row["source_column_id"]),
             target_column_id=str(row["target_column_id"]),
+            constraint_name=row.get("constraint_name"),
         )
         for row in rows["foreign_keys"]
         if str(row.get("source_column_id") or "") in column_ids
@@ -1735,18 +1748,88 @@ def _import_catalog(
 def _import_foreign_keys(
     document: AutoOntologyModelDocument, id_map: dict[str, str]
 ) -> None:
+    """Link the document's foreign keys; only a pair this import adds is named.
+
+    A pair the document lists once per key it belongs to is stored once, with
+    each name. A stored pair keeps its names, or its lack of them: grouping
+    live pairs into a key changes every join over them, and only ingestion,
+    reading the warehouse, may declare that. Nor is a stored key extended: a
+    name already stored between the same two tables is not given to a new
+    pair, which stays linked but unnamed.
+    """
+    names: dict[tuple[str, str], set[str]] = {}
+    for fk in document.data_layer.foreign_keys:
+        pair = (
+            _remap(id_map, fk.source_column_id, kind="foreign-key source column"),
+            _remap(id_map, fk.target_column_id, kind="foreign-key target column"),
+        )
+        pair_names = names.setdefault(pair, set())
+        if fk.constraint_name:
+            pair_names.add(fk.constraint_name)
+    if not names:
+        return
+    fk_table = s.column__foreign_key
+    existing = {
+        (row["source_column_id"], row["target_column_id"])
+        for row in store().query_read(
+            select(fk_table.c.source_column_id, fk_table.c.target_column_id).where(
+                tuple_(fk_table.c.source_column_id, fk_table.c.target_column_id).in_(
+                    list(names)
+                )
+            )
+        )
+    }
     _link(
-        s.column__foreign_key,
+        fk_table,
+        [
+            {"source_column_id": source, "target_column_id": target}
+            for source, target in names
+        ],
+    )
+    member = s.column__foreign_key_constraint
+    new = {pair: n for pair, n in names.items() if pair not in existing and n}
+    if not new:
+        return
+    column = s.catalog_column
+    source_col, target_col = column.alias(), column.alias()
+    table_of = {
+        row["id"]: row["table_id"]
+        for row in store().query_read(
+            select(column.c.id, column.c.table_id).where(
+                column.c.id.in_({c for pair in new for c in pair})
+            )
+        )
+    }
+    # A name the warehouse already declares between these tables is its key;
+    # adding a pair to it would amend that declaration for every reader.
+    taken = {
+        (row["source_table"], row["target_table"], row["constraint_name"])
+        for row in store().query_read(
+            select(
+                source_col.c.table_id.label("source_table"),
+                target_col.c.table_id.label("target_table"),
+                member.c.constraint_name,
+            )
+            .select_from(
+                member.join(
+                    source_col, source_col.c.id == member.c.source_column_id
+                ).join(target_col, target_col.c.id == member.c.target_column_id)
+            )
+            .where(member.c.constraint_name.in_({x for n in new.values() for x in n}))
+            .distinct()
+        )
+    }
+    _link(
+        member,
         [
             {
-                "source_column_id": _remap(
-                    id_map, fk.source_column_id, kind="foreign-key source column"
-                ),
-                "target_column_id": _remap(
-                    id_map, fk.target_column_id, kind="foreign-key target column"
-                ),
+                "source_column_id": source,
+                "target_column_id": target,
+                "constraint_name": name,
             }
-            for fk in document.data_layer.foreign_keys
+            for (source, target), pair_names in new.items()
+            for name in sorted(pair_names)
+            if (table_of[source], table_of[target], name) not in taken
         ],
     )
 
