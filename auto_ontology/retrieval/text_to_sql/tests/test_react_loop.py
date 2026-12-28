@@ -1034,6 +1034,10 @@ def _searched(searched: ToolContext, query: str) -> str:
 @pytest.fixture
 def conversation_ctx(ctx: ToolContext, monkeypatch: pytest.MonkeyPatch) -> ToolContext:
     monkeypatch.setattr(loop, "conversation", _searched)
+    # The simulated search returns turn 14; use its date, not a local database.
+    monkeypatch.setattr(
+        loop, "turn_anchors", lambda _db, owner: {("c1", 14): "May-10-2024"}
+    )
     ctx.conversation_answers = True
     ctx.database_name = "shop"
     return ctx
@@ -1208,6 +1212,29 @@ def may_memory(
     )
     conversation_ctx.database_name = "memory"
     return conversation_ctx
+
+
+@pytest.mark.usefixtures("citations_on")
+@pytest.mark.parametrize("last_attempt", [False, True])
+def test_a_retry_cannot_cite_a_later_turn_even_if_already_read(
+    may_memory: ToolContext, last_attempt: bool
+) -> None:
+    # Both turns were read before the search set a date limit.
+    may_memory.received.update(Reference(TURNS, "1", str(i)) for i in (0, 1))
+    loop._retrieve(may_memory, "reservations", None, "conversation", "2024-05-19")
+    for final in (False, last_attempt):
+        may_memory.last_answer_attempt = final
+        message, answer = loop.submit(
+            may_memory, "", response="Cancelled.", cited=["1#0", "1#1"]
+        )
+        assert answer is None
+        assert "May-20-2024" in message
+
+    # A corrected submission with only the earlier turn still succeeds.
+    _, answer = loop.submit(may_memory, "", response="Booked.", cited=["1#0"])
+    assert answer is not None
+    assert may_memory.citations is not None
+    assert may_memory.citations.read == ("1#0",)
 
 
 def test_a_cutoff_before_every_turn_is_refused_and_can_be_restated(
