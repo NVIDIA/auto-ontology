@@ -606,14 +606,21 @@ def _seller_keys(decoy_values: list) -> tuple[semantic_fk._KeyIndex, MagicMock]:
     )
 
 
-def _seller_pick(keys: semantic_fk._KeyIndex) -> str | None:
+def _seller_pick(
+    keys: semantic_fk._KeyIndex, trace: semantic_fk._Trace | None = None
+) -> str | None:
     column = {
         **_fk_column(None, name="seller_id"),
         "table_id": "orders-id",
         "table_name": "orders",
     }
     return semantic_fk._confirm_by_values(
-        column, _SELLERS[:20], [_hit("seller-id", "sellers-id")], "seller-id", keys
+        column,
+        _SELLERS[:20],
+        [_hit("seller-id", "sellers-id")],
+        "seller-id",
+        keys,
+        trace=trace,
     )
 
 
@@ -2856,7 +2863,11 @@ def test_only_a_join_the_warehouse_gave_up_on_leaves_the_column_waiting(
 @pytest.mark.parametrize(
     ("marker", "summary"),
     [
-        ("AS duplicate_key", "FK key uniqueness check on public.target_table.id"),
+        (
+            "AS duplicate_key",
+            "FK key uniqueness check on "
+            "public.orders.customer_ref -> public.target_table.id",
+        ),
         (
             "AS joined_rows",
             "FK join check on public.orders.customer_ref -> public.target_table.id",
@@ -3021,3 +3032,77 @@ def test_a_key_tagged_pii_during_the_run_is_not_read(fk_run: Any) -> None:
     connector.execute.assert_not_called()
     fk_run.store.assert_not_called()
     assert keys.stored() == []
+
+
+def test_a_failed_uniqueness_scan_names_every_source_it_left_waiting(
+    fk_run: Any,
+) -> None:
+    """The third source finds the attempts spent, and is not linked either."""
+    connector = _join_warehouse(**{"AS duplicate_key": TimeoutError("cancelled")})
+    keys = _keys([_key_row("attr", "t", [1])], connector)
+    for schema in ("eu", "us", "apac"):
+        source = {**_fk_column([1]), "schema_name": schema}
+        assert semantic_fk._join_returns_rows(keys, source, "attr") is None
+
+    assert {skip[:2] for skip in fk_run.breaker._probe_skips["shop"]} == {
+        ("FK key uniqueness", "eu.orders"),
+        ("FK key uniqueness", "us.orders"),
+        ("FK key uniqueness", "apac.orders"),
+    }
+    scans = [c for c in connector.execute.call_args_list if "duplicate_key" in c[0][0]]
+    assert len(scans) == semantic_fk._TARGET_UNIQUENESS_ATTEMPTS
+
+
+@pytest.mark.parametrize("pick", ["attr", None])
+@pytest.mark.parametrize(
+    ("counts", "waits"),
+    [
+        (TimeoutError("cancelled"), True),
+        (_OUT_OF_MEMORY, True),
+        ((10, 0), False),
+        (RuntimeError("cannot compare the two types"), False),
+    ],
+)
+def test_only_a_count_that_did_not_finish_leaves_the_column_waiting(
+    fk_run: Any, counts: Any, waits: bool, pick: str | None
+) -> None:
+    """The key's stored values end below the FK's, so the full columns decide."""
+    connector = _warehouse(probe=[1], counts=counts)
+    lowest = list(range(semantic_fk.KEY_DISTINCT_VALUES_LIMIT))
+    keys = _keys([_key_row("attr", "t", lowest)], connector)
+    source = _fk_column([5000, 7001, 9002])
+    deferred: set[str] = set()
+    with (
+        patch.object(semantic_fk, "find_unlinked_fk_columns", return_value=[source]),
+        patch.object(
+            semantic_fk, "_build_retriever", return_value=_retriever(_hit("attr", "t"))
+        ),
+        patch.object(semantic_fk, "fetch_table_families", return_value=[]),
+        patch.object(semantic_fk, "is_flag_enabled", return_value=True),
+        patch.object(semantic_fk, "_resolve_connector", return_value=connector),
+        patch.object(semantic_fk, "_KeyIndex", return_value=keys),
+        patch.object(semantic_fk, "_llm_pick_hit", return_value=pick),
+        patch.object(semantic_fk, "merge_semantic_fk") as merge,
+        patch.object(semantic_fk, "select_semantic_fk_join_defaults"),
+    ):
+        semantic_fk.resolve_semantic_fks("Shop", deferred_column_ids=deferred)
+
+    connector.execute.assert_called()
+    merge.assert_not_called()
+    assert deferred == ({"source-column"} if waits else set())
+
+
+def test_a_pick_without_a_finished_chance_comparison_is_undecided() -> None:
+    keys, connector = _seller_keys(_SELLERS[:40])
+    full = connector.execute.side_effect
+
+    def execute(sql: str) -> pd.DataFrame:
+        if '"products"' in sql:
+            raise TimeoutError("statement timeout")
+        return full(sql)
+
+    connector.execute.side_effect = execute
+    trace = semantic_fk._Trace()
+
+    assert _seller_pick(keys, trace=trace) is None
+    assert trace.unchecked

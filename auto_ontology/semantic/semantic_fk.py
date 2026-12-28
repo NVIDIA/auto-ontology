@@ -421,7 +421,8 @@ def _resolve_semantic_fks(
             # The catalog, the warehouse or the model failed: nothing was
             # decided, and an attached column would never be resolved again.
             return None
-        return False
+        # No target found, but a count that did not finish may have hidden it.
+        return None if trace.unchecked else False
 
     deferred: set[str] = set()
     with ThreadPoolExecutor(max_workers=_WORKERS) as pool:
@@ -841,6 +842,7 @@ class _KeyIndex:
         self._duplicate_targets: set[tuple[str, bool, bool]] = set()
         self._checking_targets: dict[tuple[str, bool, bool], Future[bool | None]] = {}
         self._target_check_attempts: dict[tuple[str, bool, bool], int] = {}
+        self._target_check_errors: dict[tuple[str, bool, bool], Exception] = {}
 
     def target(self, attribute_id: str) -> dict[str, Any] | None:
         return self._rows.get(attribute_id)
@@ -853,7 +855,8 @@ class _KeyIndex:
         Simultaneous callers share a scan. Later sources must not inherit
         an earlier positive result: the warehouse can change between checks.
         Only inconclusive scans consume the retry budget. A known duplicate
-        disqualifies the target for the rest of this pass.
+        disqualifies the target for the rest of this pass. After ``None``,
+        :meth:`target_check_error` tells every caller why.
         """
         target = self.target(attribute_id)
         if target is None:
@@ -893,13 +896,8 @@ class _KeyIndex:
                 label,
                 type(exc).__name__,
             )
-            record_probe_skip(
-                self.connector,
-                "FK key uniqueness",
-                _table_label(target),
-                str(target["column_name"]),
-                _skip_reason(exc),
-            )
+            with self._lock:
+                self._target_check_errors[cache_key] = exc
         finally:
             with self._lock:
                 if verdict is None:
@@ -909,6 +907,13 @@ class _KeyIndex:
                 pending.set_result(verdict)
                 del self._checking_targets[cache_key]
         return verdict
+
+    def target_check_error(
+        self, attribute_id: str, *, as_text: bool, trim: bool
+    ) -> Exception | None:
+        """Why the last failed uniqueness scan of this target did not finish."""
+        with self._lock:
+            return self._target_check_errors.get((attribute_id, as_text, trim))
 
     def values(self, attribute_id: str) -> list[Any] | None:
         row = self._rows.get(attribute_id)
@@ -1212,7 +1217,12 @@ def _confirm_by_values(
         # a share for the chance check, or reject a key for the value search.
         trim = is_padded(fk_values) or is_padded(key_values)
         counts = _full_counts(
-            keys, col, attribute_id, trim=trim, capped=attribute_id == selected
+            keys,
+            col,
+            attribute_id,
+            trim=trim,
+            capped=attribute_id == selected,
+            trace=trace,
         )
         full = counts.matched / counts.total if counts else None
         if full is None or full < MIN_CONTAINMENT:
@@ -1228,6 +1238,7 @@ def _confirm_by_values(
                     counts.matched,
                     counts.total,
                     trim=trim,
+                    trace=trace,
                 )
             ):
                 if trace is not None:
@@ -1407,6 +1418,15 @@ def _join_returns_rows(
             continue
         if df is not None and len(df) > 0:
             unique = keys.target_key_is_unique(attribute_id, as_text=as_text, trim=trim)
+            if unique is None:
+                # Sources share the scan, but each is left without its edge.
+                error = keys.target_check_error(
+                    attribute_id, as_text=as_text, trim=trim
+                )
+                if error is not None:
+                    _record_fk_failure(
+                        keys.connector, "FK key uniqueness", col, target, error
+                    )
             if unique is not True or not (check_fanout or full_coverage):
                 return unique
             return _source_matches(
@@ -1673,6 +1693,7 @@ def _beats_chance(
     total: int,
     *,
     trim: bool = False,
+    trace: _Trace | None = None,
 ) -> bool:
     """Whether the pick's low containment is still far more than chance.
 
@@ -1686,7 +1707,7 @@ def _beats_chance(
     Every comparison is counted over all of the FK's values, like the pick's
     share: one that times out is left out rather than counted over a capped
     subset, whose rate would not be comparable. Without a comparison the pick
-    is not taken.
+    is not taken, and *trace* is marked unchecked when one did not finish.
     """
     target = keys.target(attribute_id)
     if target is None or matched < _MIN_MATCHED_VALUES:
@@ -1698,11 +1719,17 @@ def _beats_chance(
     ):
         return False
     share = matched / total
+    unfinished = _Trace()
     if not trim and _all_integers(fk_values):
         kind = "shifted values"
         comparisons = [
             lambda shift=shift: _full_counts(
-                keys, col, attribute_id, offset=shift, capped=False
+                keys,
+                col,
+                attribute_id,
+                offset=shift,
+                capped=False,
+                trace=unfinished,
             )
             for shift in _VALUE_SHIFTS
         ]
@@ -1715,6 +1742,7 @@ def _beats_chance(
                 decoy,
                 trim=trim or is_padded(keys.values(decoy)),
                 capped=False,
+                trace=unfinished,
             )
             for decoy in _decoys(keys, col, attribute_id, fk_values)
         ]
@@ -1726,6 +1754,8 @@ def _beats_chance(
         best = max(best or 0.0, counts[0] / counts[1])
         if share < _CHANCE_FACTOR * best:
             break
+    if best is None and unfinished.unchecked and trace is not None:
+        trace.unchecked = True
     beats = best is not None and share >= _CHANCE_FACTOR * best
     logger.info(
         "resolve_semantic_fks [chance]: %s.%s -> %s.%s holds %d/%d of its values "
@@ -1827,7 +1857,8 @@ def _full_counts(
     unless *capped* is false, and never as text, which would cost as much
     again; when that retry fails too, for any reason, there is no count. A
     capped count that reached the cap is not ``complete``. ``None`` when the
-    target is unknown, the query cannot run, or *col* holds no values.
+    target is unknown, the query cannot run, or *col* holds no values; *trace*
+    is marked unchecked when it is because the count did not finish.
     """
     target = keys.target(attribute_id)
     if target is None:
@@ -1869,11 +1900,9 @@ def _full_counts(
                         target,
                         exc,
                     )
-                if limit:
-                    return None
-                if not gave_up:
+                if not gave_up and not limit:
                     break
-                if not capped:
+                if limit or not capped:
                     if trace is not None:
                         trace.unchecked = True
                     return None
