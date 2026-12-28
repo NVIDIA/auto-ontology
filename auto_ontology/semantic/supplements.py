@@ -51,8 +51,10 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any
 
+import sqlglot
 from langchain_core.messages import HumanMessage, SystemMessage
 from pydantic import BaseModel, Field
+from sqlglot import exp
 
 from auto_ontology.dal.attributes import fetch_semantic_fk_ends
 from auto_ontology.dal.session import write_transaction
@@ -88,6 +90,7 @@ from auto_ontology.server.sql_attributes.service import (
     delete_sql_attribute,
 )
 from auto_ontology.server.terms.service import refresh_term_embeddings
+from auto_ontology.utils.sql_equivalence import SQL_ERRORS
 from auto_ontology.utils.llm_invoke import (
     get_llm_client,
     invoke_with_structured_output,
@@ -336,15 +339,17 @@ class _Catalog:
         """
         words = {w.lower() for w in _WORD_RE.findall(text)}
         owners: dict[str, set[str]] = {}
+        identifiers: set[str] = set()
         for table in self.tables.values():
             for name, column in table.columns.items():
+                owners.setdefault(name, set()).add(table.id)
                 if _IDENTIFIER_RE.search(column.name):
-                    owners.setdefault(name, set()).add(table.id)
+                    identifiers.add(name)
         named = {t.id for t in self.tables.values() if t.name.lower() in words}
         return named | {
             next(iter(ids))
             for name, ids in owners.items()
-            if len(ids) == 1 and name in words
+            if len(ids) == 1 and name in words and name in identifiers
         }
 
     def named_in(self, text: str) -> set[str]:
@@ -359,7 +364,7 @@ class _Catalog:
         }
 
     def prompt(self, text: str, only: set[str] | None = None) -> str:
-        """The catalog as the classifier reads it, tables *text* names first.
+        """The catalog as the classifier reads it, tables and columns *text* names first.
 
         With *only*, just the tables of those ids.
         """
@@ -382,7 +387,10 @@ class _Catalog:
             if table.description:
                 line += f" — {table.description[:_MAX_PROMPT_DESCRIPTION_CHARS]}"
             lines.append(line)
-            names = [c.name for c in table.columns.values()][:_MAX_PROMPT_COLUMNS]
+            names = sorted(
+                (c.name for c in table.columns.values()),
+                key=lambda name: name.lower() not in words,
+            )[:_MAX_PROMPT_COLUMNS]
             if names:
                 lines.append(f"  columns: {', '.join(names)}")
             if table.terms:
@@ -679,9 +687,21 @@ def _delete_sql_attributes(attribute_ids: list[str]) -> list[str]:
 
 
 def _query_key(expression: str) -> str:
-    """*expression* without its column aliases, case or spacing: equal for the same query."""
-    spaced = " ".join(_ALIAS_RE.sub("", expression).lower().split())
-    return _PUNCTUATION_SPACE_RE.sub(r"\1", spaced)
+    """*expression* without its output aliases, formatting, or keyword and identifier case.
+
+    String literals and cast types are kept: ``zone = 'US'`` and ``zone =
+    'us'`` are different queries. SQL that does not parse loses its case
+    throughout.
+    """
+    try:
+        tree = sqlglot.parse_one(expression)
+    except SQL_ERRORS:
+        spaced = " ".join(_ALIAS_RE.sub("", expression).lower().split())
+        return _PUNCTUATION_SPACE_RE.sub(r"\1", spaced)
+    unaliased = tree.transform(
+        lambda node: node.this if isinstance(node, exp.Alias) else node
+    )
+    return unaliased.sql(normalize=True)
 
 
 def _undone(sql_entries: list[dict[str, Any]], rewrites_left: set[str]) -> list[str]:
@@ -1052,7 +1072,7 @@ def _redescribe(
             for attr in fetch_attributes_of_columns(
                 c.id for c in catalog.tables[table_id].columns.values()
             )
-            if attr["column_id"] not in all_noted_columns
+            if attr["column_id"] not in noted_columns
         ]
         jobs += [
             (

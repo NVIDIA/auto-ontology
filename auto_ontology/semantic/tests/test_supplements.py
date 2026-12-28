@@ -185,7 +185,7 @@ def _paid_tiers() -> _SqlAttribute:
 # --------------------------------------------------------------------------
 
 
-def test_nothing_to_digest_asks_nothing(dal) -> None:
+def test_nothing_to_digest_asks_nothing(dal: dict[str, MagicMock]) -> None:
     dal["fetch_undigested_supplements"].return_value = []
 
     counts = sup.digest_supplements("gfn")
@@ -196,7 +196,9 @@ def test_nothing_to_digest_asks_nothing(dal) -> None:
     dal["information"].assert_not_called()
 
 
-def test_the_classifier_reads_the_statement_and_the_tables_it_names(dal) -> None:
+def test_the_classifier_reads_the_statement_and_the_tables_it_names(
+    dal: dict[str, MagicMock],
+) -> None:
     sup.digest_supplements("gfn")
 
     (prompt,) = _prompts(dal, _Classification)
@@ -206,7 +208,9 @@ def test_the_classifier_reads_the_statement_and_the_tables_it_names(dal) -> None
     assert "gfn.sessions" not in prompt
 
 
-def test_the_statement_is_searched_whole_and_by_sentence(dal) -> None:
+def test_the_statement_is_searched_whole_and_by_sentence(
+    dal: dict[str, MagicMock],
+) -> None:
     dal["fetch_undigested_supplements"].return_value = [
         {"id": "p1", "content": "High is paid. Low is free."}
     ]
@@ -219,7 +223,9 @@ def test_the_statement_is_searched_whole_and_by_sentence(dal) -> None:
     assert ctx.database_name == "gfn" and ctx.connectors == []
 
 
-def test_what_the_search_shows_reaches_the_classifier_with_its_tables(dal) -> None:
+def test_what_the_search_shows_reaches_the_classifier_with_its_tables(
+    dal: dict[str, MagicMock],
+) -> None:
     dal["information"].return_value = (
         "TERM Zone — A data center zone.\n  Stored in: gfn.zones\n\n"
         "COLUMN gfn.sessions.zone_id (text)"
@@ -234,7 +240,7 @@ def test_what_the_search_shows_reaches_the_classifier_with_its_tables(dal) -> No
     assert "gfn.empty" not in tables
 
 
-def test_the_search_results_are_not_repeated(dal) -> None:
+def test_the_search_results_are_not_repeated(dal: dict[str, MagicMock]) -> None:
     dal["fetch_undigested_supplements"].return_value = [
         {"id": "p1", "content": "High is paid. Low is free."}
     ]
@@ -246,7 +252,9 @@ def test_the_search_results_are_not_repeated(dal) -> None:
     assert prompt.count("TABLE gfn.zones — Zones.") == 1
 
 
-def test_with_no_table_found_the_classifier_sees_them_all(dal) -> None:
+def test_with_no_table_found_the_classifier_sees_them_all(
+    dal: dict[str, MagicMock],
+) -> None:
     dal["fetch_undigested_supplements"].return_value = [
         {"id": "p1", "content": "Seats are counted hourly."}
     ]
@@ -258,7 +266,7 @@ def test_with_no_table_found_the_classifier_sees_them_all(dal) -> None:
     assert "(nothing)" in prompt
 
 
-def test_notes_are_resolved_and_stored(dal) -> None:
+def test_notes_are_resolved_and_stored(dal: dict[str, MagicMock]) -> None:
     _classified(
         dal,
         _Classification(
@@ -299,7 +307,7 @@ def test_notes_are_resolved_and_stored(dal) -> None:
     ]
 
 
-def test_names_not_in_the_catalog_are_dropped(dal) -> None:
+def test_names_not_in_the_catalog_are_dropped(dal: dict[str, MagicMock]) -> None:
     _classified(
         dal,
         _Classification(
@@ -321,14 +329,18 @@ def test_names_not_in_the_catalog_are_dropped(dal) -> None:
     ]
 
 
-def test_undigested_means_undigested_by_this_database(dal) -> None:
+def test_undigested_means_undigested_by_this_database(
+    dal: dict[str, MagicMock],
+) -> None:
     sup.digest_supplements("gfn")
 
     dal["fetch_undigested_supplements"].assert_called_once_with("gfn")
     dal["delete_orphan_supplement_notes"].assert_called_once()
 
 
-def test_a_supplement_about_another_database_is_digested_here_as_nothing(dal) -> None:
+def test_a_supplement_about_another_database_is_digested_here_as_nothing(
+    dal: dict[str, MagicMock],
+) -> None:
     _classified(dal, _Classification(notes=[_Note(table="other.t", text="x")]))
 
     counts = sup.digest_supplements("gfn")
@@ -339,7 +351,9 @@ def test_a_supplement_about_another_database_is_digested_here_as_nothing(dal) ->
     dal["mark_supplement_failed"].assert_not_called()
 
 
-def test_a_failed_classification_is_recorded_and_spares_the_others(dal) -> None:
+def test_a_failed_classification_is_recorded_and_spares_the_others(
+    dal: dict[str, MagicMock],
+) -> None:
     dal["fetch_undigested_supplements"].return_value = [
         {"id": "p1", "content": "a"},
         {"id": "p2", "content": "b"},
@@ -365,7 +379,9 @@ def test_a_failed_classification_is_recorded_and_spares_the_others(dal) -> None:
 # --------------------------------------------------------------------------
 
 
-def test_a_statement_with_nothing_to_store_is_still_digested(dal) -> None:
+def test_a_statement_with_nothing_to_store_is_still_digested(
+    dal: dict[str, MagicMock],
+) -> None:
     counts = sup.digest_supplements("gfn")
 
     assert counts.supplements == 1
@@ -377,7 +393,9 @@ def test_a_statement_with_nothing_to_store_is_still_digested(dal) -> None:
     assert result["sql_attributes"] == result["notes"] == []
 
 
-def test_an_sql_attribute_joins_the_term_of_the_columns_it_reads(dal) -> None:
+def test_an_sql_attribute_joins_the_term_of_the_columns_it_reads(
+    dal: dict[str, MagicMock],
+) -> None:
     _classified(dal, _Classification(sql_attributes=[_paid_tiers()]))
 
     counts = sup.digest_supplements("gfn")
@@ -391,7 +409,7 @@ def test_an_sql_attribute_joins_the_term_of_the_columns_it_reads(dal) -> None:
     assert entry["id"] == "sa1" and entry["term"] == "Seat Demand"
 
 
-def test_the_named_term_wins(dal) -> None:
+def test_the_named_term_wins(dal: dict[str, MagicMock]) -> None:
     _classified(
         dal,
         _Classification(
@@ -404,7 +422,9 @@ def test_the_named_term_wins(dal) -> None:
     assert dal["create_sql_attribute"].call_args.kwargs["term_id"] == "term:zone"
 
 
-def test_a_rejected_sql_attribute_is_recorded_not_raised(dal) -> None:
+def test_a_rejected_sql_attribute_is_recorded_not_raised(
+    dal: dict[str, MagicMock],
+) -> None:
     _classified(dal, _Classification(sql_attributes=[_paid_tiers()]))
     dal["create_sql_attribute"].side_effect = SqlAttributeNameConflict("taken")
 
@@ -439,7 +459,9 @@ def _noted(dal: dict[str, MagicMock]) -> None:
     }
 
 
-def test_the_terms_of_a_noted_table_are_rewritten_and_reembedded(dal) -> None:
+def test_the_terms_of_a_noted_table_are_rewritten_and_reembedded(
+    dal: dict[str, MagicMock],
+) -> None:
     _noted(dal)
     _answer(dal, _Description, _Description(description="Seats; High is paid."))
 
@@ -489,7 +511,9 @@ def _described(certified: bool, edited: bool = False) -> list[dict[str, Any]]:
     ]
 
 
-def test_a_described_attribute_of_a_noted_column_is_rewritten(dal) -> None:
+def test_a_described_attribute_of_a_noted_column_is_rewritten(
+    dal: dict[str, MagicMock],
+) -> None:
     _noted(dal)
     dal["fetch_table_terms"].return_value = []
     dal["fetch_attributes_of_columns"].return_value = _described(certified=False)
@@ -524,7 +548,9 @@ def test_a_certified_or_edited_attribute_gets_a_suggestion(
     dal["set_attribute_description_suggestion"].assert_called_once_with("a:high", "new")
 
 
-def test_a_compilation_cancelled_after_the_classification_stamps_nothing(dal) -> None:
+def test_a_compilation_cancelled_after_the_classification_stamps_nothing(
+    dal: dict[str, MagicMock],
+) -> None:
     dal["is_cancelled"].side_effect = lambda: dal["replace_supplement_notes"].called
 
     sup.digest_supplements("gfn")
@@ -533,7 +559,7 @@ def test_a_compilation_cancelled_after_the_classification_stamps_nothing(dal) ->
     dal["mark_supplement_digested"].assert_not_called()
 
 
-def test_an_edit_during_the_digest_is_not_counted(dal) -> None:
+def test_an_edit_during_the_digest_is_not_counted(dal: dict[str, MagicMock]) -> None:
     dal["mark_supplement_digested"].return_value = False
 
     counts = sup.digest_supplements("gfn")
@@ -569,7 +595,9 @@ def _retry(dal: dict[str, MagicMock], state: dict[str, Any]) -> None:
     dal["invoke_with_structured_output"].reset_mock()
 
 
-def test_an_sql_attribute_whose_table_has_no_term_is_retried(dal) -> None:
+def test_an_sql_attribute_whose_table_has_no_term_is_retried(
+    dal: dict[str, MagicMock],
+) -> None:
     _classified(dal, _Classification(sql_attributes=[_paid_tiers()]))
     dal["fetch_table_terms"].return_value = []
 
@@ -580,7 +608,7 @@ def test_an_sql_attribute_whose_table_has_no_term_is_retried(dal) -> None:
     assert "gfn.balance_v has no Term" in _failed_reason(dal)
 
 
-def test_a_failed_description_rewrite_is_retried(dal) -> None:
+def test_a_failed_description_rewrite_is_retried(dal: dict[str, MagicMock]) -> None:
     _noted(dal)
     _answer(dal, _Description, RuntimeError("LLM down"))
 
@@ -590,7 +618,7 @@ def test_a_failed_description_rewrite_is_retried(dal) -> None:
     assert "a description rewrite failed" in _failed_reason(dal)
 
 
-def test_an_empty_description_rewrite_is_retried(dal) -> None:
+def test_an_empty_description_rewrite_is_retried(dal: dict[str, MagicMock]) -> None:
     _noted(dal)
     _answer(dal, _Description, _Description(description=" "))
 
@@ -600,7 +628,9 @@ def test_an_empty_description_rewrite_is_retried(dal) -> None:
     assert "a description rewrite failed" in _failed_reason(dal)
 
 
-def test_a_term_certified_during_the_digest_is_not_reembedded(dal) -> None:
+def test_a_term_certified_during_the_digest_is_not_reembedded(
+    dal: dict[str, MagicMock],
+) -> None:
     _noted(dal)
     dal["set_term_description"].return_value = False
 
@@ -615,7 +645,7 @@ def test_a_term_certified_during_the_digest_is_not_reembedded(dal) -> None:
 # --------------------------------------------------------------------------
 
 
-def test_a_retry_redoes_only_what_was_left_undone(dal) -> None:
+def test_a_retry_redoes_only_what_was_left_undone(dal: dict[str, MagicMock]) -> None:
     written = _paid_tiers()
     waiting = _paid_tiers().model_copy(
         update={
@@ -646,7 +676,9 @@ def test_a_retry_redoes_only_what_was_left_undone(dal) -> None:
     assert [a["id"] for a in _recorded(dal)["sql_attributes"]] == ["sa1", "sa2"]
 
 
-def test_a_retry_does_not_repeat_finished_description_rewrites(dal) -> None:
+def test_a_retry_does_not_repeat_finished_description_rewrites(
+    dal: dict[str, MagicMock],
+) -> None:
     _noted(dal)
     dal["fetch_attributes_of_columns"].return_value = _described(certified=False)
 
@@ -687,7 +719,9 @@ def _resumed(state: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def test_a_retry_drops_notes_on_tables_no_longer_in_the_catalog(dal) -> None:
+def test_a_retry_drops_notes_on_tables_no_longer_in_the_catalog(
+    dal: dict[str, MagicMock],
+) -> None:
     _retry(
         dal,
         _resumed(
@@ -718,11 +752,15 @@ def test_a_retry_drops_notes_on_tables_no_longer_in_the_catalog(dal) -> None:
     dal["invoke_with_structured_output"].assert_not_called()
 
 
-def test_the_classifier_is_not_asked_for_foreign_keys(dal) -> None:
+def test_the_classifier_is_not_asked_for_foreign_keys(
+    dal: dict[str, MagicMock],
+) -> None:
     assert set(_Classification.model_fields) == {"sql_attributes", "notes"}
 
 
-def test_a_retry_saved_with_foreign_keys_resumes_without_them(dal) -> None:
+def test_a_retry_saved_with_foreign_keys_resumes_without_them(
+    dal: dict[str, MagicMock],
+) -> None:
     fk = {"column": "gfn.sessions.zone_id", "references": "gfn.zones.id"}
     _retry(dal, _resumed({"foreign_keys": [{"item": fk, "entry": None}]}))
 
@@ -733,7 +771,9 @@ def test_a_retry_saved_with_foreign_keys_resumes_without_them(dal) -> None:
     dal["mark_supplement_failed"].assert_not_called()
 
 
-def test_a_retry_saved_before_other_tables_existed_still_resumes(dal) -> None:
+def test_a_retry_saved_before_other_tables_existed_still_resumes(
+    dal: dict[str, MagicMock],
+) -> None:
     single = _paid_tiers().model_dump()
     del single["other_tables"]
     _retry(dal, _resumed({"sql_attributes": [{"item": single, "entry": None}]}))
@@ -795,7 +835,9 @@ def _batched(dal: dict[str, MagicMock], *rewrites: tuple[str, str]) -> None:
     )
 
 
-def test_a_table_note_rewrites_the_column_descriptions_it_changes(dal) -> None:
+def test_a_table_note_rewrites_the_column_descriptions_it_changes(
+    dal: dict[str, MagicMock],
+) -> None:
     _table_noted(
         dal,
         [
@@ -825,7 +867,9 @@ def test_a_table_note_rewrites_the_column_descriptions_it_changes(dal) -> None:
     assert _recorded(dal)["redescribed"] == ["Low Seats"]
 
 
-def test_columns_with_their_own_note_are_rewritten_once(dal) -> None:
+def test_columns_with_their_own_note_are_rewritten_once(
+    dal: dict[str, MagicMock],
+) -> None:
     _classified(
         dal,
         _Classification(
@@ -846,7 +890,37 @@ def test_columns_with_their_own_note_are_rewritten_once(dal) -> None:
     assert "Low Seats" in batch and "- Zone" not in batch
 
 
-def test_a_wide_table_is_rewritten_in_batches(dal) -> None:
+def test_a_retried_table_batch_takes_a_column_already_rewritten_for_its_note(
+    dal: dict[str, MagicMock],
+) -> None:
+    _classified(
+        dal,
+        _Classification(
+            notes=[
+                _Note(table="gfn.balance_v", text=_USD),
+                _Note(table="gfn.balance_v", column="zone", text="A zone code."),
+            ]
+        ),
+    )
+    dal["fetch_table_terms"].return_value = []
+    _attributes_of(
+        dal, [_attribute("Zone", "zone"), _attribute("Low Seats", "Low_SeatsDesired")]
+    )
+    _answer(dal, _AttributeRewrites, RuntimeError("LLM down"))
+    sup.digest_supplements("gfn")
+    state = _saved_state(dal)
+    assert state["redo"] == ["attributes:t:balance_v"]
+
+    _retry(dal, state)
+    _batched(dal)
+    dal["invoke_with_structured_output"].reset_mock()
+    sup.digest_supplements("gfn")
+
+    (batch,) = _prompts(dal, _AttributeRewrites)
+    assert "- Zone" in batch and "Low Seats" in batch
+
+
+def test_a_wide_table_is_rewritten_in_batches(dal: dict[str, MagicMock]) -> None:
     _table_noted(dal, [_attribute(f"C{i}", f"c{i}") for i in range(130)])
 
     sup.digest_supplements("gfn")
@@ -855,7 +929,9 @@ def test_a_wide_table_is_rewritten_in_batches(dal) -> None:
     assert [len(block.splitlines()) for block in columns] == [60, 60, 10]
 
 
-def test_a_failed_table_batch_is_retried_without_the_term(dal) -> None:
+def test_a_failed_table_batch_is_retried_without_the_term(
+    dal: dict[str, MagicMock],
+) -> None:
     _table_noted(dal, [_attribute("Low Seats", "Low_SeatsDesired")])
     dal["fetch_table_terms"].return_value = _terms()
     _answer(dal, _AttributeRewrites, RuntimeError("LLM down"))
@@ -891,7 +967,9 @@ def _sessions_per_zone() -> _SqlAttribute:
     )
 
 
-def test_the_classifier_sees_the_references_between_tables(dal) -> None:
+def test_the_classifier_sees_the_references_between_tables(
+    dal: dict[str, MagicMock],
+) -> None:
     dal["fetch_semantic_fk_ends"].return_value = [
         {
             "source_column_id": "c:sessions.zone_id",
@@ -913,7 +991,9 @@ def test_the_classifier_sees_the_references_between_tables(dal) -> None:
     dal["fetch_semantic_fk_ends"].assert_called_once_with("gfn")
 
 
-def test_an_sql_attribute_joining_tables_is_written_on_its_measured_table(dal) -> None:
+def test_an_sql_attribute_joining_tables_is_written_on_its_measured_table(
+    dal: dict[str, MagicMock],
+) -> None:
     _classified(dal, _Classification(sql_attributes=[_sessions_per_zone()]))
 
     counts = sup.digest_supplements("gfn")
@@ -926,7 +1006,9 @@ def test_an_sql_attribute_joining_tables_is_written_on_its_measured_table(dal) -
     assert entry["tables"] == ["gfn.balance_v", "gfn.sessions"]
 
 
-def test_an_sql_attribute_reading_an_unknown_table_is_dropped(dal) -> None:
+def test_an_sql_attribute_reading_an_unknown_table_is_dropped(
+    dal: dict[str, MagicMock],
+) -> None:
     attr = _sessions_per_zone().model_copy(update={"other_tables": ["gfn.nowhere"]})
     _classified(dal, _Classification(sql_attributes=[attr]))
 
@@ -945,7 +1027,9 @@ def test_an_sql_attribute_reading_an_unknown_table_is_dropped(dal) -> None:
         "select distinct b.* from gfn.balance_v b",
     ],
 )
-def test_a_query_that_only_selects_rows_is_dropped(dal, expression) -> None:
+def test_a_query_that_only_selects_rows_is_dropped(
+    dal: dict[str, MagicMock], expression: str
+) -> None:
     attr = _paid_tiers().model_copy(update={"expression": expression})
     _classified(dal, _Classification(sql_attributes=[attr]))
     _answer(dal, _Definitions, _Definitions(sql_attributes=[attr]))
@@ -958,7 +1042,7 @@ def test_a_query_that_only_selects_rows_is_dropped(dal, expression) -> None:
     )
 
 
-def test_a_query_computing_per_row_is_kept(dal) -> None:
+def test_a_query_computing_per_row_is_kept(dal: dict[str, MagicMock]) -> None:
     attr = _paid_tiers().model_copy(
         update={
             "expression": "SELECT High_SeatsDesired * 2 AS seats FROM gfn.balance_v"
@@ -972,7 +1056,9 @@ def test_a_query_computing_per_row_is_kept(dal) -> None:
     dal["create_sql_attribute"].assert_called_once()
 
 
-def test_a_second_query_with_the_same_name_is_dropped(dal) -> None:
+def test_a_second_query_with_the_same_name_is_dropped(
+    dal: dict[str, MagicMock],
+) -> None:
     again = _paid_tiers().model_copy(
         update={"expression": "SELECT MAX(High_SeatsDesired) FROM gfn.balance_v"}
     )
@@ -985,7 +1071,9 @@ def test_a_second_query_with_the_same_name_is_dropped(dal) -> None:
     assert _recorded(dal)["dropped"] == [f"SQL attribute {again.name!r}: repeated"]
 
 
-def test_a_written_sql_attribute_is_linked_to_its_supplement(dal) -> None:
+def test_a_written_sql_attribute_is_linked_to_its_supplement(
+    dal: dict[str, MagicMock],
+) -> None:
     _classified(dal, _Classification(sql_attributes=[_paid_tiers()]))
 
     sup.digest_supplements("gfn")
@@ -993,7 +1081,9 @@ def test_a_written_sql_attribute_is_linked_to_its_supplement(dal) -> None:
     dal["link_supplement_sql_attribute"].assert_called_once_with("p1", "gfn", "sa1")
 
 
-def test_a_new_text_removes_what_the_old_one_wrote_before_writing(dal) -> None:
+def test_a_new_text_removes_what_the_old_one_wrote_before_writing(
+    dal: dict[str, MagicMock],
+) -> None:
     dal["fetch_supplement_sql_attributes"].return_value = ["old1", "old2"]
     order: list[str] = []
     dal["delete_sql_attribute"].side_effect = lambda aid: order.append(aid) or {}
@@ -1008,7 +1098,7 @@ def test_a_new_text_removes_what_the_old_one_wrote_before_writing(dal) -> None:
     assert order == ["old1", "old2", "create"]
 
 
-def test_a_retry_keeps_what_the_same_text_wrote(dal) -> None:
+def test_a_retry_keeps_what_the_same_text_wrote(dal: dict[str, MagicMock]) -> None:
     _retry(dal, {"notes": [], "dropped": [], "sql_attributes": [], "redo": []})
 
     sup.digest_supplements("gfn")
@@ -1017,7 +1107,9 @@ def test_a_retry_keeps_what_the_same_text_wrote(dal) -> None:
     dal["delete_sql_attribute"].assert_not_called()
 
 
-def test_the_sql_attributes_of_deleted_supplements_are_removed(dal) -> None:
+def test_the_sql_attributes_of_deleted_supplements_are_removed(
+    dal: dict[str, MagicMock],
+) -> None:
     dal["fetch_orphan_supplement_sql_attributes"].return_value = ["gone1"]
     dal["fetch_undigested_supplements"].return_value = []
 
@@ -1026,7 +1118,9 @@ def test_the_sql_attributes_of_deleted_supplements_are_removed(dal) -> None:
     dal["delete_sql_attribute"].assert_called_once_with("gone1")
 
 
-def test_a_failed_removal_keeps_the_supplement_pending(dal) -> None:
+def test_a_failed_removal_keeps_the_supplement_pending(
+    dal: dict[str, MagicMock],
+) -> None:
     dal["fetch_supplement_sql_attributes"].return_value = ["old1"]
     dal["delete_sql_attribute"].side_effect = RuntimeError("db down")
     _classified(dal, _Classification(sql_attributes=[_paid_tiers()]))
@@ -1040,7 +1134,9 @@ def test_a_failed_removal_keeps_the_supplement_pending(dal) -> None:
     assert "old1" in args[3] and len(args) == 4
 
 
-def test_the_old_sql_attributes_go_before_the_searches(dal) -> None:
+def test_the_old_sql_attributes_go_before_the_searches(
+    dal: dict[str, MagicMock],
+) -> None:
     order: list[str] = []
     dal["fetch_supplement_sql_attributes"].return_value = ["old1"]
     dal["delete_sql_attribute"].side_effect = lambda aid: order.append("delete")
@@ -1053,7 +1149,9 @@ def test_the_old_sql_attributes_go_before_the_searches(dal) -> None:
     assert order[:2] == ["delete", "classify"]
 
 
-def test_curated_sql_attributes_are_released_before_any_removal(dal) -> None:
+def test_curated_sql_attributes_are_released_before_any_removal(
+    dal: dict[str, MagicMock],
+) -> None:
     dal["fetch_undigested_supplements"].return_value = []
 
     sup.digest_supplements("gfn")
@@ -1061,7 +1159,7 @@ def test_curated_sql_attributes_are_released_before_any_removal(dal) -> None:
     dal["unlink_curated_supplement_sql_attributes"].assert_called_once()
 
 
-def test_a_failed_link_takes_the_sql_attribute_back(dal) -> None:
+def test_a_failed_link_takes_the_sql_attribute_back(dal: dict[str, MagicMock]) -> None:
     dal["link_supplement_sql_attribute"].side_effect = RuntimeError("db down")
     _classified(dal, _Classification(sql_attributes=[_paid_tiers()]))
 
@@ -1072,7 +1170,9 @@ def test_a_failed_link_takes_the_sql_attribute_back(dal) -> None:
     assert "retried next compile" in dal["mark_supplement_failed"].call_args.args[3]
 
 
-def test_a_query_another_supplement_wrote_is_not_written_again(dal) -> None:
+def test_a_query_another_supplement_wrote_is_not_written_again(
+    dal: dict[str, MagicMock],
+) -> None:
     dal["fetch_undigested_supplements"].return_value = [
         {"id": "p1", "content": "a"},
         {"id": "p2", "content": "b"},
@@ -1107,7 +1207,9 @@ def test_a_query_another_supplement_wrote_is_not_written_again(dal) -> None:
 _ACROSS = "Seats per session: High_SeatsDesired of balance_v over the rows of sessions."
 
 
-def test_a_drafted_query_is_written_as_the_second_phase_returns_it(dal) -> None:
+def test_a_drafted_query_is_written_as_the_second_phase_returns_it(
+    dal: dict[str, MagicMock],
+) -> None:
     _classified(dal, _Classification(sql_attributes=[_paid_tiers()]))
     fixed = _paid_tiers().model_copy(
         update={"expression": "SELECT SUM(High_SeatsDesired) FROM gfn.balance_v"}
@@ -1123,7 +1225,9 @@ def test_a_drafted_query_is_written_as_the_second_phase_returns_it(dal) -> None:
     assert call.kwargs["expression"] == fixed.expression
 
 
-def test_the_second_phase_reads_every_note_on_the_tables_involved(dal) -> None:
+def test_the_second_phase_reads_every_note_on_the_tables_involved(
+    dal: dict[str, MagicMock],
+) -> None:
     _classified(dal, _Classification(sql_attributes=[_paid_tiers()]))
     dal["fetch_notes_for_tables"].return_value = {
         "t:balance_v": [
@@ -1144,7 +1248,9 @@ def test_the_second_phase_reads_every_note_on_the_tables_involved(dal) -> None:
     assert {"t:balance_v"} <= dal["fetch_notes_for_tables"].call_args.args[0]
 
 
-def test_the_second_phase_runs_after_the_descriptions_are_rewritten(dal) -> None:
+def test_the_second_phase_runs_after_the_descriptions_are_rewritten(
+    dal: dict[str, MagicMock],
+) -> None:
     _noted(dal)
     _classified(
         dal,
@@ -1163,7 +1269,9 @@ def test_the_second_phase_runs_after_the_descriptions_are_rewritten(dal) -> None
     assert dal["information"].call_count == 2
 
 
-def test_a_statement_about_several_tables_gets_the_second_phase(dal) -> None:
+def test_a_statement_about_several_tables_gets_the_second_phase(
+    dal: dict[str, MagicMock],
+) -> None:
     dal["fetch_undigested_supplements"].return_value = [
         {"id": "p1", "content": _ACROSS}
     ]
@@ -1180,13 +1288,17 @@ def test_a_statement_about_several_tables_gets_the_second_phase(dal) -> None:
     assert entry["tables"] == ["gfn.balance_v", "gfn.sessions"]
 
 
-def test_no_second_phase_for_a_statement_about_one_table_with_no_query(dal) -> None:
+def test_no_second_phase_for_a_statement_about_one_table_with_no_query(
+    dal: dict[str, MagicMock],
+) -> None:
     sup.digest_supplements("gfn")
 
     assert _schemas_asked(dal) == [_Classification]
 
 
-def test_items_on_two_tables_get_the_second_phase_without_naming_them(dal) -> None:
+def test_items_on_two_tables_get_the_second_phase_without_naming_them(
+    dal: dict[str, MagicMock],
+) -> None:
     dal["fetch_undigested_supplements"].return_value = [
         {"id": "p1", "content": "Zones are listed once; the other one is unused."}
     ]
@@ -1205,7 +1317,9 @@ def test_items_on_two_tables_get_the_second_phase_without_naming_them(dal) -> No
     assert _Definitions in _schemas_asked(dal)
 
 
-def test_a_failed_second_phase_is_recorded_and_writes_nothing(dal) -> None:
+def test_a_failed_second_phase_is_recorded_and_writes_nothing(
+    dal: dict[str, MagicMock],
+) -> None:
     _classified(
         dal,
         _Classification(
@@ -1225,7 +1339,9 @@ def test_a_failed_second_phase_is_recorded_and_writes_nothing(dal) -> None:
     dal["mark_supplement_digested"].assert_not_called()
 
 
-def test_a_query_on_an_unknown_table_from_the_second_phase_is_dropped(dal) -> None:
+def test_a_query_on_an_unknown_table_from_the_second_phase_is_dropped(
+    dal: dict[str, MagicMock],
+) -> None:
     _classified(dal, _Classification(sql_attributes=[_paid_tiers()]))
     _answer(
         dal,
@@ -1248,7 +1364,9 @@ def test_a_query_on_an_unknown_table_from_the_second_phase_is_dropped(dal) -> No
 # --------------------------------------------------------------------------
 
 
-def test_a_column_only_one_table_has_counts_as_naming_it(dal) -> None:
+def test_a_column_only_one_table_has_counts_as_naming_it(
+    dal: dict[str, MagicMock],
+) -> None:
     catalog = sup._Catalog(_catalog_rows(), [])
 
     assert catalog.mentioned("Low_SeatsDesired against zone_id") == {
@@ -1257,10 +1375,69 @@ def test_a_column_only_one_table_has_counts_as_naming_it(dal) -> None:
     }
 
 
-def test_a_column_named_like_a_word_does_not_count(dal) -> None:
+def test_a_column_named_like_a_word_does_not_count(dal: dict[str, MagicMock]) -> None:
     catalog = sup._Catalog(_catalog_rows(), [])
 
     assert catalog.mentioned("the id of each row") == set()
+
+
+def test_a_column_name_two_tables_share_in_any_case_names_neither() -> None:
+    rows = [
+        {
+            "table_id": "t:o",
+            "table_name": "orders",
+            "column_id": "c:o",
+            "column_name": "AccountID",
+        },
+        {
+            "table_id": "t:e",
+            "table_name": "events",
+            "column_id": "c:e",
+            "column_name": "accountid",
+        },
+    ]
+
+    assert sup._Catalog(rows, []).mentioned("Use accountid for grouping") == set()
+
+
+def test_columns_the_text_names_are_listed_before_the_column_cap() -> None:
+    rows = [
+        {
+            "table_id": "t:w",
+            "table_name": "wide",
+            "column_id": f"c:{i}",
+            "column_name": f"col_{i}",
+        }
+        for i in range(sup._MAX_PROMPT_COLUMNS + 5)
+    ]
+    last = f"col_{sup._MAX_PROMPT_COLUMNS + 4}"
+
+    prompt = sup._Catalog(rows, []).prompt(f"{last} counts sessions")
+
+    assert f"columns: {last}, col_0," in prompt
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "same"),
+    [
+        (
+            "SELECT SUM(x) AS total FROM t WHERE zone = 'US'",
+            "select  sum(X) as other\nfrom T where ZONE='US'",
+            True,
+        ),
+        (
+            "SELECT 1 FROM t WHERE zone = 'US'",
+            "SELECT 1 FROM t WHERE zone = 'us'",
+            False,
+        ),
+        ("SELECT CAST(x AS INT) FROM t", "SELECT CAST(x AS BIGINT) FROM t", False),
+        ("SELECT 1 FROM t WHERE z = 'a  b'", "SELECT 1 FROM t WHERE z = 'a b'", False),
+    ],
+)
+def test_the_query_key_ignores_aliases_and_formatting_only(
+    first: str, second: str, same: bool
+) -> None:
+    assert (sup._query_key(first) == sup._query_key(second)) is same
 
 
 def test_a_catalog_cut_to_the_prompt_cap_is_logged(
@@ -1290,7 +1467,9 @@ def test_a_catalog_within_the_cap_logs_nothing(
     assert caplog.text == ""
 
 
-def test_a_table_is_named_in_the_search_results_alone_or_before_a_column(dal) -> None:
+def test_a_table_is_named_in_the_search_results_alone_or_before_a_column(
+    dal: dict[str, MagicMock],
+) -> None:
     catalog = sup._Catalog(_catalog_rows(), [])
 
     assert catalog.named_in(

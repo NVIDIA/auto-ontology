@@ -346,6 +346,21 @@ def test_a_deleted_sql_attribute_drops_its_link(prompts, sql_attributes) -> None
     assert sup.fetch_supplement_sql_attributes(pid, "gfn") == []
 
 
+def test_a_reset_forgets_the_digests_of_its_database(prompts) -> None:
+    both = _prompt("x", '{"gfn": {"digested_at": "t"}, "other": {"digested_at": "t"}}')
+    untouched = _prompt("y", '{"other": {"digested_at": "t"}}')
+
+    assert sup.clear_supplement_digests("gfn") == 1
+    assert _digests(both) == {"other": {"digested_at": "t"}}
+    assert _digests(untouched) == {"other": {"digested_at": "t"}}
+    assert [r["id"] for r in sup.fetch_undigested_supplements("gfn")] == sorted(
+        [both, untouched]
+    )
+
+    assert sup.clear_supplement_digests() == 2
+    assert _digests(both) == {} and _digests(untouched) == {}
+
+
 @pytest.mark.parametrize(
     "curated",
     [{"certified": True}, {"modified": func.now()}],

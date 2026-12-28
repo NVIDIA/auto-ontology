@@ -54,6 +54,14 @@ _PROMPTS = table(
     schema=FRONTEND_SCHEMA,
 )
 
+_COLUMNS = table(
+    "columns",
+    column("table_schema"),
+    column("table_name"),
+    column("column_name"),
+    schema="information_schema",
+)
+
 
 def fetch_undigested_supplements(database_name: str) -> list[dict[str, Any]]:
     """The Supplements *database_name* has not digested in their current text, oldest first.
@@ -87,6 +95,37 @@ def fetch_undigested_supplements(database_name: str) -> list[dict[str, Any]]:
             FRONTEND_SCHEMA,
         )
         return []
+
+
+def clear_supplement_digests(database_name: str | None = None) -> int:
+    """Forget what *database_name* digested, or every database when ``None``.
+
+    A semantic reset deletes what the digests wrote; without their entries
+    the next compile digests every Supplement again. Returns how many
+    Supplements had an entry cleared.
+    """
+    # Checked first: inside the reset's transaction a failed query aborts it.
+    has_digests = store().query_read(
+        select(func.count().label("n")).where(
+            _COLUMNS.c.table_schema == FRONTEND_SCHEMA,
+            _COLUMNS.c.table_name == "prompts",
+            _COLUMNS.c.column_name == "digests",
+        )
+    )
+    if not has_digests[0]["n"]:
+        return 0
+    if database_name is None:
+        cleared = _PROMPTS.c.digests != cast(literal("{}"), JSONB)
+        emptied = cast(literal("{}"), JSONB)
+    else:
+        cleared = _PROMPTS.c.digests.has_key(database_name)
+        emptied = _PROMPTS.c.digests.op("-", return_type=JSONB)(
+            literal(database_name, Text)
+        )
+    rows = store().query_write(
+        update(_PROMPTS).where(cleared).values(digests=emptied).returning(_PROMPTS.c.id)
+    )
+    return len(rows)
 
 
 def _record_digest(
