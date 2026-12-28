@@ -64,8 +64,8 @@ def _attach(table_error: BaseException) -> int:
             unmatched_fks,
             "find_unlinked_fk_columns",
             return_value=[
-                {"table_id": "t1", "name": "a"},
-                {"table_id": "t2", "name": "b"},
+                {"id": "c1", "table_id": "t1", "name": "a"},
+                {"id": "c2", "table_id": "t2", "name": "b"},
             ],
         ),
         patch.object(unmatched_fks, "is_flag_enabled", return_value=False),

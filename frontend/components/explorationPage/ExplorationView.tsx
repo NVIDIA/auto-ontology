@@ -74,6 +74,7 @@ import { isTermExcluded } from './graph/termVisibility';
 import { ViewToggle } from './graph/ViewToggle';
 import { UndoRedoControls } from './graph/UndoRedoControls';
 import { ZoomControls } from './graph/ZoomControls';
+import { NO_TERM_IDS, NOTHING_SELECTED } from './termFilter';
 import { ExplorationSettings, type SettingsSchema } from './ExplorationSettings';
 import { ActiveExpansionCard } from './ActiveExpansionCard';
 import { RelationshipModal } from './RelationshipModal';
@@ -91,12 +92,12 @@ const columnDetail = (tableName: string, dataType: string | null | undefined): s
 const EMPTY_GRAPH: ExplorationGraph = { nodes: [], links: [] };
 
 /**
- * Loader timing. A load faster than the delay never shows the loader (no flash); once
- * shown it stays at least the minimum (no flicker); a long load shows it throughout, and
- * its looping SVG text animation plays at its own readable pace.
+ * Loader timing. A reload faster than the delay never shows the loader (no flash). Once
+ * shown it stays at least the minimum: its text wipes in left to right (1.4s, in the SVG)
+ * and then stays readable. A long load shows it throughout.
  */
 const LOADER_DELAY_MS = 250;
-const LOADER_MIN_MS = 500;
+const LOADER_MIN_MS = 2000;
 
 /** The "View …" buttons open the full page in a new tab, so the graph keeps its place. */
 const openInNewTab = (href: string) => window.open(href, '_blank', 'noopener,noreferrer');
@@ -289,7 +290,8 @@ export const ExplorationView = () => {
 	const [semanticGraph, setSemanticGraph] = useState<ExplorationGraph>(EMPTY_GRAPH);
 	const [dataGraph, setDataGraph] = useState<ExplorationGraph>(EMPTY_GRAPH);
 	const [semanticLoading, setSemanticLoading] = useState(true);
-	const [dataLoading, setDataLoading] = useState(false);
+	// The Data layer starts loading on mount, so it must not render one frame as "empty".
+	const [dataLoading, setDataLoading] = useState(layer === ExplorationLayer.Data);
 	const [semanticError, setSemanticError] = useState<string | null>(null);
 	const [dataError, setDataError] = useState<string | null>(null);
 	// Legend filter: node kinds switched off by clicking their chip in the bottom legend.
@@ -342,6 +344,10 @@ export const ExplorationView = () => {
 	const hasTermFilters =
 		layer === ExplorationLayer.Semantic &&
 		(selectedCertifications.length > 0 || selectedTagIds.length > 0);
+	// "Nothing ticked" in either filter matches no Term, whatever the other holds, so no request is made.
+	const nothingTicked =
+		selectedCertifications.includes(NOTHING_SELECTED) ||
+		selectedTagIds.includes(NOTHING_SELECTED);
 	// What the answer in `fetchedTerms` was asked for, so it is never applied to another filter.
 	const termFilterKey = JSON.stringify([selectedCertifications, selectedTagIds]);
 	// Any change of filter drops the earlier answer, so choosing a filter again (or after
@@ -360,6 +366,14 @@ export const ExplorationView = () => {
 	useEffect(() => {
 		if (!hasTermFilters) {
 			appliedTermFilterRef.current = { certifications: [], tagIds: [] };
+			return undefined;
+		}
+		if (nothingTicked) {
+			// The empty selection is the applied one, so a later failure rolls back to it.
+			appliedTermFilterRef.current = {
+				certifications: selectedCertifications,
+				tagIds: selectedTagIds,
+			};
 			return undefined;
 		}
 		let cancelled = false;
@@ -388,10 +402,24 @@ export const ExplorationView = () => {
 		return () => {
 			cancelled = true;
 		};
-	}, [hasTermFilters, selectedCertifications, selectedTagIds, termFilterKey]);
-	// Every Term shows until the answer for the current filter arrives.
-	const matchingTermIds =
-		hasTermFilters && fetchedTerms?.key === termFilterKey ? fetchedTerms.ids : null;
+	}, [hasTermFilters, nothingTicked, selectedCertifications, selectedTagIds, termFilterKey]);
+	// The Terms the current filter answers, or undefined while its request is still out.
+	const answeredTermIds = !hasTermFilters
+		? null
+		: nothingTicked
+			? NO_TERM_IDS
+			: fetchedTerms?.key === termFilterKey
+				? fetchedTerms.ids
+				: undefined;
+	// Until then the graph keeps the last answered scope: showing every Term meanwhile would bring
+	// back Terms a "nothing" selection hid, even when the request then fails and restores it.
+	const [shownTermIds, setShownTermIds] = useState<ReadonlySet<string> | null>(
+		answeredTermIds ?? null,
+	);
+	if (answeredTermIds !== undefined && answeredTermIds !== shownTermIds) {
+		setShownTermIds(answeredTermIds);
+	}
+	const matchingTermIds = answeredTermIds === undefined ? shownTermIds : answeredTermIds;
 	const [showDetails, setShowDetails] = useState(restored?.showDetails ?? false);
 	const [showGrid, setShowGrid] = useState(restored?.showGrid ?? true);
 	const [showEdges, setShowEdges] = useState(restored?.showEdges ?? true);
@@ -520,6 +548,13 @@ export const ExplorationView = () => {
 		const loadGraph = async () => {
 			setSemanticLoading(true);
 			setSemanticError(null);
+			if (selectedDatabaseId === NOTHING_SELECTED) {
+				// No database ticked: an empty graph, with nothing to ask the server for.
+				setSemanticGraph(buildSemanticGraph({ nodes: [], links: [] }));
+				loadedSemanticDatabaseIdRef.current = selectedDatabaseId;
+				setSemanticLoading(false);
+				return;
+			}
 			const response = await explorationApi.getSemanticExplorationGraph(
 				selectedDatabaseId ?? undefined,
 			);
@@ -559,6 +594,12 @@ export const ExplorationView = () => {
 		const loadGraph = async () => {
 			setDataLoading(true);
 			setDataError(null);
+			if (selectedDatabaseId === NOTHING_SELECTED) {
+				setDataGraph(buildDataGraph({ nodes: [], links: [] }));
+				loadedDatabaseIdRef.current = selectedDatabaseId;
+				setDataLoading(false);
+				return;
+			}
 			try {
 				const response = await explorationApi.getDataExplorationGraph(
 					selectedDatabaseId ?? undefined,
@@ -1304,9 +1345,13 @@ export const ExplorationView = () => {
 		pruneBulkReveals,
 	]);
 	const dataIsLoading = layer === ExplorationLayer.Semantic ? semanticLoading : dataLoading;
+	// The first load shows the loader at once: the page has nothing else to show, so a
+	// delay would only leave it blank. Later reloads use the delay to avoid a flash.
+	const [firstLoadDone, setFirstLoadDone] = useState(false);
+	if (!firstLoadDone && !dataIsLoading) setFirstLoadDone(true);
 	const { busy: loading, visible: loaderVisible } = useDelayedLoader(
 		dataIsLoading,
-		LOADER_DELAY_MS,
+		firstLoadDone ? LOADER_DELAY_MS : 0,
 		LOADER_MIN_MS,
 	);
 	const error = layer === ExplorationLayer.Semantic ? semanticError : dataError;
@@ -1620,7 +1665,9 @@ export const ExplorationView = () => {
 				/>
 			)}
 
-			{!loading && error == null && graph.nodes.length > 0 && (
+			{/* Mounts as soon as the data is in, under the loader, so the canvas is already drawn
+			    when the loader's hold ends instead of leaving a blank page while it starts up. */}
+			{!dataIsLoading && error == null && graph.nodes.length > 0 && (
 				<GraphCanvas
 					graph={graph}
 					activeNodeId={activeNodeId}

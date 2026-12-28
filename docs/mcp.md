@@ -127,7 +127,6 @@ underlying databases.
 | Tool | What it is for |
 | --- | --- |
 | `ask_question` | **The primary tool.** Ask a question in plain language; get the answer, the SQL Auto-Ontology ran, and the rows. |
-| `check_answerable` | Grade whether the semantic layer covers a question. Cheap pre-flight before `ask_question`. |
 | `check_readiness` | Whether this deployment can answer anything at all. |
 | `search_terms` | Search the business glossary. |
 | `get_term` | One term: description, synonyms, related terms. |
@@ -276,5 +275,3 @@ empty results.
 - **`ask_question`**: end-to-end server-side question answering and SQL
   synthesis.
 - **Semantic compilation**: LLM-assisted ontology generation and enrichment.
-- **`check_answerable` grading**: question entity extraction and coverage
-  grading rely on a reasoning model.

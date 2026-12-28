@@ -13,6 +13,7 @@
 import { withPermission } from '@/auth/with-auth';
 import { findOwnedConversation } from '@/lib/chatConversations';
 import { buildInternalIdentityHeaders } from '@/lib/internalIdentity';
+import { buildGatewayHeaders } from '@/lib/server/gatewayAuth';
 
 const PYTHON_API_URL = process.env.PYTHON_API_URL ?? 'http://127.0.0.1:3001';
 
@@ -42,6 +43,7 @@ export const GET = withPermission({ conversation: ['read'] })(async (req, { user
 			headers: {
 				Accept: 'text/event-stream',
 				...buildInternalIdentityHeaders(user.id),
+				...buildGatewayHeaders(),
 			},
 		},
 	);

@@ -150,7 +150,6 @@ def test_instructions_point_at_the_primary_tool() -> None:
     # Sequencing guidance lives here rather than in any one tool description,
     # so a host that shows only this still knows where to start.
     assert "ask_question" in INSTRUCTIONS
-    assert "check_answerable" in INSTRUCTIONS
     assert "check_readiness" in INSTRUCTIONS
 
 

@@ -36,7 +36,7 @@ from auto_ontology.dal import rules as rules_dal
 from auto_ontology.dal import tags as tags_dal
 from auto_ontology.dal.search import search_tokens
 from auto_ontology.dal.session import write_transaction
-from auto_ontology.server.identity import resolve_internal_user
+from auto_ontology.server.owners import require_admin
 from auto_ontology.server.pagination import LIMIT_QUERY, SKIP_QUERY
 from auto_ontology.server.responses import IdResponse, RulePageResponse, RuleResponse
 from auto_ontology.server.rules import service as rule_service
@@ -263,26 +263,6 @@ def _resolved_tags(tags: list[RuleTagRef]) -> list[str]:
     return resolved
 
 
-def _author(request: Request) -> str:
-    """The id of the user saving the rule, from the trusted gateway header.
-
-    A rule is attributed to whoever saved it, so an absent identity is a 401
-    rather than a rule owned by nobody. It is never absent on the deployed
-    path -- ``frontend/app/api/rules/route.ts`` forwards it for every
-    authenticated caller -- so reaching this means somebody called FastAPI
-    directly, which is not publicly reachable.
-
-    Resolved with ``required=False`` and refused here so the message names a
-    rule; ``resolve_internal_user``'s own 401 talks about conversations.
-    """
-    user_id = resolve_internal_user(request, required=False)
-    if user_id is None:
-        raise HTTPException(
-            status_code=401, detail="A rule must be attributed to a user"
-        )
-    return user_id
-
-
 def _no_such_rule(rule_id: str) -> HTTPException:
     """The 404 for a rule id nothing names.
 
@@ -337,9 +317,10 @@ def create_rule(request: Request, body: RuleCreate) -> dict:
     shorter than global search accepts, a match option it does not implement,
     or no tags at all. 404 for a tag id that is not a tag. 409 for a name
     another rule already holds, as renaming answers. 401 when the request
-    carries no identity to attribute the rule to.
+    carries no identity to attribute the rule to, 403 when the caller is not an
+    admin.
     """
-    created_by = _author(request)
+    created_by = require_admin(request)
     name = _validated_name(body.name)
     search_term = _validated_search_term(body.search_term)
     text_match_option = _validated_match_option(body.text_match_option)
@@ -428,15 +409,15 @@ def update_rule(request: Request, rule_id: str, body: RuleUpdate) -> dict:
     an id that is not stored -- the settings page edits a row from a list it has
     already read, so a missing rule means that list is stale.
 
-    No 401, unlike the create: an edit is recorded against whoever made it when
-    the request says, and a request that names nobody still renames the rule
-    somebody else created. ``modified_by`` is nullable for exactly that.
+    401 when the request names nobody and 403 for a caller who is not an
+    admin, as for the create: a rename is recorded against whoever made it.
     """
+    modified_by = require_admin(request)
     try:
         rule = rules_dal.update_rule(
             rule_id=rule_id,
             name=_validated_name(body.name),
-            modified_by=resolve_internal_user(request, required=False),
+            modified_by=modified_by,
         )
     except ValueError as exc:
         raise _name_conflict(exc) from exc
@@ -447,6 +428,7 @@ def update_rule(request: Request, rule_id: str, body: RuleUpdate) -> dict:
 
 @router.delete("/rules/{rule_id}", response_model=IdResponse)
 def delete_rule(
+    request: Request,
     rule_id: str,
     keep_tags: bool = Query(
         default=False,
@@ -490,8 +472,10 @@ def delete_rule(
     is stale and the row would be left on screen with nothing to explain it.
 
     Answers with the id, as deleting a tag does, so a caller has the row it just
-    removed without holding on to what it sent.
+    removed without holding on to what it sent. 401 when the request names
+    nobody and 403 for a caller who is not an admin.
     """
+    require_admin(request)
     if not rules_dal.delete_rule(rule_id, keep_tags=keep_tags):
         raise _no_such_rule(rule_id)
     return {"data": {"id": rule_id}}

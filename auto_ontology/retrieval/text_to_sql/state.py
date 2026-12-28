@@ -17,7 +17,6 @@ from typing import Any, NotRequired, TypedDict
 from langchain_core.messages import HumanMessage
 from langchain_nvidia_ai_endpoints import ChatNVIDIA
 
-from auto_ontology.utils.retriever import Retriever
 from auto_ontology.connectors.base import SQLDatabase
 
 
@@ -34,9 +33,6 @@ class AgentRequest(TypedDict):
 
     question: str
     evidence: NotRequired[str]
-    # For graders that compare numbers exactly: rewrite explicit float casts in
-    # the generated Postgres SQL to NUMERIC (see ``numeric_types``).
-    numeric_type_alignment: NotRequired[bool]
     processing_question: NotRequired[str]
     path_state: NotRequired[dict]
     connectors: NotRequired[list[SQLDatabase]]
@@ -92,16 +88,10 @@ class AgentState(TypedDict):
     reasoning_llm: NotRequired[ChatNVIDIA]
     initial_question: str
     evidence: NotRequired[str]
-    numeric_type_alignment: NotRequired[bool]
     messages: list[HumanMessage]
     decision: str
     connectors: list[SQLDatabase]
     path_state: dict
-    # Set by the entity-coverage pipeline, which is handed its stores. The
-    # react agent sets neither: its tools open the collection each one needs,
-    # at the point it is searched.
-    data_retriever: NotRequired[Retriever]
-    semantic_retriever: NotRequired[Retriever]
     prediction_override: NotRequired[bool | None]
     calculation: NotRequired[bool]
     information: NotRequired[bool]
@@ -114,12 +104,6 @@ class AgentState(TypedDict):
     sql_examples: NotRequired[list[dict[str, str]]]
     value_anchors: NotRequired[list[dict[str, str]]]
     shorten_answer: NotRequired[bool]
-    # Read by the entity-coverage pipeline, which shares this state type.
-    domain_rules: NotRequired[list[dict[str, str]]]
-    # User-curated Glossary definitions (the ``acronyms`` table), kept apart from
-    # domain_rules so prompts can inject them without the custom-analysis SQL.
-    # After ``question_extraction``, this is narrowed to the entries the LLM used.
-    glossary: NotRequired[list[dict[str, str]]]
 
 
 def get_standalone_question(state: AgentState) -> str:
@@ -128,27 +112,13 @@ def get_standalone_question(state: AgentState) -> str:
 
     Uses the caller-provided ``path_state["processing_question"]`` (a follow-up
     resolved against conversation history) when set, otherwise the exact submitted
-    ``initial_question``. Use this where a node needs the complete question but not
-    the retrieval-oriented rewrite ``get_question_for_processing`` returns.
+    ``initial_question``.
     """
     path_state = state.get("path_state", {})
     initial_question = state.get("initial_question", "")
     processing_question = path_state.get("processing_question")
 
     return processing_question or initial_question
-
-
-def get_question_for_processing(state: AgentState) -> str:
-    """
-    Question string for retrieval and semantic search.
-
-    Uses ``path_state["normalized_question"]`` when set (e.g. after extraction),
-    otherwise falls back to the standalone question.
-    """
-    path_state = state.get("path_state", {})
-    normalized_question = path_state.get("normalized_question")
-
-    return normalized_question or get_standalone_question(state)
 
 
 #: What each of the three may do when the caller says nothing.
@@ -189,5 +159,4 @@ __all__ = [
     "SOURCE_DEFAULTS",
     "resolve_sources",
     "get_standalone_question",
-    "get_question_for_processing",
 ]
