@@ -434,10 +434,24 @@ def test_a_channel_unreadable_past_the_grace_stops_syncing_and_keeps_what_it_has
         _TS: {"thread_ts": _TS, "latest_reply_ts": _TS, "messages": []}
     }
     client = _FakeClient([])
+    client.error = SlackAccessError("C1", "not_in_channel")
     result = _pass(world, client)
-    assert result.needs_invite == 1 and client.calls == []
+    assert result.needs_invite == 1 and len(client.calls) == 1
     assert channel["enabled"] is False
     assert _TS in world.cache["cs-1"] and "turned off" in channel["error"]
+
+
+def test_a_channel_readable_again_after_the_grace_is_not_turned_off(
+    world: _World,
+) -> None:
+    """Invited while syncing was paused: the first read is tried, and works."""
+    channel = world.add_channel(
+        unreadable_since=_NOW - mod.UNREADABLE_GRACE - timedelta(days=1),
+        status="needs_invite",
+    )
+    result = _pass(world, _FakeClient([_thread(_TS)]))
+    assert (result.needs_invite, result.fetched) == (0, 1)
+    assert channel["enabled"] is True and channel["unreadable_since"] is None
 
 
 def test_a_connection_with_no_token_fails_its_channels_only(world: _World) -> None:
@@ -719,6 +733,7 @@ def test_a_channel_turned_off_past_the_grace_has_no_readers(world: _World) -> No
     client = _FakeClient([_thread(_TS)])
     _readers_before(world, client)
     channel["unreadable_since"] = _NOW - mod.UNREADABLE_GRACE
+    client.error = SlackAccessError("C1", "not_in_channel")
     _pass(world, client, now=_NOW + timedelta(minutes=30))
     assert channel["enabled"] is False and world.readers == {"cs-1": set()}
 
@@ -848,9 +863,29 @@ def test_a_channel_turned_on_again_after_listing_is_not_turned_off(
     expired = {**world.channels["cs-1"], "unreadable_since": _NOW - timedelta(days=30)}
     monkeypatch.setattr(mod.slack_dal, "list_channels", lambda: [expired])
     client = _FakeClient([_thread(_TS)])
-    result = _pass(world, client)
-    assert (result.needs_invite, result.fetched) == (0, 1)
-    assert world.channels["cs-1"]["enabled"] is True
+    client.error = SlackAccessError("C1", "not_in_channel")
+    assert _pass(world, client).needs_invite == 1
+    channel = world.channels["cs-1"]
+    assert channel["enabled"] is True and channel["unreadable_since"] == _NOW
+
+
+def test_a_failed_remember_keeps_the_readers_just_listed(world: _World) -> None:
+    world.add_channel()
+    client = _FakeClient([_thread(_TS)])
+    _readers_before(world, client)
+    world.remember_error = RuntimeError("embedding service down")
+    due = _NOW + mod.REMEMBER_EVERY + timedelta(minutes=1)
+    client.threads_ = [_thread(_TS, latest=_TS_B)]
+    result = _pass(world, client, now=due)
+    assert result.failed == 1 and world.readers == {"cs-1": {"ada"}}
+    assert "embedding service down" in world.channels["cs-1"]["error"]
+
+
+def test_a_recent_since_does_not_skip_what_a_pass_would_read() -> None:
+    watermark = _NOW - timedelta(days=20)
+    channel = {"oldest_ts": f"{watermark.timestamp():.6f}"}
+    start = mod.window_start(channel, now=_NOW, since=_NOW - timedelta(days=2))
+    assert start == pytest.approx(watermark.timestamp())
 
 
 def test_any_failed_sync_leaves_a_channel_no_readers(world: _World) -> None:

@@ -154,10 +154,10 @@ export const ManagementForm = ({
 	const renderFlagGroup = (group: { name: string; keys: FeatureFlagKey[] }) => (
 		<SettingsSection key={group.name} title={group.name} bodyClassName="flex flex-col gap-3">
 			{group.keys.map((key) =>
-				key === SLACK_KEY && flags[SLACK_KEY] && flags[CONVERSATION_KEY] ? (
+				key === SLACK_KEY ? (
 					<Fragment key={key}>
 						{renderFlagCard(key)}
-						<SlackPanel />
+						<SlackPanel paused={!(flags[SLACK_KEY] && flags[CONVERSATION_KEY])} />
 					</Fragment>
 				) : (
 					renderFlagCard(key)

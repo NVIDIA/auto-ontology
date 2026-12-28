@@ -14,6 +14,7 @@ semantic layer and the conversation graphs are untouched.
 
 A table is embedded in full before anything is written, then its column is
 retyped and filled in one transaction, so a failed embed leaves it as it was.
+A row with no text has nothing to embed or match, so it is deleted.
 Tables already at the configured width are skipped, which makes a rerun after a
 partial failure pick up where it stopped; a switch to a model of the same width
 needs ``--force``, which re-embeds them all. Stop the API server and the ingestion
@@ -64,8 +65,10 @@ def _reembed_table(
         rows = conn.execute(
             text(f"SELECT langchain_id, content FROM {qualified}")
         ).all()
+    blank = [row[0] for row in rows if not (row[1] or "").strip()]
+    rows = [row for row in rows if (row[1] or "").strip()]
     ids = [row[0] for row in rows]
-    vectors = embed_texts([row[1] or "" for row in rows], params, "passage")
+    vectors = embed_texts([row[1] for row in rows], params, "passage")
     missing = sum(1 for vector in vectors if not vector)
     if missing:
         raise RuntimeError(f"{table}: {missing}/{len(rows)} row(s) got no vector")
@@ -95,6 +98,12 @@ def _reembed_table(
                 f"ALTER COLUMN embedding TYPE {base}({width}) USING NULL"
             )
         )
+        if blank:
+            conn.execute(
+                text(f"DELETE FROM {qualified} WHERE langchain_id = ANY(:ids)"),
+                {"ids": blank},
+            )
+            logger.warning("%s: deleted %d row(s) with no text", table, len(blank))
         if rows:
             conn.execute(
                 text(

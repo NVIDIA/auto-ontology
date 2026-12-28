@@ -26,6 +26,8 @@ from auto_ontology.conversations.slack_api import (
 
 _ROOT = "1765000000.000100"
 _REPLY = "1765000100.000200"
+#: The stored version of the thread _threaded() holds: one reply, unedited.
+_VERSION = f"{_REPLY}+1"
 
 
 class _Response(dict):
@@ -193,7 +195,7 @@ def test_an_unknown_email_is_no_one_and_a_missing_scope_is_an_auth_error() -> No
 def test_a_thread_is_its_root_and_replies_with_names_and_utc_stamps() -> None:
     [thread] = list(_client(_threaded()).threads("C1", oldest=0))
     assert thread.thread_ts == _ROOT
-    assert thread.latest_reply_ts == _REPLY
+    assert thread.latest_reply_ts == _VERSION
     root, reply = thread.messages
     assert (root.author, reply.author) == ("Ada Lovelace", "grace")
     assert (root.is_reply, reply.is_reply) == (False, True)
@@ -222,6 +224,41 @@ def test_a_reply_also_sent_to_the_channel_is_kept_only_in_its_thread() -> None:
     assert [t.thread_ts for t in threads] == [_ROOT] and seen == {_ROOT}
 
 
+def test_a_deleted_older_reply_has_the_thread_fetched_again() -> None:
+    fake = _threaded()
+    fake.history_pages[0][0]["reply_count"] = 2
+    fake.replies[_ROOT].insert(1, {"ts": "1765000090.000100", "text": "gone soon"})
+    [first] = _client(fake).threads("C1", oldest=0)
+    fake.history_pages[0][0]["reply_count"] = 1
+    del fake.replies[_ROOT][1]
+    [again] = _client(fake).threads(
+        "C1", oldest=0, known_latest_reply={_ROOT: first.latest_reply_ts}
+    )
+    assert "gone soon" not in [m.text for m in again.messages]
+
+
+def test_a_deleted_root_is_dropped_and_its_replies_kept() -> None:
+    fake = _threaded()
+    root = fake.history_pages[0][0]
+    root.update(subtype="tombstone", text="This message was deleted.")
+    fake.replies[_ROOT][0].update(subtype="tombstone", text="This message was deleted.")
+    [thread] = _client(fake).threads(
+        "C1", oldest=0, known_latest_reply={_ROOT: _VERSION}
+    )
+    assert thread.latest_reply_ts == f"{_VERSION}~deleted"
+    assert [m.text for m in thread.messages] == ["fixed & redeployed"]
+
+
+def test_a_thread_left_with_nothing_is_not_seen() -> None:
+    fake = _FakeSlack()
+    fake.history_pages = [
+        [{"ts": _ROOT, "subtype": "tombstone", "text": "This message was deleted."}]
+    ]
+    seen: set[str] = set()
+    assert list(_client(fake).threads("C1", oldest=0, seen=seen)) == []
+    assert seen == set()
+
+
 def test_history_is_followed_across_pages() -> None:
     fake = _threaded()
     fake.history_pages.insert(
@@ -241,7 +278,7 @@ def test_replies_are_fetched_only_for_a_root_that_has_them() -> None:
 def test_an_unchanged_thread_is_not_fetched_again() -> None:
     fake = _threaded()
     found = list(
-        _client(fake).threads("C1", oldest=0, known_latest_reply={_ROOT: _REPLY})
+        _client(fake).threads("C1", oldest=0, known_latest_reply={_ROOT: _VERSION})
     )
     assert found == []
     assert not [call for call in fake.calls if call[0] == "conversations_replies"]
@@ -259,9 +296,9 @@ def test_a_thread_whose_root_was_edited_is_fetched_again() -> None:
     fake = _threaded()
     fake.history_pages[0][0]["edited"] = {"user": "U1", "ts": "1765000099.000000"}
     found = list(
-        _client(fake).threads("C1", oldest=0, known_latest_reply={_ROOT: _REPLY})
+        _client(fake).threads("C1", oldest=0, known_latest_reply={_ROOT: _VERSION})
     )
-    assert [t.latest_reply_ts for t in found] == [f"{_REPLY}~1765000099.000000"]
+    assert [t.latest_reply_ts for t in found] == [f"{_VERSION}~1765000099.000000"]
     again = list(
         _client(fake).threads(
             "C1", oldest=0, known_latest_reply={_ROOT: found[0].latest_reply_ts}
@@ -275,7 +312,7 @@ def test_every_root_in_the_window_is_seen_changed_or_not() -> None:
     seen: set[str] = set()
     list(
         _client(fake).threads(
-            "C1", oldest=0, known_latest_reply={_ROOT: _REPLY}, seen=seen
+            "C1", oldest=0, known_latest_reply={_ROOT: _VERSION}, seen=seen
         )
     )
     assert seen == {_ROOT}

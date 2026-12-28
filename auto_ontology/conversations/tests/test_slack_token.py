@@ -135,6 +135,18 @@ def test_a_move_that_reached_vault_but_not_the_row_is_finished_on_read(
     assert rows["nvidia"] is None
 
 
+def test_a_token_stored_after_a_disconnect_without_vault_wins_over_vault(
+    monkeypatch: pytest.MonkeyPatch, rows: dict[str, Any]
+) -> None:
+    """Disconnected while Vault was down, connected again: Vault has the old token."""
+    vault = _vault(monkeypatch, configured=True)
+    vault.secrets["slack-nvidia"] = {"token": "xoxb-old"}
+    rows["nvidia"] = "xoxb-new"
+    assert slack_token.read_token("nvidia") == "xoxb-new"
+    assert vault.secrets["slack-nvidia"] == {"token": "xoxb-new"}
+    assert rows["nvidia"] is None
+
+
 def test_a_row_that_cannot_be_cleared_still_reads_the_vault_token(
     monkeypatch: pytest.MonkeyPatch,
     rows: dict[str, Any],

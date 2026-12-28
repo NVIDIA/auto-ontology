@@ -70,6 +70,9 @@ SKIP_SUBTYPES = frozenset(
     }
 )
 
+#: What a deleted root becomes while its replies stay: "This message was deleted."
+_TOMBSTONE = "tombstone"
+
 #: Rate-limit retries per call before the error is raised.
 MAX_RATE_LIMIT_RETRIES = 5
 
@@ -180,7 +183,8 @@ class SlackThread:
     channel_id: str
     thread_ts: str
     #: ``latest_reply`` of the root, or its own ``ts`` when nobody replied,
-    #: then ``~`` and the root's ``edited.ts`` once the root was edited.
+    #: then ``+`` and the reply count, ``~`` and the root's ``edited.ts`` once
+    #: the root was edited, and ``~deleted`` once the root was deleted.
     #: Compared to the stored value to decide whether the replies are fetched
     #: again. An edited reply does not change it: ``conversations.history``
     #: shows nothing of one, so that is not seen until a backfill.
@@ -225,9 +229,22 @@ def _error_code(exc: SlackApiError) -> str:
 
 
 def _version(root: Mapping[str, Any], latest_reply: str) -> str:
-    """:attr:`SlackThread.latest_reply_ts` for *root*."""
+    """:attr:`SlackThread.latest_reply_ts` for *root*.
+
+    ``latest_reply`` alone misses an edited root, a deleted reply that was
+    not the newest, and a deleted root whose replies stay (a ``tombstone``),
+    so each of those is in the version too.
+    """
+    version = latest_reply
+    replies = int(root.get("reply_count") or 0)
+    if replies:
+        version += f"+{replies}"
     edited = (root.get("edited") or {}).get("ts")
-    return f"{latest_reply}~{edited}" if edited else latest_reply
+    if edited:
+        version += f"~{edited}"
+    if root.get("subtype") == _TOMBSTONE:
+        version += "~deleted"
+    return version
 
 
 class SlackApiClient:
@@ -336,6 +353,8 @@ class SlackApiClient:
         by a later window: the caller rescans a trailing window, and passes
         *known_latest_reply* -- thread ``ts`` to the ``latest_reply`` already
         stored -- so a thread that has not changed is not fetched again.
+        *seen* collects the roots that still have something to keep; a cached
+        thread missing from it was deleted.
         """
         known = known_latest_reply or {}
         params: dict[str, Any] = {"channel": channel_id, "oldest": f"{oldest:.6f}"}
@@ -353,10 +372,10 @@ class SlackApiClient:
             if root.get("thread_ts") not in (None, ts):
                 # A reply also sent to the channel: its thread already has it.
                 continue
-            if seen is not None:
-                seen.add(ts)
             latest_reply = _version(root, str(root.get("latest_reply") or ts))
             if ts in known and known[ts] == latest_reply:
+                if seen is not None:
+                    seen.add(ts)
                 continue
             raw = (
                 self._replies(channel_id, ts)
@@ -364,7 +383,10 @@ class SlackApiClient:
                 else [root]
             )
             thread = self._build(channel_id, ts, latest_reply, raw)
+            # One left with nothing to say is not seen, so its cached copy goes.
             if thread.messages:
+                if seen is not None:
+                    seen.add(ts)
                 yield thread
 
     def thread(self, channel_id: str, thread_ts: str) -> SlackThread | None:
@@ -445,6 +467,7 @@ class SlackApiClient:
             )
             for message in raw
             if message.get("subtype") not in SKIP_SUBTYPES
+            and message.get("subtype") != _TOMBSTONE
         )
         return SlackThread(channel_id, ts, latest_reply, messages)
 

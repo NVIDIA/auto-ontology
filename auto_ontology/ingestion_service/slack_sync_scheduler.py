@@ -148,15 +148,16 @@ def window_start(
     """Where a pass starts reading, as epoch seconds.
 
     The earlier of the watermark and :data:`LOOKBACK` ago; a first sync reads
-    the backfill window instead; *since* (a backfill) wins over both.
+    the backfill window instead. *since* (a backfill) moves the start earlier,
+    never later: the watermark moves to now after, so a later start would
+    leave the gap before it unread for good.
     """
-    if since is not None:
-        return since.timestamp()
     watermark = _epoch(channel.get("oldest_ts"))
-    trailing = (now - LOOKBACK).timestamp()
     if watermark is None:
-        return (now - DEFAULT_BACKFILL).timestamp()
-    return min(watermark, trailing)
+        start = (now - DEFAULT_BACKFILL).timestamp()
+    else:
+        start = min(watermark, (now - LOOKBACK).timestamp())
+    return start if since is None else min(start, since.timestamp())
 
 
 def fetch_channel(
@@ -372,11 +373,13 @@ def sync_channel(
 
     *app_users* is :func:`link_users` for the channel's workspace; without it
     the readers are left as they were. Records the outcome on the channel's
-    row. The status is ``ok``, ``needs_invite``, ``skipped`` for a channel
-    turned off or removed since it was listed, or ``busy`` when another pass
-    is syncing the channel; a backfill (*since*) waits for that pass instead.
-    Anything else is raised for the caller to record. A channel the bot cannot
-    read has no readers: its members cannot be listed.
+    row. The status is ``ok``, ``needs_invite``, ``failed`` when the channel
+    was read but could not be remembered, ``skipped`` for a channel turned off
+    or removed since it was listed, or ``busy`` when another pass is syncing
+    the channel; a backfill (*since*) waits for that pass instead. Anything
+    else is raised for the caller to record, before the readers are listed
+    afresh, so the caller clears them. A channel the bot cannot read has no
+    readers: its members cannot be listed.
 
     Without *now* the time is taken once the lock is held: a cutoff taken
     before would miss threads the pass that held it stored after, and the
@@ -398,22 +401,63 @@ def sync_channel(
             if app_users is not None:
                 refresh_readers(channel, client, app_users)
         except SlackAccessError:
-            slack_dal.set_channel_readers(sync_id, [])
-            since_when = channel.get("unreadable_since") or now
-            slack_dal.record_sync(
-                sync_id,
-                status="needs_invite",
-                now=now,
-                error="The bot is not in this channel. Run /invite in it.",
-                unreadable_since=since_when,
-            )
-            return "needs_invite", False
+            return _unreadable(channel, now=now), False
         slack_dal.record_sync(sync_id, status="ok", now=now, unreadable_since=None)
         remembered = False
         if remember:
-            version = slack_dal.latest_fetch(sync_id)
-            remembered = remember_channel(channel, now=now, version=version)
+            try:
+                version = slack_dal.latest_fetch(sync_id)
+                remembered = remember_channel(channel, now=now, version=version)
+            except Exception as exc:
+                # Its members were just listed, so who recalls it stays right.
+                logger.warning(
+                    "slack-sync: could not remember %s",
+                    channel["channel_name"],
+                    exc_info=True,
+                )
+                slack_dal.record_sync(
+                    sync_id,
+                    status="failed",
+                    now=now,
+                    error=f"{type(exc).__name__}: {exc}"[:500],
+                )
+                return "failed", False
         return "ok", remembered
+
+
+def _unreadable(channel: Mapping[str, Any], *, now: datetime) -> str:
+    """Record a channel the bot could not read; ``needs_invite``.
+
+    Nobody recalls it, since its members cannot be listed. Unreadable for
+    :data:`UNREADABLE_GRACE` it is turned off, judged on this failed read:
+    time nothing tried to read it, with the feature or the service off, is no
+    reason to give up on it without trying.
+    """
+    sync_id = str(channel["id"])
+    since = channel.get("unreadable_since") or now
+    cutoff = now - UNREADABLE_GRACE
+    if since <= cutoff and slack_dal.turn_off_unreadable(sync_id, before=cutoff):
+        # Not forgotten: what it holds stays, and re-enabling it tries again.
+        slack_dal.record_sync(
+            sync_id,
+            status="needs_invite",
+            now=now,
+            error=(
+                "The bot could not read this channel for "
+                f"{UNREADABLE_GRACE.days} days, so syncing was turned off. "
+                "Invite the bot, then enable the channel again."
+            ),
+        )
+        return "needs_invite"
+    slack_dal.set_channel_readers(sync_id, [])
+    slack_dal.record_sync(
+        sync_id,
+        status="needs_invite",
+        now=now,
+        error="The bot is not in this channel. Run /invite in it.",
+        unreadable_since=since,
+    )
+    return "needs_invite"
 
 
 def sync_slack_channels(
@@ -450,28 +494,6 @@ def sync_slack_channels(
         if connection is None:
             continue
         sync_id = str(channel["id"])
-
-        unreadable = channel.get("unreadable_since")
-        if (
-            unreadable is not None
-            and unreadable <= now - UNREADABLE_GRACE
-            # Turned on or chosen again since it was listed: its grace restarted.
-            and slack_dal.turn_off_unreadable(sync_id, before=now - UNREADABLE_GRACE)
-        ):
-            # Not forgotten: what it holds stays, and re-enabling it tries again.
-            # Nobody's membership can be checked meanwhile, so nobody recalls it.
-            slack_dal.record_sync(
-                sync_id,
-                status="needs_invite",
-                now=now,
-                error=(
-                    "The bot could not read this channel for "
-                    f"{UNREADABLE_GRACE.days} days, so syncing was turned off. "
-                    "Invite the bot, then enable the channel again."
-                ),
-            )
-            needs_invite += 1
-            continue
 
         name = str(connection["name"])
         if name not in clients:
@@ -535,6 +557,8 @@ def sync_slack_channels(
             continue
         if status == "needs_invite":
             needs_invite += 1
+        elif status == "failed":
+            failed += 1
         else:
             fetched += 1
         remembered += wrote

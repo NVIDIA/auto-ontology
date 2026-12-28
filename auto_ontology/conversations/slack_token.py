@@ -66,23 +66,27 @@ def read_token(connection_name: str) -> str | None:
     configured, so configuring Vault later is all it takes to secure it. A move
     that fails keeps the row's copy and is tried again on the next read; one
     that wrote Vault but not the row is finished by clearing the row then.
+
+    A row token that differs from Vault's is the newer one: it was stored
+    while Vault was not configured, after a disconnect that could not reach
+    Vault to delete the old token.
     """
     secret = vault.read_secret(vault_path(connection_name))
-    if isinstance(secret, dict):
-        token = secret.get(_TOKEN_KEY)
-        if token:
-            try:
-                if slack_dal.read_token(connection_name):
-                    slack_dal.set_token(connection_name, None)
-            except Exception:
-                logger.warning(
-                    "Could not clear the database copy of the Slack bot token of "
-                    "connection %r; it is tried again on the next read.",
-                    connection_name,
-                    exc_info=True,
-                )
-            return token
+    stored = secret.get(_TOKEN_KEY) if isinstance(secret, dict) else None
     token = slack_dal.read_token(connection_name)
+    if stored and token == stored:
+        try:
+            slack_dal.set_token(connection_name, None)
+        except Exception:
+            logger.warning(
+                "Could not clear the database copy of the Slack bot token of "
+                "connection %r; it is tried again on the next read.",
+                connection_name,
+                exc_info=True,
+            )
+        return stored
+    if stored and not token:
+        return stored
     if token and vault.is_vault_configured():
         try:
             _move_to_vault(connection_name, token)

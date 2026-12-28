@@ -20,7 +20,12 @@ import { Toggle } from '@/common/Toggle';
 import { ButtonTheme, Size } from '@/enums/button';
 import { ToastVariant } from '@/enums/toast';
 import { expectSync, invalidateSlack, slackQueries } from '@/lib/queries/slack';
-import type { SlackChannelSync, SlackConnection, SlackSyncStatus } from '@/types/slack';
+import type {
+	SlackAvailableChannel,
+	SlackChannelSync,
+	SlackConnection,
+	SlackSyncStatus,
+} from '@/types/slack';
 
 const TOAST_MS = 5000;
 
@@ -103,8 +108,20 @@ const fieldLabel = (id: string, text: string, hint: string, help: ReactNode) => 
 	</div>
 );
 
-/** Shown under "Learn from Slack Channels" when it is on: connect a workspace, choose its channels. */
-export const SlackPanel = () => {
+const PAUSED_NOTE =
+	'Learning from Slack is turned off, so nothing syncs. You can still remove a channel, and what it taught, or disconnect the workspace.';
+
+type SlackPanelProps = {
+	/** The feature is off: show only what is stored, so it can still be removed. */
+	paused?: boolean;
+};
+
+/**
+ * Shown under "Learn from Slack Channels": connect a workspace, choose its channels.
+ * While the feature is off it stays for a connected workspace, so its channels and
+ * token can be removed without turning syncing back on.
+ */
+export const SlackPanel = ({ paused = false }: SlackPanelProps) => {
 	const queryClient = useQueryClient();
 	const connections = useQuery(slackQueries.connections());
 	const channels = useQuery(slackQueries.channels());
@@ -115,6 +132,8 @@ export const SlackPanel = () => {
 	const [notice, setNotice] = useState<Notice | null>(null);
 	const [removal, setRemoval] = useState<SlackConnection | null>(null);
 	const [removing, setRemoving] = useState(false);
+	const [forget, setForget] = useState<SlackChannelSync | null>(null);
+	const [forgetting, setForgetting] = useState(false);
 
 	useEffect(() => {
 		if (notice == null) return;
@@ -181,8 +200,20 @@ export const SlackPanel = () => {
 		ok('Disconnected');
 	};
 
+	const confirmForget = async () => {
+		if (forget == null) return;
+		setForgetting(true);
+		const res = await slackApi.remove(forget.id);
+		setForgetting(false);
+		setForget(null);
+		refresh();
+		if (res.error) return fail(res.message, 'The channel could not be removed.');
+		ok('Channel removed');
+	};
+
 	const connected = connections.data?.[0];
 
+	if (paused && !connected) return null;
 	if (connections.isPending || channels.isPending) return <Spinner aria-label="Loading Slack" />;
 	if (connections.isError || channels.isError) {
 		return (
@@ -196,6 +227,11 @@ export const SlackPanel = () => {
 
 	return (
 		<div className="border-divider bg-surface-default flex flex-col gap-6 rounded-lg border px-4 py-3">
+			{paused ? (
+				<p role="status" className="text-body max-w-prose text-sm">
+					{PAUSED_NOTE}
+				</p>
+			) : null}
 			{connected ? null : (
 				<section className="flex max-w-md flex-col gap-3">
 					<h3 className="text-heading text-sm font-semibold">
@@ -248,14 +284,16 @@ export const SlackPanel = () => {
 								<span aria-hidden className="bg-success size-1.5 rounded-full" />
 								Connected
 							</span>
-							<Button
-								theme={ButtonTheme.Outline}
-								size={Size.SMALL}
-								type="button"
-								onClick={() => void syncNow()}
-							>
-								Sync now
-							</Button>
+							{paused ? null : (
+								<Button
+									theme={ButtonTheme.Outline}
+									size={Size.SMALL}
+									type="button"
+									onClick={() => void syncNow()}
+								>
+									Sync now
+								</Button>
+							)}
 							<Button
 								theme={ButtonTheme.DangerOutline}
 								size={Size.SMALL}
@@ -277,13 +315,25 @@ export const SlackPanel = () => {
 						<Channels
 							connectionId={connection.id}
 							chosen={mine}
+							paused={paused}
 							onChoose={(channelId) => void choose(connection.id, channelId)}
 							onToggle={(channel, next) => void toggle(channel, next)}
+							onRemove={setForget}
 						/>
 					</section>
 				);
 			})}
 
+			<ConfirmModal
+				open={forget != null}
+				title="Remove channel"
+				message={`Remove #${forget?.channel_name ?? ''}? Everything it taught is forgotten. This cannot be undone.`}
+				confirmLabel="Remove"
+				tone="danger"
+				confirming={forgetting}
+				onConfirm={confirmForget}
+				onCancel={() => setForget(null)}
+			/>
 			<ConfirmModal
 				open={removal != null}
 				title="Disconnect workspace"
@@ -308,27 +358,30 @@ export const SlackPanel = () => {
 type ChannelsProps = {
 	connectionId: string;
 	chosen: SlackChannelSync[];
+	paused: boolean;
 	onChoose: (channelId: string) => void;
 	onToggle: (channel: SlackChannelSync, enabled: boolean) => void;
-};
-
-type ChannelRow = {
-	channel_id: string;
-	channel_name: string;
-	is_private: boolean;
-	sync: SlackChannelSync | null;
+	onRemove: (channel: SlackChannelSync) => void;
 };
 
 /**
  * Every channel the bot is in, plus any chosen one it has since left. Turning a
- * channel on chooses it the first time and re-enables it after that.
+ * channel on chooses it the first time and re-enables it after that. While the
+ * feature is off only the chosen channels are listed, without asking Slack.
  */
-const Channels = ({ connectionId, chosen, onChoose, onToggle }: ChannelsProps) => {
-	const available = useQuery(slackQueries.available(connectionId));
-	if (available.isPending) return <Spinner aria-label="Loading the Slack channels" />;
+const Channels = ({
+	connectionId,
+	chosen,
+	paused,
+	onChoose,
+	onToggle,
+	onRemove,
+}: ChannelsProps) => {
+	const available = useQuery({ ...slackQueries.available(connectionId), enabled: !paused });
+	if (!paused && available.isPending) return <Spinner aria-label="Loading the Slack channels" />;
 
 	const byId = new Map(chosen.map((c) => [c.channel_id, c]));
-	const rows: ChannelRow[] = (available.data ?? []).map((c) => ({
+	const rows: SlackAvailableChannel[] = (paused ? [] : (available.data ?? [])).map((c) => ({
 		...c,
 		sync: byId.get(c.channel_id) ?? null,
 	}));
@@ -344,7 +397,9 @@ const Channels = ({ connectionId, chosen, onChoose, onToggle }: ChannelsProps) =
 				<p className="text-danger text-sm">{available.error.message}</p>
 			) : null}
 			{rows.length === 0 ? (
-				available.isSuccess ? (
+				paused ? (
+					<p className="text-body text-sm">No channel is chosen.</p>
+				) : available.isSuccess ? (
 					<p className="text-body text-sm">
 						The bot is in no channel yet. Type /invite in a Slack channel to add it.
 					</p>
@@ -356,13 +411,15 @@ const Channels = ({ connectionId, chosen, onChoose, onToggle }: ChannelsProps) =
 							key={channel_id}
 							className="border-border flex items-center gap-4 rounded-lg border p-3 text-sm"
 						>
-							<Toggle
-								checked={sync?.enabled ?? false}
-								onChange={(next) =>
-									sync ? onToggle(sync, next) : next && onChoose(channel_id)
-								}
-								aria-label={`Learn from #${channel_name}`}
-							/>
+							{paused ? null : (
+								<Toggle
+									checked={sync?.enabled ?? false}
+									onChange={(next) =>
+										sync ? onToggle(sync, next) : next && onChoose(channel_id)
+									}
+									aria-label={`Learn from #${channel_name}`}
+								/>
+							)}
 							<div className="flex min-w-0 flex-1 flex-col">
 								<span className="text-heading">
 									{is_private ? '🔒 ' : '#'}
@@ -382,6 +439,16 @@ const Channels = ({ connectionId, chosen, onChoose, onToggle }: ChannelsProps) =
 									<span className="text-danger">{sync.error}</span>
 								) : null}
 							</div>
+							{sync ? (
+								<Button
+									theme={ButtonTheme.DangerOutline}
+									size={Size.SMALL}
+									type="button"
+									onClick={() => onRemove(sync)}
+								>
+									Remove
+								</Button>
+							) : null}
 						</li>
 					))}
 				</ul>
