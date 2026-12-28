@@ -158,9 +158,7 @@ def register(mcp: FastMCP, settings: Settings, client: httpx.AsyncClient) -> Non
             "the SQL it used.\n\n"
             "This is the primary tool and the reason Auto Ontology exists. It is also "
             "slow — many sequential model calls, typically tens of seconds — "
-            "so use check_answerable first when you are unsure the question is "
-            "in scope, and prefer one well-formed question over several "
-            "narrow ones."
+            "so prefer one well-formed question over several narrow ones."
         ),
     )
     async def ask_question(

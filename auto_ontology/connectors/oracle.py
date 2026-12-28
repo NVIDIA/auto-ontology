@@ -738,7 +738,8 @@ class OracleDatabase(SQLDatabase):
                 cc.COLUMN_NAME AS "column_name",
                 rc.OWNER AS "referenced_schema",
                 rc.TABLE_NAME AS "referenced_table",
-                rc.COLUMN_NAME AS "referenced_column"
+                rc.COLUMN_NAME AS "referenced_column",
+                c.CONSTRAINT_NAME AS "constraint_name"
             FROM ALL_CONSTRAINTS c
             JOIN ALL_CONS_COLUMNS cc
               ON cc.OWNER = c.OWNER

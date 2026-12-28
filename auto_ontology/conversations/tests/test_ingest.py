@@ -13,6 +13,7 @@ pgvector reset cannot fire before there is something to write.
 from __future__ import annotations
 
 import contextlib
+import logging
 from dataclasses import replace
 from typing import Any, Iterator
 from unittest.mock import patch
@@ -67,6 +68,15 @@ def upserts() -> Iterator[list[tuple[Any, ...]]]:
         patch(
             "auto_ontology.conversations.ingest._delete_turns_not_in",
             return_value=[],
+        ),
+        patch(
+            "auto_ontology.conversations.ingest._indexable_turn_ids",
+            side_effect=lambda database_name, conversation_id: [
+                f"turn-{match['turn_index']}"
+                for label, match, values, _ in calls
+                if label == Labels.CONVERSATION
+                and (values["question"].strip() or values["answer"].strip())
+            ],
         ),
         patch("auto_ontology.conversations.ingest._stored_turns", return_value={}),
     ):
@@ -256,7 +266,87 @@ def test_reset_clears_only_this_conversation(upserts: list) -> None:
     with _embedding([pd.DataFrame([{"text": "t"}])], vdb):
         run_conversation_ingest(_conversation(1), database_name="shared")
 
-    assert vdb.cleared == [("shared", "42")]
+    assert [(db, conv) for db, conv, _keep in vdb.cleared] == [("shared", "42")]
+
+
+def test_reset_runs_after_every_write(upserts: list) -> None:
+    """#967: clearing first left nothing if a write failed in between."""
+    vdb = _FakeVdb()
+    chunks = [pd.DataFrame([{"text": "t"}]), pd.DataFrame([{"text": "u"}])]
+    with _embedding(chunks, vdb):
+        run_conversation_ingest(_conversation(2), database_name="shared")
+
+    assert vdb.calls == ["write", "write", "clear"]
+
+
+def test_a_refused_turn_keeps_its_previous_vector(upserts: list) -> None:
+    """#967: only ids that are not current turns are cleared.
+
+    A turn the endpoint refused gets no new record, but it is still one of the
+    conversation's turns, so its stored vector is spared.
+    """
+    vdb = _FakeVdb()
+    # Three turns, and the chunk comes back with records for only some of them.
+    with _embedding([pd.DataFrame([{"text": "t"}])], vdb, records=["r0", "r2"]):
+        run_conversation_ingest(_conversation(3), database_name="shared")
+
+    assert vdb.cleared == [("shared", "42", ["turn-0", "turn-1", "turn-2"])]
+
+
+def test_an_emptied_turn_loses_its_vector(upserts: list) -> None:
+    """A turn with nothing said gets no row, so its old vector is not kept."""
+    conversation = Conversation(
+        conversation_id="42",
+        source="chat",
+        turns=(
+            Turn(question="q0", answer="a0", index=0, session_index=0),
+            Turn(question="", answer="", index=1, session_index=0),
+        ),
+    )
+    vdb = _FakeVdb()
+    with _embedding([pd.DataFrame([{"text": "t"}])], vdb):
+        run_conversation_ingest(conversation, database_name="shared")
+
+    assert vdb.cleared == [("shared", "42", ["turn-0"])]
+
+
+def test_reset_keeps_the_turns_the_store_has_now(upserts: list) -> None:
+    """Not this run's own snapshot: an attempt that outlived its lease and was
+    replaced by a longer upload must not delete the newer turns' vectors."""
+    vdb = _FakeVdb()
+    newer = ["turn-0", "turn-1", "turn-2", "turn-3"]
+    with (
+        _embedding([pd.DataFrame([{"text": "t"}])], vdb),
+        patch(
+            "auto_ontology.conversations.ingest._indexable_turn_ids",
+            return_value=newer,
+        ) as indexable,
+    ):
+        run_conversation_ingest(_conversation(3), database_name="shared")
+
+    indexable.assert_called_once_with("shared", "42")
+    assert vdb.cleared == [("shared", "42", newer)]
+
+
+def test_a_failed_prune_still_reports_the_writes(
+    upserts: list, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Every turn is indexed before the prune, so a failed keep-list read logs
+    and leaves the stale vectors for the next reset instead of failing."""
+    vdb = _FakeVdb(written=1)
+    with (
+        _embedding([pd.DataFrame([{"text": "t"}])], vdb),
+        patch(
+            "auto_ontology.conversations.ingest._indexable_turn_ids",
+            side_effect=RuntimeError("store down"),
+        ),
+        caplog.at_level(logging.ERROR, logger="auto_ontology.conversations.ingest"),
+    ):
+        written = run_conversation_ingest(_conversation(1), database_name="shared")
+
+    assert written == 1
+    assert vdb.cleared == []
+    assert "Could not prune the stale vectors" in caplog.text
 
 
 def test_reset_can_be_turned_off(upserts: list) -> None:
@@ -286,15 +376,24 @@ class _FakeVdb:
     def __init__(self, written: int = 0) -> None:
         self._written = written
         self.deleted: list[str] = []
-        self.cleared: list[tuple[str, str]] = []
+        self.cleared: list[tuple[str, str, list[str] | None]] = []
         self.upserts: list[bool] = []
+        self.calls: list[str] = []
 
     def run(self, records: Any, *, upsert: bool = False) -> int:
         self.upserts.append(upsert)
+        self.calls.append("write")
         return self._written
 
-    def delete_by_conversation(self, database_name: str, conversation_id: str) -> int:
-        self.cleared.append((database_name, conversation_id))
+    def delete_by_conversation(
+        self,
+        database_name: str,
+        conversation_id: str,
+        *,
+        keep_ids: list[str] | None = None,
+    ) -> int:
+        self.cleared.append((database_name, conversation_id, keep_ids))
+        self.calls.append("clear")
         return 1
 
     def delete_by_id(self, node_id: str) -> int:

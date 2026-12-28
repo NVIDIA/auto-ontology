@@ -25,13 +25,10 @@ def test_duplicate_result_columns_are_deduplicated_before_serialization(
     response = sql_execution._run_sql(
         "SELECT first_id, second_id, third_id",
         SimpleNamespace(dialect="postgres"),
-        record_numeric_kinds=True,
     )
 
     assert response.error is None
     assert json.loads(response.result[0]) == [{"ID": 1, "ID__3": 2, "ID__2": 3}]
-    assert response.numeric_kinds == [None, None, None]
-    assert response.values_digest is not None
     assert list(frame.columns) == ["ID", "ID", "ID__2"]
 
 
@@ -104,29 +101,6 @@ def test_a_float_near_the_double_limit_stays_valid_json(
     )
 
     assert "Infinity" not in response.result[0]
-
-
-def test_metadata_errors_are_returned_as_query_errors(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    frame = pd.DataFrame([[1]], columns=["ID"])
-    monkeypatch.setattr(
-        sql_execution, "execute_chat_sql", lambda _connector, _sql: frame
-    )
-    monkeypatch.setattr(
-        sql_execution,
-        "numeric_column_kinds",
-        lambda _frame: (_ for _ in ()).throw(ValueError("metadata failed")),
-    )
-
-    response = sql_execution._run_sql(
-        "SELECT id",
-        SimpleNamespace(dialect="postgres"),
-        record_numeric_kinds=True,
-    )
-
-    assert response.error == "metadata failed"
-    assert response.result is None
 
 
 def test_sqlite_connector_preserves_duplicate_column_values_through_run_sql(

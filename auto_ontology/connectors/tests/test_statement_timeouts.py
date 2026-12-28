@@ -110,8 +110,9 @@ def test_sqlite_fast_query_is_unaffected(sqlite_db: SQLiteDatabase) -> None:
     assert sqlite_db.execute("SELECT 1 AS v", timeout_s=5)["v"].iloc[0] == 1
 
 
+@pytest.mark.parametrize("read_only", [False, True])
 def test_sqlite_lock_wait_respects_deadline_and_restores_timeout(
-    sqlite_db: SQLiteDatabase, tmp_path: Path
+    sqlite_db: SQLiteDatabase, tmp_path: Path, read_only: bool
 ) -> None:
     sqlite_db.execute("PRAGMA busy_timeout = 2000")
     with closing(sqlite3.connect(tmp_path / "t.sqlite")) as writer:
@@ -119,11 +120,14 @@ def test_sqlite_lock_wait_respects_deadline_and_restores_timeout(
         started = time.monotonic()
         with pytest.raises(StatementTimeout):
             sqlite_db.execute(
-                "SELECT * FROM sqlite_master /* PRAGMA busy_timeout */", timeout_s=0.1
+                "SELECT * FROM sqlite_master /* PRAGMA busy_timeout */",
+                timeout_s=0.1,
+                read_only=read_only,
             )
         assert time.monotonic() - started < 1
 
     assert sqlite_db.execute("PRAGMA busy_timeout").iloc[0, 0] == 2000
+    assert sqlite_db.execute("PRAGMA query_only").iloc[0, 0] == 0
     assert sqlite_db.execute("SELECT count(*) FROM sqlite_master").iloc[0, 0] == 0
 
 
@@ -391,7 +395,7 @@ def test_live_postgres_cancels_and_does_not_leak_the_cap() -> None:
 class _MySQLCursor:
     """Records statements; rejects SETs of *reject* the way the server does."""
 
-    description = [("v",)]
+    description = [("v", mysql.connector.FieldType.LONGLONG)]
 
     def __init__(self, reject: tuple[str, ...]) -> None:
         self.executed: list[tuple[str, Any]] = []

@@ -106,9 +106,18 @@ def _build_state(payload: AgentRequest) -> AgentState:
     target_db = payload.get("target_db")
     initial_path_state["target_db_chosen"] = bool(target_db)
     if target_db:
-        initial_path_state["target_db"] = resolve_target_database_name(
-            target_db, connectors
-        )
+        if (
+            not connectors
+            and sources["conversation"]
+            and not (sources["calculation"] or sources["information"])
+        ):
+            # A transcript-only scope need not have a warehouse connector.
+            # The memory tools still enforce both this scope and its owner.
+            initial_path_state["target_db"] = target_db.strip()
+        else:
+            initial_path_state["target_db"] = resolve_target_database_name(
+                target_db, connectors
+            )
     elif len(connectors) == 1:
         connector_db = getattr(connectors[0], "database_name", None)
         if connector_db:
@@ -126,7 +135,6 @@ def _build_state(payload: AgentRequest) -> AgentState:
         "reasoning_llm": reasoning_llm_client,
         "initial_question": submitted_question,
         "evidence": payload.get("evidence") or "",
-        "numeric_type_alignment": payload.get("numeric_type_alignment", False),
         "calculation": sources["calculation"],
         "information": sources["information"],
         "conversation": sources["conversation"],
@@ -324,7 +332,6 @@ def get_agent_response(payload: AgentRequest) -> dict:
 
 def get_agent_response_with_state(payload: AgentRequest) -> dict:
     """Like get_agent_response but also returns path_state in the result under key 'path_state'."""
-    # Required by auto_ontology/retrieval/interactive/coordinator.py to persist path_state across turns/phases.
     state = _build_state(payload)
     final_state = dict(state)
 

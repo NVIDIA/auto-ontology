@@ -32,6 +32,11 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 __all__ = [
+    "SlackAvailableChannel",
+    "SlackChannelSync",
+    "SlackConnection",
+    "SlackConnectionCreated",
+    "SlackConnectionTest",
     "ApiModel",
     "ColumnAttribute",
     "ColumnRef",
@@ -42,8 +47,6 @@ __all__ = [
     "DataGraphNode",
     "DatabaseSummary",
     "DeletedConversationUpload",
-    "EntityCoverageCandidate",
-    "EntityCoverageResult",
     "ExplorationEdge",
     "ExplorationRelatedNode",
     "ExplorationRelatedNodes",
@@ -1317,26 +1320,69 @@ class SsoFederationState(ApiModel):
     sso_federation: bool
 
 
-# ---------------------------------------------------------------------------
-# Entity coverage
-# ---------------------------------------------------------------------------
+class SlackConnection(ApiModel):
+    """A Slack workspace the app can read with a bot token.
 
-
-class EntityCoverageCandidate(ApiModel):
-    """One retrieved semantic candidate, ranked by vector distance."""
-
-    label: str | None = None
-    attribute: str | None = None
-    term: str | None = None
-    id: str | None = None
-
-
-class EntityCoverageResult(ApiModel):
-    """A 0–1 coverage grade with the candidates it was graded from.
-
-    ``uncovered_entities`` is only present when the flow was asked for it.
+    The token is never returned. ``token_in_database`` is true when it is kept
+    unencrypted on the connection because Vault is not configured: a warning
+    for whoever manages it. ``channels`` is how many channels are chosen for
+    sync.
     """
 
-    coverage: float
-    candidates: list[EntityCoverageCandidate] = Field(default_factory=list)
-    uncovered_entities: list[str] | None = None
+    id: str
+    name: str
+    team_id: str
+    team_name: str
+    bot_user_id: str
+    workspace_url: str
+    created_by: str | None = None
+    created_at: datetime
+    token_in_database: bool = False
+    channels: int = 0
+
+
+class SlackConnectionCreated(ApiModel):
+    """A connection just made."""
+
+    connection: SlackConnection
+
+
+class SlackConnectionTest(ApiModel):
+    """What Slack says the stored token belongs to."""
+
+    team_id: str
+    team_name: str
+    bot_user_id: str
+
+
+class SlackChannelSync(ApiModel):
+    """A channel chosen for sync, and how its last sync went.
+
+    ``status`` is ``idle``, ``syncing``, ``ok``, ``failed`` or ``needs_invite``
+    (the bot is not in the channel). ``created_by`` is who chose the channel;
+    chat recalls what it taught for the channel's members alone.
+    """
+
+    id: str
+    connection_id: str
+    connection_name: str
+    channel_id: str
+    channel_name: str
+    is_private: bool
+    database_name: str
+    enabled: bool
+    created_by: str | None = None
+    status: str
+    error: str | None = None
+    threads: int = 0
+    last_run_at: datetime | None = None
+    last_success_at: datetime | None = None
+
+
+class SlackAvailableChannel(ApiModel):
+    """A channel the bot is in, with its sync row when it is chosen."""
+
+    channel_id: str
+    channel_name: str
+    is_private: bool
+    sync: SlackChannelSync | None = None

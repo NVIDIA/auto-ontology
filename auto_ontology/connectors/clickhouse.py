@@ -335,6 +335,8 @@ class ClickHouseDatabase(SQLDatabase):
         self._settings = _parse_connection_string(connection_string)
         self._database_name = str(self._settings["database"])
         self._max_rows = int(self._settings["max_rows"])
+        # ``result_overflow_mode=break`` stops at max_rows without an error.
+        self.result_row_cap = self._max_rows
         self._base_url = (
             f"{self._settings['http_scheme']}://"
             f"{self._settings['host']}:{self._settings['port']}"

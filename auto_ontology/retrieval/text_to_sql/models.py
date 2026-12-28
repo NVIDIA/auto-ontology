@@ -89,6 +89,23 @@ class FollowUpResolutionModel(StrictModel):
     )
 
 
+def is_placeholder_string(text: str) -> bool:
+    """Whether *text* is an ellipsis stub, not real content.
+
+    A bare ``...`` (or a couple of dots) satisfies a minimum length
+    but states nothing. An empty or whitespace-only string is a stub
+    too. Shared by the ``SQLGenerationModel`` validator below and the
+    agent's synthesis-off path, so the two agree on what counts as a
+    stub.
+    """
+    stripped = (text or "").strip()
+    return stripped in ("...", "…", "..", ".") or (
+        len(stripped) <= 3
+        and not stripped.isalnum()
+        and set(stripped) <= {".", "…", " "}
+    )
+
+
 class SQLGenerationModel(StrictModel):
     """Model for SQL generation without formatting requirements.
 
@@ -143,10 +160,7 @@ class SQLGenerationModel(StrictModel):
     @classmethod
     def reject_placeholder_strings(cls, v: str, info) -> str:
         """Block LLM stubs like literal '...' that satisfy min length but are not valid output."""
-        t = (v or "").strip()
-        if t in ("...", "…", "..", ".") or (
-            len(t) <= 3 and not t.isalnum() and set(t) <= {".", "…", " "}
-        ):
+        if is_placeholder_string(v):
             raise ValueError(
                 f"{info.field_name!r} must be real content, not an ellipsis placeholder. "
                 "sql_code must be the full executable statement; response must be a real explanation."

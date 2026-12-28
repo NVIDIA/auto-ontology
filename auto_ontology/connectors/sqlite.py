@@ -108,6 +108,7 @@ class SQLiteDatabase(SQLDatabase):
     """
 
     supports_statement_timeout = True
+    supports_read_only = True
 
     def __init__(self, connection_string: str) -> None:
         db_path = _sqlite_path_from_connection_string(connection_string)
@@ -160,8 +161,12 @@ class SQLiteDatabase(SQLDatabase):
         parameters: Optional[list] = None,
         *,
         timeout_s: float | None = None,
+        read_only: bool = False,
     ) -> pd.DataFrame:
         """Run *sql* with an optional deadline.
+
+        *read_only* enables ``PRAGMA query_only`` for this call and restores
+        the previous setting afterwards.
 
         The progress handler checks the clock during VM execution. SQLite does
         not call it while waiting for a lock, so also cap the busy timeout on
@@ -169,6 +174,17 @@ class SQLiteDatabase(SQLDatabase):
         detected after execution raises :class:`SQLiteStatementCompletedLate`
         with the completed result. It does not roll back changes.
         """
+        if read_only:
+            conn = self._conn
+            previous = conn.execute("PRAGMA query_only").fetchone()[0]
+            conn.execute("PRAGMA query_only = ON")
+            try:
+                return self.execute(sql, parameters, timeout_s=timeout_s)
+            finally:
+                try:
+                    conn.execute(f"PRAGMA query_only = {int(previous)}")
+                except sqlite3.Error:
+                    logger.warning("Could not restore PRAGMA query_only")
         if timeout_s is None:
             return self._execute(sql, parameters)
 
@@ -361,7 +377,7 @@ class SQLiteDatabase(SQLDatabase):
             fks = self._conn.execute(
                 f'PRAGMA foreign_key_list("{table_name}")'
             ).fetchall()
-            for _id, seq, ref_table, from_col, ref_col, *_rest in fks:
+            for key_id, seq, ref_table, from_col, ref_col, *_rest in fks:
                 parent = declared.get(_fold_identifier(ref_table))
                 if parent is not None:
                     if ref_col is None:
@@ -380,6 +396,9 @@ class SQLiteDatabase(SQLDatabase):
                         "referenced_schema": "main",
                         "referenced_table": parent or ref_table,
                         "referenced_column": ref_col,
+                        # SQLite names no constraint; the pragma numbers them
+                        # per table, and a composite key's rows share the number.
+                        "constraint_name": f"fk_{key_id}",
                     }
                 )
         return pd.DataFrame(rows)

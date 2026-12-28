@@ -30,6 +30,17 @@ def _isolate_fallback_state(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(llm_invoke, "_REASONING_FALLBACK_CLIENT", None)
 
 
+@pytest.fixture(autouse=True)
+def _no_env_inflight_bound(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Ignore LLM_MAX_INFLIGHT from the developer's .env.
+
+    The bound is read at import time, after conftest has loaded ``.env``. Tests
+    assert on the unbounded default, so pin it rather than inherit the setting.
+    """
+    monkeypatch.setattr(llm_invoke, "_ENV_INFLIGHT", None)
+    monkeypatch.setattr(llm_invoke, "_INFLIGHT", None)
+
+
 class _Model:
     """Stand-in exposing the model name the way langchain clients do."""
 
@@ -234,6 +245,35 @@ def test_an_exception_inside_the_block_still_releases_the_bound() -> None:
     assert _bound() is None
 
 
+def _set_env_bound(monkeypatch: pytest.MonkeyPatch, value: int) -> None:
+    monkeypatch.setattr(llm_invoke, "LLM_MAX_INFLIGHT", value)
+    monkeypatch.setattr(
+        llm_invoke,
+        "_ENV_INFLIGHT",
+        threading.BoundedSemaphore(value) if value > 0 else None,
+    )
+    monkeypatch.setattr(llm_invoke, "_INFLIGHT", llm_invoke._ENV_INFLIGHT)
+
+
+def test_a_block_does_not_loosen_a_lower_env_bound(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """LLM_MAX_INFLIGHT=1 must hold through compilation's limit of 6."""
+    _set_env_bound(monkeypatch, 1)
+    with llm_invoke.limit_inflight(6):
+        assert _bound() == 1
+    assert _bound() == 1
+
+
+def test_a_block_tightens_a_higher_env_bound(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _set_env_bound(monkeypatch, 8)
+    with llm_invoke.limit_inflight(3):
+        assert _bound() == 3
+    assert _bound() == 8
+
+
 class _Schema:
     """Stand-in schema; the structured-invoke mock never validates it."""
 
@@ -414,71 +454,6 @@ def test_reasoning_structured_call_does_not_switch_models(monkeypatch: Any) -> N
     monkeypatch.setattr(llm_invoke, "get_llm_client", fail_client)
 
     assert llm_invoke.invoke_with_structured_output(reasoning, [], _Schema) is None
-
-
-def test_text_non_reasoning_call_falls_back_once(monkeypatch: Any) -> None:
-    primary = object()
-    reasoning = object()
-    llm_invoke._remember_non_reasoning(primary)
-    calls: list[object] = []
-
-    def once(llm: object, _prompt: str) -> str:
-        calls.append(llm)
-        if llm is primary:
-            raise RuntimeError("connection error")
-        return "ok"
-
-    monkeypatch.setattr(llm_invoke, "_safe_invoke_text", once)
-    monkeypatch.setattr(llm_invoke, "get_llm_client", lambda **_kwargs: reasoning)
-
-    assert llm_invoke.safe_invoke_text(primary, "question") == "ok"
-    assert calls == [primary, reasoning]
-
-
-def test_text_nr_uses_reasoning_when_non_reasoning_client_is_unavailable(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    reasoning = object()
-    calls: list[object] = []
-
-    monkeypatch.setattr(
-        llm_invoke,
-        "get_non_reasoning_llm_client",
-        lambda **_kwargs: (_ for _ in ()).throw(EnvironmentError("missing key")),
-    )
-    monkeypatch.setattr(llm_invoke, "get_llm_client", lambda **_kwargs: reasoning)
-    monkeypatch.setattr(
-        llm_invoke,
-        "_safe_invoke_text",
-        lambda llm, _prompt: calls.append(llm) or "ok",
-    )
-
-    assert llm_invoke.safe_invoke_text_nr("question") == "ok"
-    assert calls == [reasoning]
-
-
-def test_text_fallback_is_not_attempted_twice(monkeypatch: Any) -> None:
-    primary = object()
-    reasoning = object()
-    calls: list[object] = []
-
-    def once(llm: object, _prompt: str) -> str:
-        calls.append(llm)
-        raise RuntimeError("429")
-
-    monkeypatch.setattr(llm_invoke, "_NON_REASONING_API_KEY", "sk-test")
-    monkeypatch.setattr(llm_invoke, "_build_client", lambda **_kwargs: primary)
-    monkeypatch.setattr(llm_invoke, "_safe_invoke_text", once)
-    monkeypatch.setattr(llm_invoke, "get_llm_client", lambda **_kwargs: reasoning)
-
-    try:
-        llm_invoke.safe_invoke_text_nr("question")
-    except RuntimeError as exc:
-        assert "429" in str(exc)
-    else:
-        raise AssertionError("both models failing must raise")
-
-    assert calls == [primary, reasoning]
 
 
 def test_invoke_text_falls_back_for_a_non_reasoning_client(monkeypatch: Any) -> None:
