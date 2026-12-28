@@ -473,6 +473,16 @@ def extract_term(
         return _fallback_result(table, specs, "the model returned no structured result")
 
     table_result = _sanitize_result(result, table=table, specs=specs)
+    # The first call may already label a later column; that label stands, and
+    # the column is neither sent again nor reported as unlabelled.
+    names = {spec.source_column: spec.name for spec in specs}
+    labelled_first = {
+        attr.source_column
+        for term in table_result.terms
+        for attr in term.attributes
+        if attr.display_name != names[attr.source_column]
+    }
+    remaining = [s for s in remaining if s.source_column not in labelled_first]
     if remaining and not table_result.fallback_reason:
         _label_remaining_columns(
             table_result,

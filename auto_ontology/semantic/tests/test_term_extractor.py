@@ -480,6 +480,31 @@ def test_the_term_call_sees_the_later_columns_names(
     assert f"  - c5 (text) — {'x' * 59}…\n" in first
 
 
+def test_a_later_column_the_term_call_labelled_is_not_sent_or_reported(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake = _FakeModel([None])
+    original = fake.invoke
+
+    def invoke(llm, messages, schema):
+        result = original(llm, messages, schema)
+        if schema is RawTableTermsResult:
+            result.terms[0].attributes.append(
+                TermColumnRef(source_column="c3", display_name="Net Value")
+            )
+        return result
+
+    monkeypatch.setattr(term_extractor, "TERM_COLUMN_BATCH_SIZE", 2)
+    monkeypatch.setattr(term_extractor, "get_llm_client", fake.client)
+    monkeypatch.setattr(term_extractor, "invoke_with_structured_output", invoke)
+
+    result = term_extractor.extract_term({"name": "vbak"}, {}, _wide_specs(4))
+
+    assert _labels(result)["c3"] == ("Sales Order", "Net Value")
+    assert result.unlabelled_columns == ["c4"]
+    assert "source_column=c3" not in fake.calls[1][1]
+
+
 def test_a_term_left_empty_by_failed_follow_ups_is_dropped(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

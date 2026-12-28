@@ -266,15 +266,21 @@ def _request_descriptions(
     return out
 
 
-def _table_context(table: dict[str, Any] | None, columns: list[dict[str, Any]]) -> str:
-    """The table a batch of columns belongs to, for the description prompt."""
+def _table_context(
+    table: dict[str, Any] | None, columns: list[dict[str, Any]], described: int
+) -> str:
+    """The table a batch of columns belongs to, for the description prompt.
+
+    The column list is added when a batch would not show every column: the
+    table has more than one batch, or more columns than are being described.
+    """
     lines = []
     if table and table.get("name"):
         lines.append(f"Table: {table['name']}")
         if description := (table.get("description") or "").strip():
             lines.append(f"Table description: {description}")
     names = [col["name"] for col in columns if col.get("name")]
-    if len(names) > _DESCRIPTION_BATCH_SIZE:
+    if len(names) > min(described, _DESCRIPTION_BATCH_SIZE):
         lines.append(f"All columns of the table: {', '.join(names)}")
     return "\n".join(lines) + "\n" if lines else ""
 
@@ -335,14 +341,16 @@ def fill_missing_column_descriptions(
     columns: list[dict[str, Any]],
     columns_profiling_samples: dict[str, dict[str, Any]] | None = None,
     table: dict[str, Any] | None = None,
+    all_columns: list[dict[str, Any]] | None = None,
 ) -> list[str]:
     """Give each of *columns* lacking a description a short generated one.
 
     The description is stored on the Column itself, and each written column
     dict is updated in place so the caller's prompts see it. The Column and
     Table rows of the data VDB embed that text, so they are refreshed.
-    Every batch is told *table*'s name and description and the names of all
-    *columns*, so a column is read alongside its neighbours, not only its batch.
+    Every batch is told *table*'s name and description and the names of
+    *all_columns* (the whole table, keys included; *columns* when not given),
+    so a column is read alongside its neighbours, not only its batch.
     Returns the names of the columns written.
     """
     undocumented = [
@@ -351,7 +359,7 @@ def fill_missing_column_descriptions(
     generated = _generate_column_descriptions(
         undocumented,
         columns_profiling_samples,
-        context=_table_context(table, columns),
+        context=_table_context(table, all_columns or columns, len(undocumented)),
     )
     if not generated:
         return []

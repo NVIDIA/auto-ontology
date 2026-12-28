@@ -1981,7 +1981,11 @@ def process_table(
     elif undocumented:
         with _step(table_name, f"Describing {undocumented} undocumented column(s)"):
             fill_missing_column_descriptions(
-                table_id, non_fk_columns, columns_profiling_samples, table=table
+                table_id,
+                non_fk_columns,
+                columns_profiling_samples,
+                table=table,
+                all_columns=ctx.get("columns", []),
             )
 
     # --- Build attribute specs for non-FK columns ---

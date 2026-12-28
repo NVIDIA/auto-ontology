@@ -305,3 +305,22 @@ def test_every_description_batch_of_a_wide_table_sees_the_whole_table() -> None:
             .split("\n")[0]
             .endswith("currency")
         )
+
+
+def test_a_one_batch_description_still_lists_the_columns_it_does_not_describe() -> None:
+    """15 non-FK columns fit one batch, but the table's FK must still be named."""
+    described = [{"id": f"id{i}", "name": f"amt_{i}"} for i in range(1, 16)]
+    whole = [*described, {"id": "fk", "name": "customer_id"}]
+    prompts: list[str] = []
+
+    def describe(system: str, prompt: str, requested: dict, **_: object) -> dict:
+        prompts.append(prompt)
+        return {}
+
+    with patch(f"{_MODULE}.describe_columns", side_effect=describe):
+        fill_missing_column_descriptions(
+            "t1", described, table={"name": "invoice_lines"}, all_columns=whole
+        )
+
+    assert len(prompts) == 1
+    assert "customer_id" in prompts[0]
