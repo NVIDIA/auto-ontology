@@ -26,6 +26,7 @@ pytest.importorskip("sqlalchemy")
 
 from sqlalchemy import select  # noqa: E402
 
+from auto_ontology.dal import connections as connections_dal  # noqa: E402
 from auto_ontology.dal import schema as s  # noqa: E402
 from auto_ontology.dal import slack as dal  # noqa: E402
 from auto_ontology.dal.session import store  # noqa: E402
@@ -432,6 +433,9 @@ def test_only_a_bare_database_row_is_not_a_catalog(tag: str) -> None:
     assert dal.database_is_catalog(connected)
     assert dal.database_is_catalog(f"{tag}_ingested")
     assert not dal.database_is_catalog(f"{tag}_missing")
+
+    connections_dal.clear_connection(database_name=connected)
+    assert not dal.database_is_catalog(connected)
 
 
 def test_a_user_link_is_kept_and_replaced_per_workspace(tag: str) -> None:

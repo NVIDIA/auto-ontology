@@ -655,7 +655,12 @@ def database_is_catalog(name: str) -> bool:
     rows = store().query_read(
         select(database.c.id).where(
             database.c.name == name,
-            database.c.connection.is_not(None) | has_schema,
+            # A cleared connection is JSON null, not SQL NULL.
+            (
+                database.c.connection.is_not(None)
+                & (func.jsonb_typeof(database.c.connection) != "null")
+            )
+            | has_schema,
         )
     )
     return bool(rows)
