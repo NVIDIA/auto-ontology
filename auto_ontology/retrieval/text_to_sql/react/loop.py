@@ -226,6 +226,10 @@ def submit(
             or ctx.can_run_queries is not None
             or (last and last.sql == sql and last.connector is connector)
         ):
+            # An exploratory count can be wrong at both the entity and filter
+            # levels. Report both without rerunning SQL or clearing the hold.
+            if missing := requirements_rejection(ctx, check.statement, resubmit):
+                return f"{prior_error}\n{missing}", None
             return prior_error, None
     fanouts = join_fanouts(ctx, connector, check.statement, sql)
     # Persistent count holds must not starve independent repair feedback.

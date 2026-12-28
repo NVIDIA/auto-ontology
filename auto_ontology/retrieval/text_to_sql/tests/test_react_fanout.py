@@ -1328,6 +1328,23 @@ def measured(orders: ToolContext, monkeypatch: pytest.MonkeyPatch) -> ToolContex
     return orders
 
 
+def test_measured_mismatch_keeps_filter_feedback(
+    measured: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_REQUIREMENTS_CHECK", "true")
+    measured.requirements = [Requirement(kind="value", phrase="open", value="open")]
+    sql = "SELECT COUNT(*) AS n" + JOINED.split(" WHERE")[0]
+    run_sql_module.run_sql(measured, sql)
+    connector = measured.connectors[0]
+    error = measured.count_errors[id(connector), sql]
+    note, answer = loop.submit(measured, sql, "x")
+    assert answer is None and "no literal" in note and error in note
+    assert loop.submit(measured, sql, "x") == (error, None)
+    measured.last_answer_attempt = True
+    assert loop.submit(measured, sql, "x") == (error, None)
+    assert len(connector.executed) == 1
+
+
 def test_confirmed_count_mismatch_survives_last_attempt(measured: ToolContext) -> None:
     orders = measured
     sql = "SELECT COUNT(*) AS n" + JOINED
