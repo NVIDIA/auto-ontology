@@ -13,6 +13,7 @@ from __future__ import annotations
 import errno
 import os
 import socket
+import traceback
 from urllib.parse import quote
 
 import psycopg
@@ -105,6 +106,23 @@ def _is_unreachable_error(exc: BaseException) -> bool:
         return True
     if isinstance(exc, OSError) and exc.errno in _UNREACHABLE_ERRNOS:
         return True
+    if isinstance(exc, TimeoutError) and _raised_while_connecting(exc):
+        return True
     # asyncio's create_connection, trying each address of a host, raises a
     # bare OSError listing every failure.
     return type(exc) is OSError and str(exc).startswith("Multiple exceptions:")
+
+
+def _raised_while_connecting(exc: TimeoutError) -> bool:
+    """Whether asyncpg's connect deadline raised *exc*.
+
+    When packets are dropped, asyncpg gives up connecting with a bare
+    ``TimeoutError`` that carries no SQLSTATE. A timeout raised elsewhere,
+    such as a per-query ``timeout=``, is about one statement and stays with the
+    caller; a server-side statement timeout arrives as SQLSTATE ``57014``.
+    """
+    return any(
+        frame.f_code.co_name == "connect"
+        and frame.f_globals.get("__name__") == "asyncpg.connection"
+        for frame, _ in traceback.walk_tb(exc.__traceback__)
+    )

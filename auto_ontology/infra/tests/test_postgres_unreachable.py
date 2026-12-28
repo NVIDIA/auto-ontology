@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import errno
 import socket
+from collections.abc import Iterator
 
 import asyncpg
 import psycopg
@@ -111,3 +112,37 @@ def test_a_refused_vector_store_connection_is_unreachable(closed_port: int) -> N
     with pytest.raises(OSError) as caught:
         asyncio.run(_connect())
     assert is_postgres_unreachable(caught.value)
+
+
+@pytest.fixture
+def silent_port() -> Iterator[int]:
+    """A port that accepts connections and never answers, like dropped packets."""
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        sock.listen()
+        yield sock.getsockname()[1]
+
+
+def test_a_vector_store_connect_timeout_is_unreachable(silent_port: int) -> None:
+    """asyncpg's connect deadline raises a bare TimeoutError (#1016)."""
+
+    async def _connect() -> None:
+        await asyncpg.connect(
+            f"postgresql://u:p@127.0.0.1:{silent_port}/db", timeout=0.2
+        )
+
+    with pytest.raises(TimeoutError) as caught:
+        asyncio.run(_connect())
+    assert is_postgres_unreachable(caught.value)
+    assert is_postgres_unreachable(_wrapped(caught.value))
+
+
+def test_a_timeout_outside_the_connect_is_not_unreachable() -> None:
+    """A per-query timeout is about that query, like a statement timeout."""
+
+    async def _wait() -> None:
+        await asyncio.wait_for(asyncio.sleep(1), timeout=0.01)
+
+    with pytest.raises(TimeoutError) as caught:
+        asyncio.run(_wait())
+    assert not is_postgres_unreachable(caught.value)
