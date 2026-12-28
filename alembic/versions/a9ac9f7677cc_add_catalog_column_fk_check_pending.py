@@ -5,7 +5,7 @@
 """add catalog_column fk_check_pending
 
 Revision ID: a9ac9f7677cc
-Revises: d81f3c6a2b47
+Revises: e2a9c4f7b318
 Create Date: 2026-12-25 07:32:59.943393
 
 """
@@ -18,7 +18,7 @@ import sqlalchemy as sa
 
 # revision identifiers, used by Alembic.
 revision: str = "a9ac9f7677cc"
-down_revision: str | Sequence[str] | None = "d81f3c6a2b47"
+down_revision: str | Sequence[str] | None = "e2a9c4f7b318"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
