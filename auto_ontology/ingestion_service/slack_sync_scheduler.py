@@ -4,7 +4,7 @@
 
 """Keeps the memory of chosen Slack channels in step with the channels.
 
-Each pass takes every enabled channel of every connection and does two things
+Each pass takes every enabled channel of every connection and does three things
 with it, in this order:
 
 1. **Fetch.** Reads the threads Slack has for a trailing window and keeps the

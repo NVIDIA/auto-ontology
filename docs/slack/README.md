@@ -128,21 +128,25 @@ and matches them to Auto Ontology users by email (`users.lookupByEmail`):
 
 - Admins do not see Slack memory in File Management; it is managed in the Slack
   settings under Configurations.
-- **Edits and deletes** are seen only within the trailing 7-day window, and an
-  edited reply (not the thread's first message) only by a backfill.
+- **Edits and deletes** are seen only within the trailing 7-day window. A
+  deleted message and an edited first message are picked up; an edited reply
+  only by a backfill.
 - **Sessions are UTC days** — a conversation is split by UTC calendar day.
 - **Unreadable channels.** If the bot is removed from a channel the status shows
   _Invite the bot_, and nobody gets the channel recalled until a sync can list
   its members again; the same goes for a revoked token or a missing scope.
   Past 7 days unreadable the channel is disabled, and what it taught is kept
-  until the channel is removed. Enabling it again starts the 7 days over.
+  until the channel is removed. That is judged on a read that fails, so a bot
+  invited back in the meantime keeps syncing. Enabling it again starts the 7
+  days over.
 - **Turning a channel off** stops its sync and keeps what it taught, but nobody
   gets it recalled until it is turned on again and a sync lists its members.
 - **One workspace.** The settings connect one workspace; disconnect it to
   connect another.
 - **Free-plan workspaces** only expose the last 90 days of history.
 - **Removing** a channel or disconnecting a workspace deletes the memory it wrote
-  (turns, graph, vectors) and, for a workspace, the stored token.
+  (turns, graph, vectors) and, for a workspace, the stored token. Both stay
+  available in the settings while Learn from Slack Channels is off.
 - Messages from bots and workflows are attributed to "Unknown User".
 
 ## Upgrading: Conversation Memory is now the master switch
