@@ -404,7 +404,15 @@ Microsoft's sample sales database. You need Docker with Compose v2,
    `.env.example` ships no passwords or `AUTH_SECRET`, so set all of the above
    before you start. Compose publishes the web app (3000) on every network
    interface; the backend (3001), ingestion service (3002), pgAdmin (5050), and
-   Postgres are reachable only from the host itself.
+   Postgres are bound to `127.0.0.1`. On Linux, use Docker Engine 28.0 or later:
+   older versions can let machines on the same network segment reach those
+   ports.
+
+   If your `.env` or data came from an earlier `.env.example`, replace
+   `AUTH_SECRET` and the Postgres, pgAdmin and admin passwords: the old values
+   are public and still accepted. An existing database keeps its Postgres
+   password until you change it there too.
+
    `.env.example` also sets an API key per model role: replace each
    `nvapi-your-api-key-here` with your key, or delete those lines so they fall
    back to `DEFAULT_MODELS_API_KEY`.
