@@ -43,6 +43,7 @@ from auto_ontology.dal.sql_fragments import (
     column_attribute_certified_expr,
     column_attribute_description_expr,
     column_description_expr,
+    semantic_fk_owner,
     table_description_certified_expr,
     table_description_expr,
 )
@@ -1257,7 +1258,7 @@ def _semantic_fk_target_expr() -> ColumnElement:
         .select_from(
             s.column__semantic_fk.join(
                 semantic_owner,
-                semantic_owner.c.attribute_id == s.column__semantic_fk.c.attribute_id,
+                semantic_fk_owner(s.column__semantic_fk, semantic_owner),
             )
             .join(
                 semantic_target,
@@ -1810,7 +1811,7 @@ def fetch_bridge_table_candidates(database_name: str) -> list[dict[str, Any]]:
             )
             .outerjoin(
                 sem_owner,
-                sem_owner.c.attribute_id == s.column__semantic_fk.c.attribute_id,
+                semantic_fk_owner(s.column__semantic_fk, sem_owner),
             )
             .outerjoin(sem_target, sem_target.c.id == sem_owner.c.column_id)
             .outerjoin(sem_table, sem_table.c.id == sem_target.c.table_id)

@@ -1274,6 +1274,16 @@ column__semantic_fk = Table(
     Column("vector_distance", Float, nullable=True),
     Column("join_verified", Boolean, nullable=True),
     Column("rationale", Text, nullable=True),
+    # The column an inferred edge was validated against. The attribute may
+    # gain owners later (a model import can share it), and only this one
+    # passed the checks, so readers join through it alone. NULL for declared,
+    # imported and older edges, which join through every owner as before.
+    Column(
+        "target_column_id",
+        Text,
+        ForeignKey(catalog_column.c.id, ondelete="CASCADE"),
+        nullable=True,
+    ),
     CheckConstraint(
         "method IS NULL OR method IN "
         "('declared', 'llm_pick', 'value_confirmed', 'value_match', "

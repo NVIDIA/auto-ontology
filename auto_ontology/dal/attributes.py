@@ -43,6 +43,7 @@ from auto_ontology.dal.datasources import (
 )
 from auto_ontology.dal.session import IN_QUERY_BATCH, store, write_transaction
 from auto_ontology.dal.sql_attribute_reviews import CERTIFIED_STATUSES
+from auto_ontology.dal.sql_fragments import semantic_fk_owner
 from auto_ontology.dal.tags import PII_TAG_NAME
 from auto_ontology.dal.term_families import attribute_family_prefix
 from auto_ontology.semantic.constants import SEMANTIC_SOURCE
@@ -953,8 +954,7 @@ def fetch_semantic_fk_ends(database_name: str) -> list[dict[str, Any]]:
             )
             .join(
                 s.column__has_attribute,
-                s.column__has_attribute.c.attribute_id
-                == s.column__semantic_fk.c.attribute_id,
+                semantic_fk_owner(s.column__semantic_fk, s.column__has_attribute),
             )
             .join(
                 target_column,
@@ -1132,8 +1132,10 @@ def merge_semantic_fk(
 
     *evidence* is stored with a new edge only; an existing edge keeps the
     evidence it was written with. If a warehouse check supplied an owner,
-    hold that link through insertion. A concurrent replacement must either
-    finish first (and invalidate this proof) or see the new inference.
+    hold that link through insertion and store it on the edge, so readers join
+    through the checked column even if the attribute later gains owners. A
+    concurrent replacement must either finish first (and invalidate this
+    proof) or see the new inference.
     """
     with write_transaction():
         if expected_owner is not None:
@@ -1159,11 +1161,17 @@ def merge_semantic_fk(
                 if row["target_column_id"] is not None
             } != expected_declarations:
                 return False
-        return _store_semantic_fk(src_column_id, tgt_attr_id, evidence)
+        return _store_semantic_fk(
+            src_column_id, tgt_attr_id, evidence, target_column_id=expected_owner
+        )
 
 
 def _store_semantic_fk(
-    src_column_id: str, tgt_attr_id: str, evidence: SemanticFkEvidence | None
+    src_column_id: str,
+    tgt_attr_id: str,
+    evidence: SemanticFkEvidence | None,
+    *,
+    target_column_id: str | None = None,
 ) -> bool:
     if not _same_database(src_column_id, tgt_attr_id):
         logger.warning(
@@ -1184,6 +1192,7 @@ def _store_semantic_fk(
         .values(
             column_id=src_column_id,
             attribute_id=tgt_attr_id,
+            target_column_id=target_column_id,
             **(asdict(evidence) if evidence else {}),
         )
         .on_conflict_do_nothing()
@@ -1246,8 +1255,7 @@ def fetch_semantic_fk_join_groups(database_name: str) -> list[dict[str, Any]]:
             )
             .join(
                 s.column__has_attribute,
-                s.column__has_attribute.c.attribute_id
-                == s.column__semantic_fk.c.attribute_id,
+                semantic_fk_owner(s.column__semantic_fk, s.column__has_attribute),
             )
             .join(
                 target_column,
@@ -1417,8 +1425,7 @@ _SEMANTIC_TABLE_EDGES = (
         .join(_fk_schema, _fk_schema.c.id == _fk_table.c.schema_id)
         .join(
             s.column__has_attribute,
-            s.column__has_attribute.c.attribute_id
-            == s.column__semantic_fk.c.attribute_id,
+            semantic_fk_owner(s.column__semantic_fk, s.column__has_attribute),
         )
         .join(
             _owner_column,
@@ -1678,7 +1685,7 @@ def find_connected_junction_tables(
             .join(junction_schema, junction_schema.c.id == junction_table.c.schema_id)
             .join(
                 semantic_owner,
-                semantic_owner.c.attribute_id == s.column__semantic_fk.c.attribute_id,
+                semantic_fk_owner(s.column__semantic_fk, semantic_owner),
             )
             .join(target_column, target_column.c.id == semantic_owner.c.column_id)
             .join(target_table, target_table.c.id == target_column.c.table_id)
@@ -1939,7 +1946,10 @@ def find_shared_hub_bridge(col_a_id: str, col_b_id: str) -> dict:
             fk_a.join(fk_b, fk_b.c.attribute_id == fk_a.c.attribute_id)
             .join(
                 s.column__has_attribute,
-                s.column__has_attribute.c.attribute_id == fk_a.c.attribute_id,
+                and_(
+                    semantic_fk_owner(fk_a, s.column__has_attribute),
+                    semantic_fk_owner(fk_b, s.column__has_attribute),
+                ),
             )
             .join(
                 s.catalog_column,
@@ -2049,14 +2059,13 @@ def find_anchor_hub_siblings(
             )
             .join(
                 s.column__has_attribute,
-                s.column__has_attribute.c.attribute_id
-                == s.column__semantic_fk.c.attribute_id,
+                semantic_fk_owner(s.column__semantic_fk, s.column__has_attribute),
             )
             .join(hub_col, hub_col.c.id == s.column__has_attribute.c.column_id)
             .join(hub_table, hub_table.c.id == hub_col.c.table_id)
             .join(
                 sibling_fk,
-                sibling_fk.c.attribute_id == s.column__semantic_fk.c.attribute_id,
+                semantic_fk_owner(sibling_fk, s.column__has_attribute),
             )
             .join(sibling_col, sibling_col.c.id == sibling_fk.c.column_id)
             .join(sibling_table, sibling_table.c.id == sibling_col.c.table_id)

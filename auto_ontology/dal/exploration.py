@@ -39,6 +39,7 @@ from auto_ontology.dal.attributes import semantic_fk_is_data_backed
 # disagreeing about the same table.
 from auto_ontology.dal.datasources import _count_of, _terms_count
 from auto_ontology.dal.session import store
+from auto_ontology.dal.sql_fragments import semantic_fk_owner
 from auto_ontology.dal.sql_attributes import fetch_sql_attribute_counts
 from auto_ontology.dal.sql_fragments import table_description_expr
 from auto_ontology.dal.tags import TARGET_TABLE, fetch_tags_map
@@ -565,7 +566,7 @@ def _fetch_table_semantic_fks(
             .join(source_schema, source_schema.c.id == source_table.c.schema_id)
             .join(
                 s.column__has_attribute,
-                s.column__has_attribute.c.attribute_id == fk.c.attribute_id,
+                semantic_fk_owner(fk, s.column__has_attribute),
             )
             .join(
                 target_column,

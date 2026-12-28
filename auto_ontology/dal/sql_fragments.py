@@ -14,7 +14,7 @@ query must order by something unique.
 
 from __future__ import annotations
 
-from sqlalchemy import ColumnElement, FromClause, case, false, func, select
+from sqlalchemy import ColumnElement, FromClause, and_, case, false, func, or_, select
 
 from auto_ontology.dal import schema as s
 from auto_ontology.dal.column_attribute_reviews import effective_certified, with_review
@@ -31,6 +31,23 @@ def name_contains(column: ColumnElement, search: str) -> ColumnElement:
         search.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
     )
     return column.ilike(f"%{needle}%", escape="\\")
+
+
+def semantic_fk_owner(edge: FromClause, owner: FromClause) -> ColumnElement[bool]:
+    """Join condition from a SEMANTIC_FK *edge* to the HAS_ATTRIBUTE *owner* rows
+    of the column it references.
+
+    An edge validated against one column carries it in ``target_column_id``
+    and joins through that owner only; one without it joins through every
+    owner of the attribute.
+    """
+    return and_(
+        owner.c.attribute_id == edge.c.attribute_id,
+        or_(
+            edge.c.target_column_id.is_(None),
+            owner.c.column_id == edge.c.target_column_id,
+        ),
+    )
 
 
 def _non_blank(column: ColumnElement) -> ColumnElement:

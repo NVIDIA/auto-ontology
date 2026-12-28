@@ -1991,6 +1991,54 @@ def test_columns_map_is_empty_for_an_empty_list() -> None:
 # --------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize("checked", [True, False])
+def test_a_checked_edge_joins_only_through_its_checked_column(
+    world: World, checked: bool
+) -> None:
+    world.table("customers", pk=["id"])
+    original = world.column("customers", "id")
+    attr = world.attribute("customer-id", owner="customers.id")
+    world.table("orders")
+    src = world.column("orders", "cust_ref")
+    assert a.merge_semantic_fk(
+        src,
+        attr,
+        a.SemanticFkEvidence(method="value_confirmed", join_verified=True),
+        expected_owner=original if checked else None,
+    )
+    # An import later shares the attribute with an archive copy.
+    world.table("customers_archive", pk=["id"])
+    archive = world.column("customers_archive", "id")
+    _link(s.column__has_attribute, column_id=archive, attribute_id=attr)
+
+    assert len(a.find_join_path(src, original)) == 1
+    # Only an edge without a checked column reaches the unchecked owner.
+    assert len(a.find_join_path(src, archive)) == (0 if checked else 1)
+
+
+def test_a_checked_edge_stops_joining_when_its_column_loses_the_attribute(
+    world: World,
+) -> None:
+    world.table("customers", pk=["id"])
+    original = world.column("customers", "id")
+    attr = world.attribute("customer-id", owner="customers.id")
+    world.table("orders")
+    src = world.column("orders", "cust_ref")
+    world.table("customers_archive", pk=["id"])
+    archive = world.column("customers_archive", "id")
+    assert a.merge_semantic_fk(src, attr, expected_owner=original)
+    # An import moves the attribute to the archive copy.
+    _link(s.column__has_attribute, column_id=archive, attribute_id=attr)
+    store().query_write(
+        s.column__has_attribute.delete().where(
+            s.column__has_attribute.c.column_id == original
+        )
+    )
+
+    assert a.find_join_path(src, archive) == []
+    assert a.find_join_path(src, original) == []
+
+
 @pytest.mark.parametrize("change", ["stable", "moved", "shared", "declared"])
 def test_merge_requires_the_checked_owner(world: World, change: str) -> None:
     world.table("customers")
