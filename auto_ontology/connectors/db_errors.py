@@ -69,9 +69,13 @@ _CONNECTIVITY_MARKERS = (
 )
 
 # MySQL and MariaDB clients: 2002/2003, 2005, 2006 and 2013/2055. Matched only
-# where a message begins, alone or after a prefix such as "2013 (HY000): ": the
-# server quotes unknown identifiers, and one may contain these everyday words.
-_MYSQL_MESSAGE_START = r"(?:^|[:)\]] ?)"
+# where a message begins, alone or after a prefix such as "2013 (HY000): ", and
+# before any quote: the server quotes unknown identifiers, and one may contain
+# these everyday words. pyodbc quotes the whole message, so the ODBC driver's own
+# tag marks its beginning.
+_MYSQL_MESSAGE_START = (
+    r"(?:^(?:[^'\"`]*[:)\]] ?)?|\[mysql\]\[odbc [^\]]*\](?:\[[^\]]*\])? ?)"
+)
 _MYSQL_CONNECTIVITY = re.compile(
     _MYSQL_MESSAGE_START
     + r"(?:can't connect to (?:local )?(?:mysql |mariadb )?server\b"

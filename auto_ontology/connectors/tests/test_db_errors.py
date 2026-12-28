@@ -46,6 +46,8 @@ _CONNECTIVITY_ERRORS = [
     "2013 (HY000): Lost connection to server during query",
     "2055 (HY000): Lost connection to MySQL server at 'db:3306', system error: 32",
     "query failed: 2006 (HY000): Server has gone away",
+    "('HY000', \"[HY000] [MySQL][ODBC 8.0(w) Driver]Can't connect to MySQL server "
+    "on 'db:3306' (61) (2003) (SQLDriverConnect)\")",
 ]
 
 # These are the whole point of the distinction: each one is plausibly fixed by
@@ -62,6 +64,10 @@ _SQL_ERRORS = [
     "1054 (42S22): Unknown column 'lost connection to server during query' in "
     "'field list'",
     "1054 (42S22): Unknown column 'server has gone away' in 'where clause'",
+    "1054 (42S22): Unknown column 'region: lost connection to server' in 'field list'",
+    "1054 (42S22): Unknown column 'zone) server has gone away' in 'field list'",
+    "1054 (42S22): Unknown column 'a] lost connection to server during query' in "
+    "'field list'",
 ]
 
 
