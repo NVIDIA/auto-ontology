@@ -6912,10 +6912,10 @@
             "description": "No such connection or channel"
           },
           "422": {
-            "description": "The bot is not in the channel"
+            "description": "The bot is not in the channel, or a database connection is called slack"
           },
           "502": {
-            "description": "Slack rejected the stored token"
+            "description": "Slack rejected the stored token, failed or was unreachable"
           }
         },
         "summary": "Choose Slack Channel",
@@ -7140,7 +7140,7 @@
             "description": "The workspace is malformed, the token is not a bot token, or the token belongs to another workspace"
           },
           "502": {
-            "description": "Slack rejected the token"
+            "description": "Slack rejected the token, failed or was unreachable"
           }
         },
         "summary": "Create Slack Connection",
@@ -7271,7 +7271,7 @@
             "description": "Validation Error"
           },
           "502": {
-            "description": "Slack rejected the stored token"
+            "description": "Slack rejected the stored token, failed or was unreachable"
           }
         },
         "summary": "List Available Slack Channels",
@@ -7334,7 +7334,7 @@
             "description": "Validation Error"
           },
           "502": {
-            "description": "Slack rejected the stored token"
+            "description": "Slack rejected the stored token, failed or was unreachable"
           }
         },
         "summary": "Test Slack Connection",
@@ -7375,7 +7375,7 @@
             }
           },
           {
-            "description": "Read history from this UTC date (YYYY-MM-DD) instead of the default backfill; for a first sync of a longer past.",
+            "description": "Read history from this UTC date (YYYY-MM-DD). A first sync reads from it instead of the default 30 days; a channel synced before reads from it only when it is earlier than where a pass would start.",
             "in": "query",
             "name": "since",
             "required": false,
@@ -7389,7 +7389,7 @@
                   "type": "null"
                 }
               ],
-              "description": "Read history from this UTC date (YYYY-MM-DD) instead of the default backfill; for a first sync of a longer past.",
+              "description": "Read history from this UTC date (YYYY-MM-DD). A first sync reads from it instead of the default 30 days; a channel synced before reads from it only when it is earlier than where a pass would start.",
               "title": "Since"
             }
           }

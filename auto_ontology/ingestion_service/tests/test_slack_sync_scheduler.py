@@ -18,6 +18,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import pytest
+from slack_sdk.errors import SlackApiError
 
 from auto_ontology.conversations.slack_api import (
     SlackAccessError,
@@ -701,6 +702,32 @@ def _readers_before(world: _World, client: _FakeClient) -> None:
     assert world.readers == {"cs-1": {"ada"}}
 
 
+def test_a_failed_lookup_leaves_users_as_last_linked_and_syncs_on(
+    world: _World,
+) -> None:
+    world.add_channel()
+    client = _FakeClient([_thread(_TS)])
+    _readers_before(world, client)
+    world.app_users.append({"id": "bob", "email": "bob@nvidia.com"})
+    client.lookup_error = SlackApiError(
+        "lookup failed", {"ok": False, "error": "invalid_arguments"}
+    )
+    later = _NOW + mod.LINK_RECHECK + timedelta(minutes=1)
+    result = _pass(world, client, now=later)
+    assert (result.failed, result.fetched) == (0, 1)
+    assert world.readers == {"cs-1": {"ada"}} and "bob" not in world.links
+
+
+def test_a_rate_limited_lookup_stops_the_pass(world: _World) -> None:
+    world.add_channel()
+    world.app_users = [{"id": "ada", "email": "ada@nvidia.com"}]
+    client = _FakeClient([_thread(_TS)])
+    client.lookup_error = SlackApiError(
+        "rate limited", {"ok": False, "error": "ratelimited"}
+    )
+    assert _pass(world, client).failed == 1 and client.calls == []
+
+
 def test_a_channel_the_bot_was_removed_from_has_no_readers(world: _World) -> None:
     world.add_channel()
     client = _FakeClient([_thread(_TS)])
@@ -886,6 +913,11 @@ def test_a_recent_since_does_not_skip_what_a_pass_would_read() -> None:
     channel = {"oldest_ts": f"{watermark.timestamp():.6f}"}
     start = mod.window_start(channel, now=_NOW, since=_NOW - timedelta(days=2))
     assert start == pytest.approx(watermark.timestamp())
+
+
+def test_a_first_sync_can_read_less_than_the_backfill() -> None:
+    since = _NOW - timedelta(days=3)
+    assert mod.window_start({}, now=_NOW, since=since) == since.timestamp()
 
 
 def test_any_failed_sync_leaves_a_channel_no_readers(world: _World) -> None:

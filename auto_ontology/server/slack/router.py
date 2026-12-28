@@ -12,9 +12,11 @@ from __future__ import annotations
 
 from datetime import date
 from typing import Any
+from urllib.error import URLError
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel, Field
+from slack_sdk.errors import SlackApiError
 
 from auto_ontology.conversations.slack_api import SlackAccessError, SlackAuthError
 from auto_ontology.dal import slack as slack_dal
@@ -81,9 +83,23 @@ def _list_chosen() -> list[dict[str, Any]]:
     return slack_dal.list_channels()
 
 
+#: What slack_sdk's urllib transport raises when Slack cannot be reached.
+_UNREACHABLE = (URLError, TimeoutError, ConnectionError)
+#: Slack failing to answer, after the client's retries (a rate limit or another
+#: API error), or not being reached: Slack's side, so ``502``.
+_SLACK_DOWN = (SlackApiError, *_UNREACHABLE)
+
+
 def _slack_errors(exc: Exception) -> HTTPException:
     if isinstance(exc, SlackAuthError):
         return HTTPException(status_code=502, detail=str(exc))
+    if isinstance(exc, SlackApiError):
+        code = exc.response.get("error") if exc.response else None
+        return HTTPException(
+            status_code=502, detail=f"Slack answered with an error: {code or 'unknown'}"
+        )
+    if isinstance(exc, _UNREACHABLE):
+        return HTTPException(status_code=502, detail="Slack could not be reached")
     if isinstance(exc, service.SlackNotFoundError):
         return HTTPException(status_code=404, detail=str(exc))
     return HTTPException(status_code=422, detail=str(exc))
@@ -100,7 +116,7 @@ def _slack_errors(exc: Exception) -> HTTPException:
             "description": "The workspace is malformed, the token is not a bot "
             "token, or the token belongs to another workspace"
         },
-        502: {"description": "Slack rejected the token"},
+        502: {"description": "Slack rejected the token, failed or was unreachable"},
     },
 )
 def create_slack_connection(
@@ -122,7 +138,7 @@ def create_slack_connection(
         )
     except service.SlackConnectionExistsError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
-    except (service.InvalidSlackRequestError, SlackAuthError) as exc:
+    except (service.InvalidSlackRequestError, SlackAuthError, *_SLACK_DOWN) as exc:
         raise _slack_errors(exc) from exc
     return {"data": {"connection": {**connection, "channels": 0}}}
 
@@ -138,14 +154,19 @@ def list_slack_connections(request: Request) -> dict[str, Any]:
 @router.post(
     "/slack/connections/{connection_id}/test",
     response_model=SlackConnectionTestResponse,
-    responses={**_NOT_FOUND, 502: {"description": "Slack rejected the stored token"}},
+    responses={
+        **_NOT_FOUND,
+        502: {
+            "description": "Slack rejected the stored token, failed or was unreachable"
+        },
+    },
 )
 def test_slack_connection(request: Request, connection_id: str) -> dict[str, Any]:
     """Check that the stored token still works."""
     enforce_edit(request, _MANAGE)
     try:
         return {"data": service.test_connection(connection_id)}
-    except (service.SlackNotFoundError, SlackAuthError) as exc:
+    except (service.SlackNotFoundError, SlackAuthError, *_SLACK_DOWN) as exc:
         raise _slack_errors(exc) from exc
 
 
@@ -181,7 +202,12 @@ def _forget_guard(action: Any) -> None:
 @router.get(
     "/slack/connections/{connection_id}/channels",
     response_model=SlackAvailableChannelListResponse,
-    responses={**_NOT_FOUND, 502: {"description": "Slack rejected the stored token"}},
+    responses={
+        **_NOT_FOUND,
+        502: {
+            "description": "Slack rejected the stored token, failed or was unreachable"
+        },
+    },
 )
 def list_available_slack_channels(
     request: Request, connection_id: str
@@ -194,7 +220,7 @@ def list_available_slack_channels(
     enforce_edit(request, _READ)
     try:
         channels = service.available_channels(connection_id)
-    except (service.SlackNotFoundError, SlackAuthError) as exc:
+    except (service.SlackNotFoundError, SlackAuthError, *_SLACK_DOWN) as exc:
         raise _slack_errors(exc) from exc
     for channel in channels:
         if channel["sync"] is not None:
@@ -217,8 +243,13 @@ def list_slack_channels(request: Request) -> dict[str, Any]:
     responses={
         **_NOT_FOUND,
         401: {"description": "No user named"},
-        422: {"description": "The bot is not in the channel"},
-        502: {"description": "Slack rejected the stored token"},
+        422: {
+            "description": "The bot is not in the channel, or a database "
+            "connection is called slack"
+        },
+        502: {
+            "description": "Slack rejected the stored token, failed or was unreachable"
+        },
     },
 )
 def choose_slack_channel(request: Request, body: ChooseSlackChannel) -> dict[str, Any]:
@@ -242,6 +273,7 @@ def choose_slack_channel(request: Request, body: ChooseSlackChannel) -> dict[str
         service.SlackChannelUnavailableError,
         SlackAuthError,
         SlackAccessError,
+        *_SLACK_DOWN,
     ) as exc:
         raise _slack_errors(exc) from exc
     return {"data": _public(channel)}
@@ -298,8 +330,9 @@ def sync_slack(
     ),
     since: date | None = Query(
         default=None,
-        description="Read history from this UTC date (YYYY-MM-DD) instead of the "
-        "default backfill; for a first sync of a longer past.",
+        description="Read history from this UTC date (YYYY-MM-DD). A first sync "
+        "reads from it instead of the default 30 days; a channel synced before "
+        "reads from it only when it is earlier than where a pass would start.",
     ),
 ) -> dict[str, Any]:
     """Ask the ingestion service to sync now, instead of at its next pass."""

@@ -322,7 +322,7 @@
     },
     "/slack/sync": {
       "post": {
-        "description": "Read the chosen Slack channels now, instead of at the next pass.\n\n*channel* is one channel's id in ``slack_channel_sync``; omitted, every\nenabled channel is read. *since* (``YYYY-MM-DD``) reads from that day, to\nbackfill history the trailing window does not reach. Runs in the\nbackground and answers at once: a channel's first read can take minutes.\nRefused, ``409``, while ``slack_conversation_enabled`` is off.",
+        "description": "Read the chosen Slack channels now, instead of at the next pass.\n\n*channel* is one channel's id in ``slack_channel_sync``; omitted, every\nenabled channel is read. *since* (``YYYY-MM-DD``) reads from that day, to\nbackfill history the trailing window does not reach; on a channel synced\nbefore it only reaches further back, never skips what a pass would read,\nand on a first sync it may also read less than the default. Runs in the\nbackground and answers at once: a channel's first read can take minutes.\nRefused, ``409``, while ``slack_conversation_enabled`` is off.",
         "operationId": "slack_sync_slack_sync_post",
         "parameters": [
           {

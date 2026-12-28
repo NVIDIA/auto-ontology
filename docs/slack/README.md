@@ -105,7 +105,9 @@ Notes:
 The ingestion service runs a pass every 30 minutes (and on **Sync now**). The
 first pass reads the last 30 days (or from **since** on
 `POST /api/slack/sync`); later passes re-read a trailing 7 days, because Slack
-lists threads by their first message and a reply can land on an old one. Threads
+lists threads by their first message and a reply can land on an old one. On a
+channel synced before, **since** only reaches further back: a later date never
+skips what a pass would read. Threads
 are cached after the shared Slack redaction pass and the channel's memory is
 rebuilt at most every 6 hours when something changed.
 

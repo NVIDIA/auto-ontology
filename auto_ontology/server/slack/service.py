@@ -19,6 +19,7 @@ from collections.abc import Mapping
 from typing import Any
 from urllib.parse import urlparse
 
+from auto_ontology.connectors import vault
 from auto_ontology.conversations import slack_token
 from auto_ontology.conversations.slack_api import (
     SlackApiClient,
@@ -229,8 +230,15 @@ def choose_channel(
 
     The channel must be one the bot is in: choosing another would only fail on
     the first sync. What it teaches is recalled for the channel's members.
+    Refused while a database connection is called ``slack``, which predates
+    the name being reserved: the memory would be filed under it.
     """
     connection = _connection(connection_id)
+    if slack_dal.database_is_catalog(SLACK_MEMORY) or vault.has_secret(SLACK_MEMORY):
+        raise InvalidSlackRequestError(
+            f"A database connection is called '{SLACK_MEMORY}', the name Slack "
+            "memory is kept under: rename it, then choose the channel again"
+        )
     found = next(
         (c for c in client_for(connection).list_channels() if c.id == channel_id),
         None,

@@ -170,7 +170,9 @@ async def slack_sync(
 
     *channel* is one channel's id in ``slack_channel_sync``; omitted, every
     enabled channel is read. *since* (``YYYY-MM-DD``) reads from that day, to
-    backfill history the trailing window does not reach. Runs in the
+    backfill history the trailing window does not reach; on a channel synced
+    before it only reaches further back, never skips what a pass would read,
+    and on a first sync it may also read less than the default. Runs in the
     background and answers at once: a channel's first read can take minutes.
     Refused, ``409``, while ``slack_conversation_enabled`` is off.
     """

@@ -34,6 +34,8 @@ def no_locks(monkeypatch: pytest.MonkeyPatch) -> None:
         service.slack_dal, "connection_lock", lambda _name: nullcontext()
     )
     monkeypatch.setattr(service.slack_dal, "database_exists", lambda _name: False)
+    monkeypatch.setattr(service.slack_dal, "database_is_catalog", lambda _name: False)
+    monkeypatch.setattr(service.vault, "has_secret", lambda _name: False)
 
 
 @pytest.fixture
@@ -193,6 +195,26 @@ def test_choosing_a_channel_the_bot_is_not_in_is_refused(
     )
     with pytest.raises(service.SlackChannelUnavailableError, match="invite"):
         service.choose_channel(connection_id="c1", channel_id="C9", created_by="u")
+
+
+@pytest.mark.parametrize("where", ["catalog", "vault"])
+def test_choosing_a_channel_is_refused_while_a_database_is_called_slack(
+    fake_slack: None, monkeypatch: pytest.MonkeyPatch, where: str
+) -> None:
+    """A database connection named before the name was reserved."""
+    monkeypatch.setattr(
+        service.slack_dal, "get_connection", lambda _id: {"id": "c1", "name": "nvidia"}
+    )
+    target = service.slack_dal if where == "catalog" else service.vault
+    name = "database_is_catalog" if where == "catalog" else "has_secret"
+    monkeypatch.setattr(target, name, lambda n: n == "slack")
+
+    def never(**_kw: Any) -> None:
+        raise AssertionError("must not choose")
+
+    monkeypatch.setattr(service.slack_dal, "add_channel", never)
+    with pytest.raises(service.InvalidSlackRequestError, match="rename it"):
+        service.choose_channel(connection_id="c1", channel_id="C1", created_by="u")
 
 
 def test_every_channel_is_learned_into_the_slack_memory(

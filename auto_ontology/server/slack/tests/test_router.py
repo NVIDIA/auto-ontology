@@ -11,10 +11,12 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from typing import Any
+from urllib.error import URLError
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from slack_sdk.errors import SlackApiError
 
 from auto_ontology.conversations.slack_api import SlackAuthError
 from auto_ontology.server import owners
@@ -180,6 +182,40 @@ def test_choose_channel_unavailable_is_422(
     )
     assert response.status_code == 422
     assert "invite" in response.json()["detail"]
+
+
+@pytest.mark.parametrize(
+    ("error", "detail"),
+    [
+        (
+            SlackApiError("limited", {"ok": False, "error": "ratelimited"}),
+            "ratelimited",
+        ),
+        (URLError("connection refused"), "could not be reached"),
+        (TimeoutError(), "could not be reached"),
+    ],
+)
+def test_slack_failing_to_answer_is_502(
+    client: TestClient,
+    role: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+    error: Exception,
+    detail: str,
+) -> None:
+    def fail(*_a: Any, **_kw: Any) -> None:
+        raise error
+
+    _patch(monkeypatch, "available_channels", fail)
+    _patch(monkeypatch, "choose_channel", fail)
+    listed = client.get("/api/slack/connections/c1/channels", headers=_USER)
+    chosen = client.post(
+        "/api/slack/channels",
+        json={"connection_id": "c1", "channel_id": "C1"},
+        headers=_USER,
+    )
+    for response in (listed, chosen):
+        assert response.status_code == 502
+        assert detail in response.json()["detail"]
 
 
 def test_choose_channel_owner_is_the_caller(

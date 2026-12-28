@@ -46,6 +46,8 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
+from slack_sdk.errors import SlackApiError
+
 from auto_ontology.conversations.slack_api import (
     SlackAccessError,
     SlackApiClient,
@@ -148,15 +150,17 @@ def window_start(
     """Where a pass starts reading, as epoch seconds.
 
     The earlier of the watermark and :data:`LOOKBACK` ago; a first sync reads
-    the backfill window instead. *since* (a backfill) moves the start earlier,
-    never later: the watermark moves to now after, so a later start would
-    leave the gap before it unread for good.
+    from *since*, or the backfill window without it. On a channel synced
+    before, *since* moves the start earlier, never later: the watermark moves
+    to now after, so a later start would leave the gap before it unread for
+    good.
     """
     watermark = _epoch(channel.get("oldest_ts"))
     if watermark is None:
-        start = (now - DEFAULT_BACKFILL).timestamp()
-    else:
-        start = min(watermark, (now - LOOKBACK).timestamp())
+        if since is not None:
+            return since.timestamp()
+        return (now - DEFAULT_BACKFILL).timestamp()
+    start = min(watermark, (now - LOOKBACK).timestamp())
     return start if since is None else min(start, since.timestamp())
 
 
@@ -204,7 +208,9 @@ def link_users(
 
     Only verified app users are matched: an email an admin typed in is not
     proof of whose it is. Raises :class:`SlackAuthError` when the token lacks
-    ``users:read.email``.
+    ``users:read.email``, and a rate limit, which every later lookup would hit
+    too. Any other error leaves that user as last linked, checked again on the
+    next pass.
     """
     known = slack_dal.user_links(connection_id)
     app_users: dict[str, set[str]] = {}
@@ -215,7 +221,25 @@ def link_users(
             or link["email"] != user["email"]
             or link["checked_at"] <= now - LINK_RECHECK
         ):
-            slack_user = client.user_id_for_email(user["email"])
+            try:
+                slack_user = client.user_id_for_email(user["email"])
+            except SlackApiError as exc:
+                code = exc.response.get("error") if exc.response else None
+                if code == "ratelimited":
+                    raise
+                logger.warning(
+                    "Slack could not look up app user %s (%s); left as last linked",
+                    user["id"],
+                    code or type(exc).__name__,
+                )
+                slack_user = (
+                    link["slack_user_id"]
+                    if link is not None and link["email"] == user["email"]
+                    else None
+                )
+                if slack_user:
+                    app_users.setdefault(str(slack_user), set()).add(user["id"])
+                continue
             slack_dal.set_user_link(
                 connection_id,
                 user["id"],

@@ -49,6 +49,7 @@ __all__ = [
     "channel_threads",
     "connection_lock",
     "database_exists",
+    "database_is_catalog",
     "delete_channel",
     "delete_connection",
     "delete_threads",
@@ -637,6 +638,27 @@ def ensure_database(name: str) -> str:
         select(s.catalog_database.c.id).where(s.catalog_database.c.name == name)
     )
     return str(rows[0]["id"])
+
+
+def database_is_catalog(name: str) -> bool:
+    """Whether the catalog database called *name* holds a connection or a schema.
+
+    Slack memory is filed under a bare database row; one with either is a
+    database connection, which a reset or delete would take the memory with.
+    """
+    database = s.catalog_database
+    has_schema = (
+        select(s.catalog_schema.c.id)
+        .where(s.catalog_schema.c.database_id == database.c.id)
+        .exists()
+    )
+    rows = store().query_read(
+        select(database.c.id).where(
+            database.c.name == name,
+            database.c.connection.is_not(None) | has_schema,
+        )
+    )
+    return bool(rows)
 
 
 def database_exists(name: str) -> bool:

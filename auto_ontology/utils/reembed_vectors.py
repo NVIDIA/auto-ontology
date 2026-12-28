@@ -170,8 +170,12 @@ def main() -> None:
         tables = _vector_tables(conn, VDB_SCHEMA)
         counts = {
             table: conn.execute(
-                text(f'SELECT count(*) FROM "{VDB_SCHEMA}"."{table}"')
-            ).scalar()
+                text(
+                    "SELECT count(*), "
+                    "count(*) FILTER (WHERE coalesce(content, '') !~ '\\S') "
+                    f'FROM "{VDB_SCHEMA}"."{table}"'
+                )
+            ).one()
             for table, _, _ in tables
         }
 
@@ -180,8 +184,14 @@ def main() -> None:
 
     print(f"Model {params.model_name} at {width} dimensions")
     for table, base, current in tables:
-        state = "skip (already at width)" if skipped(current) else "re-embed"
-        print(f"  {table}: {base}({current}), {counts[table]} row(s) -> {state}")
+        rows, blank = counts[table]
+        if skipped(current):
+            state = "skip (already at width)"
+        elif blank:
+            state = f"re-embed, delete {blank} row(s) with no text"
+        else:
+            state = "re-embed"
+        print(f"  {table}: {base}({current}), {rows} row(s) -> {state}")
     if args.dry_run:
         return
 

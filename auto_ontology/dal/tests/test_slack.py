@@ -418,6 +418,22 @@ def test_a_database_is_found_by_name_ignoring_case(tag: str) -> None:
     assert not dal.database_exists(f"{tag}_other")
 
 
+def test_only_a_bare_database_row_is_not_a_catalog(tag: str) -> None:
+    bare = dal.ensure_database(f"{tag}_bare")
+    connected = f"{tag}_connected"
+    store().query_write(
+        s.catalog_database.insert().values(name=connected, connection={"x": 1})
+    )
+    ingested = dal.ensure_database(f"{tag}_ingested")
+    store().query_write(
+        s.catalog_schema.insert().values(database_id=ingested, name="public")
+    )
+    assert bare and not dal.database_is_catalog(f"{tag}_bare")
+    assert dal.database_is_catalog(connected)
+    assert dal.database_is_catalog(f"{tag}_ingested")
+    assert not dal.database_is_catalog(f"{tag}_missing")
+
+
 def test_a_user_link_is_kept_and_replaced_per_workspace(tag: str) -> None:
     connection = _connection(tag)
     dal.set_user_link(

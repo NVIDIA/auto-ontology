@@ -291,6 +291,7 @@
     "channel_threads": "(channel_sync_id: 'str') -> 'list[dict[str, Any]]'",
     "connection_lock": "(name: 'str') -> 'Iterator[None]'",
     "database_exists": "(name: 'str') -> 'bool'",
+    "database_is_catalog": "(name: 'str') -> 'bool'",
     "delete_channel": "(channel_sync_id: 'str') -> 'bool'",
     "delete_connection": "(connection_id: 'str') -> 'bool'",
     "delete_threads": "(channel_sync_id: 'str', thread_ts: 'Sequence[str]', *, now: 'datetime') -> 'int'",
