@@ -405,6 +405,9 @@ def test_a_watching_tab_gets_the_same_timeout(
 # ----------------------------------------------------------------------
 
 
+PLAIN_TABLE = {"type": "charts", "content": "", "sql_response": "[1]"}
+
+
 def _charts_event(slot: router._Slot) -> dict[str, Any] | None:
     return router._build_charts_event(slot, RESULT["answer"])
 
@@ -412,42 +415,42 @@ def _charts_event(slot: router._Slot) -> dict[str, Any] | None:
 def test_no_chart_is_written_once_time_is_up(
     clock: _Clock, persisted: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    def unexpected(**_kwargs: Any) -> None:
-        raise AssertionError("the model must not be asked for a chart")
+    asked: list[dict[str, Any]] = []
 
-    monkeypatch.setattr(router, "analyze_and_visualize", unexpected)
+    def chart(**kwargs: Any) -> Visualization:
+        # Recorded, not raised: the chart step swallows whatever fails in it.
+        asked.append(kwargs)
+        return Visualization()
+
+    monkeypatch.setattr(router, "analyze_and_visualize", chart)
     slot = _slot(None, clock.now, 8.0)
     clock.now += 8
 
-    assert _charts_event(slot) == {
-        "type": "charts",
-        "content": "",
-        "sql_response": "[1]",
-    }
+    assert _charts_event(slot) == PLAIN_TABLE
+    assert asked == []
 
 
 def test_a_chart_still_being_written_at_the_deadline_is_left_out(
     persisted: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Real clock: the model call cannot be stopped, so it is not waited for."""
-    answered, finished = threading.Event(), threading.Event()
+    answered, refused = threading.Event(), threading.Event()
 
     def slow_chart(**_kwargs: Any) -> Visualization:
         answered.wait(30)
         try:
             deadline.check()
-        finally:
-            finished.set()
-        raise AssertionError("a call after the deadline was not refused")
+        except deadline.DeadlineExceeded:
+            refused.set()
+            raise
+        return Visualization(table_title="Too late")
 
     monkeypatch.setattr(router, "analyze_and_visualize", slow_chart)
 
-    event = _charts_event(_slot(None, time.monotonic(), 0.2))
-
-    assert event is not None and event["sql_response"] == "[1]"
-    assert not finished.is_set()
+    assert _charts_event(_slot(None, time.monotonic(), 0.2)) == PLAIN_TABLE
+    assert not refused.is_set()
     answered.set()
-    assert finished.wait(10)
+    assert refused.wait(10), "the next model call was not refused"
 
 
 @pytest.mark.parametrize(
