@@ -622,17 +622,6 @@ body {
 	gap: 0.75rem;
 }
 
-/* Y-axis label: 12px, right of the title, sitting on the title's baseline row. */
-.result-chart-yunit {
-	min-width: 0;
-	overflow: hidden;
-	font-size: 0.75rem;
-	line-height: 1.5rem;
-	color: var(--result-chart-muted);
-	text-overflow: ellipsis;
-	white-space: nowrap;
-}
-
 /* The action beside the title keeps its own width. */
 .result-chart-head > :not(.result-chart-heading) {
 	flex-shrink: 0;
@@ -721,6 +710,14 @@ body {
 
 .result-chart-dot:hover {
 	opacity: 1;
+}
+
+/* The span being drag-selected to zoom into. */
+.result-chart-selection {
+	fill: var(--color-action);
+	fill-opacity: 0.15;
+	stroke: var(--color-action);
+	stroke-dasharray: 4 3;
 }
 
 .result-chart-tick,

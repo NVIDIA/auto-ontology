@@ -31,8 +31,9 @@ export function computeDomain(
 	const lo = Math.min(...finite);
 	const hi = Math.max(...finite);
 
-	// A line shows movement, not size: when its values sit well above zero, the axis closes in
-	// on them instead of starting at 0.
+	// A plain line shows movement, not size: when its values sit well above zero, the axis closes
+	// in on them instead of starting at 0. Callers ask for this only for lines that are not
+	// shaded: a filled area reads as a quantity, so it keeps the 0 baseline.
 	if (zoom && !percent && lo > 0 && hi > lo && (hi - lo) / hi < 0.6) return zoomDomain(lo, hi);
 
 	if (percent && lo >= 0 && hi <= 1) return { min: 0, max: 1 };
