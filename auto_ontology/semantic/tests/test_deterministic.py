@@ -324,3 +324,31 @@ def test_a_one_batch_description_still_lists_the_columns_it_does_not_describe() 
 
     assert len(prompts) == 1
     assert "customer_id" in prompts[0]
+
+
+def test_a_foreign_key_column_is_described_with_its_reference() -> None:
+    """bill_to_id and ship_to_id both point at customers.id; only a description
+    naming each one's role tells them apart."""
+    columns = [
+        {"id": "b", "name": "bill_to_id", "data_type": "integer"},
+        {"id": "s", "name": "ship_to_id", "data_type": "integer"},
+        {"id": "n", "name": "note", "data_type": "text"},
+    ]
+    prompts: list[tuple[str, str]] = []
+
+    def describe(system: str, prompt: str, requested: dict, **_: object) -> dict:
+        prompts.append((system, prompt))
+        return {}
+
+    with patch(f"{_MODULE}.describe_columns", side_effect=describe):
+        fill_missing_column_descriptions(
+            "t1",
+            columns,
+            references={"bill_to_id": "customers.id", "ship_to_id": "customers.id"},
+        )
+
+    system, prompt = prompts[0]
+    assert "role the reference" in system
+    assert "  - bill_to_id (integer) — references customers.id\n" in prompt
+    assert "  - ship_to_id (integer) — references customers.id\n" in prompt
+    assert prompt.endswith("  - note (text)")

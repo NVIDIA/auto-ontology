@@ -2232,10 +2232,16 @@ def process_table(
     useful_columns = [
         col for col in ctx.get("columns", []) if col.get("name") not in not_useful_names
     ]
-    non_fk_columns = [
-        col for col in useful_columns if col.get("name") not in all_fk_names
-    ]
-    undocumented = sum(1 for col in non_fk_columns if lacks_description(col))
+    # Foreign-key columns are described too: two keys to one table
+    # (bill_to_id, ship_to_id) differ only in the role their description names.
+    references = {
+        fk["source_column"]: ".".join(
+            part for part in (fk["target_table"], fk.get("target_column")) if part
+        )
+        for fk in declared_fks
+        if fk.get("source_column") and fk.get("target_table")
+    }
+    undocumented = sum(1 for col in useful_columns if lacks_description(col))
     if undocumented and not generate_descriptions:
         logger.info(
             "[%s] Skipping descriptions for %d column(s) — "
@@ -2247,10 +2253,11 @@ def process_table(
         with _step(table_name, f"Describing {undocumented} undocumented column(s)"):
             fill_missing_column_descriptions(
                 table_id,
-                non_fk_columns,
+                useful_columns,
                 columns_profiling_samples,
                 table=table,
                 all_columns=ctx.get("columns", []),
+                references=references,
             )
 
     # --- Build attribute specs for non-FK columns ---

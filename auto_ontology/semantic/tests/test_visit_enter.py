@@ -1290,6 +1290,45 @@ def test_process_table_writes_descriptions_only_when_the_flag_is_on(
     assert mock_describe.call_count == expected_calls
 
 
+def test_process_table_describes_foreign_key_columns_with_their_reference() -> None:
+    from auto_ontology.semantic.models import PotentialFkResult
+
+    table = {"id": "t1", "name": "orders", "schema_name": "public"}
+    ctx = {
+        "columns": [
+            {"name": "amount", "data_type": "numeric"},
+            {"name": "ship_to_id", "data_type": "integer"},
+        ],
+        "fks": [
+            {
+                "source_column": "ship_to_id",
+                "target_table": "customers",
+                "target_column": "id",
+            }
+        ],
+    }
+
+    with (
+        patch(
+            "auto_ontology.semantic.visit_enter.suggest_potential_foreign_keys",
+            return_value=PotentialFkResult(),
+        ),
+        patch(
+            "auto_ontology.semantic.visit_enter.column_attribute_specs", return_value=[]
+        ),
+        patch(
+            "auto_ontology.semantic.visit_enter.fill_missing_column_descriptions"
+        ) as mock_describe,
+    ):
+        process_table(table, ctx, domain_summary=None, generate_descriptions=True)
+
+    described = [c["name"] for c in mock_describe.call_args.args[1]]
+    assert described == ["amount", "ship_to_id"]
+    assert mock_describe.call_args.kwargs["references"] == {
+        "ship_to_id": "customers.id"
+    }
+
+
 @pytest.mark.parametrize(
     ("columns", "declared_fks"),
     [
