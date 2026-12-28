@@ -399,7 +399,7 @@ def _resolve_semantic_fks(
             # mechanism that let Term nodes leak across databases elsewhere.
             # merge_semantic_fk verifies against the catalog before writing
             # rather than trust the filter alone, and logs its own rejection.
-            if attr_id and merge_semantic_fk(col["id"], attr_id, trace.evidence()):
+            if attr_id and _merge_inference(col["id"], attr_id, trace.evidence(), keys):
                 logger.debug(
                     "resolve_semantic_fks [resolved]: %s.%s → attr %s",
                     col.get("table_name"),
@@ -442,6 +442,21 @@ def _resolve_semantic_fks(
         total,
     )
     return total
+
+
+def _merge_inference(
+    column_id: str,
+    attribute_id: str,
+    evidence: SemanticFkEvidence | None,
+    keys: _KeyIndex | None,
+) -> bool:
+    # Bind the proof to the indexed physical column, not just its movable attribute.
+    target = keys.target(attribute_id) if keys is not None else None
+    if target and (owner := target.get("column_id")):
+        return merge_semantic_fk(
+            column_id, attribute_id, evidence, expected_owner=owner
+        )
+    return merge_semantic_fk(column_id, attribute_id, evidence)
 
 
 class _TextProposal(NamedTuple):
@@ -599,7 +614,7 @@ def link_same_named_text_keys(
             rationale=(rationale or "").strip() or None,
         )
         try:
-            merged = merge_semantic_fk(col["id"], attribute_id, evidence)
+            merged = _merge_inference(col["id"], attribute_id, evidence, keys)
         except Exception:
             logger.exception("resolve_semantic_fks [same name]: %s merge failed", label)
             continue

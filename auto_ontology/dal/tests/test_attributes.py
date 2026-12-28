@@ -574,6 +574,46 @@ def test_default_election_omits_ambiguous_inferred_owner(world: World) -> None:
     ] == [world.columns["orders.client"]]
 
 
+@pytest.mark.parametrize(
+    "mutation", ["stable", "disabled", "shared", "during_selection"]
+)
+def test_inferred_reference_matches_usable_path(world: World, mutation: str) -> None:
+    world.table("customers", pk=["id"])
+    key = world.column("customers", "id")
+    world.attribute("id", owner="customers.id")
+    world.column("customers", "code", 2)
+    attr = world.attribute("code", owner="customers.code")
+    _describe(world, "code", "Eligible account code")
+    world.table("orders")
+    first = world.column("orders", "buyer")
+    other = world.column("orders", "customer", 2)
+    world.references(
+        "orders.buyer",
+        "code",
+        method="value_confirmed",
+        use_in_join_paths=mutation != "disabled",
+    )
+    world.references("orders.customer", "id", method="value_match")
+    if mutation in ("shared", "during_selection"):
+        world.table("unrelated")
+        new = world.column("unrelated", "code")
+        _link(s.column__has_attribute, column_id=new, attribute_id=attr)
+    if mutation == "during_selection":
+        a.set_semantic_fk_join_defaults(
+            [(first, attr), (other, world.attributes["id"])], {(first, attr)}
+        )
+    if mutation != "stable":
+        assert a.find_join_path(first, key)[0]["source_column"] == "customer"
+    (table,) = d.fetch_tables_by_ids([world.tables["orders"]])
+    col = next(c for c in table["columns"] if c["id"] == first)
+    assert col["semantic_fk"] == (
+        "public.customers.code" if mutation == "stable" else None
+    )
+    assert ("Eligible account code" in (col["description"] or "")) == (
+        mutation == "stable"
+    )
+
+
 def test_join_path_uses_only_the_selected_parallel_semantic_fk(world) -> None:
     world.table("customers", pk=["id"])
     world.column("customers", "id")
@@ -2038,6 +2078,32 @@ def test_columns_map_is_empty_for_an_empty_list() -> None:
 # --------------------------------------------------------------------------
 # merge_semantic_fk
 # --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("change", ["stable", "moved", "shared"])
+def test_merge_requires_the_checked_owner(world: World, change: str) -> None:
+    world.table("customers")
+    original = world.column("customers", "id")
+    attr = world.attribute("customer-id", owner="customers.id")
+    world.table("orders")
+    src = world.column("orders", "buyer")
+    if change != "stable":
+        world.table("other")
+        new = world.column("other", "id")
+        _link(s.column__has_attribute, column_id=new, attribute_id=attr)
+    if change == "moved":
+        store().query_write(
+            s.column__has_attribute.delete().where(
+                s.column__has_attribute.c.column_id == original
+            )
+        )
+    assert a.merge_semantic_fk(
+        src,
+        attr,
+        a.SemanticFkEvidence(method="value_confirmed", join_verified=True),
+        expected_owner=original,
+    ) == (change == "stable")
+    assert _semantic_fk_targets(src) == ({attr} if change == "stable" else set())
 
 
 def test_merge_semantic_fk_is_idempotent(world) -> None:

@@ -84,6 +84,13 @@ def test_retrieval_shows_own_description_and_foreign_reference(
         column_description_expr().label("description"),
         datasources._semantic_fk_target_expr().label("semantic_fk"),
     ).where(s.catalog_column.c.id == "src")
+    disabled = catalog._column_line(
+        dict(dual_role_column.execute(stmt).mappings().one()), {}
+    )
+    assert "Zone at login" in disabled and "references" not in disabled
+    with patch.object(fk, "get_llm_client") as client:
+        assert fk.select_semantic_fk_join_defaults("warehouse") == 1
+        client.assert_not_called()
     line = catalog._column_line(
         dict(dual_role_column.execute(stmt).mappings().one()), {}
     )
@@ -135,7 +142,8 @@ def test_one_catalog_lookup_but_fresh_same_name_proof(change: str) -> None:
                     raise TimeoutError("second uniqueness scan")
             return execute(connector, sql)
 
-        def merge(column: str, *_args: object) -> bool:
+        def merge(column: str, *_args: object, expected_owner: str) -> bool:
+            assert expected_owner == _zone_key("zones", "ZoneName", "key")["column_id"]
             if column == "hosts.ZoneName":
                 if change in {"duplicate", "main-duplicate"}:
                     db.execute("INSERT INTO zones VALUES ('west')")

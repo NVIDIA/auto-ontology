@@ -30,7 +30,7 @@ from auto_ontology.catalog.model import CatalogNode
 from auto_ontology.catalog.store.queries import add_query
 from auto_ontology.dal import schema as s
 from auto_ontology.dal import session
-from auto_ontology.dal.attributes import INFERRED_FK_METHODS
+from auto_ontology.dal.sql_fragments import INFERRED_FK_METHODS
 from auto_ontology.dal.column_attribute_reviews import (
     mark_column_reviews_of_attributes,
 )

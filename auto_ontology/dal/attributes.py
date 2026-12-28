@@ -43,6 +43,7 @@ from auto_ontology.dal.datasources import (
 )
 from auto_ontology.dal.session import IN_QUERY_BATCH, store, write_transaction
 from auto_ontology.dal.sql_attribute_reviews import CERTIFIED_STATUSES
+from auto_ontology.dal.sql_fragments import _unambiguous_inference
 from auto_ontology.dal.tags import PII_TAG_NAME
 from auto_ontology.dal.term_families import attribute_family_prefix
 from auto_ontology.semantic.constants import SEMANTIC_SOURCE
@@ -1181,6 +1182,8 @@ def merge_semantic_fk(
     src_column_id: str,
     tgt_attr_id: str,
     evidence: SemanticFkEvidence | None = None,
+    *,
+    expected_owner: str | None = None,
 ) -> bool:
     """Point a column at the attribute it references. Idempotent.
 
@@ -1196,8 +1199,27 @@ def merge_semantic_fk(
     Refuses as well when either end is a column flagged ``is_not_useful``.
 
     *evidence* is stored with a new edge only; an existing edge keeps the
-    evidence it was written with.
+    evidence it was written with. If a warehouse check supplied an owner,
+    hold that link through insertion. A concurrent replacement must either
+    finish first (and invalidate this proof) or see the new inference.
     """
+    with write_transaction():
+        if expected_owner is not None:
+            owners = s.column__has_attribute
+            rows = store().query_read(
+                select(owners.c.column_id)
+                .where(owners.c.attribute_id == tgt_attr_id)
+                .order_by(owners.c.column_id)
+                .with_for_update(read=True, key_share=True)
+            )
+            if len(rows) != 1 or rows[0]["column_id"] != expected_owner:
+                return False
+        return _store_semantic_fk(src_column_id, tgt_attr_id, evidence)
+
+
+def _store_semantic_fk(
+    src_column_id: str, tgt_attr_id: str, evidence: SemanticFkEvidence | None
+) -> bool:
     if not _same_database(src_column_id, tgt_attr_id):
         logger.warning(
             "merge_semantic_fk: refusing cross-database edge %s -> %s",
@@ -1324,6 +1346,20 @@ def set_semantic_fk_join_defaults(
             )
         )
     )
+    if enabled:
+        # An import can add an owner while we wait for a preference. Do not
+        # turn off the usable defaults on behalf of an ineligible winner.
+        chosen = s.column__semantic_fk.alias("chosen")
+        stale = (
+            select(1)
+            .select_from(chosen)
+            .where(
+                tuple_(chosen.c.column_id, chosen.c.attribute_id).in_(sorted(enabled)),
+                ~_unambiguous_inference(chosen),
+            )
+            .exists()
+        )
+        statement = statement.where(~stale)
     with write_transaction():
         store().query_write(statement)
 
@@ -1427,31 +1463,6 @@ def _identifies_rows(column: FromClause, table: FromClause) -> ColumnElement[boo
     return or_(
         column.c.name == any_(table.c.pk),
         and_(column.c.is_unique.is_(True), column.c.distinct_ratio >= 1.0),
-    )
-
-
-INFERRED_FK_METHODS = ("value_confirmed", "value_match", "meaning_judged", "llm_pick")
-
-
-def _unambiguous_inference(edge: FromClause) -> ColumnElement[bool]:
-    """An inferred FK names an attribute, not which owner passed validation.
-
-    Do not extend its proof to owners added after compilation. Leave declared
-    and legacy relationships on their existing paths.
-    """
-    owners = s.column__has_attribute.alias("inferred_owners")
-    multiple = (
-        select(1)
-        .select_from(owners)
-        .where(owners.c.attribute_id == edge.c.attribute_id)
-        .correlate(edge)
-        .offset(1)
-        .exists()
-    )
-    return or_(
-        edge.c.method.is_(None),
-        edge.c.method.not_in(INFERRED_FK_METHODS),
-        ~multiple,
     )
 
 

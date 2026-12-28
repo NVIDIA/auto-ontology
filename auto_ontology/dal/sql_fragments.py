@@ -14,7 +14,7 @@ query must order by something unique.
 
 from __future__ import annotations
 
-from sqlalchemy import ColumnElement, FromClause, case, false, func, select
+from sqlalchemy import ColumnElement, FromClause, and_, case, false, or_, func, select
 
 from auto_ontology.dal import schema as s
 from auto_ontology.dal.column_attribute_reviews import effective_certified, with_review
@@ -31,6 +31,42 @@ def name_contains(column: ColumnElement, search: str) -> ColumnElement:
         search.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
     )
     return column.ilike(f"%{needle}%", escape="\\")
+
+
+INFERRED_FK_METHODS = ("value_confirmed", "value_match", "meaning_judged", "llm_pick")
+
+
+def _unambiguous_inference(
+    edge: FromClause, *, active: bool = False
+) -> ColumnElement[bool]:
+    """An inferred FK names an attribute, not which owner passed validation.
+
+    Do not extend its proof to owners added after compilation. Leave declared
+    and legacy relationships on their existing paths.
+    """
+    owners = s.column__has_attribute.alias("inferred_owners")
+    multiple = (
+        select(1)
+        .select_from(owners)
+        .where(owners.c.attribute_id == edge.c.attribute_id)
+        .correlate(edge)
+        .offset(1)
+        .exists()
+    )
+    return or_(
+        edge.c.method.is_(None),
+        edge.c.method.not_in(INFERRED_FK_METHODS),
+        and_(~multiple, edge.c.use_in_join_paths.is_(True)) if active else ~multiple,
+    )
+
+
+def _reference_column(
+    link_table: FromClause, column_id: ColumnElement
+) -> ColumnElement:
+    match = link_table.c.column_id == column_id
+    if link_table is s.column__semantic_fk:
+        return and_(match, _unambiguous_inference(link_table, active=True))
+    return match
 
 
 def _non_blank(column: ColumnElement) -> ColumnElement:
@@ -53,7 +89,7 @@ def _attribute_description(column_id: ColumnElement, link_table) -> ColumnElemen
             link_table.join(attribute, attribute.c.id == link_table.c.attribute_id)
         )
         .where(
-            link_table.c.column_id == column_id,
+            _reference_column(link_table, column_id),
             _non_blank(attribute.c.description).isnot(None),
         )
         # Ordering by id keeps the answer the same between calls. Which
@@ -82,7 +118,7 @@ def _attribute_certified(
             )
         )
         .where(
-            link_table.c.column_id == column_id,
+            _reference_column(link_table, column_id),
             _non_blank(attribute.c.description).isnot(None),
         )
         .order_by(attribute.c.id)
