@@ -857,6 +857,51 @@ def test_candidate_unique_in_profile_prefix_can_still_fan_out() -> None:
         connector.close()
 
 
+@pytest.mark.parametrize("insert_duplicate", [False, True])
+def test_a_duplicate_inserted_between_sources_rejects_the_later_one(
+    insert_duplicate: bool,
+) -> None:
+    connector = DuckDBDatabase(":memory:", read_only=False)
+    try:
+        connector.execute(
+            "CREATE TABLE item (id INTEGER); INSERT INTO item VALUES (1), (2);"
+            "CREATE TABLE orders (ref INTEGER); INSERT INTO orders VALUES (1);"
+            "CREATE TABLE returns (ref INTEGER); INSERT INTO returns VALUES (1);"
+        )
+        target = {
+            **_key_row("attr", "table-2", [1, 2], table_name="item", column_name="id"),
+            "schema_name": None,
+        }
+        with patch(
+            "auto_ontology.semantic.semantic_fk.fetch_value_key_candidates",
+            return_value=[target],
+        ):
+            keys = semantic_fk._KeyIndex("database", connector, probe=False)
+        execute = connector.execute
+        with patch.object(connector, "execute", side_effect=execute) as scans:
+
+            def check(table: str) -> bool | None:
+                source = {
+                    **_fk_column([1], name="ref"),
+                    "table_name": table,
+                    "schema_name": None,
+                }
+                return semantic_fk._join_returns_rows(
+                    keys, source, "attr", check_fanout=True
+                )
+
+            assert check("orders") is True
+            if insert_duplicate:
+                execute("INSERT INTO item VALUES (1)")
+            assert check("returns") is not insert_duplicate
+        duplicate_scans = [
+            c for c in scans.call_args_list if "HAVING" in c.args[0].upper()
+        ]
+        assert len(duplicate_scans) == 2
+    finally:
+        connector.close()
+
+
 @pytest.mark.parametrize(
     ("target_values", "source_values", "accepted"),
     [
@@ -1934,7 +1979,7 @@ def test_second_conflict_does_not_cancel_an_independent_default() -> None:
         _pair_row("orders.site", "locations.id"),
     ]
 
-    def persist(edges, enabled):
+    def persist(edges: list[tuple[str, str]], enabled: set[tuple[str, str]]) -> bool:
         return {key[0] for key in enabled} == {"orders.site-column"}
 
     with (

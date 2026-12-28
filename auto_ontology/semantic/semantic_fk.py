@@ -56,7 +56,7 @@ import logging
 import numbers
 import re
 import threading
-from collections.abc import Callable, Set
+from collections.abc import Set
 from concurrent.futures import Future, ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from decimal import Decimal
@@ -213,22 +213,8 @@ def resolve_semantic_fks(
     The unmatched-attribute stage skips those columns so a later compile can
     retry them. The return value still counts the edges actually created.
     """
-    # Share only catalog nominations within this compile. Warehouse data may
-    # change between passes, so each gets fresh uniqueness checks and retries.
-    previous: _KeyIndex | None = None
-
-    def new_index(connector: SQLDatabase) -> _KeyIndex:
-        nonlocal previous
-        previous = _KeyIndex(
-            database_name,
-            connector,
-            probe=not is_flag_enabled("description_sample_values_enabled"),
-            previous=previous,
-        )
-        return previous
-
     created = _resolve_semantic_fks(
-        database_name, excluded_table_ids, new_index, deferred_column_ids
+        database_name, excluded_table_ids, deferred_column_ids
     )
     select_semantic_fk_join_defaults(database_name)
     return created
@@ -237,7 +223,6 @@ def resolve_semantic_fks(
 def _resolve_semantic_fks(
     database_name: str,
     excluded_table_ids: frozenset[str],
-    new_index: Callable[[SQLDatabase], _KeyIndex],
     deferred_column_ids: set[str] | None = None,
 ) -> int:
     """Create missing semantic FK edges before default selection."""
@@ -365,7 +350,11 @@ def _resolve_semantic_fks(
     else:
         connector = _resolve_connector(database_name)
         if connector is not None:
-            keys = new_index(connector)
+            keys = _KeyIndex(
+                database_name,
+                connector,
+                probe=not is_flag_enabled("description_sample_values_enabled"),
+            )
 
     families = _Families(fetch_table_families(database_name))
     inferred_written = 0
@@ -577,7 +566,13 @@ def select_semantic_fk_join_defaults(database_name: str) -> int:
     ]
     # A single conflict should cost one more batch, not a round trip per
     # pair. Split only a batch that still conflicts, never a shared edge.
-    applied = _apply_default_batches(stable, enabled)
+    applied, writes = _apply_default_batches(stable, enabled)
+    logger.info(
+        "Semantic FK defaults: retried %d of %d table pairs in %d batch write(s)",
+        sum(count for _, count in stable),
+        len(grouped),
+        writes,
+    )
     if applied < len(grouped):
         logger.warning(
             "Semantic FK defaults: applied %d of %d table pairs after catalog changes",
@@ -590,18 +585,19 @@ def select_semantic_fk_join_defaults(database_name: str) -> int:
 def _apply_default_batches(
     components: list[tuple[set[tuple[str, str]], int]],
     enabled: set[tuple[str, str]],
-) -> int:
+) -> tuple[int, int]:
+    """The table pairs applied, and the batch writes it took."""
     if not components:
-        return 0
+        return 0, 0
     edges = {edge for component, _ in components for edge in component}
     if set_semantic_fk_join_defaults(sorted(edges), enabled & edges):
-        return sum(count for _, count in components)
+        return sum(count for _, count in components), 1
     if len(components) == 1:
-        return 0
+        return 0, 1
     mid = len(components) // 2
-    return _apply_default_batches(components[:mid], enabled) + _apply_default_batches(
-        components[mid:], enabled
-    )
+    first, first_writes = _apply_default_batches(components[:mid], enabled)
+    second, second_writes = _apply_default_batches(components[mid:], enabled)
+    return first + second, 1 + first_writes + second_writes
 
 
 def _independent_defaults(
@@ -790,24 +786,13 @@ class _KeyIndex:
         connector: SQLDatabase,
         *,
         probe: bool = True,
-        previous: _KeyIndex | None = None,
     ) -> None:
         self.connector = connector
         self._probe = probe
-        self._catalog_updated = False
-        # A successful first-pass probe changes the stored values used to
-        # decide whether a join needs trimming. Reload after those writes.
-        if (
-            previous is not None
-            and previous.connector is connector
-            and not previous._catalog_updated
-        ):
-            self._rows = previous._rows
-        else:
-            self._rows = {
-                row["attribute_id"]: row
-                for row in fetch_value_key_candidates(database_name)
-            }
+        self._rows = {
+            row["attribute_id"]: row
+            for row in fetch_value_key_candidates(database_name)
+        }
         self._values: dict[str, list[Any] | None] = {
             attribute_id: parse_sample_values(row.get("distinct_values"))
             for attribute_id, row in self._rows.items()
@@ -895,7 +880,6 @@ class _KeyIndex:
             row["column_name"],
         )
         if probed:
-            self._catalog_updated = True
             store_column_distinct_values(row["table_id"], {row["column_name"]: probed})
         with self._lock:
             self._values[attribute_id] = probed or []
@@ -1427,11 +1411,18 @@ def _passes_coincidence_guard(
         f"{target['table_name']}.{target['column_name']}"
     )
     accepted, rationale = _judge_by_meaning(col, attribute_id, target)
-    logger.info(
+    # An unanswered judgement defers the column with no attribute, so a model
+    # that keeps failing must be visible above info level.
+    logger.log(
+        logging.WARNING if accepted is None else logging.INFO,
         "resolve_semantic_fks [coincidence]: %s — %s; %s by meaning (%s)",
         label,
         reason,
-        "kept" if accepted else "not stored",
+        "kept"
+        if accepted
+        else "deferred to the next compile, no answer"
+        if accepted is None
+        else "not stored",
         rationale or "no rationale",
     )
     if accepted and trace is not None:

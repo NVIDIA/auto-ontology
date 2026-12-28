@@ -1690,6 +1690,22 @@ def _profile_columns(
     return profiling
 
 
+def _holds_each_value_once(
+    connector: "SQLDatabase", schema_name: str, table_name: str, column: str
+) -> bool | None:
+    """Whether *column* holds each non-null value once over its whole table.
+
+    ``None`` when the count could not run (see :func:`_table_distinct_ratios`).
+    """
+    ratio = _table_distinct_ratios(
+        connector,
+        table_name,
+        connector.qualify(schema_name or None, table_name),
+        [column],
+    ).get(column)
+    return None if ratio is None else ratio >= 1.0
+
+
 def process_table(
     table: dict[str, Any],
     ctx: dict[str, Any],
@@ -1709,6 +1725,7 @@ def process_table(
     commit_slot: AbstractContextManager[None] | None = None,
     key_tables: KeyTableIndex | None = None,
     column_tables: ColumnTableIndex | None = None,
+    same_name_keys: dict[tuple[str, str, str], bool | None] | None = None,
 ) -> ProcessTableResult:
     """Build taxonomy nodes for one table: Term and ColumnAttributes.
 
@@ -1717,7 +1734,9 @@ def process_table(
     so FK detection can nominate a column named after one of them.
     ``column_tables`` indexes every table by its column names (see
     :func:`~auto_ontology.semantic.fk_suggester.build_column_table_index`), so
-    it can nominate a repeating text column named like another table's.
+    it can nominate a repeating text column named like another table's, when
+    that column holds each value once. ``same_name_keys`` caches those checks
+    for the whole compile; without it, or a connector, nothing is nominated.
 
     ``probe_distinct_values`` mirrors the "Distinct Column Sample Values" setting,
     read once per run by the caller. It gates only the per-column ``SELECT
@@ -1847,6 +1866,16 @@ def process_table(
 
     # --- FK detection (LLM + declared); results not written to the store ---
     declared_fks = ctx.get("fks", [])
+    is_same_name_key = None
+    if connector is not None and probe_distinct_values and same_name_keys is not None:
+        cache = same_name_keys
+
+        def is_same_name_key(schema: str, other: str, column: str) -> bool | None:
+            key = (schema, other, column)
+            if key not in cache:
+                cache[key] = _holds_each_value_once(connector, schema, other, column)
+            return cache[key]
+
     with _step(table_name, "Detecting foreign keys"):
         fk_suggestions = suggest_potential_foreign_keys(
             table,
@@ -1855,6 +1884,7 @@ def process_table(
             extract_description_values=values_from_descriptions,
             key_tables=key_tables,
             column_tables=column_tables,
+            is_same_name_key=is_same_name_key,
         )
     if values_from_descriptions and fk_suggestions.description_values:
         try:

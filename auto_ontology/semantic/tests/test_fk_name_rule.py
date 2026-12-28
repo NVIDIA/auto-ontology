@@ -181,18 +181,25 @@ def test_a_column_named_after_a_keyed_table_is_nominated(
 
 _COLUMN_TABLES = build_column_table_index(
     [
-        {"name": "zone_v", "schema_name": "main", "columns": ["ZoneName", "Id"]},
-        {"name": "hosts_v", "schema_name": "main", "columns": ["ZoneName"]},
+        {"name": "zone_v", "schema_name": "main", "columns": ["ZoneName", "Status"]},
+        {"name": "hosts_v", "schema_name": "main", "columns": ["ZoneName", "Status"]},
         {"name": "sessions_v", "schema_name": "main", "columns": ["ZoneName"]},
     ]
 )
 _SESSIONS = {"name": "sessions_v", "schema_name": "main"}
 
 
+def _keys(*unique: tuple[str, str]) -> MagicMock:
+    """A key check where only the given (table, column) pairs hold each value once."""
+    return MagicMock(
+        side_effect=lambda _schema, table, column: (table, column) in unique
+    )
+
+
 @pytest.mark.parametrize(
     ("data_type", "is_unique", "expected"),
     [
-        ("VARCHAR", False, ["main.hosts_v", "main.zone_v"]),
+        ("VARCHAR", False, ["main.zone_v"]),
         # A column without repeats is a key itself, not a reference.
         ("VARCHAR", True, []),
         # Unknown uniqueness nominates nothing.
@@ -207,23 +214,47 @@ def test_same_name_rule_nominates_repeating_text_columns(
     column = {"name": "ZoneName", "data_type": data_type}
 
     assert (
-        same_name_rule_tables(column, _SESSIONS, _COLUMN_TABLES, is_unique=is_unique)
+        same_name_rule_tables(
+            column,
+            _SESSIONS,
+            _COLUMN_TABLES,
+            is_unique=is_unique,
+            is_key=_keys(("zone_v", "ZoneName")),
+        )
         == expected
     )
 
 
-def test_same_name_rule_needs_another_table_with_the_name() -> None:
-    column = {"name": "Id", "data_type": "VARCHAR"}
+def test_same_name_rule_needs_the_other_column_to_be_a_key() -> None:
+    # Status repeats in every table, so it names no table's rows.
+    status = {"name": "Status", "data_type": "VARCHAR"}
+    zone = {"name": "ZoneName", "data_type": "VARCHAR"}
+    is_key = _keys(("zone_v", "ZoneName"))
 
-    assert same_name_rule_tables(
-        column, _SESSIONS, _COLUMN_TABLES, is_unique=False
-    ) == ["main.zone_v"]
     assert (
         same_name_rule_tables(
-            {"name": "Note", "data_type": "VARCHAR"},
-            _SESSIONS,
-            _COLUMN_TABLES,
-            is_unique=False,
+            status, _SESSIONS, _COLUMN_TABLES, is_unique=False, is_key=is_key
+        )
+        == []
+    )
+    assert same_name_rule_tables(
+        zone,
+        {"name": "hosts_v", "schema_name": "main"},
+        _COLUMN_TABLES,
+        is_unique=False,
+        is_key=is_key,
+    ) == ["main.zone_v"]
+
+
+@pytest.mark.parametrize("is_key", [None, _keys()])
+def test_same_name_rule_nominates_nothing_without_a_confirmed_key(
+    is_key: MagicMock | None,
+) -> None:
+    column = {"name": "ZoneName", "data_type": "VARCHAR"}
+
+    assert (
+        same_name_rule_tables(
+            column, _SESSIONS, _COLUMN_TABLES, is_unique=False, is_key=is_key
         )
         == []
     )

@@ -1151,8 +1151,8 @@ def merge_semantic_fk(
         if expected_owner is not None:
             owners = s.column__has_attribute
             # Read declarations and ownership in the same statement. Main
-            # resolution can fall back from a known, unattributed FK target;
-            # a same-name proposal requires an undeclared source.
+            # resolution can fall back from a known, unattributed FK target,
+            # so the declarations must match those seen at nomination.
             fk = s.column__foreign_key
             rows = store().query_read(
                 select(owners.c.column_id, fk.c.target_column_id)

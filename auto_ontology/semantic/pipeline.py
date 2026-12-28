@@ -209,6 +209,7 @@ def compile_semantic_layer(
     # And every table's column names, for text columns named like another
     # table's (sessions_v.ZoneName and zone_v.ZoneName).
     column_tables = build_column_table_index(fetch_table_column_names(database_name))
+    same_name_keys: dict[tuple[str, str, str], bool | None] = {}
     commit_queue = _OrderedCommitQueue()
     # Read once per run, not once per table: the flag lives in Postgres and
     # tables are processed in parallel, so a per-table read would be hundreds
@@ -313,6 +314,7 @@ def compile_semantic_layer(
                 commit_slot=commit_slot,
                 key_tables=key_tables,
                 column_tables=column_tables,
+                same_name_keys=same_name_keys,
             )
         except Exception:
             logger.exception("Unexpected error processing table %s", table_name)

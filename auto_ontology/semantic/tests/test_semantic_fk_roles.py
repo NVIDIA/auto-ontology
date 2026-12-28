@@ -5,7 +5,6 @@
 """Dual-role column regressions using only synthetic, in-memory data."""
 
 from collections.abc import Iterator
-from typing import Any
 from contextlib import nullcontext
 from unittest.mock import MagicMock, patch
 
@@ -17,19 +16,6 @@ from auto_ontology.dal import schema as s
 from auto_ontology.dal.sql_fragments import column_description_expr
 from auto_ontology.retrieval.text_to_sql.react import catalog
 from auto_ontology.semantic import semantic_fk as fk
-
-
-def _zone_key(table: str, column: str, attribute_id: str) -> dict[str, Any]:
-    return {
-        "attribute_id": attribute_id,
-        "column_id": f"{table}.{column}",
-        "column_name": column,
-        "data_type": "VARCHAR",
-        "distinct_values": None,
-        "table_id": table,
-        "table_name": table,
-        "schema_name": None,
-    }
 
 
 @pytest.fixture
@@ -107,23 +93,3 @@ def test_retrieval_shows_own_description_and_foreign_reference(
     assert "Zone at login" in line
     assert "Canonical zone" not in line
     assert "references main.zones.ZoneName" in line
-
-
-@pytest.mark.parametrize("change", ["connector", "probe"])
-def test_reload_candidates_after_connector_change_or_catalog_write(change: str) -> None:
-    connector = MagicMock()
-    key = _zone_key("zones", "ZoneName", "key")
-    updated = dict(key, distinct_values=["west "])
-    with (
-        patch.object(fk, "fetch_value_key_candidates", side_effect=[[key], [updated]]),
-        patch.object(fk, "probe_ascending_distinct_values", return_value=["west "]),
-        patch.object(fk, "store_column_distinct_values") as store,
-    ):
-        first = fk._KeyIndex("warehouse", connector)
-        if change == "probe":
-            assert first.values("key") == ["west "]
-            store.assert_called_once()
-        else:
-            connector = MagicMock()
-        second = fk._KeyIndex("warehouse", connector, previous=first, probe=False)
-        assert second.values("key") == ["west "]

@@ -8,17 +8,17 @@ from __future__ import annotations
 
 import logging
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from typing import Any
 
 from langchain_core.messages import HumanMessage, SystemMessage
 
 from auto_ontology.semantic.deterministic import fk_source_columns
+from auto_ontology.utils.column_types import is_string_type
 from auto_ontology.utils.llm_invoke import (
     get_llm_client,
     invoke_with_structured_output,
 )
-from auto_ontology.utils.column_types import is_string_type
 from auto_ontology.utils.sample_values import stringify_sample_values
 from auto_ontology.semantic.models import (
     DescriptionValues,
@@ -176,6 +176,8 @@ def name_rule_target(
 
 #: Column name -> the (schema, table) pairs that have a column of that name.
 ColumnTableIndex = Mapping[str, set[tuple[str, str]]]
+# (schema, table, column) -> whether the column holds each value once.
+KeyCheck = Callable[[str, str, str], bool | None]
 
 
 def build_column_table_index(
@@ -202,6 +204,7 @@ def same_name_rule_tables(
     column_tables: ColumnTableIndex,
     *,
     is_unique: bool | None,
+    is_key: KeyCheck | None = None,
 ) -> list[str]:
     """The other tables with a column named like *column*, when it is a text
     column that repeats its values.
@@ -211,14 +214,21 @@ def same_name_rule_tables(
     such a label as a description, so it is never nominated, and a column
     with an attribute is never resolved. A unique column is left out: it is
     the key others refer to. So is one whose uniqueness is unknown.
+
+    Only tables whose same-named column *is_key* confirms to hold each value
+    once count, so a ``status`` repeated in every table nominates nothing.
+    Without *is_key* nothing is nominated.
     """
     name = column.get("name") or ""
     if is_unique is not False or not is_string_type(column.get("data_type")):
         return []
     own = (table.get("schema_name") or "", table.get("name") or "")
+    if is_key is None:
+        return []
     return sorted(
         f"{schema}.{other}" if schema else other
         for schema, other in column_tables.get(name, set()) - {own}
+        if is_key(schema, other, name)
     )
 
 
@@ -305,6 +315,7 @@ def suggest_potential_foreign_keys(
     extract_description_values: bool = False,
     key_tables: KeyTableIndex | None = None,
     column_tables: ColumnTableIndex | None = None,
+    is_same_name_key: KeyCheck | None = None,
 ) -> PotentialFkResult:
     """Ask the LLM which undeclared columns may be foreign keys.
 
@@ -496,6 +507,7 @@ def suggest_potential_foreign_keys(
             table,
             column_tables,
             is_unique=(profiling.get(name) or {}).get("is_unique"),
+            is_key=is_same_name_key,
         )
         if not others:
             continue
