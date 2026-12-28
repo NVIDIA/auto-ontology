@@ -341,6 +341,32 @@ Add connections under **Settings → Connections**, or list them in
 `CONNECTION_STRINGS`. See [docs/connections.md](./docs/connections.md) for
 URL schemes, scoping, and credential storage.
 
+### Documents and conversations
+
+Admins upload files under **Settings → File Management** or with
+`POST /api/documents`. Auto Ontology accepts docx, pptx, pdf, html, txt, md, and
+json. A file that holds a chat transcript as JSON becomes a conversation; any
+other file becomes a document. Documents are searchable with
+`GET /api/documents/search`, and each result names its page, slide, section, or
+JSON path. The chat agent does not answer from documents yet.
+
+Who can use each source:
+
+| Source                             | Who can use it                                                                                     |
+| ---------------------------------- | -------------------------------------------------------------------------------------------------- |
+| Data (connected databases)         | Everyone who uses chat. With per-user Databricks sign-in, each user sees what their account allows |
+| Conversations (uploads, app chats) | Only the person who uploaded the transcript or had the chat                                        |
+| Documents                          | Admins, through search. Planned for everyone once chat answers from documents                      |
+
+Documents are shared, not private to the uploader, and their text is not checked
+for personal data. Upload only what every user may read.
+
+Conversation memory is off by default. Turn on **Conversation Memory** under
+**Settings → Management** to let chat use uploaded transcripts, and **Learn from
+App Chats** to add app chats. See
+[Uploaded files](./docs/architecture.md#uploaded-files) for how files are
+processed.
+
 ### Models
 
 Auto Ontology uses five model roles. With an `nvapi-` key, each defaults to an
