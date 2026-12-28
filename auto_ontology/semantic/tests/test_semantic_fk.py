@@ -1903,6 +1903,48 @@ def test_stale_winner_retries_only_unchanged_table_pairs(raced_again: bool) -> N
     assert write.call_args.args == ([key], {key})
 
 
+def test_second_conflict_does_not_cancel_an_independent_default() -> None:
+    rows = [
+        _pair_row("orders.buyer", "customers.id"),
+        _pair_row("orders.sku", "products.id"),
+        _pair_row("orders.site", "locations.id"),
+    ]
+
+    def persist(edges, enabled):
+        return {key[0] for key in enabled} == {"orders.site-column"}
+
+    with (
+        patch.object(
+            semantic_fk, "fetch_semantic_fk_join_groups", side_effect=[rows, rows[1:]]
+        ),
+        patch.object(
+            semantic_fk, "set_semantic_fk_join_defaults", side_effect=persist
+        ) as write,
+    ):
+        assert semantic_fk.select_semantic_fk_join_defaults("database") == 1
+    assert write.call_count == 3
+
+
+def test_retry_does_not_split_transitively_shared_choices() -> None:
+    rows = [
+        _pair_row("orders.code", "east.id", attribute="code"),
+        _pair_row("orders.code", "west.id", attribute="code"),
+        _pair_row("orders.ref", "west.id", attribute="ref"),
+        _pair_row("orders.ref", "north.id", attribute="ref"),
+    ]
+    with (
+        patch.object(
+            semantic_fk, "fetch_semantic_fk_join_groups", side_effect=[rows, rows[1:]]
+        ),
+        patch.object(semantic_fk, "get_llm_client", side_effect=EnvironmentError),
+        patch.object(
+            semantic_fk, "set_semantic_fk_join_defaults", return_value=False
+        ) as write,
+    ):
+        assert semantic_fk.select_semantic_fk_join_defaults("database") == 0
+    write.assert_called_once()
+
+
 def test_each_table_pair_gets_its_own_default() -> None:
     rows = [
         _pair_row("orders.customer_id", "customers.id"),

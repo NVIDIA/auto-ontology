@@ -261,6 +261,12 @@ def _resolve_semantic_fks(
     if not candidates:
         logger.info("resolve_semantic_fks: no unlinked FK columns found")
         return 0
+    # One candidate row per declared target. Compare the complete set when
+    # publishing a fallback, including targets filtered out of this pass.
+    declarations: dict[str, set[str]] = {}
+    for row in candidates:
+        if target_id := row.get("fk_target_col_id"):
+            declarations.setdefault(row["id"], set()).add(target_id)
     pii = pii_tagged_column_ids([col["id"] for col in candidates])
     for col in candidates:
         col["is_pii"] = col["id"] in pii
@@ -400,7 +406,13 @@ def _resolve_semantic_fks(
             # merge_semantic_fk verifies against the catalog before writing
             # rather than trust the filter alone, and logs its own rejection.
             if attr_id:
-                merged = _merge_inference(col["id"], attr_id, trace.evidence(), keys)
+                merged = _merge_inference(
+                    col["id"],
+                    attr_id,
+                    trace.evidence(),
+                    keys,
+                    expected_declarations=frozenset(declarations.get(col["id"], ())),
+                )
                 if not merged:
                     return merged
                 logger.debug(
@@ -452,6 +464,8 @@ def _merge_inference(
     attribute_id: str,
     evidence: SemanticFkEvidence | None,
     keys: _KeyIndex | None,
+    *,
+    expected_declarations: frozenset[str] = frozenset(),
 ) -> bool | None:
     # Bind the proof to the indexed physical column, not just its movable attribute.
     target = keys.target(attribute_id) if keys is not None else None
@@ -459,7 +473,13 @@ def _merge_inference(
         # A refused owner-bound write is inconclusive, not a negative match.
         # Keep the source available for the next pass's live catalog read.
         return (
-            merge_semantic_fk(column_id, attribute_id, evidence, expected_owner=owner)
+            merge_semantic_fk(
+                column_id,
+                attribute_id,
+                evidence,
+                expected_owner=owner,
+                expected_declarations=expected_declarations,
+            )
             or None
         )
     return merge_semantic_fk(column_id, attribute_id, evidence)
@@ -766,15 +786,48 @@ def select_semantic_fk_join_defaults(database_name: str) -> int:
         if grouped.get(pair) != current.get(pair)
         for row in grouped.get(pair, []) + current.get(pair, [])
     }
-    stable = [
-        group
-        for group in grouped.values()
-        if not any(_edge(row) in changed for row in group)
-    ]
-    retry = [_edge(row) for group in stable for row in group]
-    if retry and set_semantic_fk_join_defaults(retry, enabled.intersection(retry)):
-        return len(stable)
-    return 0
+    applied = 0
+    for component, count in _independent_defaults(grouped):
+        if component.isdisjoint(changed) and set_semantic_fk_join_defaults(
+            sorted(component), enabled & component
+        ):
+            applied += count
+    if applied < len(grouped):
+        logger.warning(
+            "Semantic FK defaults: applied %d of %d table pairs after catalog changes",
+            applied,
+            len(grouped),
+        )
+    return applied
+
+
+def _independent_defaults(
+    grouped: dict[frozenset[str], list[dict[str, Any]]],
+) -> list[tuple[set[tuple[str, str]], int]]:
+    """Pairs sharing any edge (even transitively) must be written together."""
+    pairs_by_edge: dict[tuple[str, str], set[frozenset[str]]] = {}
+    for pair, group in grouped.items():
+        for row in group:
+            pairs_by_edge.setdefault(_edge(row), set()).add(pair)
+    remaining = set(grouped)
+    components = []
+    while remaining:
+        pending = [remaining.pop()]
+        edges: set[tuple[str, str]] = set()
+        count = 0
+        while pending:
+            pair = pending.pop()
+            count += 1
+            for row in grouped[pair]:
+                edge = _edge(row)
+                if edge in edges:
+                    continue
+                edges.add(edge)
+                neighbors = pairs_by_edge[edge] & remaining
+                pending.extend(neighbors)
+                remaining.difference_update(neighbors)
+        components.append((edges, count))
+    return components
 
 
 def _pair_label(group: list[dict[str, Any]]) -> str:

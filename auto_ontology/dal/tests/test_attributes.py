@@ -2109,6 +2109,32 @@ def test_merge_requires_the_checked_owner(world: World, change: str) -> None:
     assert _semantic_fk_targets(src) == ({attr} if change == "stable" else set())
 
 
+def test_owner_bound_fallback_requires_the_same_declarations(world: World) -> None:
+    world.table("accounts")
+    owner = world.column("accounts", "id")
+    attr = world.attribute("account-id", owner="accounts.id")
+    world.table("orders")
+    src = world.column("orders", "buyer")
+    old = world.column("accounts", "legacy")
+    other = world.column("accounts", "external")
+    _link(s.column__foreign_key, source_column_id=src, target_column_id=old)
+
+    def publish(*targets: str) -> bool:
+        return a.merge_semantic_fk(
+            src,
+            attr,
+            a.SemanticFkEvidence(method="value_confirmed", join_verified=True),
+            expected_owner=owner,
+            expected_declarations=frozenset(targets),
+        )
+
+    assert not publish(other)
+    assert not publish(old, other)
+    assert not _semantic_fk_targets(src)
+    assert publish(old)
+    assert _semantic_fk_targets(src) == {attr}
+
+
 def test_merge_semantic_fk_is_idempotent(world) -> None:
     world.table("customers")
     world.column("customers", "id")

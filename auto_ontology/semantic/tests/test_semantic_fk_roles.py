@@ -142,7 +142,13 @@ def test_one_catalog_lookup_but_fresh_same_name_proof(change: str) -> None:
                     raise TimeoutError("second uniqueness scan")
             return execute(connector, sql)
 
-        def merge(column: str, *_args: object, expected_owner: str) -> bool:
+        def merge(
+            column: str,
+            *_args: object,
+            expected_owner: str,
+            expected_declarations: frozenset[str],
+        ) -> bool:
+            assert not expected_declarations
             assert expected_owner == _zone_key("zones", "ZoneName", "key")["column_id"]
             if column == "hosts.ZoneName":
                 if change in {"duplicate", "main-duplicate"}:

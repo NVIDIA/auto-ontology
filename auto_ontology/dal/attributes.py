@@ -1184,6 +1184,7 @@ def merge_semantic_fk(
     evidence: SemanticFkEvidence | None = None,
     *,
     expected_owner: str | None = None,
+    expected_declarations: frozenset[str] = frozenset(),
 ) -> bool:
     """Point a column at the attribute it references. Idempotent.
 
@@ -1206,20 +1207,26 @@ def merge_semantic_fk(
     with write_transaction():
         if expected_owner is not None:
             owners = s.column__has_attribute
-            # The source may have acquired a declared FK since nomination.
-            declared = (
-                select(1)
-                .select_from(s.column__foreign_key)
-                .where(s.column__foreign_key.c.source_column_id == src_column_id)
-                .exists()
-            )
+            # Read declarations and ownership in the same statement. Main
+            # resolution can fall back from a known, unattributed FK target;
+            # a same-name proposal requires an undeclared source.
+            fk = s.column__foreign_key
             rows = store().query_read(
-                select(owners.c.column_id)
-                .where(owners.c.attribute_id == tgt_attr_id, ~declared)
+                select(owners.c.column_id, fk.c.target_column_id)
+                .select_from(
+                    owners.outerjoin(fk, fk.c.source_column_id == src_column_id)
+                )
+                .where(owners.c.attribute_id == tgt_attr_id)
                 .order_by(owners.c.column_id)
-                .with_for_update(read=True, key_share=True)
+                .with_for_update(read=True, key_share=True, of=owners)
             )
-            if len(rows) != 1 or rows[0]["column_id"] != expected_owner:
+            if {row["column_id"] for row in rows} != {expected_owner}:
+                return False
+            if {
+                row["target_column_id"]
+                for row in rows
+                if row["target_column_id"] is not None
+            } != expected_declarations:
                 return False
         return _store_semantic_fk(src_column_id, tgt_attr_id, evidence)
 
