@@ -1332,6 +1332,33 @@ def fetch_tables_by_ids(table_ids: list[str]) -> list[dict[str, Any]]:
     if not table_ids:
         return []
     semantic_fk_target = _semantic_fk_target_expr()
+    # The reference label is selected by physical name, while the fallback
+    # description is selected by attribute ID. Never pair independent picks.
+    links = s.column__semantic_fk
+    ambiguous = (
+        select(1)
+        .select_from(links)
+        .where(links.c.column_id == s.catalog_column.c.id)
+        .correlate(s.catalog_column)
+        .offset(1)
+        .exists()
+    )
+    owned = s.column__has_attribute
+    attr = s.column_attribute
+    reviewed = (
+        select(1)
+        .select_from(owned.join(attr, attr.c.id == owned.c.attribute_id))
+        .where(
+            owned.c.column_id == s.catalog_column.c.id,
+            or_(
+                attr.c.modified.is_not(None),
+                attr.c.imported_id.is_not(None),
+                attr.c.certified.is_(True),
+            ),
+        )
+        .correlate(s.catalog_column)
+        .exists()
+    )
     try:
         rows = store().query_read(
             select(
@@ -1361,6 +1388,8 @@ def fetch_tables_by_ids(table_ids: list[str]) -> list[dict[str, Any]]:
                 s.catalog_column.c.is_nullable,
                 s.catalog_column.c.is_not_useful,
                 semantic_fk_target.label("semantic_fk"),
+                ambiguous.label("multiple_references"),
+                reviewed.label("reviewed_owner"),
             )
             .select_from(
                 _table_join().join(
@@ -1408,13 +1437,28 @@ def fetch_tables_by_ids(table_ids: list[str]) -> list[dict[str, Any]]:
             # A link may have been added after the target was described. Label
             # only the fallback, never a local rule or the stored review text.
             attribute = row["owned_attribute"]
+            # Recompilation skips nonblank descriptions. Prefer the current
+            # physical rule over an older generated copy without editing text.
+            own = row["own_description"]
+            if (
+                attribute
+                and own
+                and not row["reviewed_owner"]
+                and not row["attribute_certified"]
+                and attribute != own
+                and SCALE_RULE.search(attribute)
+                and SCALE_RULE.search(own)
+            ):
+                attribute = own
             if not attribute and (attribute := row["referenced_attribute"]):
-                if (
-                    SCALE_RULE.search(attribute)
-                    and not attribute.startswith(("Scale of ", "Referenced scale: "))
-                    and ". Scale of " not in attribute
-                ):
-                    attribute = f"Referenced scale: {attribute}"
+                if SCALE_RULE.search(attribute):
+                    if row["multiple_references"]:
+                        attribute = None
+                    elif (
+                        not attribute.startswith(("Scale of ", "Referenced scale: "))
+                        and ". Scale of " not in attribute
+                    ):
+                        attribute = f"Referenced scale: {attribute}"
             description, certified = _shown_description(
                 row["own_description"],
                 bool(row["own_certified"]),

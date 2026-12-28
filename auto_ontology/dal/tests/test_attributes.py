@@ -2072,7 +2072,7 @@ def test_generated_scale_requires_unchanged_single_owner(
     if change == "shared":
         _link(links, attribute_id=attr, column_id=other)
 
-    def generate(*args, **kwargs):
+    def generate(*args: object, **kwargs: object) -> dict[str, str]:
         if change == "replace":
             store().query_write(links.delete().where(links.c.attribute_id == attr))
         if change in ("replace", "late_share"):
@@ -2102,6 +2102,58 @@ def test_generated_scale_requires_unchanged_single_owner(
     )
     (table,) = d.fetch_tables_by_ids([world.tables["history"]])
     assert "below 240101" not in table["columns"][0]["description"]
+
+
+def test_referenced_cutoff_belongs_to_displayed_target(world: World) -> None:
+    world.table("orders")
+    world.column("orders", "code")
+    keys = sorted([world.attribute(k) for k in ("alpha", "omega")])
+    for key, table, cutoff in zip(keys, ["z_days", "a_days"], [300, 100], strict=True):
+        world.table(table)
+        cid = world.column(table, "id")
+        _link(s.column__has_attribute, column_id=cid, attribute_id=key)
+        _link(
+            s.column__semantic_fk,
+            column_id=world.columns["orders.code"],
+            attribute_id=key,
+        )
+        store().query_write(
+            s.column_attribute.update()
+            .where(s.column_attribute.c.id == key)
+            .values(description=f"Keys below {cutoff} are archived.")
+        )
+    (orders,) = d.fetch_tables_by_ids([world.tables["orders"]])
+    line = react_catalog._column_line(orders["columns"][0], {})
+    assert "references public.a_days.id" in line and "below 300" not in line
+
+
+@pytest.mark.parametrize("reviewed", [True, False])
+def test_after_scale_edit_the_old_cutoff_is_not_shown(
+    world: World, monkeypatch: pytest.MonkeyPatch, reviewed: bool
+) -> None:
+    from auto_ontology.semantic import attribute_descriptions as stage
+
+    world.table("days")
+    cid = world.column("days", "code", description="Keys below 100 are archived.")
+    attr = world.attribute("code", owner="days.code")
+    _link(s.column_attribute__term, attribute_id=attr, term_id=world.term("Day"))
+    monkeypatch.setattr(
+        stage, "describe_columns", lambda *a, **kw: {"code": "Calendar day."}
+    )
+    db = f"{world.prefix}-shopdb"
+    assert stage.describe_column_attributes(db) == 1
+    if reviewed:
+        store().query_write(
+            s.column_attribute.update()
+            .where(s.column_attribute.c.id == attr)
+            .values(description="Reviewed rule: below 150.", modified=func.now())
+        )
+    assert d.patch_catalog_node(cid, {"description": "Keys below 200 are archived."})
+    stage.describe_column_attributes(db)
+    (days,) = d.fetch_tables_by_ids([world.tables["days"]])
+    line = days["columns"][0]["description"]
+    assert "below 100" not in line
+    assert ("below 150" if reviewed else "below 200") in line
 
 
 def test_semantic_fk_ends_name_the_owning_column(describable) -> None:
