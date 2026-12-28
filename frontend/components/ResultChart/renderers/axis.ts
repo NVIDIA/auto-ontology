@@ -70,13 +70,13 @@ export function formatCategories(texts: string[], short = false): string[] {
  */
 export function dateRange(categories: string[]): string | undefined {
 	if (categories.length === 0) return undefined;
-	const first = categories[0].trim();
-	const last = categories[categories.length - 1].trim();
+	const first = categories[0];
+	const last = categories[categories.length - 1];
 	// Read as the whole axis is, so the range uses the format its labels do.
 	const words = formatCategories(categories);
 	const from = words[0];
 	const to = words[words.length - 1];
-	// Non-dates come back unchanged, so a changed string means a date.
+	// Non-dates come back unchanged, padding included, so a changed string means a date.
 	if (from === first || to === last) return undefined;
 	return from === to ? from : `${from} – ${to}`;
 }

@@ -100,6 +100,11 @@ describe('dateRange', () => {
 		expect(dateRange(['Black tape', 'Blue tape'])).toBeUndefined();
 		expect(dateRange(['2013-01-01', 'Blue tape'])).toBeUndefined();
 	});
+
+	it('gives no range for padded labels that are not dates', () => {
+		expect(dateRange([' Black tape ', ' Blue tape '])).toBeUndefined();
+		expect(dateRange([' 2013-01-01 ', ' 2014-06-01 '])).toBe('Jan 2013 – Jun 2014');
+	});
 });
 
 describe('kpiHeadline', () => {
