@@ -3844,13 +3844,13 @@
         "operationId": "post_api_documents",
         "parameters": [
           {
-            "description": "Replace the file if it is already uploaded.",
+            "description": "Replace the file if it is already uploaded. The same file is then read again, by the parsers as they are set up now.",
             "in": "query",
             "name": "replace",
             "required": false,
             "schema": {
               "default": false,
-              "description": "Replace the file if it is already uploaded.",
+              "description": "Replace the file if it is already uploaded. The same file is then read again, by the parsers as they are set up now.",
               "title": "Replace",
               "type": "boolean"
             }
@@ -3875,7 +3875,7 @@
                 }
               }
             },
-            "description": "The document was already made from this very file"
+            "description": "The document was already made from this very file, and replace was not set: nothing was queued"
           },
           "201": {
             "content": {

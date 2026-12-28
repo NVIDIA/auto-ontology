@@ -5,6 +5,8 @@
 /** Which files the upload dialog takes, and what it says about the ones it or the backend refuses. */
 
 import type { ApiError } from '@/api/types';
+import { DocumentStatus, UploadKind } from '@/enums/documents';
+import type { UploadedFile } from '@/types/documents';
 
 const SUPPORTED_EXTENSIONS = ['docx', 'pptx', 'html', 'pdf', 'txt', 'md', 'json'];
 
@@ -61,6 +63,13 @@ export const rejectedMessage = (
 		return `${added} ${unavailableNote(unavailableTypes)}`;
 	return `${added} Supported types: ${formatNames(acceptedExtensions(unavailableTypes))}.`;
 };
+
+export const ALREADY_UPLOADED =
+	'This exact file is already uploaded. Use Replace to have it read again.';
+
+/** Whether an upload's answer is the document already there: a new one is never ready yet. */
+export const isAlreadyUploaded = (file: Pick<UploadedFile, 'kind' | 'status'>): boolean =>
+	file.kind === UploadKind.Document && file.status === DocumentStatus.Ready;
 
 /** What axios says when the answer carried no reason, as from a gateway's own error page. */
 const NO_REASON = /^Request failed with status code \d+$/;

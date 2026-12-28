@@ -56,7 +56,7 @@ import {
 	type FileSortField,
 } from './files';
 import { FileUploadModal, type UploadOutcome } from './FileUploadModal';
-import { uploadErrorMessage } from './uploads';
+import { ALREADY_UPLOADED, isAlreadyUploaded, uploadErrorMessage } from './uploads';
 import { initials } from '@/lib/initials';
 
 const PAGE_SIZE = 10;
@@ -200,7 +200,11 @@ export const FileManagementView = () => {
 		// A failed ingest is cleaned up, but one whose cleanup failed stays listed
 		// as failed, so the list is re-read either way.
 		refresh();
-		if (!res.error) return { ok: true };
+		if (!res.error) {
+			if (!replace && isAlreadyUploaded(res.data))
+				return { ok: false, message: ALREADY_UPLOADED, conflict: true };
+			return { ok: true };
+		}
 		return {
 			ok: false,
 			message: uploadErrorMessage(res),

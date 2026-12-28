@@ -3,7 +3,14 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { describe, expect, it } from 'vitest';
-import { formatsNote, isAccepted, rejectedMessage, uploadErrorMessage } from './uploads';
+import { DocumentStatus, UploadKind } from '@/enums/documents';
+import {
+	formatsNote,
+	isAccepted,
+	isAlreadyUploaded,
+	rejectedMessage,
+	uploadErrorMessage,
+} from './uploads';
 
 describe('isAccepted', () => {
 	it('takes every supported type, whatever the case', () => {
@@ -65,5 +72,16 @@ describe('uploadErrorMessage', () => {
 			'It may still be queued.',
 		);
 		expect(uploadErrorMessage({ status: 503 })).toContain('Try again');
+	});
+});
+
+describe('isAlreadyUploaded', () => {
+	it('tells a document already there from one just queued', () => {
+		expect(isAlreadyUploaded({ kind: UploadKind.Document, status: DocumentStatus.Ready })).toBe(
+			true,
+		);
+		expect(
+			isAlreadyUploaded({ kind: UploadKind.Document, status: DocumentStatus.Queued }),
+		).toBe(false);
 	});
 });

@@ -126,7 +126,10 @@ def _conflict(detail: str, code: str) -> JSONResponse:
     responses={
         200: {
             "model": UploadedFileResponse,
-            "description": "The document was already made from this very file",
+            "description": (
+                "The document was already made from this very file, and "
+                "replace was not set: nothing was queued"
+            ),
         },
         201: {
             "model": UploadedFileResponse,
@@ -179,7 +182,10 @@ def upload_document(
     ),
     replace: bool = Query(
         default=False,
-        description="Replace the file if it is already uploaded.",
+        description=(
+            "Replace the file if it is already uploaded. The same file is then "
+            "read again, by the parsers as they are set up now."
+        ),
     ),
 ) -> dict[str, Any] | JSONResponse:
     """Upload one file: a docx, pptx, html, pdf, txt, md or json.

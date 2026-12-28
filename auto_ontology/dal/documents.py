@@ -198,12 +198,13 @@ def create_document(
 ) -> dict[str, Any]:
     """Queue an uploaded file, creating its scope if it is new.
 
-    When the document's current version is ready and has the same *sha256*,
-    nothing is written and that version is returned: its ``id`` is not
-    *document_id*. Otherwise a name already in the scope raises
-    :class:`DocumentExistsError` unless *replace* is set, and
-    :class:`DocumentInProgressError` while any version is being processed or
-    deleted. A refused upload writes nothing, not even the scope.
+    A name already in the scope needs *replace*. Without it, nothing is written:
+    a current version that is ready and has the same *sha256* is returned, its
+    ``id`` not *document_id*, and any other raises :class:`DocumentExistsError`.
+    With it even the same file is read again, as the page reader or a parser
+    may have changed since. Either way :class:`DocumentInProgressError` is
+    raised while any version is being processed or deleted. A refused upload
+    writes nothing, not even the scope.
 
     A replacement waits beside the current version, whatever that one's status.
     It takes the place of an earlier replacement that failed.
@@ -266,12 +267,12 @@ def _create(
             row["status"] == DocumentStatus.DELETING.value for row in updates
         ):
             raise DocumentInProgressError(database_name, values["name"])
-        if (
-            current["status"] == DocumentStatus.READY.value
-            and current["sha256"] == values["sha256"]
-        ):
-            return get_document(str(current["id"]))
         if not replace:
+            if (
+                current["status"] == DocumentStatus.READY.value
+                and current["sha256"] == values["sha256"]
+            ):
+                return get_document(str(current["id"]))
             raise DocumentExistsError(database_name, values["name"])
         for failed in updates:
             store().query_write(

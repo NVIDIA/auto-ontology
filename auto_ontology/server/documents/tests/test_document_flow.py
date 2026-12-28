@@ -229,6 +229,12 @@ def test_a_document_is_uploaded_read_replaced_and_deleted(
     # The same file again is the same document; another needs replace.
     again = _upload(client, FIRST)
     assert (again.status_code, again.json()["data"]["id"]) == (200, first["id"])
+    embedded.clear()
+    reread = _upload(client, FIRST, replace=True)
+    assert reread.status_code == 202
+    first = _ended(client, reread.json()["data"]["id"])
+    assert (first["status"], first["error"]) == ("ready", None)
+    assert first["document"]["chunks_reused"] == len(chunks) and embedded == []
     refused = _upload(client, SECOND)
     assert (refused.status_code, refused.json()["code"]) == (409, "exists")
     assert not any(directory.iterdir())

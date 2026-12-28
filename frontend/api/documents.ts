@@ -35,7 +35,8 @@ export const documentsApi = {
 	/**
 	 * Uploads one file; the backend tells a transcript from a document by its
 	 * content. A transcript's turns are ingested before this returns and its
-	 * graph is built after; a document is only queued. A 409 means the file
+	 * graph is built after; a document is only queued, or returned as it is when this very file is
+	 * already uploaded and `replace` is not set. A 409 means the file
 	 * is already uploaded (`code` is `exists`, and `replace` gets past it), or
 	 * it is still being processed (`in_progress`). A transcript is also refused
 	 * when it changed meanwhile (`lost`), its conversation id is another user's

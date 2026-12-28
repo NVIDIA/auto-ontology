@@ -201,14 +201,20 @@ def test_a_name_already_there_is_refused_unasked(scope: str) -> None:
     assert _versions(scope) == [current]
 
 
-@pytest.mark.parametrize("replace", [False, True])
-def test_the_same_file_again_is_the_document_already_there(
-    scope: str, replace: bool
-) -> None:
+def test_the_same_file_again_is_the_document_already_there(scope: str) -> None:
     current, _ = _ready(scope)
 
-    assert _create(scope, replace=replace) == current
+    assert _create(scope) == current
     assert _versions(scope) == [current]
+
+
+def test_the_same_file_is_read_again_when_asked_to_replace(scope: str) -> None:
+    current, _ = _ready(scope)
+
+    again = _create(scope, replace=True)
+
+    assert (again["status"], again["replaces_id"]) == ("queued", current["id"])
+    assert again["document_key"] == current["document_key"]
 
 
 @pytest.mark.parametrize("replace", [False, True])
