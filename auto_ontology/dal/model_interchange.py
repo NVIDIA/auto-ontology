@@ -2281,7 +2281,11 @@ def _update_matched_attributes(
         # A moved attribute keeps only its declared links: the import links
         # those afterwards, and inserting alone would leave the old ones standing.
         if obsolete:
-            removed_owners.add(live_id)
+            # A strict reduction that leaves multiple existing owners cannot
+            # reactivate an inferred path. Still guard the last transition to
+            # a sole owner, and any replacement that adds a new owner.
+            if restored or len(linked - obsolete) < 2:
+                removed_owners.add(live_id)
             store().query_write(
                 s.column__has_attribute.delete().where(
                     s.column__has_attribute.c.attribute_id == live_id,
@@ -2814,7 +2818,7 @@ def _import_column_attributes(
     conflicts: list[dict[str, Any]] | None = None,
     renamed_terms: set[str] | None = None,
 ) -> set[str]:
-    """Link attributes and return those that lost a physical owner."""
+    """Link attributes and return owner removals requiring an inference check."""
     removed_owners: set[str] = set()
     attr_items: list[tuple[str, dict[str, Any]]] = []
     context: dict[str, dict[str, Any]] = {}

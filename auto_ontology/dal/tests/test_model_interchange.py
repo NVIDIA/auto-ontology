@@ -1776,6 +1776,32 @@ def test_replacement_does_not_transfer_inferred_path(world: World, mode: str) ->
     assert find_join_path(source, world.order_id)[0]["target_table"] == "orders"
 
 
+def test_partial_owner_cleanup_cannot_reactivate_inference(world: World) -> None:
+    from auto_ontology.dal.attributes import (
+        fetch_semantic_fk_join_groups,
+        find_join_path,
+    )
+
+    _record_evidence(world)
+    for col in (world.customer_ref, world.customer_id):
+        _link(s.column__has_attribute, column_id=col, attribute_id=world.attribute)
+
+    def remove(column_id: str) -> int:
+        doc = _document(world)
+        term = doc.semantic_layer.terms[0]
+        term.columns_attributes = [
+            a for a in term.columns_attributes if a.column_id != column_id
+        ]
+        return _post_document(doc, replace=True).status_code
+
+    assert remove(world.customer_ref) == 200
+    assert _attribute_columns(world.attribute) == {world.order_id, world.customer_id}
+    assert not find_join_path(world.customer_ref, world.customer_id)
+    assert not fetch_semantic_fk_join_groups(world.prefix)
+    assert remove(world.order_id) == 422
+    assert _attribute_columns(world.attribute) == {world.order_id, world.customer_id}
+
+
 def test_moving_an_attribute_replaces_its_column_link(world: World) -> None:
     document = _document(world)
     document.semantic_layer.terms[0].columns_attributes[
