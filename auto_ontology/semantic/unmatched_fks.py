@@ -122,7 +122,9 @@ def _attach_table(
             }
             for col in columns
         }
-        fill_missing_column_descriptions(table_id, columns, profiling)
+        fill_missing_column_descriptions(
+            table_id, columns, profiling, table=table, all_columns=ctx["columns"]
+        )
     specs = column_attribute_specs(columns, [])
     if not specs:
         return 0
@@ -191,11 +193,16 @@ def _attach_to_new_term(
         fallback_reason=fallback_reason,
     )
     logger.info(
-        "[%s] had no Term; unmatched FK column(s) %s → Terms %s%s",
+        "[%s] had no Term; unmatched FK column(s) %s → Terms %s%s%s",
         table["name"],
         sorted(spec_by_column),
         term_names,
         (f" — placeholder: {fallback_reason}" if fallback_reason else ""),
+        (
+            f" — unlabelled: {', '.join(term_result.unlabelled_columns)}"
+            if term_result.unlabelled_columns
+            else ""
+        ),
     )
     return len(attr_names)
 
