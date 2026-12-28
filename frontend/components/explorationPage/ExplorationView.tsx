@@ -402,14 +402,23 @@ export const ExplorationView = () => {
 			cancelled = true;
 		};
 	}, [hasTermFilters, nothingTicked, selectedCertifications, selectedTagIds, termFilterKey]);
-	// Every Term shows until the answer for the current filter arrives.
-	const matchingTermIds = !hasTermFilters
+	// The Terms the current filter answers, or undefined while its request is still out.
+	const answeredTermIds = !hasTermFilters
 		? null
 		: nothingTicked
 			? NO_TERM_IDS
 			: fetchedTerms?.key === termFilterKey
 				? fetchedTerms.ids
-				: null;
+				: undefined;
+	// Until then the graph keeps the last answered scope: showing every Term meanwhile would bring
+	// back Terms a "nothing" selection hid, even when the request then fails and restores it.
+	const [shownTermIds, setShownTermIds] = useState<ReadonlySet<string> | null>(
+		answeredTermIds ?? null,
+	);
+	if (answeredTermIds !== undefined && answeredTermIds !== shownTermIds) {
+		setShownTermIds(answeredTermIds);
+	}
+	const matchingTermIds = answeredTermIds === undefined ? shownTermIds : answeredTermIds;
 	const [showDetails, setShowDetails] = useState(restored?.showDetails ?? false);
 	const [showGrid, setShowGrid] = useState(restored?.showGrid ?? true);
 	const [showEdges, setShowEdges] = useState(restored?.showEdges ?? true);

@@ -307,11 +307,10 @@ export const DiscoveryView = ({
 }: DiscoveryViewProps) => {
 	// A search handed over (`?q=`) is a new one; without it the page comes back as it was left.
 	// A recent search that ran with filters is queued by the dialog; it opens as a new search too.
-	const [queuedSearch] = useState<RecentSearch | null>(() =>
-		initialQuery.trim() === '' ? queuedDiscoverySearch(handoverId) : null,
-	);
+	// A hand-over whose queued entry is gone (dropped, or another account's) opens by its URL term.
+	const [queuedSearch] = useState<RecentSearch | null>(() => queuedDiscoverySearch(handoverId));
 	const [restored] = useState<SavedDiscovery | null>(() =>
-		initialQuery.trim() === '' && queuedSearch === null ? savedDiscovery : null,
+		initialQuery.trim() === '' && handoverId === '' ? savedDiscovery : null,
 	);
 	// The field comes back with the term the restored results were run for, not with text typed
 	// after it that never searched.
@@ -571,7 +570,7 @@ export const DiscoveryView = ({
 	useLayoutEffect(() => cancelPendingSearch(), [handedOver]);
 	if (handover !== handedOver) {
 		setHandedOver(handover);
-		const queuedNow = initialQuery.trim() === '' ? queuedDiscoverySearch(handoverId) : null;
+		const queuedNow = queuedDiscoverySearch(handoverId);
 		const nextFilters = queuedNow?.filters ?? DEFAULT_DISCOVERY_FILTERS;
 		setQuery(queuedNow?.term ?? initialQuery);
 		setFilters(nextFilters);

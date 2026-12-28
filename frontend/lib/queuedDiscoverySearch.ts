@@ -20,9 +20,19 @@ export const queueDiscoverySearch = (search: RecentSearch): string => {
 	queued.set(token, search);
 	// Oldest first: a Map keeps insertion order.
 	if (queued.size > QUEUE_LIMIT) queued.delete(queued.keys().next().value as string);
-	return `/discovery?n=${token}`;
+	// The term rides in the URL too: once the entry has fallen out of the queue, Back still
+	// reopens the search by its term instead of whatever Discovery last showed.
+	const term = search.term.trim();
+	return term === ''
+		? `/discovery?n=${token}`
+		: `/discovery?q=${encodeURIComponent(term)}&n=${token}`;
 };
 
 /** The search left under this token, or null when the URL did not come from a hand-over. */
 export const queuedDiscoverySearch = (token: string): RecentSearch | null =>
-	queued.get(token) ?? null;
+	token === '' ? null : (queued.get(token) ?? null);
+
+/** Forget every queued search: they belong to the account that chose them. */
+export const clearQueuedDiscoverySearches = (): void => {
+	queued.clear();
+};

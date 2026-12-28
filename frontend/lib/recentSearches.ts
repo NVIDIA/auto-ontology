@@ -7,6 +7,7 @@
 import { useEffect, useSyncExternalStore } from 'react';
 import { useSession } from '@/auth/auth-client';
 import { GLOBAL_SEARCH_MIN_QUERY_LENGTH } from '@/constants/search';
+import { clearQueuedDiscoverySearches } from '@/lib/queuedDiscoverySearch';
 import type { DiscoveryFilters } from '@/types/discovery';
 import type { RecentSearch } from '@/types/search';
 
@@ -136,6 +137,8 @@ export const useRecentSearches = (): readonly RecentSearch[] => {
 	const userId = data?.user.id ?? null;
 	useEffect(() => {
 		if (ownerId === userId) return;
+		// A search queued for Discovery is the previous account's too; Back must not reopen it.
+		if (ownerId !== null) clearQueuedDiscoverySearches();
 		ownerId = userId;
 		notify();
 		try {
