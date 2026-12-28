@@ -222,8 +222,10 @@ def _child_environment() -> dict[str, str]:
         if name.upper() in _PASSED_ON or name.startswith(_PASSED_ON_PREFIXES)
     }
     # The page reader's key may be one shared with the other models. Resolved
-    # here, so that the child gets that key alone and under its own name.
-    if key := resolve("PARSE", "API_KEY"):
+    # here, so that the child gets that key alone and under its own name. Without
+    # an endpoint it gets none: it cannot see whose key it is, and would use it
+    # with the built-in endpoint.
+    if resolve("PARSE", "ENDPOINT") and (key := resolve("PARSE", "API_KEY")):
         passed["PARSE_API_KEY"] = key
     return passed
 

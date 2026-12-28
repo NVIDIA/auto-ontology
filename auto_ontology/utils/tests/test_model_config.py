@@ -93,8 +93,38 @@ def test_parse_shares_the_key_but_not_the_chat_endpoint_or_model(
     )
 
 
-def test_parse_has_no_default_for_an_sk_key(clean_env: pytest.MonkeyPatch) -> None:
-    clean_env.setenv("DEFAULT_MODELS_API_KEY", "sk-test")
+@pytest.mark.parametrize("name", ["DEFAULT_MODELS_API_KEY", "NVIDIA_API_KEY"])
+def test_an_sk_key_alone_configures_parse(
+    clean_env: pytest.MonkeyPatch, name: str
+) -> None:
+    clean_env.setenv(name, "sk-test")
 
+    assert model_config.resolve("PARSE", "ENDPOINT") == (
+        "https://inference-api.nvidia.com/v1"
+    )
+    assert model_config.resolve("PARSE", "MODEL") == "nvidia/nvidia/nemotron-3.5-parse"
+
+
+@pytest.mark.parametrize("name", ["DEFAULT_MODELS_ENDPOINT", "BASE_URL"])
+def test_another_providers_key_is_not_sent_to_the_default_page_reader(
+    clean_env: pytest.MonkeyPatch, name: str
+) -> None:
+    clean_env.setenv("DEFAULT_MODELS_API_KEY", "sk-another-provider")
+    clean_env.setenv(name, "https://chat.example/v1")
     assert model_config.resolve("PARSE", "ENDPOINT") == ""
-    assert model_config.resolve("PARSE", "MODEL") == ""
+
+    clean_env.setenv("PARSE_API_KEY", "sk-for-the-page-reader")
+    assert model_config.resolve("PARSE", "ENDPOINT") == (
+        "https://inference-api.nvidia.com/v1"
+    )
+
+
+def test_a_shared_nvidia_endpoint_keeps_the_default_page_reader(
+    clean_env: pytest.MonkeyPatch,
+) -> None:
+    clean_env.setenv("DEFAULT_MODELS_API_KEY", "sk-test")
+    clean_env.setenv("DEFAULT_MODELS_ENDPOINT", "https://inference-api.nvidia.com/v1")
+
+    assert model_config.resolve("PARSE", "ENDPOINT") == (
+        "https://inference-api.nvidia.com/v1"
+    )

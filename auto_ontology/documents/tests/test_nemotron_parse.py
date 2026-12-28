@@ -323,14 +323,37 @@ def test_nothing_configured_is_unavailable(parse_env: pytest.MonkeyPatch) -> Non
     assert not parsing_available()
 
 
-def test_a_reader_without_a_model_is_unavailable(
+def test_an_sk_key_is_all_it_takes(parse_env: pytest.MonkeyPatch) -> None:
+    for name in ("PARSE_ENDPOINT", "PARSE_MODEL", "PARSE_API_KEY"):
+        parse_env.delenv(name)
+    parse_env.setenv("NVIDIA_API_KEY", "sk-test")
+    seen: list[httpx.Request] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        choice = {"message": {"content": PAGE}, "finish_reason": "stop"}
+        return httpx.Response(200, json={"choices": [choice]})
+
+    assert parsing_available()
+    with _client(answer) as client:
+        assert client.read(_image())
+
+    [request] = seen
+    assert str(request.url) == "https://inference-api.nvidia.com/v1/chat/completions"
+    assert request.headers["Authorization"] == "Bearer sk-test"
+    body = json.loads(request.content)
+    assert body["model"] == "nvidia/nvidia/nemotron-3.5-parse"
+
+
+def test_another_providers_key_does_not_make_it_available(
     parse_env: pytest.MonkeyPatch,
 ) -> None:
-    parse_env.setenv("PARSE_ENDPOINT", "http://parse.internal:8000/v1")
-    parse_env.setenv("PARSE_API_KEY", "sk-test")
-    parse_env.delenv("PARSE_MODEL")
+    for name in ("PARSE_ENDPOINT", "PARSE_MODEL", "PARSE_API_KEY"):
+        parse_env.delenv(name)
+    parse_env.setenv("DEFAULT_MODELS_API_KEY", "sk-another-provider")
+    parse_env.setenv("DEFAULT_MODELS_ENDPOINT", "https://chat.example/v1")
     assert not parsing_available()
-    with pytest.raises(ParserUnavailableError, match="PARSE_MODEL"):
+    with pytest.raises(ParserUnavailableError, match="PARSE_ENDPOINT"):
         ParseClient()
 
 

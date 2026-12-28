@@ -387,11 +387,13 @@ To use self-hosted NIM or any OpenAI-compatible endpoint, set
 unset falls back to `DEFAULT_MODELS_<FIELD>`, so the simplest setup fills in
 `DEFAULT_MODELS_*` and overrides only what differs; `*_API_KEY` also falls back
 to the legacy `NVIDIA_API_KEY`. `PARSE` shares only the key, because a chat
-model cannot read a page: with a key that isn't `nvapi-`, set its endpoint and
-model, or pdf uploads are refused and pictures are skipped. Use models
-that support structured output, and keep the embedding model the same for
-ingestion and queries. [`.env.example`](./.env.example) documents every
-variable.
+model cannot read a page; its endpoint and model follow from the key's prefix
+(`nvapi-` or `sk-`) unless you set them. Without a key, pdf uploads are refused
+and pictures are skipped. The same happens when `DEFAULT_MODELS_ENDPOINT` is
+another provider's: its key is not sent to NVIDIA, so set `PARSE_API_KEY` or your
+own `PARSE_ENDPOINT`. Use models that support structured output, and keep the
+embedding model the same for ingestion and queries.
+[`.env.example`](./.env.example) documents every variable.
 
 ### Predictions
 

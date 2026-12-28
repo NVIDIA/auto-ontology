@@ -279,6 +279,19 @@ def test_the_child_gets_the_parsers_settings_and_no_other_secret(
     assert "https_proxy=http://proxy" in text
 
 
+def test_another_providers_key_stays_out_of_the_child(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for name in ("PARSE_API_KEY", "PARSE_ENDPOINT"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("DEFAULT_MODELS_API_KEY", "sk-another-provider")
+    monkeypatch.setenv("DEFAULT_MODELS_ENDPOINT", "https://chat.example/v1")
+
+    _, chunks = _parse(_file(tmp_path, "environment"), FileType.TXT)
+
+    assert "sk-another-provider" not in "\n".join(chunk.content for chunk in chunks)
+
+
 def _pdf(path: Path, pages: int) -> Path:
     document = pdfium.PdfDocument.new()
     for _ in range(pages):

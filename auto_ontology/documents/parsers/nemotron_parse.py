@@ -108,11 +108,10 @@ def parse_model() -> str:
 def parsing_available() -> bool:
     """Whether an endpoint is configured to read pages and pictures.
 
-    A self-hosted server may need no key; NVIDIA's hosted ones always do. The
-    model has no default for every key, and is stored with each document.
+    A self-hosted server may need no key; NVIDIA's hosted ones always do.
     """
     endpoint = resolve("PARSE", "ENDPOINT")
-    if not endpoint or not parse_model():
+    if not endpoint:
         return False
     try:
         host = urlsplit(endpoint).hostname or ""
