@@ -25,8 +25,58 @@ export type ConversationUpload = {
 	uploaded_at: string;
 	/** ISO 8601 of the last graph that finished building. */
 	graph_built_at: string | null;
-	/** A file someone uploaded, or a chat from the app the ingestion service remembered. */
-	origin: 'upload' | 'app';
+	/** A file someone uploaded, a chat from the app, or a Slack channel, remembered by the ingestion service. */
+	origin: 'upload' | 'app' | 'slack';
+};
+
+/**
+ * What the File Management page tells apart about an upload, as the backend
+ * filters and orders by it: finer than `status`, which says neither which step
+ * failed nor that an ingest outlived its lease.
+ */
+export type ConversationUploadState =
+	| 'ingesting'
+	| 'ingest_stalled'
+	| 'ingested'
+	| 'building'
+	| 'ready'
+	| 'build_failed'
+	| 'ingest_failed'
+	| 'deleting'
+	| 'delete_failed';
+
+export type ConversationUploadSort =
+	| 'name'
+	| 'type'
+	| 'status'
+	| 'size'
+	| 'uploaded_by'
+	| 'uploaded_at';
+
+export type ConversationUploadListParams = {
+	/** A case-insensitive substring of the file name. */
+	query?: string;
+	/** Upper-case extensions, or `none` for a name without one. */
+	fileTypes?: string[];
+	states?: ConversationUploadState[];
+	sortBy?: ConversationUploadSort;
+	descending?: boolean;
+	skip?: number;
+	limit?: number;
+};
+
+/** One page of the uploaded files, and what the page needs about all of them. */
+export type ConversationUploadPage = {
+	data: ConversationUpload[];
+	count: number;
+	/** Every file matching the filters, not just this page. */
+	total: number;
+	/** The file types among every uploaded file, whatever the filters. */
+	file_types: string[];
+	/** The states among every uploaded file, whatever the filters, in the order a file moves through them. */
+	states: ConversationUploadState[];
+	/** Files still ingesting, building or deleting; while there are any, the page looks again. */
+	processing: number;
 };
 
 /** What a delete removed. `scope_removed` when the upload was the last thing in its scope. */

@@ -30,6 +30,17 @@ def _isolate_fallback_state(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(llm_invoke, "_REASONING_FALLBACK_CLIENT", None)
 
 
+@pytest.fixture(autouse=True)
+def _no_env_inflight_bound(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Ignore LLM_MAX_INFLIGHT from the developer's .env.
+
+    The bound is read at import time, after conftest has loaded ``.env``. Tests
+    assert on the unbounded default, so pin it rather than inherit the setting.
+    """
+    monkeypatch.setattr(llm_invoke, "_ENV_INFLIGHT", None)
+    monkeypatch.setattr(llm_invoke, "_INFLIGHT", None)
+
+
 class _Model:
     """Stand-in exposing the model name the way langchain clients do."""
 

@@ -95,9 +95,14 @@ def charts_to_fenced_content(charts: list[dict[str, Any]]) -> str:
 
 
 def build_result_message(
-    sql_response_from_db: Any, charts: list[dict[str, Any]] | None
+    sql_response_from_db: Any,
+    charts: list[dict[str, Any]] | None,
+    table_title: str | None = None,
 ) -> tuple[str, str | None] | None:
     """Build Message 2's ``(content, sql_response)`` for persistence + SSE.
+
+    A result table has no prose, so its ``content`` carries the table's short
+    title (empty when none could be made); the client shows it as the card title.
 
     Returns ``None`` when there is nothing to show — no chart and no
     executed result to fall back to as a table.
@@ -106,5 +111,5 @@ def build_result_message(
         return charts_to_fenced_content(charts), None
     sql_response = stringify_sql_response(sql_response_from_db)
     if sql_response:
-        return "", sql_response
+        return (table_title or "").strip(), sql_response
     return None
