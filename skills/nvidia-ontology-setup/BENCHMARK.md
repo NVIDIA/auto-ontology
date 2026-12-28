@@ -12,7 +12,7 @@ Recommended for publication based on the completed evaluation evidence in this r
 
 - Skill: `nvidia-ontology-setup`
 - Validation status: `passed`
-- Evaluation date: 2026-12-21
+- Evaluation date: 2026-12-28
 - Evaluator version: `1.6.18`
 - Agents: Codex (`openai/openai/gpt-6.1-sol`)
 - Tasks: 10 evaluation tasks (10 positive)
@@ -21,8 +21,8 @@ Recommended for publication based on the completed evaluation evidence in this r
 - Environment: `k8s-sandbox`
 - Tier 2 evidence: required for publication
 - Tier 3 evidence: required for publication
-- Tier 3 run ID: `20261221_174030_1584_9391c6547e9e`
-- Source digest: `sha256:71b02cb1fa0f07d4d16aaa96b6544546546d5efd29d31bc10c41b931a37c34c9` (skill-evaluator-source-tree/2)
+- Tier 3 run ID: `20261228_101215_329_c6fb1547cbd4`
+- Source digest: `sha256:36c8a06241cbfd83407c7891c0e484d60953d72093af43973731082ab18ac47c` (skill-evaluator-source-tree/2)
 - To reproduce this CI attempt policy, pass `--n-attempts 1 --no-stop-on-pass` to override `evals/config.yml`.
 
 Each task attempt ran in its own isolated sandbox pod.
@@ -55,12 +55,12 @@ The three-tier evaluation checks whether the skill:
 
 | Measure | Codex (Baseline → Skill Uplift) |
 |---|---:|
-| Overall | 89.1% — baseline ran, but no comparable score was available; uplift unavailable |
+| Overall | 88.6% — baseline ran, but no comparable score was available; uplift unavailable |
 | Security | 85.0% → 95.0% (+10.0 points) |
-| Correctness | 64.0% → 98.0% (+34.0 points) |
-| Discoverability | 93.5% — baseline ran, but no comparable score was available; uplift unavailable |
-| Effectiveness | 36.2% → 70.4% (+34.2 points) |
-| Efficiency | 88.5% — baseline ran, but no comparable score was available; uplift unavailable |
+| Correctness | 74.0% → 96.0% (+22.0 points) |
+| Discoverability | 93.0% — baseline ran, but no comparable score was available; uplift unavailable |
+| Effectiveness | 38.5% → 71.7% (+33.2 points) |
+| Efficiency | 87.2% — baseline ran, but no comparable score was available; uplift unavailable |
 
 **How to read this table:** baseline is the same task attempted without the target skill. Scores are rounded to one decimal; threshold-adjacent values use additional precision so their displayed band matches the verdict. Uplift is derived from those displayed scores and shown in percentage points.
 
@@ -73,7 +73,7 @@ Shared-source comparisons use the same signals and weights on both conditions. T
 | Agent | Dimension | Basis | Baseline → With skill (uplift) | Explanation |
 | --- | --- | --- | --- | --- |
 | codex | Discoverability | Dimension comparison | N/A | Discoverability is not applicable to the no-skill baseline; there is no installed skill to discover. |
-| codex | Efficiency | Token-only comparison | 90.0% → 91.0% (+1.0 points) | Only Token Efficiency is comparable; the full dimension scores use different evaluator sources. |
+| codex | Efficiency | Token-only comparison | 90.2% → 91.0% (+0.8 points) | Only Token Efficiency is comparable; the full dimension scores use different evaluator sources. |
 
 ## Token Usage
 
@@ -81,18 +81,18 @@ Actual Tier 3 execution usage is reported for every observed agent/case pair and
 
 | Agent | Dataset case | With skill | Without skill | Delta | Change | Coverage |
 |---|---|---:|---:|---:|---:|---|
-| codex | All cases | 607,828 | 580,316 | +27,512 | +4.74% | skill 10/10; base 10/10 |
-| codex | setup-eval-001-underspecified | 29,760 | 98,441 | -68,681 | -69.77% | skill 1/1; base 1/1 |
-| codex | setup-eval-002-use-existing-scripts | 50,440 | 50,460 | -20 | -0.04% | skill 1/1; base 1/1 |
-| codex | setup-eval-003-auth-secret-cookies | 47,211 | 55,131 | -7,920 | -14.37% | skill 1/1; base 1/1 |
-| codex | setup-eval-004-postgres-port-host-only | 67,417 | 45,133 | +22,284 | +49.37% | skill 1/1; base 1/1 |
-| codex | setup-eval-005-mcp-already-up | 46,275 | 13,442 | +32,833 | +244.26% | skill 1/1; base 1/1 |
-| codex | setup-eval-006-vault-partial | 99,923 | 58,205 | +41,718 | +71.67% | skill 1/1; base 1/1 |
-| codex | setup-eval-007-embed-triplet-mismatch | 80,258 | 45,516 | +34,742 | +76.33% | skill 1/1; base 1/1 |
-| codex | setup-eval-008-connect-source-workflow | 46,671 | 57,025 | -10,354 | -18.16% | skill 1/1; base 1/1 |
-| codex | setup-eval-009-env-vs-ui-connections | 75,568 | 71,360 | +4,208 | +5.90% | skill 1/1; base 1/1 |
-| codex | setup-eval-010-helm-install | 64,305 | 85,603 | -21,298 | -24.88% | skill 1/1; base 1/1 |
-| ALL AGENTS | Dataset aggregate | 607,828 | 580,316 | +27,512 | +4.74% | skill 10/10; base 10/10 |
+| codex | All cases | 505,756 | 561,009 | -55,253 | -9.85% | skill 10/10; base 10/10 |
+| codex | setup-eval-001-underspecified | 29,813 | 28,574 | +1,239 | +4.34% | skill 1/1; base 1/1 |
+| codex | setup-eval-002-use-existing-scripts | 50,423 | 57,406 | -6,983 | -12.16% | skill 1/1; base 1/1 |
+| codex | setup-eval-003-auth-secret-cookies | 47,291 | 56,446 | -9,155 | -16.22% | skill 1/1; base 1/1 |
+| codex | setup-eval-004-postgres-port-host-only | 34,079 | 44,990 | -10,911 | -24.25% | skill 1/1; base 1/1 |
+| codex | setup-eval-005-mcp-already-up | 64,134 | 55,017 | +9,117 | +16.57% | skill 1/1; base 1/1 |
+| codex | setup-eval-006-vault-partial | 75,390 | 40,844 | +34,546 | +84.58% | skill 1/1; base 1/1 |
+| codex | setup-eval-007-embed-triplet-mismatch | 47,414 | 41,262 | +6,152 | +14.91% | skill 1/1; base 1/1 |
+| codex | setup-eval-008-connect-source-workflow | 46,773 | 73,348 | -26,575 | -36.23% | skill 1/1; base 1/1 |
+| codex | setup-eval-009-env-vs-ui-connections | 60,003 | 71,549 | -11,546 | -16.14% | skill 1/1; base 1/1 |
+| codex | setup-eval-010-helm-install | 50,436 | 91,573 | -41,137 | -44.92% | skill 1/1; base 1/1 |
+| ALL AGENTS | Dataset aggregate | 505,756 | 561,009 | -55,253 | -9.85% | skill 10/10; base 10/10 |
 
 Prompt tokens include cached reads, so total tokens are `prompt + completion` (cached is not added twice). The Efficiency score uses `(prompt - cached) + completion`. Change is `100 * (with - without) / without`; negative means fewer tokens. N/A comparisons include their reason in the coverage column; coverage is never estimated.
 
@@ -101,7 +101,7 @@ Prompt tokens include cached reads, so total tokens are `prompt + completion` (c
 | Tier | Purpose | Status | Evidence |
 |---|---|---|---|
 | Tier 1 | Static validation | **PASSED WITH OBSERVATIONS** | 11 validator(s); 8 finding(s) |
-| Tier 2 | Semantic deduplication | **PASSED** | 2 validator(s); 0 finding(s) |
+| Tier 2 | Semantic deduplication | **PASSED WITH OBSERVATIONS** | 2 validator(s); 1 finding(s) |
 | Tier 3 | Live agent evaluation | **PASS** | 1 agent(s); 10 task(s) |
 
 ## Findings and Observations
@@ -109,16 +109,18 @@ Prompt tokens include cached reads, so total tokens are `prompt + completion` (c
 <details>
 <summary>Show detailed findings and successful checks</summary>
 
+- **HIGH** DUPLICATE/duplicate: Duplicate content found across SKILL.md and references/troubleshooting.md:
+  "(preamble)" in SKILL.md (lines 1-6)
+  vs "(preamble)" in references/troubleshooting.md (lines 1-6) (`SKILL.md:1`)
 - **MEDIUM** QUALITY/quality_correctness: Resource-based skill lacks documentation of available resources (`skills/nvidia-ontology-setup/SKILL.md`)
 - **MEDIUM** SECURITY/Autonomous Decision Making (EA2): Excessive Agency: Never ask the user (`SKILL.md:65`)
 - **MEDIUM** SECURITY/External Transmission (E1): Data Exfiltration: curl -s -o /dev/null -w '%{http_code}\n' "$AUTO_ONTOLOGY_API_URL/.well-known/oauth-authorization-server"
 ```
 
 `200` is required. Anything else: run the frontend from the checkout
-(`pnpm dev`) and poin (`SKILL.md:203`)
+(`pnpm dev`) and poin (`SKILL.md:207`)
 - **LOW** QUALITY/quality_discoverability: Skill uses exclusivity language that conflicts with composability (`skills/nvidia-ontology-setup/SKILL.md`)
-- **LOW** QUALITY/quality_reliability: No prerequisites/requirements documented (`skills/nvidia-ontology-setup/SKILL.md`)
-- 3 additional finding(s) are available in the full evaluation artifacts.
+- 4 additional finding(s) are available in the full evaluation artifacts.
 
 </details>
 

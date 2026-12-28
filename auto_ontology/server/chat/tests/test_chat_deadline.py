@@ -20,6 +20,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from auto_ontology.infra import deadline
+from auto_ontology.retrieval.text_to_sql.visualization import Visualization
 from auto_ontology.server.chat import router
 from auto_ontology.server.chat.conversation_dal import (
     PreparedConversation,
@@ -120,7 +121,9 @@ def persisted(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
         monkeypatch.setattr(router, name, lambda **kwargs: calls.append(kwargs))
     monkeypatch.setattr(router, "is_flag_enabled", lambda _key: True)
     monkeypatch.setattr(router, "_non_reasoning_llm", object())
-    monkeypatch.setattr(router, "analyze_and_visualize", lambda **_kwargs: None)
+    monkeypatch.setattr(
+        router, "analyze_and_visualize", lambda **_kwargs: Visualization()
+    )
     return calls
 
 
@@ -429,7 +432,7 @@ def test_a_chart_still_being_written_at_the_deadline_is_left_out(
     """Real clock: the model call cannot be stopped, so it is not waited for."""
     answered, finished = threading.Event(), threading.Event()
 
-    def slow_chart(**_kwargs: Any) -> list[dict[str, Any]]:
+    def slow_chart(**_kwargs: Any) -> Visualization:
         answered.wait(30)
         try:
             deadline.check()
@@ -447,14 +450,27 @@ def test_a_chart_still_being_written_at_the_deadline_is_left_out(
     assert finished.wait(10)
 
 
-def test_a_chart_written_in_time_is_sent(
-    persisted: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    ("made", "content", "sql_response"),
+    [
+        (Visualization(charts=[{"a": 1}]), "```chart", None),
+        (Visualization(table_title="Recent invoices"), "Recent invoices", "[1]"),
+    ],
+    ids=["chart", "table title"],
+)
+def test_a_chart_or_table_title_made_in_time_is_sent(
+    persisted: list[dict[str, Any]],
+    monkeypatch: pytest.MonkeyPatch,
+    made: Visualization,
+    content: str,
+    sql_response: str | None,
 ) -> None:
-    monkeypatch.setattr(router, "analyze_and_visualize", lambda **_kwargs: [{"a": 1}])
+    monkeypatch.setattr(router, "analyze_and_visualize", lambda **_kwargs: made)
 
     event = _charts_event(_slot(None, time.monotonic(), 60.0))
 
-    assert event is not None and event["content"].startswith("```chart")
+    assert event is not None and event["content"].startswith(content)
+    assert event["sql_response"] == sql_response
 
 
 # ----------------------------------------------------------------------
