@@ -1068,6 +1068,65 @@ def test_extension_views_are_not_catalogued(extension_db: str) -> None:
     assert list(views.table_name) == ["big_orders"]
 
 
+def test_unindexed_probes_preserve_sampling_and_rare_key_evidence(
+    pagila: PostgresDatabase,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    from auto_ontology.semantic import visit_enter
+    from auto_ontology.semantic.fk_values import containment
+
+    table = "probe_" + uuid.uuid4().hex
+    qualified = pagila.qualify("public", table)
+    # Isolate the per-compilation budget from other uses of the Pagila fixture.
+    breaker = visit_enter._SamplingCircuitBreaker()
+    monkeypatch.setattr(visit_enter, "_sampling_breaker", breaker)
+    monkeypatch.setattr(visit_enter, "_MAX_PROBE_TIMEOUTS", 3)
+    pagila.execute(
+        f"CREATE TABLE {qualified} AS SELECT i % 2 AS flag, i % 3 AS status, "
+        "CASE WHEN i = 1000000 THEN 'rare' "
+        "ELSE 'common' END AS label, 'late' AS late FROM generate_series(1, 1000000) AS i"
+    )
+    try:
+        # The exact ordered probe includes the lone value beyond the first sample.
+        exact = visit_enter.probe_ascending_distinct_values(
+            pagila, "public", table, "label"
+        )
+        assert exact == ["common", "rare"]
+        assert containment(["rare"], exact, limit=20) == 1
+        # A fresh run cannot use the exact key result from the control.
+        breaker.reset(pagila.database_name)
+        # Force three real server cancellations independently of scan speed.
+        # The second session releases the lock before the sibling read.
+        with (
+            psycopg.connect(_admin_dsn(pagila.database_name)) as blocker,
+            monkeypatch.context() as short_timeout,
+        ):
+            blocker.execute(f"LOCK TABLE {qualified} IN ACCESS EXCLUSIVE MODE")
+            short_timeout.setattr(visit_enter, "_PROFILING_QUERY_TIMEOUT_SECONDS", 0.05)
+            for column in ("label", "flag", "status"):
+                assert (
+                    visit_enter.probe_ascending_distinct_values(
+                        pagila, "public", table, column
+                    )
+                    is None
+                )
+        skipped = visit_enter.probe_ascending_distinct_values(
+            pagila, "public", table, "late"
+        )
+        assert skipped is None
+        assert containment(["rare"], skipped, limit=20) is None
+        assert not breaker.is_open(pagila)
+        assert not visit_enter.execute_capped(
+            pagila, "SELECT * FROM public.actor LIMIT 10"
+        ).empty
+        breaker.report_probes(pagila.database_name)
+        assert "StatementTimeout" in caplog.text
+        assert "probe timeout budget exhausted" in caplog.text
+    finally:
+        pagila.execute(f"DROP TABLE {qualified}")
+
+
 # ----------------------------------------------------------------------------
 # Query history. ``pg_stat_activity`` covers the whole server, so the test
 # needs a second database next to the one the connector is bound to.
