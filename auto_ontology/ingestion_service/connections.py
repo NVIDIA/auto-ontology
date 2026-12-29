@@ -19,6 +19,7 @@ from auto_ontology.connectors.connection_string_factory import build_connection_
 from auto_ontology.connectors.registry import (
     create_connector,
     parse_connection_strings,
+    saved_connection_objects,
 )
 from auto_ontology.dal.connections import list_connections
 
@@ -34,7 +35,7 @@ def resolve_connection_strings() -> list[str]:
         return connections
 
     try:
-        saved = list_connections()
+        saved = saved_connection_objects(list_connections())
     except Exception:
         logger.exception("connections: failed to load from the store")
         return []

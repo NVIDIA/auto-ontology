@@ -1580,3 +1580,9 @@ def test_an_odbc_edit_cannot_repeat_an_attribute() -> None:
     )
     with pytest.raises(ValueError, match="more than once"):
         _update_odbc(stored, incoming)
+
+
+def test_the_session_token_is_withheld_from_the_connection_list() -> None:
+    serialized = _serialize_connection(_athena_connection())
+
+    assert "session_token" not in serialized["connection"]

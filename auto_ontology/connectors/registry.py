@@ -408,6 +408,26 @@ def get_connectors_for_subject_token(
     return loaded
 
 
+def saved_connection_objects(saved: list[Any]) -> list[dict[str, Any]]:
+    """Return *saved* unchanged, or raise ``TypeError`` if a record is no object.
+
+    Such a record means the store is damaged, so nothing from it is used, as
+    before connections were built one at a time. Loading the rest would not be
+    safe: ``databricks_oauth.any_connection_uses_sso_federation`` can fail on the
+    same record and answer "no", and a connection meant to run as the signed-in
+    user would then run on its stored token.
+
+    The error names only the kind of value: its contents may be a credential.
+    """
+    for connection in saved:
+        if not isinstance(connection, dict):
+            raise TypeError(
+                f"a saved connection is stored as {type(connection).__name__}, "
+                "not as an object"
+            )
+    return saved
+
+
 def get_connectors() -> list[SQLDatabase]:
     """Return cached connectors for all configured connections.
 
@@ -430,7 +450,7 @@ def get_connectors() -> list[SQLDatabase]:
         # applies to every connector.
         specs: list[tuple[str, list[str] | None, TableFilter]] = []
         try:
-            saved = list_connections()
+            saved = saved_connection_objects(list_connections())
         except Exception:
             logger.exception("Failed to load connection strings from the catalog")
             saved = []

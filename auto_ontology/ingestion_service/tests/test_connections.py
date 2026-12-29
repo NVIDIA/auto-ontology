@@ -33,3 +33,35 @@ def test_one_unbuildable_saved_connection_does_not_drop_the_others(
 
     assert resolved == ["athena://AKIAEXAMPLE:secret@us-east-1/lake"]
     assert "skipping saved connection 'broken'" in caplog.text
+
+
+@pytest.mark.parametrize(
+    "malformed",
+    [["SECRET"], "SECRET", None, 7],
+    ids=["list", "string", "null", "number"],
+)
+def test_a_saved_connection_that_is_not_an_object_leaves_the_store_unused(
+    malformed: object,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The store is damaged: nothing in it is ingested, and nothing raises."""
+    healthy = {
+        "type": "postgres",
+        "host": "db",
+        "user": "u",
+        "password": "pw",
+        "database": "sales",
+    }
+    monkeypatch.setattr(
+        connections, "list_connections", lambda: [healthy, malformed, healthy]
+    )
+    monkeypatch.delenv("CONNECTION_STRINGS", raising=False)
+
+    with caplog.at_level(logging.ERROR):
+        assert connections.resolve_connection_strings() == []
+
+    # ``caplog.text`` includes the traceback.
+    assert "failed to load from the store" in caplog.text
+    assert f"stored as {type(malformed).__name__}, not as an object" in caplog.text
+    assert "SECRET" not in caplog.text

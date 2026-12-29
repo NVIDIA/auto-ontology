@@ -62,7 +62,11 @@ def _display_connection_string(connection_string: str) -> str:
     keys, passphrases and truststores travel, and no name-based mask can be
     trusted to catch every spelling of them.
     """
-    parsed = urlsplit(connection_string)
+    try:
+        parsed = urlsplit(connection_string)
+    except ValueError:
+        # The error text can quote the user info, password included.
+        return "***"
     if not parsed.scheme:
         return "***"
     if parsed.username:
@@ -365,8 +369,9 @@ def _ingest_scope(connection: dict[str, Any]) -> list[str]:
     pattern to prevent.
 
     A connector can add other fields through
-    :meth:`~auto_ontology.connectors.base.SQLDatabase.ingest_scope_terms`;
-    Oracle adds the connecting user when there is no allowlist.
+    :meth:`~auto_ontology.connectors.base.SQLDatabase.ingest_scope_terms`:
+    Oracle adds the connecting user when there is no allowlist, Athena the
+    region and ODBC the catalog.
 
     The allowlist is read the way the connector receives it, blank names
     dropped, so ``[" "]`` is no allowlist here either.
@@ -388,9 +393,9 @@ def _refresh_connection_caches() -> None:
 
     Each refresh is best-effort, because callers run this *after* they have
     already persisted. Letting one raise would abandon the rest of the write:
-    an update re-ingests only when the schema allowlist moved, so failing here
-    would skip that ingest with the new allowlist already stored, and the retry
-    would compare the new list against itself and skip it again — permanently.
+    an update re-ingests only when the ingest scope moved, so failing here
+    would skip that ingest with the new scope already stored, and the retry
+    would compare the new scope against itself and skip it again — permanently.
     A stale cache, by contrast, costs one refresh.
     """
     # Imported here rather than at module scope: ``databricks_oauth`` reaches
@@ -417,9 +422,8 @@ def test_connection(
     """Validate credentials for the settings UI test action.
 
     Returns the connection's schemas when the connector supports enumerating
-    them (currently Databricks and Snowflake); enumerating doubles as the
-    connectivity check. Connectors without schema enumeration just ``ping()``
-    and return ``[]``.
+    them; enumerating doubles as the connectivity check. Connectors without
+    schema enumeration just ``ping()`` and return ``[]``.
 
     When the form names a specific ``schema``, the test also confirms that schema
     exists — the UI then skips schema selection, so a typo would otherwise only
@@ -573,12 +577,13 @@ def update_connection(
     keyed by the name, and its ingested graph was built by that connector — so
     pointing the record at a different database or driver is a new connection,
     not an edit. Everything else, credentials included, can change; a blank
-    credential keeps the stored one only while the server settings are unchanged
-    (see ``_with_stored_secrets``).
+    credential keeps the stored one only while the server settings are unchanged,
+    and a new key pair drops the stored session token (see
+    ``_with_stored_secrets``).
 
-    Re-ingest only when the schema allowlist moved. Rotating a token or fixing a
-    hostname leaves the ingested graph correct, and re-ingesting it would be a
-    long, surprising side effect of saving a form.
+    Re-ingest only when what is ingested changed (see ``_ingest_scope``).
+    Rotating a token or fixing a hostname leaves the ingested graph correct, and
+    re-ingesting it would be a long, surprising side effect of saving a form.
     """
     # Same shorthand the create path drops: `schema` is the single-schema form
     # of `schemas`, and storing both leaves two sources of truth.
