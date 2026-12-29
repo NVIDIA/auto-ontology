@@ -46,7 +46,7 @@ from auto_ontology.documents import ingest, search  # noqa: E402
 from auto_ontology.infra.postgres import get_postgres_connection_string  # noqa: E402
 from auto_ontology.ingestion_service import document_files  # noqa: E402
 from auto_ontology.ingestion_service.document_scheduler import (  # noqa: E402
-    DocumentScheduler,
+    document_schedulers,
 )
 from auto_ontology.ingestion_service.router import router as ingestion_router  # noqa: E402
 from auto_ontology.server import owners  # noqa: E402
@@ -134,10 +134,12 @@ def ingestion(
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-        app.state.document_scheduler = DocumentScheduler()
-        app.state.document_scheduler.start()
+        app.state.document_schedulers = document_schedulers()
+        for scheduler in app.state.document_schedulers:
+            scheduler.start()
         yield
-        await app.state.document_scheduler.stop()
+        for scheduler in app.state.document_schedulers:
+            await scheduler.stop()
 
     app = FastAPI(lifespan=lifespan)
     app.include_router(ingestion_router)

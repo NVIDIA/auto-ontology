@@ -2,11 +2,15 @@
 # All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Processes uploaded documents, one at a time.
+"""Processes uploaded documents: one pdf, and one other file, at a time.
 
 The queue is the ``document`` table (see :mod:`auto_ontology.dal.documents`): a
 pass takes the waiting rows oldest first until none is left. A pass runs at
 startup, after each upload, and on a timer.
+
+**Pdf files wait apart.** Every page is a request to the page reader, so a long
+pdf, or a reader that does not answer, takes minutes, while most other files
+take seconds. :func:`document_schedulers` makes a scheduler for each.
 
 **Threads of its own**, for the reason the conversation graphs have them (see
 :mod:`~auto_ontology.ingestion_service.conversation_graph_scheduler`): a
@@ -26,7 +30,7 @@ import asyncio
 import contextlib
 import functools
 import logging
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from pathlib import Path
@@ -34,6 +38,7 @@ from typing import Any, TypeVar
 
 from auto_ontology.dal import documents as dal
 from auto_ontology.documents.ingest import run_document_ingest
+from auto_ontology.documents.model import FileType
 from auto_ontology.ingestion_service.document_files import (
     document_path,
     remove_stray_files,
@@ -58,7 +63,7 @@ Ingest = Callable[[dict[str, Any], Path], dict[str, Any] | None]
 
 
 class DocumentScheduler(IntervalScheduler):
-    """Drains the queue of uploaded documents."""
+    """Drains the queue of uploaded documents, or of those of *file_types*."""
 
     name = "document"
 
@@ -68,8 +73,10 @@ class DocumentScheduler(IntervalScheduler):
         *,
         heartbeat: timedelta = HEARTBEAT_INTERVAL,
         ingest: Ingest = run_document_ingest,
+        file_types: Collection[FileType] | None = None,
     ) -> None:
         super().__init__(interval)
+        self._file_types = file_types
         self._heartbeat = heartbeat.total_seconds()
         self._ingest = ingest
         self._processing = False
@@ -117,6 +124,7 @@ class DocumentScheduler(IntervalScheduler):
                 self._work_pool,
                 dal.claim_next_document,
                 stale_after_seconds=STALE_AFTER.total_seconds(),
+                file_types=self._file_types,
             )
             if document is None:
                 return
@@ -170,3 +178,12 @@ class DocumentScheduler(IntervalScheduler):
                 exc_info=True,
             )
             return True
+
+
+def document_schedulers() -> tuple[DocumentScheduler, ...]:
+    """The service's schedulers, which between them take every file type."""
+    others = frozenset(FileType) - {FileType.PDF}
+    return (
+        DocumentScheduler(file_types=frozenset({FileType.PDF})),
+        DocumentScheduler(file_types=others),
+    )

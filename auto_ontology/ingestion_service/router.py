@@ -233,9 +233,10 @@ async def receive_upload(
         )
         return JSONResponse(status_code=409, content=conflict.model_dump())
     if created:
-        scheduler = request.app.state.document_scheduler
-        if not scheduler.start():
-            scheduler.trigger()
+        # Both: the one the file is not for finds nothing and goes back to sleep.
+        for scheduler in request.app.state.document_schedulers:
+            if not scheduler.start():
+                scheduler.trigger()
     else:
         response.status_code = 200
     return {"data": document, "created": created}

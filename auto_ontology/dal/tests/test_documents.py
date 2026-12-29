@@ -68,14 +68,19 @@ def scope() -> Iterator[str]:
 
 
 def _create(
-    scope: str, name: str = "report", *, sha256: str = "a", replace: bool = False
+    scope: str,
+    name: str = "report",
+    *,
+    sha256: str = "a",
+    replace: bool = False,
+    file_type: str = "pdf",
 ) -> dict[str, Any]:
     return dal.create_document(
         document_id=str(uuid.uuid4()),
         database_name=scope,
         name=name,
-        file_name=f"{name}.pdf",
-        file_type="pdf",
+        file_name=f"{name}.{file_type}",
+        file_type=file_type,
         size_bytes=10,
         sha256=sha256,
         uploaded_by="user-1",
@@ -306,6 +311,21 @@ def test_the_oldest_document_is_claimed_first(scope: str) -> None:
     assert claimed["stale_chunk_ids"] == []
     _claim(second)
     assert dal.claim_next_document(stale_after_seconds=STALE) is None
+
+
+def test_a_worker_takes_only_its_file_types(scope: str) -> None:
+    pdf = _create(scope, "one")
+    text = _create(scope, "two", file_type="txt")
+
+    def claim(*file_types: str) -> str | None:
+        claimed = dal.claim_next_document(
+            stale_after_seconds=STALE, file_types=file_types
+        )
+        return claimed and claimed["id"]
+
+    assert claim("txt", "md") == text["id"]
+    assert claim("txt", "md") is None
+    assert claim("pdf") == pdf["id"]
 
 
 def test_workers_claiming_at_once_take_different_documents(scope: str) -> None:

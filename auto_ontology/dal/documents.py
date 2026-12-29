@@ -24,12 +24,22 @@ belong to one version only, so that can never take another version's.
 from __future__ import annotations
 
 import logging
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any
 
-from sqlalchemy import ColumnElement, and_, case, delete, func, or_, select, update
+from sqlalchemy import (
+    ColumnElement,
+    and_,
+    case,
+    delete,
+    func,
+    or_,
+    select,
+    true,
+    update,
+)
 from sqlalchemy.dialects.postgresql import insert
 
 from auto_ontology.dal import schema as s
@@ -385,8 +395,12 @@ def _chunk_ids(document_ids: Sequence[str]) -> list[str]:
 # -- processing ---------------------------------------------------------------
 
 
-def claim_next_document(*, stale_after_seconds: float) -> dict[str, Any] | None:
+def claim_next_document(
+    *, stale_after_seconds: float, file_types: Collection[str] | None = None
+) -> dict[str, Any] | None:
     """Take the oldest document waiting to be processed, as ``parsing``.
+
+    Only one of *file_types*, when given.
 
     Waiting is ``queued``, or claimed by a worker whose last heartbeat is more
     than *stale_after_seconds* old. ``SKIP LOCKED``, so two workers never take
@@ -408,7 +422,8 @@ def claim_next_document(*, stale_after_seconds: float) -> dict[str, Any] | None:
                     s.document.c.heartbeat_at
                     < func.now() - timedelta(seconds=stale_after_seconds),
                 ),
-            )
+            ),
+            true() if file_types is None else s.document.c.file_type.in_(file_types),
         )
         .order_by(s.document.c.uploaded_at, s.document.c.id)
         .limit(1)

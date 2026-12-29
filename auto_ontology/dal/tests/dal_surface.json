@@ -157,7 +157,7 @@
     "DocumentInProgressError": "class(_DocumentConflictError)",
     "FailedDocument": "class(object)",
     "FinishedDocument": "class(object)",
-    "claim_next_document": "(*, stale_after_seconds: 'float') -> 'dict[str, Any] | None'",
+    "claim_next_document": "(*, stale_after_seconds: 'float', file_types: 'Collection[str] | None' = None) -> 'dict[str, Any] | None'",
     "create_document": "(*, document_id: 'str', database_name: 'str', name: 'str', file_name: 'str', file_type: 'str', size_bytes: 'int', sha256: 'str', uploaded_by: 'str | None', replace: 'bool') -> 'dict[str, Any]'",
     "delete_document": "(held: 'Mapping[str, Any]') -> 'DeletedDocument | None'",
     "fail_delete": "(held: 'Mapping[str, Any]', *, error: 'str') -> 'dict[str, Any] | None'",

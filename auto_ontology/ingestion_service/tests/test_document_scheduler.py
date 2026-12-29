@@ -11,16 +11,18 @@ The queue is a list and the ingest a function. The queue's own rules are in
 from __future__ import annotations
 
 import asyncio
+import functools
 import threading
 import time
 import uuid
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from auto_ontology.documents.model import FileType
 from auto_ontology.ingestion_service import document_scheduler as mod
 from auto_ontology.ingestion_service.document_files import document_path
 
@@ -32,16 +34,22 @@ class _Queue:
         self.beats = 0
         self.held = True
 
-    def add(self) -> dict[str, Any]:
-        document = {"id": str(uuid.uuid4()), "file_type": "txt"}
+    def add(self, file_type: str = "txt") -> dict[str, Any]:
+        document = {"id": str(uuid.uuid4()), "file_type": file_type}
         self.directory.mkdir(exist_ok=True)
         document_path(document).write_bytes(b"x")
         self.waiting.append(document)
         return document
 
-    def claim(self, *, stale_after_seconds: float) -> dict[str, Any] | None:
+    def claim(
+        self, *, stale_after_seconds: float, file_types: Collection[str] | None
+    ) -> dict[str, Any] | None:
         assert stale_after_seconds > mod.HEARTBEAT_INTERVAL.total_seconds()
-        return self.waiting.pop(0) if self.waiting else None
+        for document in self.waiting:
+            if file_types is None or document["file_type"] in file_types:
+                self.waiting.remove(document)
+                return document
+        return None
 
     def beat(self, _document: Mapping[str, Any]) -> bool:
         self.beats += 1
@@ -250,3 +258,50 @@ def test_an_upload_during_a_pass_is_taken(queue: _Queue) -> None:
         return done
 
     assert asyncio.run(scenario())
+
+
+def test_a_pdf_that_waits_does_not_hold_up_other_files(
+    queue: _Queue, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    release = threading.Event()
+    done: list[str] = []
+
+    def ingest(document: dict[str, Any], _path: Path) -> dict[str, Any]:
+        if document["file_type"] == "pdf":
+            release.wait(10)
+        done.append(document["file_type"])
+        return document
+
+    monkeypatch.setattr(
+        mod,
+        "DocumentScheduler",
+        functools.partial(mod.DocumentScheduler, ingest=ingest),
+    )
+    queue.add("pdf")
+    others = [str(file_type) for file_type in FileType if file_type is not FileType.PDF]
+
+    async def until(count: int) -> None:
+        async with asyncio.timeout(10):
+            while len(done) < count:
+                await asyncio.sleep(0.005)
+
+    async def scenario() -> None:
+        workers = mod.document_schedulers()
+        for worker in workers:
+            worker.start()
+        for file_type in others:
+            queue.add(file_type)
+        for worker in workers:
+            worker.trigger()
+        await until(len(others))
+        release.set()
+        await until(len(others) + 1)
+        for worker in workers:
+            await worker.stop()
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        release.set()
+
+    assert done == [*others, "pdf"]

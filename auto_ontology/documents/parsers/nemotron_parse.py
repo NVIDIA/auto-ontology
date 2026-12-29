@@ -58,6 +58,9 @@ PARSER_NAME = "nemotron-parse"
 MAX_IMAGE_SIZE = (1664, 2048)
 
 _ATTEMPTS = 4
+# A request that got no answer has already waited PARSE_TIMEOUT_SECONDS, so
+# more than one more try would hold up the queue for a service that is down.
+_TIMED_OUT_ATTEMPTS = 2
 # Being over a quota passes with time, and a quota is often counted per minute:
 # these attempts wait longer than one.
 _RATE_LIMITED_ATTEMPTS = 7
@@ -308,6 +311,8 @@ class ParseClient:
                 ) from exc
             except httpx.RequestError as exc:
                 problem = type(exc).__name__
+                if isinstance(exc, httpx.TimeoutException):
+                    attempts = _TIMED_OUT_ATTEMPTS
             else:
                 if response.is_success:
                     try:

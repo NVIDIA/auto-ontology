@@ -253,7 +253,7 @@ def scheduler() -> SimpleNamespace:
 def client(scheduler: SimpleNamespace, directory: Path, table: _Table) -> TestClient:
     app = FastAPI()
     app.include_router(router)
-    app.state.document_scheduler = scheduler
+    app.state.document_schedulers = (scheduler,)
     return TestClient(app)
 
 

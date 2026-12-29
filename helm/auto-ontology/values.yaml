@@ -71,7 +71,7 @@ parseModel: ""
 # Limits on uploaded documents. Empty means the default: 52428800 bytes (50 MB)
 # a file, 500 pages a pdf, 2000 passages a document, and 4294967296 bytes (4 GB)
 # of address space for the process that reads a file, which counts towards the
-# ingestion pod's memory.
+# ingestion pod's memory. A pdf and one other file can be read at the same time.
 documentsMaxUploadBytes: ""
 documentsMaxPdfPages: ""
 documentsMaxChunks: ""

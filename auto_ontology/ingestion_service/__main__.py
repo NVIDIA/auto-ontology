@@ -16,8 +16,9 @@ background schedulers via the app lifespan:
 * :class:`ConversationGraphScheduler` — builds the graphs of uploaded
   conversations, one at a time, triggerable via
   ``POST /conversations/graph/build``.
-* :class:`DocumentScheduler` — parses, chunks and embeds uploaded documents, one
-  at a time. The API server hands each file over through ``POST /documents``.
+* :class:`DocumentScheduler` — parses, chunks and embeds uploaded documents. One
+  takes the pdf files and one the others, each a file at a time. The API server
+  hands each file over through ``POST /documents``.
 * :class:`AppChatMemoryScheduler` — remembers the app's quiet chats and
   forgets deleted ones, when ``app_conversation_enabled`` is on. Runs every
   10 minutes and after every :class:`DataScheduler` pass.
@@ -58,7 +59,7 @@ from auto_ontology.ingestion_service.conversation_graph_scheduler import (  # no
 )
 from auto_ontology.ingestion_service.data_scheduler import DataScheduler  # noqa: E402
 from auto_ontology.ingestion_service.document_scheduler import (  # noqa: E402
-    DocumentScheduler,
+    document_schedulers,
 )
 from auto_ontology.infra.gateway_auth import (  # noqa: E402
     GatewayAuthMiddleware,
@@ -94,8 +95,8 @@ async def lifespan(app: FastAPI):
     conversation_graph_scheduler = ConversationGraphScheduler()
     app.state.conversation_graph_scheduler = conversation_graph_scheduler
     # Always on, for the same reason.
-    document_scheduler = DocumentScheduler()
-    app.state.document_scheduler = document_scheduler
+    documents = document_schedulers()
+    app.state.document_schedulers = documents
     # Always started, and idle while its flag is off: it reads the flag on
     # every pass, so turning it on needs no restart. Each ingest also runs it.
     app_chat_memory_scheduler = AppChatMemoryScheduler(
@@ -117,7 +118,8 @@ async def lifespan(app: FastAPI):
 
     data_scheduler.start()
     conversation_graph_scheduler.start()
-    document_scheduler.start()
+    for document_scheduler in documents:
+        document_scheduler.start()
     app_chat_memory_scheduler.start()
     slack_sync_scheduler.start()
     # Only start semantic compilation if it's enabled in settings. When a user
@@ -139,7 +141,8 @@ async def lifespan(app: FastAPI):
         await app_chat_memory_scheduler.stop()
         await slack_sync_scheduler.stop()
         await conversation_graph_scheduler.stop()
-        await document_scheduler.stop()
+        for document_scheduler in documents:
+            await document_scheduler.stop()
         await asyncio.to_thread(dispose_engine)
         logger.info("ingestion_service: shutting down")
 
@@ -166,9 +169,9 @@ def main() -> None:
         log_config=None,
     )
     graphs = getattr(app.state, "conversation_graph_scheduler", None)
-    documents = getattr(app.state, "document_scheduler", None)
+    documents = getattr(app.state, "document_schedulers", ())
     builds = graphs.builds_running if graphs is not None else 0
-    processing = documents is not None and documents.processing
+    processing = sum(scheduler.processing for scheduler in documents)
     if builds or processing:
         # The interpreter joins every thread before it exits, a build's and its
         # pool's alike, which would hold the restart for the rest of the build.
@@ -178,7 +181,7 @@ def main() -> None:
             "ingestion_service: exiting without %d graph build(s) and %d document(s) "
             "in flight",
             builds,
-            int(processing),
+            processing,
         )
         logging.shutdown()
         os._exit(0)

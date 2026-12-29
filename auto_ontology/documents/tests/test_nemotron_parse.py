@@ -141,17 +141,28 @@ def test_a_passing_failure_is_retried(status: int) -> None:
         assert client.read(_image())
 
 
-def test_a_dropped_connection_is_retried_then_reported() -> None:
+@pytest.mark.parametrize(
+    ("error", "attempts"),
+    [
+        (httpx.ReadError, nemotron_parse._ATTEMPTS),
+        # It has waited for the whole timeout each time.
+        (httpx.ReadTimeout, 2),
+        (httpx.ConnectTimeout, 2),
+    ],
+)
+def test_a_dropped_connection_is_retried_then_reported(
+    error: type[httpx.TransportError], attempts: int
+) -> None:
     calls = 0
 
     def handler(request: httpx.Request) -> httpx.Response:
         nonlocal calls
         calls += 1
-        raise httpx.ReadTimeout("slow", request=request)
+        raise error("slow", request=request)
 
     with _client(handler) as client, pytest.raises(PageReaderDownError):
         client.read(_image())
-    assert calls == nemotron_parse._ATTEMPTS
+    assert calls == attempts
 
 
 def test_an_undecodable_answer_is_retried_then_reported() -> None:
