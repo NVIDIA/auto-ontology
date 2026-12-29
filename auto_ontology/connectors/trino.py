@@ -145,11 +145,9 @@ def _parse_connection_string(connection_string: str) -> dict[str, Any]:
     """
     parsed = urlparse(connection_string)
     if parsed.scheme.split("+", 1)[0].lower() != "trino":
-        raise ValueError(f"Not a Trino URL: {connection_string}")
+        raise ValueError(f"Not a Trino URL (scheme {parsed.scheme!r})")
     if not parsed.hostname:
-        raise ValueError(
-            f"Invalid Trino connection string (missing host): {connection_string}"
-        )
+        raise ValueError("Invalid Trino connection string (missing host)")
 
     username = unquote(parsed.username or "")
     if not username:
