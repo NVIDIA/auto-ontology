@@ -364,6 +364,7 @@ class SlackApiClient:
             self._client.conversations_history,
             "messages",
             channel_id=channel_id,
+            inclusive=True,
             **params,
         ):
             if root.get("subtype") in SKIP_SUBTYPES:

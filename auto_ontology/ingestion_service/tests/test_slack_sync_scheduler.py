@@ -388,6 +388,18 @@ def test_a_thread_older_than_the_window_is_not_taken_for_deleted(world: _World) 
     assert ancient in world.cache["cs-1"]
 
 
+def test_a_sync_keeps_threads_newer_than_its_history_window(world: _World) -> None:
+    world.add_channel()
+    later = _NOW + timedelta(seconds=1)
+    newer = f"{later.timestamp():.6f}"
+    _pass(world, _FakeClient([_thread(_TS), _thread(newer)]), now=later)
+
+    # A worker with an earlier clock cannot see the newer thread in its scan.
+    _pass(world, _FakeClient([]), now=_NOW)
+
+    assert list(world.cache["cs-1"]) == [newer]
+
+
 def test_a_channel_the_bot_is_not_in_needs_an_invite_and_the_rest_go_on(
     world: _World,
 ) -> None:
