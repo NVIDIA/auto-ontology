@@ -248,7 +248,7 @@ def register(mcp: FastMCP, settings: Settings, client: httpx.AsyncClient) -> Non
     @mcp.tool(
         name="check_readiness",
         description=(
-            "Report whether this Auto Ontology deployment can answer questions at all: "
+            "Report readiness for database questions (not transcript-only questions): "
             "whether a catalog has been ingested, whether a live database "
             "connection exists to run SQL against, and whether the semantic "
             "layer has been compiled. All three are required.\n\n"

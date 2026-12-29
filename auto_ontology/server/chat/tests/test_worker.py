@@ -34,6 +34,7 @@ def _run_loop(
     *,
     evidence: str | None = None,
     user_id: str | None = "u1",
+    transcript_scope: str | None = None,
 ) -> dict:
     """Drive one ASK through ``_worker_loop`` and return the agent payload it built.
 
@@ -82,7 +83,14 @@ def _run_loop(
     )
 
     in_q = _FakeQueue(
-        [(worker_module._MSG_ASK, ("q", None, None, None, [], evidence, user_id))]
+        [
+            (
+                worker_module._MSG_TRANSCRIPT
+                if transcript_scope
+                else worker_module._MSG_ASK,
+                ("q", None, transcript_scope, None, [], evidence, user_id),
+            )
+        ]
     )
     worker_module._worker_loop(in_q, _FakeQueue())
     return captured
@@ -100,6 +108,22 @@ def test_worker_reresolves_connectors_before_building_the_payload(
     payload = _run_loop(monkeypatch, connector_batches=[[], ["healed-connector"]])
 
     assert payload["connectors"] == ["healed-connector"]
+
+
+def test_explicit_transcript_question_uses_only_named_memory(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        "auto_ontology.infra.feature_flags.is_flag_enabled", lambda _key: True
+    )
+    payload = _run_loop(monkeypatch, [["unused"]], transcript_scope="sessions")
+    assert payload["target_db"] == "sessions" and payload["user_id"] == "u1"
+    assert payload["conversation"] and payload["path_state"]["only_selected_memory"]
+    assert (
+        not payload["connectors"]
+        and not payload["information"]
+        and not payload["calculation"]
+    )
 
 
 def test_worker_reuses_the_boot_connectors_when_they_are_present(

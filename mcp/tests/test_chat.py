@@ -298,6 +298,34 @@ def test_sends_only_the_question_when_nothing_else_is_given() -> None:
     assert captured == {"question": "how many?"}
 
 
+def test_forwards_an_explicit_transcript_scope() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/api/chat/transcript-completions"
+        assert json.loads(request.content) == {
+            "question": "when?",
+            "conversation_scope": "meetings",
+        }
+        return httpx.Response(
+            200,
+            content=_sse({"type": "result", "answer": _ANSWER}).encode(),
+            headers={"content-type": "text/event-stream"},
+        )
+
+    _call(_server(handler), {"question": "when?", "conversation_scope": "meetings"})
+
+
+def test_missing_transcript_endpoint_does_not_retry_as_a_database_question() -> None:
+    paths: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        paths.append(request.url.path)
+        return httpx.Response(404, json={"detail": "Not Found"})
+
+    with pytest.raises(ToolError, match="HTTP 404"):
+        _call(_server(handler), {"question": "when?", "conversation_scope": "meetings"})
+    assert paths == ["/api/chat/transcript-completions"]
+
+
 def test_forwards_the_conversation_when_given() -> None:
     captured: dict[str, Any] = {}
 

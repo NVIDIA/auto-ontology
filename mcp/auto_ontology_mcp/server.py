@@ -63,11 +63,10 @@ check your assumptions after. A productive sequence is usually:
    not something to guess at.
 2. `ask_question` to get the answer.
 
-`check_readiness` answers a different question: whether this deployment can
-answer anything at all. A deployment with no database connection reads normally
-and still fails every question, so reach for it before a first question here, or
-when `ask_question` comes back empty — an empty answer is far more often a
-deployment that is not set up than a question that was misunderstood.
+`check_readiness` checks readiness for database questions. For a one-shot
+question about uploaded conversations, pass their exact `database_name` as
+`conversation_scope` to `ask_question`. This uses the signed-in caller's
+readable transcripts in that scope and does not require a SQL connection.
 
 Work through the semantic layer, not around it. `get_term_columns` tells you
 which physical columns a term stands for, `get_term_sql_attributes` and

@@ -84,9 +84,10 @@ from uuid import UUID
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import StreamingResponse
 
+from auto_ontology.conversations.store import owned_transcripts
 from auto_ontology.dal import datasources as datasources_dal
 from auto_ontology.dal.terms import semantic_layer_calculated
-from auto_ontology.infra.feature_flags import is_flag_enabled
+from auto_ontology.infra.feature_flags import CONVERSATION_ENABLED_KEY, is_flag_enabled
 from auto_ontology.retrieval.text_to_sql.visualization import (
     Visualization,
     analyze_and_visualize,
@@ -94,6 +95,7 @@ from auto_ontology.retrieval.text_to_sql.visualization import (
 from auto_ontology.server.chat.helpers import (
     NODE_LABELS,
     ChatRequest,
+    TranscriptQuestion,
     build_result_message,
 )
 from auto_ontology.server.chat.conversation_dal import (
@@ -579,20 +581,59 @@ async def chat_completions(
     runs the question statelessly: no history, no persisted turn, and no chart
     step (``_build_charts_event`` needs a conversation to save into).
     """
+    return await _start_chat(request, http_request, conversation_scope=None)
+
+
+@router.post(
+    "/chat/transcript-completions",
+    response_class=EventStreamResponse,
+    responses=SSE_RESPONSES,
+)
+async def transcript_completions(
+    request: TranscriptQuestion, http_request: Request
+) -> StreamingResponse:
+    """Answer from the signed-in caller's readable transcripts in one upload scope.
+
+    Streams the same events as chat, without SQL, an evidence override, or persisted chat history.
+    """
+    return await _start_chat(
+        ChatRequest(question=request.question),
+        http_request,
+        conversation_scope=request.conversation_scope,
+    )
+
+
+async def _start_chat(
+    request: ChatRequest, http_request: Request, *, conversation_scope: str | None
+) -> StreamingResponse:
     logger.info("Chat completions request: %s", request.model_dump())
 
-    # Block chat when the semantic layer hasn't been built — no connectors/graph
-    # run happens. The chat page gates on the status API; this is the backstop.
-    if not semantic_layer_calculated():
-        raise HTTPException(status_code=409, detail=_SEMANTIC_MISSING_MSG)
-
-    target_db = await asyncio.to_thread(_resolve_chat_target_db, request.target_db)
-
-    # Conversation persistence trusts identity forwarded by the private Next.js
-    # gateway; only calls that persist (i.e. carry a conversation_id) need it.
+    # An explicit transcript request uses its own source and readiness check.
     user_id = resolve_internal_user(
-        http_request, required=request.conversation_id is not None
+        http_request,
+        required=request.conversation_id is not None or conversation_scope is not None,
     )
+    if conversation_scope is not None:
+        target_db = conversation_scope
+        if not await asyncio.to_thread(is_flag_enabled, CONVERSATION_ENABLED_KEY):
+            raise HTTPException(
+                status_code=409, detail="Conversation memory is disabled."
+            )
+        try:
+            readable = await asyncio.to_thread(owned_transcripts, user_id, target_db)
+        except Exception as exc:
+            logger.exception("Could not read the requested conversation scope")
+            raise HTTPException(
+                status_code=503, detail="Conversation storage unavailable."
+            ) from exc
+        if not readable:
+            raise HTTPException(
+                status_code=404, detail="No readable transcripts in that scope."
+            )
+    else:
+        if not await asyncio.to_thread(semantic_layer_calculated):
+            raise HTTPException(status_code=409, detail=_SEMANTIC_MISSING_MSG)
+        target_db = await asyncio.to_thread(_resolve_chat_target_db, request.target_db)
     key = (
         f"{user_id}:{request.conversation_id}"
         if request.conversation_id is not None
@@ -680,6 +721,7 @@ async def chat_completions(
         conversation_history=conversation_history,
         evidence=request.evidence,
         user_id=user_id,
+        transcript_only=conversation_scope is not None,
     )
     threading.Thread(target=_pump, args=(slot,), daemon=True).start()
     asyncio.create_task(_watch_disconnect(http_request, slot))

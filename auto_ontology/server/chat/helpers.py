@@ -10,7 +10,7 @@ import json
 from typing import Any
 from uuid import UUID
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 # Re-exported so the router (and any other server-side consumer) can keep
 # importing NODE_LABELS from here. The dict itself now lives next to the
@@ -23,6 +23,7 @@ from auto_ontology.retrieval.text_to_sql.node_labels import NODE_LABELS
 __all__ = [
     "NODE_LABELS",
     "ChatRequest",
+    "TranscriptQuestion",
     "build_result_message",
     "charts_to_fenced_content",
     "stringify_sql_response",
@@ -62,6 +63,17 @@ class ChatRequest(BaseModel):
         description=(
             "Catalog database UUID or database name used to scope retrieval and SQL."
         ),
+    )
+
+
+class TranscriptQuestion(BaseModel):
+    """One-shot question about a named upload scope; no SQL or prior chat history."""
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    question: str = Field(min_length=1)
+    conversation_scope: str = Field(
+        min_length=1,
+        description="The exact database_name returned by the conversation upload.",
     )
 
 

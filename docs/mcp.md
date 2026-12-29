@@ -75,6 +75,8 @@ person who signed in.
 Then ask something like *"what does Auto-Ontology mean by an active customer, and how many
 were there last quarter?"*
 
+For a transcript question, pass `conversation_scope` to `ask_question` with the exact `database_name` from the upload. This reads only that scope, using the signed-in caller's access. `check_readiness` still reports database readiness.
+
 ## Sign-in
 
 Auto-Ontology is the authorization server. This server holds no client id, no client

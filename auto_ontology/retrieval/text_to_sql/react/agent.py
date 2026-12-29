@@ -122,6 +122,7 @@ class ReactSQLAgent(BaseAgent):
             ),
             memory_owner=state.get("memory_owner"),
             slack_memory=sources["conversation"]
+            and not path_state.get("only_selected_memory", False)
             and is_flag_enabled(SLACK_CONVERSATION_ENABLED_KEY),
             calculation_answers=sources["calculation"],
             information_answers=sources["information"],

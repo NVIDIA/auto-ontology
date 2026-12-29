@@ -7233,6 +7233,29 @@
         "title": "TermsPageResponse",
         "type": "object"
       },
+      "TranscriptQuestion": {
+        "additionalProperties": false,
+        "description": "One-shot question about a named upload scope; no SQL or prior chat history.",
+        "properties": {
+          "conversation_scope": {
+            "description": "The exact database_name returned by the conversation upload.",
+            "minLength": 1,
+            "title": "Conversation Scope",
+            "type": "string"
+          },
+          "question": {
+            "minLength": 1,
+            "title": "Question",
+            "type": "string"
+          }
+        },
+        "required": [
+          "question",
+          "conversation_scope"
+        ],
+        "title": "TranscriptQuestion",
+        "type": "object"
+      },
       "UpdateSlackChannel": {
         "properties": {
           "enabled": {
@@ -7728,6 +7751,48 @@
           }
         },
         "summary": "Chat Completions",
+        "tags": [
+          "chat"
+        ]
+      }
+    },
+    "/api/chat/transcript-completions": {
+      "post": {
+        "description": "Answer from the signed-in caller's readable transcripts in one upload scope.\n\nStreams the same events as chat, without SQL, an evidence override, or persisted chat history.",
+        "operationId": "transcript_completions_api_chat_transcript_completions_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TranscriptQuestion"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Server-sent events; the stream ends with `data: [DONE]`"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Transcript Completions",
         "tags": [
           "chat"
         ]
