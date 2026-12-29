@@ -65,6 +65,7 @@ class DuckDBDatabase(SQLDatabase):
     """
 
     supports_statement_timeout = True
+    parameter_placeholder = "?"
 
     def __init__(self, connection_string: str, *, read_only: bool = True) -> None:
         db_path = connection_string
@@ -82,6 +83,12 @@ class DuckDBDatabase(SQLDatabase):
             self._database_name,
             read_only,
         )
+
+    def relation_in_ingest_scope(self, schema: Optional[str], table: str) -> bool:
+        """Ingest scope: user schemas; information_schema is not listed."""
+        if not super().relation_in_ingest_scope(schema, table):
+            return False
+        return bool(schema) and schema.casefold() != "information_schema"
 
     @property
     def dialect(self) -> str:

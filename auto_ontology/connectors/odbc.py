@@ -76,14 +76,18 @@ import os
 import re
 import threading
 import time
-from typing import Any, Mapping, Optional
+from typing import Any, Callable, Mapping, Optional
 from urllib.parse import parse_qsl, unquote, urlparse
 
 import pandas as pd
 from sqlglot.dialects.dialect import Dialect
 
 from auto_ontology.catalog.constants import TableTypes
-from auto_ontology.connectors.base import SQLDatabase, StatementTimeout
+from auto_ontology.connectors.base import (
+    SQLDatabase,
+    StatementTimeout,
+    raise_if_cancelled,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -686,6 +690,8 @@ class ODBCDatabase(SQLDatabase):
     """
 
     supports_statement_timeout = True
+    parameter_placeholder = "?"
+    supports_cancel_check = True
     # SQL_ATTR_ACCESS_MODE is advisory: many drivers accept and ignore it, so
     # an engine-level refusal of writes cannot be promised.
     supports_read_only = False
@@ -806,7 +812,9 @@ class ODBCDatabase(SQLDatabase):
         )
         # (shown schema, table), exactly as listed, of tables with a NULL
         # TABLE_SCHEM: their shown schema is the catalog's name, not a schema.
-        self._standin_tables: set[tuple[str, str]] = set()
+        # None until a listing has run: before that, a shown schema naming
+        # the catalog cannot be told from a real schema of that name.
+        self._standin_tables: set[tuple[str, str]] | None = None
         # (when listed, rows) from the last SQLTables call; see _tables_listing.
         self._tables_cache: tuple[float, list[Any]] | None = None
         self._schema_filter = (
@@ -839,6 +847,49 @@ class ODBCDatabase(SQLDatabase):
     # ------------------------------------------------------------------
     # Properties
     # ------------------------------------------------------------------
+
+    def relation_in_ingest_scope(self, schema: Optional[str], table: str) -> bool:
+        """Ingest scope: _schema_ok, the predicate listing applies.
+
+        A driver with no schemas stores the catalog name as a stand-in
+        schema, and listing applies _schema_ok to that name. A stored
+        schema naming anything else is not that stand-in: qualify drops
+        it and the probe would read the bound catalog's table instead,
+        so it is out of scope. The same applies when the driver has
+        schemas but will not write them in statements, where qualify
+        drops the schema and the bare name resolves in the session's
+        default schema.
+
+        On a driver with schemas, a stored schema naming the catalog is
+        ambiguous until the table list loads: it is either the stand-in
+        shown for a schemaless table, which qualify drops, or a real
+        schema of that name, which qualify keeps. Guessing wrong probes
+        the other relation, so the identity must be known first, and a
+        case variant of a listed stand-in is not the listed identity.
+        """
+        if not super().relation_in_ingest_scope(schema, table):
+            return False
+        if not getattr(self, "_has_schemas", True):
+            catalog = getattr(self, "_catalog", "") or ""
+            if schema and not self._same_catalog(schema, catalog):
+                return False
+            return self._schema_ok(catalog)
+        if not getattr(self, "_schema_in_names", True):
+            return False
+        if not schema or not self._schema_ok(schema):
+            return False
+        catalog = getattr(self, "_catalog", "") or ""
+        if catalog and self._same_catalog(schema, catalog):
+            standins = getattr(self, "_standin_tables", None)
+            if standins is None:
+                return False
+            if (schema, table) not in standins and any(
+                shown.casefold() == schema.casefold()
+                and listed.casefold() == table.casefold()
+                for shown, listed in standins
+            ):
+                return False
+        return True
 
     @property
     def dialect(self) -> str:
@@ -1071,7 +1122,7 @@ class ODBCDatabase(SQLDatabase):
         engine that tells case apart ``Tax`` and ``tax`` are different tables. The
         clash check in :meth:`_table_rows` uses the same identity.
         """
-        if (schema, table) in self._standin_tables:
+        if self._standin_tables is not None and (schema, table) in self._standin_tables:
             return True
         return (
             not self._has_schemas
@@ -1089,6 +1140,7 @@ class ODBCDatabase(SQLDatabase):
         parameters: Optional[list] = None,
         *,
         timeout_s: float | None = None,
+        cancel_check: Callable[[], bool] | None = None,
     ) -> pd.DataFrame:
         """Execute a statement and return a DataFrame.
 
@@ -1105,6 +1157,7 @@ class ODBCDatabase(SQLDatabase):
             (the OpenLink UDA PostgreSQL agent answers ``IM001``) gets the
             statement cancelled (``SQLCancel``) from a timer instead.
         """
+        raise_if_cancelled(cancel_check)
         logger.debug("ODBC executing (→ DataFrame): %s", sql[:200])
         with self._lock:
             started = time.monotonic()
@@ -1145,6 +1198,7 @@ class ODBCDatabase(SQLDatabase):
                     )
                     timer.daemon = True
                     timer.start()
+                raise_if_cancelled(cancel_check)
                 if parameters:
                     cursor.execute(sql, parameters)
                 else:

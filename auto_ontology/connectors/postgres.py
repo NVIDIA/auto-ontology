@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import time
 import weakref
-from typing import Optional
+from typing import Callable, Optional
 from urllib.parse import unquote, urlparse
 
 import pandas as pd
@@ -18,7 +18,11 @@ from psycopg.rows import tuple_row
 from psycopg_pool import ConnectionPool
 
 from auto_ontology.catalog.constants import TableTypes
-from auto_ontology.connectors.base import SQLDatabase, StatementTimeout
+from auto_ontology.connectors.base import (
+    SQLDatabase,
+    StatementTimeout,
+    raise_if_cancelled,
+)
 
 # Key positions are produced with ``generate_series`` over the server's own
 # key-width limit and an array subscript, because ``CROSS JOIN LATERAL
@@ -118,6 +122,8 @@ class PostgresDatabase(SQLDatabase):
     """
 
     supports_statement_timeout = True
+    parameter_placeholder = "%s"
+    supports_cancel_check = True
     supports_read_only = True
 
     def __init__(
@@ -155,6 +161,22 @@ class PostgresDatabase(SQLDatabase):
         self._finalizer = weakref.finalize(self, self._pool.close)
         self._database_name: str = self.execute("SELECT current_database()").iloc[0, 0]
 
+    def relation_in_ingest_scope(self, schema: Optional[str], table: str) -> bool:
+        """Ingest scope: exact schema match, as the = ANY clause applies.
+
+        No casefolding: quoted "Public" and public are distinct schemas.
+        """
+        if not super().relation_in_ingest_scope(schema, table):
+            return False
+        if not schema:
+            return False
+        if schema is not None and (
+            schema in ("pg_catalog", "information_schema") or schema.startswith("pg_")
+        ):
+            return False
+        schemas = getattr(self, "_schemas", None)
+        return not schemas or schema in schemas
+
     @property
     def dialect(self) -> str:
         """Return this engine's sqlglot dialect name.
@@ -189,6 +211,7 @@ class PostgresDatabase(SQLDatabase):
         *,
         timeout_s: float | None = None,
         read_only: bool = False,
+        cancel_check: Callable[[], bool] | None = None,
     ) -> pd.DataFrame:
         """Run *sql*; with *timeout_s*, the server cancels it after that long.
 
@@ -202,6 +225,7 @@ class PostgresDatabase(SQLDatabase):
         Raises:
             StatementTimeout: the server cancelled the statement at the cap.
         """
+        raise_if_cancelled(cancel_check)
         settings: list[tuple[str, str]] = []
         if read_only:
             settings.append(("transaction_read_only", "on"))
@@ -209,6 +233,7 @@ class PostgresDatabase(SQLDatabase):
             settings.append(("statement_timeout", f"{max(1, int(timeout_s * 1000))}ms"))
         with self._pool.connection() as conn:
             if not settings:
+                raise_if_cancelled(cancel_check)
                 return _fetch_frame(conn, sql, parameters)
             started = time.monotonic()
             try:
@@ -220,6 +245,7 @@ class PostgresDatabase(SQLDatabase):
                         ),
                         tuple(value for _, value in settings),
                     )
+                    raise_if_cancelled(cancel_check)
                     return _fetch_frame(conn, sql, parameters)
             except psycopg.errors.QueryCanceled as exc:
                 # QueryCanceled also covers pg_cancel_backend(); only the

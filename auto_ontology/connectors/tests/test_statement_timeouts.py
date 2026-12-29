@@ -13,6 +13,7 @@ they send, plus a live Postgres check when a fixture database is reachable.
 
 from __future__ import annotations
 
+import inspect
 import os
 import sqlite3
 import threading
@@ -31,7 +32,11 @@ import snowflake.connector
 from pytest import MonkeyPatch
 
 from auto_ontology.connectors import heavydb as heavydb_module
-from auto_ontology.connectors.base import StatementTimeout
+from auto_ontology.connectors.base import (
+    StatementCancelled,
+    StatementTimeout,
+    StatementTimeoutUnavailable,
+)
 from auto_ontology.connectors.clickhouse import ClickHouseDatabase, ClickHouseError
 from auto_ontology.connectors.connection_string_factory import build_connection_string
 from auto_ontology.connectors.databricks import DatabricksDatabase
@@ -59,6 +64,19 @@ def test_every_registered_connector_supports_a_timeout() -> None:
         if getattr(cls, "supports_statement_timeout", False) is not True
     ]
     assert missing == []
+
+
+def test_required_timeout_advertisers_accept_the_argument() -> None:
+    """Guardrail capabilities are promises: a connector advertising a
+    required timeout must accept ``require_timeout`` (and a cap), and the
+    flag only makes sense alongside a statement timeout."""
+    for name, cls in CONNECTOR_REGISTRY.items():
+        if getattr(cls, "supports_required_timeout", False) is not True:
+            continue
+        assert cls.supports_statement_timeout is True, name
+        parameters = inspect.signature(cls.execute).parameters
+        assert "timeout_s" in parameters, name
+        assert "require_timeout" in parameters, name
 
 
 def test_timeout_message_is_not_mistaken_for_a_dead_connection() -> None:
@@ -430,6 +448,68 @@ def test_mysql_other_set_errors_are_not_swallowed(monkeypatch: MonkeyPatch) -> N
         database.execute("SELECT 1", timeout_s=30)
 
 
+def test_mysql_required_timeout_without_either_variable_raises(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    """A required cap must fail before the statement, never run uncapped."""
+    database, cursor = _fake_mysql(
+        monkeypatch, reject=("max_execution_time", "max_statement_time")
+    )
+
+    with pytest.raises(StatementTimeoutUnavailable):
+        database.execute("SELECT 1", timeout_s=30, require_timeout=True)
+    # The statement itself was never sent, only the two SET probes.
+    assert cursor.executed == []
+
+    # Cached: a second required call raises without probing again, while an
+    # unrequired call keeps the uncapped fallback.
+    attempted = len(cursor.attempted)
+    with pytest.raises(StatementTimeoutUnavailable):
+        database.execute("SELECT 2", timeout_s=30, require_timeout=True)
+    assert len(cursor.attempted) == attempted
+    database.execute("SELECT 3", timeout_s=30)
+    assert cursor.executed == [("SELECT 3", None)]
+
+
+def test_mysql_required_timeout_without_a_cap_is_a_caller_error(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    database, _ = _fake_mysql(monkeypatch)
+    with pytest.raises(ValueError, match="require_timeout"):
+        database.execute("SELECT 1", require_timeout=True)
+
+
+def test_mysql_cancel_on_entry_never_connects(monkeypatch: MonkeyPatch) -> None:
+    database, cursor = _fake_mysql(monkeypatch)
+    with pytest.raises(StatementCancelled):
+        database.execute("SELECT 1", cancel_check=lambda: True)
+    assert cursor.attempted == []
+
+
+def test_mysql_cancel_during_setup_never_sends_statement(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    """Setup (read-only, timeout) carries no parameters; a stop arriving
+    during it must still keep the caller's statement unsent."""
+    database, cursor = _fake_mysql(monkeypatch)
+    checks = {"n": 0}
+
+    def cancel_after_entry() -> bool:
+        checks["n"] += 1
+        return checks["n"] > 1
+
+    with pytest.raises(StatementCancelled):
+        database.execute(
+            "SELECT %s",
+            ["Active"],
+            timeout_s=30,
+            read_only=True,
+            cancel_check=cancel_after_entry,
+        )
+    assert all("SELECT %s" not in sql for sql, _ in cursor.executed)
+    assert cursor.executed  # setup did run
+
+
 def test_mysql_without_timeout_sends_no_setting(monkeypatch: MonkeyPatch) -> None:
     database, cursor = _fake_mysql(monkeypatch)
 
@@ -609,6 +689,39 @@ def test_trino_runs_uncapped_where_the_property_is_denied(
     assert sum("run uncapped" in r.getMessage() for r in caplog.records) == 1
 
 
+def test_trino_required_timeout_denied_raises_without_rerunning() -> None:
+    """A required cap must fail, not rerun uncapped; other callers keep
+    the fallback, and a later required call sends nothing at all."""
+    denied = _TrinoError(
+        "PERMISSION_DENIED",
+        "Access Denied: Cannot set system session property query_max_run_time",
+    )
+    fake = _TrinoConnection(
+        fail=lambda sql, properties: (
+            denied if "query_max_run_time" in properties else None
+        )
+    )
+    database = _trino(fake)
+
+    with pytest.raises(StatementTimeoutUnavailable):
+        database.execute("SELECT 1", timeout_s=30, require_timeout=True)
+    # Exactly one request: the refused one. No uncapped rerun.
+    assert len(fake.sent) == 1
+
+    # Denial is cached: required raises before sending, unrequired runs.
+    with pytest.raises(StatementTimeoutUnavailable):
+        database.execute("SELECT 2", timeout_s=30, require_timeout=True)
+    assert len(fake.sent) == 1
+    database.execute("SELECT 3", timeout_s=30)
+    assert [sql for sql, _ in fake.sent] == ["SELECT 1", "SELECT 3"]
+
+
+def test_trino_required_timeout_without_a_cap_is_a_caller_error() -> None:
+    database = _trino(_TrinoConnection())
+    with pytest.raises(ValueError, match="require_timeout"):
+        database.execute("SELECT 1", require_timeout=True)
+
+
 def test_trino_other_permission_errors_are_not_retried() -> None:
     denied = _TrinoError("PERMISSION_DENIED", "Access Denied: Cannot select from t")
     fake = _TrinoConnection(fail=lambda sql, properties: denied)
@@ -779,7 +892,7 @@ def test_snowflake_only_its_timeout_becomes_statement_timeout(
 ) -> None:
     database = SnowflakeDatabase("snowflake://u:p@acct?warehouse=WH&database=DB")
     error = snowflake.connector.errors.ProgrammingError(msg="failed", errno=errno)
-    monkeypatch.setattr(database, "_execute", lambda *args: _raise(error))
+    monkeypatch.setattr(database, "_execute", lambda *args, **kwargs: _raise(error))
 
     with pytest.raises(expected or snowflake.connector.errors.ProgrammingError):
         database.execute("SELECT 1", timeout_s=30)

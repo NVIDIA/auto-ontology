@@ -73,6 +73,7 @@ class SQLiteDatabase(SQLDatabase):
     """
 
     supports_statement_timeout = True
+    parameter_placeholder = "?"
     supports_read_only = True
 
     def __init__(self, connection_string: str) -> None:
@@ -106,6 +107,12 @@ class SQLiteDatabase(SQLDatabase):
             with self._conns_lock:
                 self._all_conns.append(conn)
         return conn
+
+    def relation_in_ingest_scope(self, schema: Optional[str], table: str) -> bool:
+        """Ingest scope: the main database only, as get_tables lists."""
+        if not super().relation_in_ingest_scope(schema, table):
+            return False
+        return schema in (None, "", "main")
 
     @property
     def dialect(self) -> str:
