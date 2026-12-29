@@ -137,12 +137,13 @@ class ReactSQLAgent(BaseAgent):
         ctx.dialect = getattr(connector, "dialect", None) or (
             dialects.pop() if len(dialects) == 1 else None
         )
+        dialect = ctx.dialect
         result = run_episode(
             state.get("reasoning_llm") or state["llm"],
             ctx,
             question=get_standalone_question(state),
             evidence=state.get("evidence"),
-            dialect=ctx.dialect,
+            dialect=dialect,
             mode=episode_mode(state.get("prediction_override")),
             custom_prompts=state.get("custom_prompts"),
             sql_examples=state.get("sql_examples"),

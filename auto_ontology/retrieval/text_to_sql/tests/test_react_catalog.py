@@ -290,13 +290,15 @@ def test_a_join_on_padded_values_is_shown_trimmed() -> None:
         "target_column": "PID",
     }
 
-    assert tool._hop_text(hop) == "main.M_Cast.PID = main.Person.PID"
+    assert tool._hop_text(hop) == 'main."M_Cast"."PID" = main."Person"."PID"'
     assert (
         tool._hop_text({**hop, "trim": True})
-        == "TRIM(main.M_Cast.PID) = TRIM(main.Person.PID)"
+        == 'TRIM(main."M_Cast"."PID") = TRIM(main."Person"."PID")'
     )
     typed = {**hop, "source_type": "varchar(20)", "target_type": "text", "trim": True}
-    assert tool._hop_text(typed) == "TRIM(main.M_Cast.PID) = TRIM(main.Person.PID)"
+    assert (
+        tool._hop_text(typed) == 'TRIM(main."M_Cast"."PID") = TRIM(main."Person"."PID")'
+    )
 
 
 _TEXT_TO_INTEGER = {
@@ -673,9 +675,9 @@ def test_composite_key_lines_quote_names_that_need_it() -> None:
     }
 
     assert tool._composite_key_lines(table) == [
-        '  PRIMARY KEY ("Order ID", Line)',
-        '  FOREIGN KEY ("Customer ID", Region) REFERENCES Customers '
-        '("Customer ID", Region)',
+        '  PRIMARY KEY ("Order ID", "Line")',
+        '  FOREIGN KEY ("Customer ID", "Region") REFERENCES "Customers" '
+        '("Customer ID", "Region")',
     ]
     # On MySQL double quotes make a string, so the connector's quote is used.
     table.update(name="Orders", columns=[])
