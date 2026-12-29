@@ -4136,9 +4136,9 @@
             "sample_values_complete": null,
             "semantic_fk": "public.customer.customer_id",
             "semantic_fk_parts": [
-              "public",
               "customer",
-              "customer_id"
+              "customer_id",
+              "public"
             ]
           },
           {
