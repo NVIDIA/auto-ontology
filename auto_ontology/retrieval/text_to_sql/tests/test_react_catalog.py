@@ -375,6 +375,50 @@ def test_the_first_route_is_kept_when_the_alternatives_do_not_fit(
     assert not ctx.was_shown("crm", far)
 
 
+def test_the_last_line_shortens_a_reducible_block_before_dropping_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(tool.config, "max_observation_chars", lambda: 200)
+    table, route, definition = "t" * 60, "r" * 100, "d" * 100
+    names = {definition: "ATTRIBUTE Revenue"}
+
+    text, kept = tool._cap(
+        [table, route, definition], {route: "r" * 20}, names, reducible={route}
+    )
+
+    assert kept == {table: table, route: "r" * 20}
+    assert "ATTRIBUTE Revenue" in text
+    assert len(text) <= 200
+
+
+def test_the_last_line_still_drops_a_block_that_is_not_reducible(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(tool.config, "max_observation_chars", lambda: 200)
+    table, wide, definition = "t" * 60, "w" * 100, "d" * 100
+    names = {definition: "ATTRIBUTE Revenue"}
+
+    _, kept = tool._cap([table, wide, definition], {wide: "w" * 20}, names)
+
+    assert kept == {table: table}
+
+
+def test_the_last_line_drops_a_block_whose_short_form_does_not_fit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(tool.config, "max_observation_chars", lambda: 200)
+    table, route, definition = "t" * 60, "r" * 100, "d" * 100
+    names = {definition: "ATTRIBUTE Revenue"}
+
+    text, kept = tool._cap(
+        [table, route, definition], {route: "r" * 90}, names, reducible={route}
+    )
+
+    assert kept == {table: table}
+    assert "1 join or similar lines" in text
+    assert len(text) <= 200
+
+
 @pytest.mark.parametrize(
     ("value", "routes"), [("", 1), ("0", 1), ("2", 2), ("9", 5), ("many", 1)]
 )

@@ -1106,6 +1106,7 @@ def _cap(
     names: dict[str, str] | None = None,
     also_found: list[str] | None = None,
     quiet: set[str] | None = None,
+    reducible: set[str] | None = None,
 ) -> tuple[str, dict[str, str]]:
     """Join *blocks* in order within the observation limit, dropping repeats.
 
@@ -1122,12 +1123,14 @@ def _cap(
     block in *quiet* is left out without a mention. The last line counts
     against the limit: blocks are dropped from the end to make room for it, and
     when it alone is longer than the limit it is cut to fit, so the result
-    never exceeds the limit.
+    never exceeds the limit. A block in *reducible* gives way to its *shorter*
+    form there, when that fits, before it is dropped.
     """
     limit = config.max_observation_chars()
     shorter = shorter or {}
     names = names or {}
     quiet = quiet or set()
+    reducible = reducible or set()
     out: list[tuple[str, str]] = []
     seen: set[str] = set()
     used = 0
@@ -1158,7 +1161,13 @@ def _cap(
     while out and used + len(_missed_line(missed, unnamed)) > limit:
         shown, block = out.pop()
         used -= len(shown) + 2
-        miss(block)
+        short = shorter.get(block, "") if block in reducible else ""
+        room = limit - used - len(_missed_line(missed, unnamed))
+        if short and len(short) < len(shown) and len(short) + 2 <= room:
+            out.append((short, block))
+            used += len(short) + 2
+        else:
+            miss(block)
     note = _truncate_note(_missed_line(missed, unnamed), limit)
     text = "\n\n".join([shown for shown, _ in out] + ([note] if note else []))
     return text, {block: shown for shown, block in out}
@@ -1307,19 +1316,19 @@ def retrieve(ctx: ToolContext, query: str, kinds: list[str] | None = None) -> st
         )
         for t in new_tables
     }
-    short_blocks.update(
-        {
-            route.line: route.first_line
-            for route in join_routes
-            if route.line != route.first_line
-        }
-    )
+    first_routes = {
+        route.line: route.first_line
+        for route in join_routes
+        if route.line != route.first_line
+    }
+    short_blocks.update(first_routes)
     result, kept = _cap(
         [block for block, _ in named],
         short_blocks,
         block_names,
         past_limit,
         quiet={block for block, _ in earlier},
+        reducible=set(first_routes),
     )
     # Only a table shown in full counts as seen; one the limit cut or shortened
     # must come back in full when a later search finds it again.
