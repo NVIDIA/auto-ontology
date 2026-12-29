@@ -20,10 +20,12 @@ from __future__ import annotations
 import os
 import sqlite3
 import uuid
+from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from pathlib import Path
-from threading import Barrier
+from threading import Barrier, Event
+from typing import Any
 
 import pytest
 
@@ -727,10 +729,28 @@ def test_profiled_composite_key_reaches_both_catalog_views(
     assert d.fetch_tables_by_ids([table_id])[0]["profiled_key"] is None
 
 
-@pytest.mark.parametrize("change", ["duplicate", "empty"])
-def test_reprofile_with_an_older_table_snapshot_clears_invalid_hint(
-    world: World, tmp_path: Path, change: str
-) -> None:
+def test_catalog_edits_do_not_expose_or_replace_a_key_refresh(world: World) -> None:
+    tid = world.table("stock")
+    world.column("stock", "item", 1)
+    world.column("stock", "region", 2)
+    refresh_id = d.begin_profiled_key_refresh(tid)
+    assert refresh_id is not None
+    result = d.patch_catalog_node(
+        tid, {"description": "Stock", "profiled_key_refresh_id": "other"}
+    )
+    assert result["props"]["description"] == "Stock"
+    assert "profiled_key_refresh_id" not in result["props"]
+    assert "profiled_key_refresh_id" not in d.fetch_item_by_id(tid, "Table")
+    d.store_profiled_key(tid, ["item", "region"], refresh_id=refresh_id)
+    assert d.fetch_tables_by_ids([tid])[0]["profiled_key"] == ["item", "region"]
+
+
+_StockProfile = tuple[sqlite3.Connection, Callable[[], list[str] | None]]
+
+
+@pytest.fixture
+def stock_profile(world: World, tmp_path: Path) -> Iterator[_StockProfile]:
+    """Every pass starts with the same catalog snapshot, taken before any key."""
     from auto_ontology.connectors.sqlite import SQLiteDatabase
     from auto_ontology.semantic.visit_enter import calculate_columns_profiling
 
@@ -760,15 +780,69 @@ def test_reprofile_with_an_older_table_snapshot_clears_invalid_hint(
             "CREATE TABLE stock (item INTEGER, region INTEGER);"
             "INSERT INTO stock VALUES (1,1),(1,2),(2,1),(2,2);"
         )
-        assert profile() == ["item", "region"]
         assert not table["profiled_key"]
-        db.execute(
-            "DELETE FROM stock"
-            if change == "empty"
-            else "INSERT INTO stock VALUES (1,1)"
-        )
+        yield db, profile
+
+
+@pytest.mark.parametrize("change", ["duplicate", "empty"])
+def test_reprofile_with_an_older_table_snapshot_clears_invalid_hint(
+    stock_profile: _StockProfile,
+    change: str,
+) -> None:
+    db, profile = stock_profile
+    assert profile() == ["item", "region"]
+    db.execute(
+        "DELETE FROM stock" if change == "empty" else "INSERT INTO stock VALUES (1,1)"
+    )
+    db.commit()
+    assert profile() is None
+
+
+@pytest.mark.parametrize(
+    "change", ["duplicate", "empty", "cold_duplicate", "repair", "unchanged"]
+)
+def test_late_profile_cannot_replace_a_newer_key_decision(
+    stock_profile: _StockProfile,
+    monkeypatch: pytest.MonkeyPatch,
+    change: str,
+) -> None:
+    from auto_ontology.semantic import visit_enter
+
+    db, profile = stock_profile
+    key = ["item", "region"]
+    if change != "cold_duplicate":
+        assert profile() == key
+    if change == "repair":
+        db.execute("INSERT INTO stock VALUES (1,1)")
         db.commit()
-        assert profile() is None
+
+    checked, resume = Event(), Event()
+    verify = visit_enter._confirmed_composite_key
+
+    def pause_after_check(*args: Any, **kwargs: Any) -> list[str] | None:
+        result = verify(*args, **kwargs)
+        if not checked.is_set():
+            checked.set()
+            assert resume.wait(timeout=15)
+        return result
+
+    monkeypatch.setattr(visit_enter, "_confirmed_composite_key", pause_after_check)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        older = pool.submit(profile)
+        try:
+            assert checked.wait(timeout=15)
+            if change == "empty":
+                db.execute("DELETE FROM stock")
+            elif change == "repair":
+                db.execute("DELETE FROM stock WHERE rowid = 5")
+            elif change != "unchanged":
+                db.execute("INSERT INTO stock VALUES (1,1)")
+            db.commit()
+            latest = profile()
+            assert latest == (key if change in {"repair", "unchanged"} else None)
+        finally:
+            resume.set()
+        assert older.result(timeout=15) == latest
 
 
 @pytest.mark.parametrize("last_row", [(0, "W"), (501, None)])

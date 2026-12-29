@@ -33,6 +33,7 @@ from auto_ontology.connectors.db_errors import (
 )
 from auto_ontology.dal.attributes import merge_column_attribute
 from auto_ontology.dal.datasources import (
+    begin_profiled_key_refresh,
     clear_column_values,
     mark_table_as_junction,
     set_not_useful_columns,
@@ -1607,6 +1608,10 @@ def _profile_columns(
     else:
         select_list = "*"
 
+    # Order refreshes before any source read. A later pass can invalidate a
+    # key even when both passes started with an empty catalog hint.
+    refresh_id = begin_profiled_key_refresh(table["id"]) if profile_uniqueness else None
+
     # A random sample reads the whole table on some engines, so it runs under
     # the switch that gates the other unbounded reads.
     with _phase("sampling"):
@@ -1642,8 +1647,8 @@ def _profile_columns(
         _sampling_breaker.record_success(connector)
 
         if df is None or df.empty:
-            if profile_uniqueness and "profiled_key" in table:
-                store_profiled_key(table["id"], None)
+            if refresh_id is not None and "profiled_key" in table:
+                store_profiled_key(table["id"], None, refresh_id=refresh_id)
             return {}
     # A sample shorter than the cap is the whole table. A percentage sample can
     # fall short of the cap, but is taken only from a table larger than it.
@@ -2057,8 +2062,8 @@ def _profile_columns(
         with write_transaction():
             # The catalog snapshot can predate another profiling pass. A null
             # hint in that snapshot does not mean there is nothing to clear.
-            if key or "profiled_key" in table:
-                store_profiled_key(table_id, key)
+            if refresh_id is not None and (key or "profiled_key" in table):
+                store_profiled_key(table_id, key, refresh_id=refresh_id)
             store_column_uniqueness(table_id, uniqueness)
             store_column_distinct_ratios(table_id, distinct_ratios)
     if detect_date_formats:

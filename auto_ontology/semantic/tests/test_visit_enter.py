@@ -52,6 +52,14 @@ def mock_write_transaction() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def key_refresh(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        "auto_ontology.semantic.visit_enter.begin_profiled_key_refresh",
+        lambda table_id: "refresh",
+    )
+
+
+@pytest.fixture(autouse=True)
 def store_distinct_ratios():
     with patch(
         "auto_ontology.semantic.visit_enter.store_column_distinct_ratios"
@@ -3431,7 +3439,9 @@ def test_three_columns_are_needed_to_identify_a_row(
             capture_sample_values=False,
             detect_date_formats=False,
         )
-    store_key.assert_called_once_with("s", ["item", "site", "bin"])
+    store_key.assert_called_once_with(
+        "s", ["item", "site", "bin"], refresh_id="refresh"
+    )
     assert connector.execute.call_count == 2
 
 
@@ -3478,7 +3488,7 @@ def test_a_null_beyond_the_sample_disqualifies_a_single_key_and_anchor(
             detect_date_formats=False,
         )
     assert unique.call_args.args[1]["serial_no"] is True
-    store_key.assert_called_once_with("s", ["item", "site"])
+    store_key.assert_called_once_with("s", ["item", "site"], refresh_id="refresh")
     assert connector.execute.call_count == 3
 
 

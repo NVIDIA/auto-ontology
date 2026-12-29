@@ -60,6 +60,7 @@ from sqlalchemy.exc import IntegrityError  # noqa: E402
 
 from auto_ontology.dal import schema as s  # noqa: E402
 from auto_ontology.dal.datasources import (  # noqa: E402
+    begin_profiled_key_refresh,
     fetch_tables_by_ids,
     store_profiled_key,
 )
@@ -1077,7 +1078,9 @@ def test_pii_tagged_column_ids_returns_only_labelled_columns(
 
 def test_retrieval_hides_a_profiled_key_before_pii_cleanup(tagged: Tagged) -> None:
     email = _add(s.catalog_column, table_id=tagged.table, name="email")
-    store_profiled_key(tagged.table, ["email", "total"])
+    refresh_id = begin_profiled_key_refresh(tagged.table)
+    assert refresh_id is not None
+    store_profiled_key(tagged.table, ["email", "total"], refresh_id=refresh_id)
     pii = get_or_create_tag(name=PII_TAG_NAME)["id"]
     unrelated = _add(s.catalog_column, table_id=tagged.table, name="other")
     attach_tag(tag_id=pii, kind=TARGET_COLUMN, item_id=unrelated)
@@ -1107,6 +1110,8 @@ def test_clear_values_of_pii_columns_clears_tagged_columns_once(
         .where(s.catalog_table.c.id == tagged.table)
         .values(profiled_key=["email", "status"])
     )
+    refresh_id = begin_profiled_key_refresh(tagged.table)
+    assert refresh_id is not None
     tagged.label(column_id=email)
 
     assert clear_values_of_pii_columns() == 1
@@ -1115,7 +1120,7 @@ def test_clear_values_of_pii_columns_clears_tagged_columns_once(
     )
     assert store().query_read(table_key)[0]["profiled_key"] is None
     # A profiler that sampled before the tag was applied finishes after cleanup.
-    store_profiled_key(tagged.table, ["email", "status"])
+    store_profiled_key(tagged.table, ["email", "status"], refresh_id=refresh_id)
     assert store().query_read(table_key)[0]["profiled_key"] is None
 
     rows = {

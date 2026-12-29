@@ -72,6 +72,14 @@ _NODE_TABLES = {
     "Column": s.catalog_column,
 }
 
+# Refresh ownership is internal to profiling. A catalog edit cannot replace it.
+_NODE_PROPERTIES = {
+    label: tuple(
+        c for c in table.c if c is not s.catalog_table.c.profiled_key_refresh_id
+    )
+    for label, table in _NODE_TABLES.items()
+}
+
 
 def _catalog_join():
     """Column → Table → Schema → Database."""
@@ -662,10 +670,28 @@ def replace_column_descriptions(
     return names
 
 
-def store_profiled_key(table_id: str, names: list[str] | None) -> None:
-    """Replace the last verified composite key without changing declared keys."""
+def begin_profiled_key_refresh(table_id: str) -> str | None:
+    """Claim this table's key refresh before reading the source, if it still exists."""
+    table = s.catalog_table
+    rows = store().query_write(
+        update(table)
+        .where(table.c.id == table_id)
+        .values(profiled_key_refresh_id=func.gen_random_uuid().cast(Text))
+        .returning(table.c.profiled_key_refresh_id)
+    )
+    return rows[0]["profiled_key_refresh_id"] if rows else None
+
+
+def store_profiled_key(
+    table_id: str, names: list[str] | None, *, refresh_id: str
+) -> None:
+    """Publish or clear a key only if no newer refresh has claimed this table."""
     from auto_ontology.dal.pii import pii_tagged_column_ids
 
+    current = and_(
+        s.catalog_table.c.id == table_id,
+        s.catalog_table.c.profiled_key_refresh_id == refresh_id,
+    )
     with write_transaction():
         if names:
             # Serialize with PII cleanup, then recheck eligibility in a fresh
@@ -675,16 +701,14 @@ def store_profiled_key(table_id: str, names: list[str] | None) -> None:
                 .join(
                     s.catalog_table, s.catalog_column.c.table_id == s.catalog_table.c.id
                 )
-                .where(
-                    s.catalog_table.c.id == table_id, s.catalog_column.c.name.in_(names)
-                )
+                .where(current, s.catalog_column.c.name.in_(names))
                 .with_for_update(of=s.catalog_table, key_share=True)
             )
             if len(members) != len(names) or pii_tagged_column_ids(
                 [str(row["id"]) for row in members]
             ):
                 names = None
-        statement = update(s.catalog_table).where(s.catalog_table.c.id == table_id)
+        statement = update(s.catalog_table).where(current)
         if not names:
             # A profile without a key is common. Don't rewrite an empty row.
             statement = statement.where(s.catalog_table.c.profiled_key.is_not(None))
@@ -976,7 +1000,7 @@ def patch_catalog_node(
     that becomes NULL — clearing the samples is what an empty patch means.
     """
     for label, table in _NODE_TABLES.items():
-        columns = {c.name for c in table.columns}
+        columns = {c.name for c in _NODE_PROPERTIES[label]}
         values = {k: v for k, v in properties.items() if k in columns and k != "id"}
         if isinstance(values.get("sample_values"), list):
             values["sample_values"] = dump_sample_values(values["sample_values"])
@@ -987,7 +1011,11 @@ def patch_catalog_node(
             store().query_write(
                 update(table).where(table.c.id == node_id).values(**values)
             )
-        props = dict(store().query_read(select(table).where(table.c.id == node_id))[0])
+        props = dict(
+            store().query_read(
+                select(*_NODE_PROPERTIES[label]).where(table.c.id == node_id)
+            )[0]
+        )
         return {"id": node_id, "label": label, "props": props}
     return None
 
@@ -1008,7 +1036,9 @@ def fetch_node_properties_by_id(id: str, label: str | list[str]) -> dict | None:
 
     for candidate in labels:
         table = _NODE_TABLES[candidate]
-        rows = store().query_read(select(table).where(table.c.id == id))
+        rows = store().query_read(
+            select(*_NODE_PROPERTIES[candidate]).where(table.c.id == id)
+        )
         if rows:
             props = dict(rows[0])
             props["label"] = candidate

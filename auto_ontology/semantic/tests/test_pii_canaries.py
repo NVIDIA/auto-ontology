@@ -33,6 +33,8 @@ STALE_CANARY = "pii-canary-stale-41d2"
 
 _MODULE = "auto_ontology.semantic.visit_enter"
 _SINKS = (
+    "begin_profiled_key_refresh",
+    "store_profiled_key",
     "store_column_sample_values",
     "store_column_distinct_values",
     "store_column_uniqueness",

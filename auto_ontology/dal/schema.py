@@ -248,6 +248,8 @@ catalog_table = Table(
     # A key verified against the data during profiling. Keep it out of the
     # declared pk used by schema export, FK discovery and prediction.
     Column("profiled_key", ARRAY(Text), nullable=True),
+    # The latest refresh owns publication, even when it found no key.
+    Column("profiled_key_refresh_id", Text, nullable=True),
     # Partition column names, as catalog ingestion last read them from the
     # warehouse. NULL is "not settled" and an empty array "settled, not
     # partitioned"; the two are kept apart on purpose. A text[] for the same
