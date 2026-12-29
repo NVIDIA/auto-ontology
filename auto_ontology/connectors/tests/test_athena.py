@@ -10,13 +10,18 @@ client, so no account, workgroup or bucket has to exist.
 
 from __future__ import annotations
 
+import enum
 import logging
+import sys
 import traceback
+import uuid
 from collections.abc import Iterator
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
+from unittest.mock import patch
 from urllib.parse import quote
 
 import numpy as np
@@ -28,18 +33,23 @@ from botocore.exceptions import (
     ConnectionClosedError,
     ConnectTimeoutError,
     CredentialRetrievalError,
+    EndpointConnectionError,
+    HTTPClientError,
     MetadataRetrievalError,
     NoCredentialsError,
     PartialCredentialsError,
     ProfileNotFound,
+    ProxyConnectionError,
     ReadTimeoutError,
     RefreshWithMFAUnsupportedError,
+    SSLError,
     SSOError,
     SSOTokenLoadError,
     TokenRetrievalError,
     UnauthorizedSSOTokenError,
     UnknownServiceError,
 )
+from sqlglot import exp
 
 from auto_ontology.connectors import athena
 from auto_ontology.connectors.athena import (
@@ -53,7 +63,10 @@ from auto_ontology.connectors.athena import (
 )
 from auto_ontology.connectors.base import StatementTimeout
 from auto_ontology.connectors.connection_string_factory import build_connection_string
-from auto_ontology.connectors.db_errors import is_infrastructure_error
+from auto_ontology.connectors.db_errors import (
+    is_infrastructure_error,
+    is_resource_exhausted,
+)
 from auto_ontology.connectors.registry import (
     CONNECTOR_REGISTRY,
     redact_connection_string,
@@ -369,6 +382,51 @@ def test_an_endpoint_override_that_hides_its_host_is_refused(endpoint: str) -> N
     ``evil.invalid``."""
     with pytest.raises(ValueError, match="must not contain a backslash"):
         _parse_connection_string(f"{URL}?endpoint_url={quote(endpoint, safe='')}")
+
+
+@pytest.mark.parametrize("character", ["%0A", "%0D", "%20", "%09", "%00", "%7F"])
+@pytest.mark.parametrize(
+    ("url", "setting"),
+    [
+        ("athena://AKIA{}HIDDEN:s3cr3t@us-east-1", "access key ID"),
+        ("athena://AKIAEXAMPLE:HIDDEN{}s3cr3t@us-east-1", "secret access key"),
+        (
+            "athena://ASIAEXAMPLE:s3cr3t@us-east-1?session_token=HIDDEN{}REST",
+            "session_token",
+        ),
+    ],
+)
+def test_a_credential_with_whitespace_or_control_characters_is_refused(
+    url: str, setting: str, character: str
+) -> None:
+    """The HTTP client would refuse the header and quote it in its error."""
+    with pytest.raises(ValueError, match=setting) as caught:
+        AthenaDatabase(url.format(character))
+
+    message = str(caught.value)
+    assert not any(part in message for part in ("HIDDEN", "s3cr3t", "REST", "AKIA"))
+
+
+@pytest.mark.parametrize("token", ["HIDDEN+", "+HIDDEN", "HIDDEN%20", "%0AHIDDEN"])
+def test_whitespace_at_either_end_of_a_session_token_is_not_trimmed_away(
+    token: str,
+) -> None:
+    """An unencoded + is read as a space. Trimmed, the token would be a wrong one,
+    and AWS's answer would not say why."""
+    with pytest.raises(ValueError, match="session_token.*Percent-encode") as caught:
+        _parse_connection_string(
+            f"athena://ASIAEXAMPLE:secret@us-east-1?session_token={token}"
+        )
+
+    assert "HIDDEN" not in str(caught.value)
+
+
+def test_an_encoded_plus_in_a_session_token_is_kept() -> None:
+    settings = _parse_connection_string(
+        "athena://ASIAEXAMPLE:secret@us-east-1?session_token=%2Bto%2Bken%2B"
+    )
+
+    assert settings["session_token"] == "+to+ken+"
 
 
 def test_output_location_must_be_s3() -> None:
@@ -726,9 +784,115 @@ def test_literals_cover_dates_and_nulls() -> None:
 def test_numpy_scalars_are_literals_of_their_own_type() -> None:
     """A value read out of a DataFrame is a numpy scalar, not an ``int``."""
     assert _literal(np.int64(5)) == "5"
-    assert _literal(np.float32(0.5)) == "0.5"
-    assert _literal(np.float64(1.5)) == "1.5"
+    assert _literal(np.float32(0.5)) == "0.5E0"
+    assert _literal(np.float64(1.5)) == "1.5E0"
     assert _literal(np.bool_(True)) == "true"
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        (1.0, "1.0E0"),
+        (0.1, "0.1E0"),
+        (-0.0, "-0.0E0"),
+        (1.5e-7, "1.5E-07"),
+        (1e16, "1E+16"),
+        (5e-324, "5E-324"),
+        (1.7976931348623157e308, "1.7976931348623157E+308"),
+    ],
+)
+def test_a_float_is_written_so_the_engine_reads_a_double(
+    value: float, expected: str
+) -> None:
+    """Without an exponent it reads a DECIMAL, and ``? / 3`` changes meaning."""
+    assert _literal(value) == expected
+    # ``repr`` tells -0.0 from 0.0.
+    assert repr(float(expected)) == repr(value)
+
+
+class _Region(str, enum.Enum):
+    SOUTH = "south"
+
+
+class _Level(enum.IntEnum):
+    HIGH = 3
+
+
+class _Day(enum.Enum):
+    FIRST = date(2026, 1, 2)
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        (b"a\xff", "X'61FF'"),
+        (b"", "X''"),
+        (bytearray(b"abc"), "X'616263'"),
+        (memoryview(b"abcd")[::2], "X'6163'"),
+        (time(3, 4, 5), "TIME '03:04:05.000'"),
+        (time(3, 4, 5, 123456), "TIME '03:04:05.123456'"),
+        (
+            uuid.UUID("12345678-1234-5678-1234-567812345678"),
+            "UUID '12345678-1234-5678-1234-567812345678'",
+        ),
+        (_Region.SOUTH, "'south'"),
+        (_Level.HIGH, "3"),
+        (_Day.FIRST, "DATE '2026-01-02'"),
+        (np.str_("o'brien"), "'o''brien'"),
+    ],
+)
+def test_a_value_is_written_as_a_literal_of_its_own_type(
+    value: object, expected: str
+) -> None:
+    assert _literal(value) == expected
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        ["HIDDEN"],
+        ("HIDDEN",),
+        {"HIDDEN": 1},
+        {"HIDDEN"},
+        np.array(["HIDDEN"]),
+        pd.Series(["HIDDEN"]),
+        timedelta(seconds=5),
+        1 + 2j,
+        object(),
+    ],
+    ids=lambda value: type(value).__name__,
+)
+def test_a_value_of_a_type_with_no_literal_is_refused(value: object) -> None:
+    """Its Python text would be compared as a string, and match nothing."""
+    with pytest.raises(TypeError, match=type(value).__name__) as caught:
+        _literal(value)
+
+    assert "HIDDEN" not in str(caught.value)
+
+
+def test_a_numpy_timedelta_is_refused_and_not_sent_as_a_number() -> None:
+    with pytest.raises(TypeError, match="Timedelta"):
+        _literal(np.timedelta64(5, "s"))
+
+    assert _literal(np.timedelta64("NaT", "s")) == "NULL"
+
+
+def test_a_time_of_day_with_a_zone_is_refused() -> None:
+    with pytest.raises(ValueError, match="time zone"):
+        _literal(time(3, 4, tzinfo=timezone.utc))
+
+
+@pytest.mark.parametrize(
+    ("parameters", "sent"),
+    [(np.array([1, 2]), ["1", "2"]), (np.array([]), None), ([], None), (None, None)],
+)
+def test_parameters_may_be_an_array(parameters: Any, sent: list[str] | None) -> None:
+    database = AthenaDatabase(URL)
+    fake = _wire(database)
+
+    database.execute("SELECT 1", parameters)
+
+    assert fake.started[0].get("ExecutionParameters") == sent
 
 
 def test_a_missing_value_from_a_frame_is_null() -> None:
@@ -1002,6 +1166,57 @@ def test_every_result_page_is_read() -> None:
     ]
 
 
+def test_a_header_that_comes_after_an_empty_page_is_not_data() -> None:
+    database = AthenaDatabase(URL)
+    fake = _wire(database)
+    columns = [("name", "varchar")]
+    fake.pages = [
+        _page(columns, [], header=False),
+        _page(columns, [["ada"]]),
+        # Only the first row can be the header; a later one like it is data.
+        _page(columns, [["name"]], header=False),
+    ]
+
+    frame = database.execute("SELECT name FROM people")
+
+    assert frame["name"].tolist() == ["ada", "name"]
+
+
+@pytest.mark.parametrize("kind", ["double", "real"])
+@pytest.mark.parametrize(
+    ("cells", "dtype", "expected"),
+    [
+        (["1.5", None, "NaN"], object, "[1.5, None, nan]"),
+        ([None, "NaN"], object, "[None, nan]"),
+        ([None, None], object, "[None, None]"),
+        (["NaN", "NaN"], float, "[nan, nan]"),
+        (["1.5", "NaN"], float, "[1.5, nan]"),
+        # Without a NaN beside it, a NULL is pandas' own missing value.
+        (["1.5", None], float, "[1.5, nan]"),
+        (["1.5", "Infinity"], float, "[1.5, inf]"),
+    ],
+)
+def test_a_null_beside_a_nan_can_be_told_from_it(
+    cells: list[str | None], dtype: type, expected: str, kind: str
+) -> None:
+    database = AthenaDatabase(URL)
+    fake = _wire(database)
+    fake.pages = [_page([("ratio", kind)], [[cell] for cell in cells])]
+
+    frame = database.execute("SELECT ratio FROM t")
+
+    assert frame["ratio"].dtype == dtype
+    assert str(frame["ratio"].tolist()) == expected
+
+
+def test_a_row_with_fewer_cells_than_columns_is_filled_with_nulls() -> None:
+    database = AthenaDatabase(URL)
+    fake = _wire(database)
+    fake.pages = [_page([("a", "varchar"), ("b", "varchar")], [["x"]])]
+
+    assert database.execute("SELECT a, b FROM t").iloc[0].tolist() == ["x", None]
+
+
 def test_an_empty_select_keeps_its_columns() -> None:
     database = AthenaDatabase(URL)
     fake = _wire(database)
@@ -1223,6 +1438,208 @@ def test_a_cancelled_statement_is_an_error() -> None:
 
     with pytest.raises(AthenaQueryError, match="Bytes scanned limit"):
         database.execute("SELECT * FROM huge")
+
+
+def _error_of(state: str, status: dict[str, Any]) -> AthenaQueryError:
+    database = AthenaDatabase(URL)
+    fake = _wire(database)
+    fake.states = [state]
+    fake.status = status
+    with pytest.raises(AthenaQueryError) as caught:
+        database.execute("SELECT * FROM huge", timeout_s=3600)
+    return caught.value
+
+
+@pytest.mark.parametrize(
+    ("state", "status", "exhausted"),
+    [
+        (
+            "CANCELLED",
+            {
+                "StateChangeReason": "Query cancelled! : Bytes scanned limit was exceeded"
+            },
+            True,
+        ),
+        ("CANCELLED", {"StateChangeReason": "BYTES SCANNED LIMIT WAS EXCEEDED."}, True),
+        (
+            "FAILED",
+            {"StateChangeReason": "Query exhausted resources at this scale factor"},
+            True,
+        ),
+        # The error type says so whatever the text is.
+        (
+            "FAILED",
+            {
+                "StateChangeReason": "reworded",
+                "AthenaError": {"ErrorCategory": 1, "ErrorType": 8},
+            },
+            True,
+        ),
+        (
+            "FAILED",
+            {
+                "StateChangeReason": "GENERIC_INTERNAL_ERROR",
+                "AthenaError": {"ErrorCategory": 1, "ErrorType": 200},
+            },
+            False,
+        ),
+        (
+            "FAILED",
+            {
+                "StateChangeReason": "SYNTAX_ERROR: line 1:8: mismatched input",
+                "AthenaError": {"ErrorCategory": 2, "ErrorType": 1006},
+            },
+            False,
+        ),
+        (
+            "FAILED",
+            {"StateChangeReason": "unrelated", "AthenaError": {"ErrorType": 3}},
+            True,
+        ),
+        (
+            "FAILED",
+            {"StateChangeReason": " QUERY exhausted resources at this scale factor."},
+            True,
+        ),
+        # Where there is a type, it decides against the text too.
+        (
+            "FAILED",
+            {
+                "StateChangeReason": "Query exhausted resources at this scale factor",
+                "AthenaError": {"ErrorType": 1011},
+            },
+            False,
+        ),
+        # The failure quotes a value from the statement.
+        (
+            "FAILED",
+            {
+                "StateChangeReason": "INVALID_CAST_ARGUMENT: Cannot cast "
+                "'Query exhausted resources at this scale factor' to INT",
+                "AthenaError": {"ErrorCategory": 2, "ErrorType": 1001},
+            },
+            False,
+        ),
+        (
+            "FAILED",
+            {
+                "StateChangeReason": "INVALID_CAST_ARGUMENT: Cannot cast "
+                "'Query exhausted resources at this scale factor' to INT"
+            },
+            False,
+        ),
+        (
+            "FAILED",
+            {
+                "StateChangeReason": "INVALID_CAST_ARGUMENT: Cannot cast "
+                "'Bytes scanned limit was exceeded' to INT"
+            },
+            False,
+        ),
+        ("CANCELLED", {"StateChangeReason": "Query cancelled by user"}, False),
+        (
+            "CANCELLED",
+            {"AthenaError": {"ErrorCategory": 2, "ErrorType": 1014}},
+            False,
+        ),
+    ],
+)
+def test_a_query_that_needed_too_much_is_told_from_one_that_is_wrong(
+    state: str, status: dict[str, Any], exhausted: bool
+) -> None:
+    """The reasons are as AWS documents them, not as seen on a live workgroup."""
+    error = _error_of(state, status)
+
+    assert is_resource_exhausted(error) is exhausted
+    assert error.error_type == ("INSUFFICIENT_RESOURCES" if exhausted else None)
+    # The source is up: a cheaper query can still succeed.
+    assert not is_infrastructure_error(error)
+
+
+def test_our_own_timeout_is_not_a_query_that_needed_too_much(clock: _Clock) -> None:
+    """Even when the workgroup's limit ends the query as it is being stopped."""
+    database = AthenaDatabase(URL)
+    fake = _wire(database)
+    fake.states = ["RUNNING"]
+
+    def stop(QueryExecutionId: str) -> None:  # noqa: N803
+        fake.states = ["CANCELLED"]
+        fake.status = {"StateChangeReason": "Bytes scanned limit was exceeded"}
+
+    fake.stop_query_execution = stop  # type: ignore[method-assign]
+
+    with pytest.raises(StatementTimeout) as caught:
+        database.execute("SELECT * FROM huge", timeout_s=1)
+
+    assert not is_resource_exhausted(caught.value)
+    assert not is_infrastructure_error(caught.value)
+
+
+def test_a_foreign_key_check_that_hits_the_data_limit_is_skipped_not_repeated() -> None:
+    """Run again as text it would bill another scan, and then count as no match."""
+    from auto_ontology.semantic import semantic_fk
+
+    database = AthenaDatabase(URL)
+    fake = _wire(database)
+    fake.states = ["CANCELLED"]
+    fake.status = {
+        "StateChangeReason": "Query cancelled! : Bytes scanned limit was exceeded"
+    }
+    key = {
+        "attribute_id": "customer-id",
+        "column_id": "customer-id-column",
+        "column_name": "id",
+        "data_type": "integer",
+        "distinct_values": "[1, 2]",
+        "table_id": "customers-id",
+        "table_name": "customers",
+        "schema_name": "sales",
+    }
+    column = {
+        "id": "source-column",
+        "name": "customer_id",
+        "table_id": "orders-id",
+        "table_name": "orders",
+        "schema_name": "sales",
+        "distinct_values": "[1, 2]",
+    }
+    with patch.object(semantic_fk, "fetch_value_key_candidates", return_value=[key]):
+        keys = semantic_fk._KeyIndex("AwsDataCatalog", database)  # noqa: SLF001
+
+    with patch.object(semantic_fk, "record_probe_skip") as skipped:
+        joined = semantic_fk._join_returns_rows(  # noqa: SLF001
+            keys, column, "customer-id"
+        )
+
+    # ``None`` leaves the column to a later run; ``False`` would be "no match".
+    assert joined is None
+    assert len(fake.started) == 1
+    skipped.assert_called_once_with(
+        database,
+        "FK join",
+        "sales.orders",
+        "customer_id -> sales.customers.id",
+        "AthenaQueryError",
+    )
+
+
+def test_a_failure_without_a_state_reason_uses_the_error_message() -> None:
+    error = _error_of("FAILED", {"AthenaError": {"ErrorMessage": "Iceberg error"}})
+
+    assert error.reason == "Iceberg error"
+    assert "Iceberg error" in str(error)
+
+
+def test_polling_backs_off_to_one_call_every_two_seconds(clock: _Clock) -> None:
+    database = AthenaDatabase(URL)
+    fake = _wire(database)
+    fake.states = ["RUNNING"] * 9 + ["SUCCEEDED"]
+
+    database.execute("SELECT 1")
+
+    assert clock.slept[:3] == pytest.approx([0.2, 0.3, 0.45])
+    assert clock.slept == sorted(clock.slept)
+    assert clock.slept[-2:] == [2.0, 2.0]
 
 
 # ----------------------------------------------------------------------
@@ -1501,6 +1918,8 @@ def _client_error(code: str) -> ClientError:
         ("InvalidClientTokenId", "not recognised"),
         ("InvalidSignatureException", "secret access key"),
         ("SignatureDoesNotMatch", "secret access key"),
+        ("IncompleteSignatureException", "access key ID"),
+        ("IncompleteSignature", "access key ID"),
     ],
 )
 @pytest.mark.parametrize(
@@ -1639,6 +2058,88 @@ def test_a_botocore_error_that_is_not_about_credentials_is_raised_unchanged() ->
         database.execute("SELECT 1")
 
     assert caught.value is error
+
+
+def test_a_header_the_http_client_refuses_is_not_quoted() -> None:
+    database = AthenaDatabase(URL)
+    fake = _wire(database)
+
+    def refuse(**_: Any) -> Any:
+        raise HTTPClientError(error=ValueError("Invalid header value b'SECRET-X'"))
+
+    fake.start_query_execution = refuse  # type: ignore[method-assign]
+
+    with pytest.raises(RuntimeError, match="^Could not connect to Athena") as caught:
+        database.get_schemas()
+
+    assert is_infrastructure_error(caught.value)
+    assert "HTTPClientError" in str(caught.value)
+    assert "SECRET-X" not in "".join(traceback.format_exception(caught.value))
+
+
+def test_a_proxy_that_cannot_be_reached_is_named_without_its_url() -> None:
+    """botocore masks the first text equal to the user name or the password,
+    which can be a part of ``http``."""
+    from botocore.httpsession import mask_proxy_url
+
+    masked = mask_proxy_url("http://http:http@proxy.example:3128")
+    database = AthenaDatabase(URL)
+    fake = _wire(database)
+
+    def unreachable(**_: Any) -> Any:
+        raise ProxyConnectionError(proxy_url=masked, error="refused")
+
+    fake.start_query_execution = unreachable  # type: ignore[method-assign]
+
+    with pytest.raises(RuntimeError, match="ProxyConnectionError") as caught:
+        database.execute("SELECT 1")
+
+    assert is_infrastructure_error(caught.value)
+    assert "proxy.example" not in "".join(traceback.format_exception(caught.value))
+
+
+@pytest.mark.parametrize(
+    ("error", "text"),
+    [
+        (
+            EndpointConnectionError(endpoint_url="https://athena.us-esat-1.example/"),
+            "Could not connect to the endpoint URL: "
+            '"https://athena.us-esat-1.example/"',
+        ),
+        (
+            SSLError(
+                endpoint_url="https://vpce.example.com/",
+                error="certificate verify failed",
+            ),
+            "SSL validation failed for https://vpce.example.com/ "
+            "certificate verify failed",
+        ),
+    ],
+    ids=lambda value: type(value).__name__,
+)
+def test_an_endpoint_or_certificate_problem_keeps_its_text(
+    error: Exception, text: str
+) -> None:
+    """It is what is needed to correct a region or a certificate."""
+    database = AthenaDatabase(URL)
+    fake = _wire(database)
+
+    def fail(**_: Any) -> Any:
+        raise error
+
+    fake.start_query_execution = fail  # type: ignore[method-assign]
+
+    with pytest.raises(type(error)) as caught:
+        database.execute("SELECT 1")
+
+    assert caught.value is error
+    assert str(caught.value) == text
+
+
+def test_an_endpoint_that_cannot_be_reached_is_an_infrastructure_error() -> None:
+    error = EndpointConnectionError(endpoint_url="https://athena.us-esat-1.example/")
+
+    assert is_infrastructure_error(error)
 
 
 @pytest.mark.parametrize(
@@ -2152,6 +2653,126 @@ def test_history_leaves_out_what_is_not_worth_learning_from() -> None:
     assert frame["query_text"].tolist() == ['SELECT kept FROM "sales".t']
 
 
+@pytest.mark.parametrize(
+    ("query", "kept"),
+    [
+        ("SELECT * FROM sales.events WHERE source <> 'information_schema'", True),
+        ("SELECT information_schema FROM sales.events", True),
+        ("SELECT * FROM information_schema.tables", False),
+        ('SELECT * FROM "INFORMATION_SCHEMA".tables', False),
+        ("SELECT * FROM awsdatacatalog.Information_Schema.columns", False),
+        (
+            "SELECT * FROM sales.events WHERE t IN"
+            " (SELECT table_name FROM information_schema.tables)",
+            False,
+        ),
+    ],
+)
+def test_history_leaves_out_only_statements_that_read_the_metadata_schema(
+    query: str, kept: bool
+) -> None:
+    assert _history_after(query) == sorted([query] * kept + ["SELECT 1"])
+
+
+@pytest.mark.parametrize(
+    ("query", "kept"),
+    [
+        (
+            "SELECT * FROM TABLE(other_catalog.system.query("
+            "query => 'SELECT id FROM t')) x JOIN sales.orders o ON o.id = x.id",
+            False,
+        ),
+        ("SELECT * FROM TABLE(sequence(1, 3)) s, sales.orders", False),
+        ("SELECT * FROM sales.orders CROSS JOIN UNNEST(xs) AS u(x)", True),
+        ("SELECT * FROM UNNEST(ARRAY[1, 2]) AS u(x), sales.orders", True),
+        (
+            "SELECT * FROM sales.orders o CROSS JOIN LATERAL (SELECT o.id) p",
+            True,
+        ),
+        ("SELECT * FROM (VALUES 1, 2) v(x), sales.orders", True),
+        ("SELECT * FROM sales.orders TABLESAMPLE BERNOULLI (10)", True),
+    ],
+)
+def test_history_leaves_out_a_statement_that_reads_a_table_function(
+    query: str, kept: bool
+) -> None:
+    """It can run SQL in another catalog, which its name does not show."""
+    assert _history_after(query) == sorted([query] * kept + ["SELECT 1"])
+
+
+def test_history_leaves_out_a_bare_table_of_the_metadata_schema() -> None:
+    database = AthenaDatabase(HISTORY_URL)
+    _with_history(
+        database,
+        "primary",
+        [
+            _execution("SELECT * FROM tables", database="information_schema"),
+            _execution("SELECT * FROM sales.t", database="information_schema"),
+        ],
+    )
+
+    assert database.get_queries()["query_text"].tolist() == ["SELECT * FROM sales.t"]
+
+
+def test_history_without_a_completion_time_uses_the_submission_time() -> None:
+    recent, old = _execution("SELECT 1"), _execution("SELECT 2", ended_hours_ago=30)
+    for execution in (recent, old):
+        del execution["Status"]["CompletionDateTime"]
+    database = AthenaDatabase(HISTORY_URL)
+    _with_history(database, "primary", [recent, old])
+
+    frame = database.get_queries(hours=24)
+
+    assert frame["query_text"].tolist() == ["SELECT 1"]
+    assert frame["end_time"].tolist() == [recent["Status"]["SubmissionDateTime"]]
+
+
+def test_an_empty_history_page_does_not_end_the_walk() -> None:
+    database = AthenaDatabase(HISTORY_URL)
+    fake = _wire(database)
+    fake.executions = {"a": _execution("SELECT 1")}
+    fake.history = {"primary": [[], ["a"]]}
+
+    assert database.get_queries()["query_text"].tolist() == ["SELECT 1"]
+    # AWS refuses a batch of no IDs, so none is asked for.
+    assert fake.batches == [["a"]]
+
+
+@pytest.mark.parametrize(
+    ("name", "limit", "said"),
+    [
+        ("_QUERY_HISTORY_SCAN_LIMIT", 4, "4 executions examined"),
+        ("_QUERY_HISTORY_LIMIT", 4, "4 statements kept"),
+        # Six is all there is, so nothing was left behind.
+        ("_QUERY_HISTORY_SCAN_LIMIT", 6, None),
+        ("_QUERY_HISTORY_LIMIT", 6, None),
+    ],
+)
+def test_a_history_walk_that_a_limit_ends_early_says_so(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    name: str,
+    limit: int,
+    said: str | None,
+) -> None:
+    monkeypatch.setattr(athena, name, limit)
+    database = AthenaDatabase(HISTORY_URL + "&history_workgroup=analysts")
+    _with_history(
+        database, "analysts", [_execution(f"SELECT 'HIDDEN', {n}") for n in range(6)]
+    )
+
+    with caplog.at_level(logging.WARNING, logger=athena.__name__):
+        database.get_queries()
+
+    messages = [record.getMessage() for record in caplog.records]
+    if said is None:
+        assert messages == []
+    else:
+        assert len(messages) == 1
+        assert "analysts" in messages[0] and said in messages[0]
+        assert "HIDDEN" not in messages[0]
+
+
 def test_history_leaves_out_queries_run_in_a_schema_that_was_not_ingested() -> None:
     """``orders`` in ``finance`` is not the ``orders`` that was ingested."""
     database = AthenaDatabase(HISTORY_URL, schemas=["Sales"])
@@ -2551,10 +3172,6 @@ def test_history_is_empty_for_a_quiet_workgroup() -> None:
             'SELECT * FROM "sales".orders AS table_alias',
         ),
         (
-            "SELECT * FROM TABLE(sequence(1, 3)) s, orders",
-            'SELECT * FROM TABLE(sequence(1, 3)) s, "sales".orders',
-        ),
-        (
             "SELECT * FROM (VALUES 1, 2) v(x), orders FOR VERSION AS OF 7",
             'SELECT * FROM (VALUES 1, 2) v(x), "sales".orders FOR VERSION AS OF 7',
         ),
@@ -2708,37 +3325,41 @@ def test_history_leaves_out_a_statement_whose_tables_are_not_known(
     assert database.get_queries().empty
 
 
-def test_a_statement_nested_too_deeply_to_read_does_not_end_the_history_walk() -> None:
-    nested = "SELECT * FROM " + "(SELECT * FROM " * 5000 + "orders" + ")" * 5000
-    database = AthenaDatabase(HISTORY_URL)
-    _with_history(
-        database,
-        "primary",
-        [_execution(nested, database="sales"), _execution("SELECT 1")],
-    )
+def test_a_statement_nested_too_deeply_to_read_does_not_end_the_history_walk(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """How deep is too deep depends on how sqlglot was built, so the error is
+    raised here rather than provoked."""
+    parse = athena.sqlglot.parse_one
 
-    assert database.get_queries()["query_text"].tolist() == ["SELECT 1"]
+    def too_deep_for_orders(text: str, **options: Any) -> Any:
+        if "orders" in text:
+            raise RecursionError("maximum recursion depth exceeded")
+        return parse(text, **options)
+
+    monkeypatch.setattr(athena.sqlglot, "parse_one", too_deep_for_orders)
+
+    assert _history_after("SELECT * FROM (SELECT * FROM orders)") == ["SELECT 1"]
 
 
-def test_history_reads_a_statement_with_thousands_of_ctes() -> None:
+def test_history_reads_a_statement_with_hundreds_of_ctes() -> None:
     """Each reads the one before it; the first and the last also read a table."""
     ctes = ["c0 AS (SELECT * FROM orders)"]
-    ctes += [f"c{n} AS (SELECT * FROM C{n - 1})" for n in range(1, 3000)]
-    query = f"WITH {', '.join(ctes)} SELECT * FROM c2999, c0, items, c3000"
+    ctes += [f"c{n} AS (SELECT * FROM C{n - 1})" for n in range(1, 300)]
+    query = f"WITH {', '.join(ctes)} SELECT * FROM c299, c0, items, c300"
     database = AthenaDatabase(HISTORY_URL)
     _with_history(database, "primary", [_execution(query, database="sales")])
 
     assert database.get_queries()["query_text"].tolist() == [
         query.replace("FROM orders", 'FROM "sales".orders').replace(
-            "items, c3000", '"sales".items, "sales".c3000'
+            "items, c300", '"sales".items, "sales".c300'
         )
     ]
 
 
 @pytest.mark.parametrize("ctes", ["", "WITH recent AS (SELECT * FROM items) "])
-def test_history_reads_a_union_of_thousands_of_branches(ctes: str) -> None:
-    """sqlglot nests one level deeper for every branch."""
-    branches = ["SELECT * FROM orders", "SELECT * FROM Recent"] * 4000
+def test_history_reads_a_union_of_hundreds_of_branches(ctes: str) -> None:
+    branches = ["SELECT * FROM orders", "SELECT * FROM Recent"] * 100
     query = ctes + " UNION ALL ".join(branches)
     expected = query.replace("FROM orders", 'FROM "sales".orders').replace(
         "FROM items", 'FROM "sales".items'
@@ -2749,6 +3370,21 @@ def test_history_reads_a_union_of_thousands_of_branches(ctes: str) -> None:
     _with_history(database, "primary", [_execution(query, database="sales")])
 
     assert database.get_queries()["query_text"].tolist() == [expected]
+
+
+def test_tables_are_found_in_a_tree_deeper_than_the_recursion_limit() -> None:
+    """sqlglot nests one level deeper for every branch of a long ``UNION ALL``.
+    The tree is built by hand, so that only the walk over it is tested."""
+    levels = sys.getrecursionlimit() + 100
+    statement: exp.Expression = exp.select("*").from_("orders")
+    for _ in range(levels):
+        statement = exp.Union(
+            this=statement, expression=exp.select("*").from_("items"), distinct=False
+        )
+
+    tables = athena._tables_outside_ctes(statement)  # noqa: SLF001
+
+    assert len(tables) == levels + 1
 
 
 def _history_after(query: str) -> list[str]:
@@ -2801,8 +3437,6 @@ def test_an_unexpected_parser_error_does_not_end_the_history_walk(
 
 
 def test_history_links_a_bare_table_to_the_schema_it_ran_in() -> None:
-    from types import SimpleNamespace
-
     from auto_ontology.catalog.parsers.sqlglot_extractor import (
         extract_tables_and_columns,
     )
@@ -2824,6 +3458,58 @@ def test_history_links_a_bare_table_to_the_schema_it_ran_in() -> None:
     matches = extract_tables_and_columns(text, ["athena"], schemas).tables
 
     assert [match.schema_name for match in matches.values()] == ["sales"]
+
+
+@pytest.mark.parametrize(
+    ("catalog", "query", "kept"),
+    [
+        ("AwsDataCatalog", "SELECT id FROM sales.orders", True),
+        ("AwsDataCatalog", "SELECT id FROM awsdatacatalog.sales.orders", True),
+        ("AwsDataCatalog", 'SELECT id FROM "AWSDATACATALOG".sales.orders', True),
+        ("AwsDataCatalog", "SELECT id FROM other_catalog.sales.orders", False),
+        ("AwsDataCatalog", 'SELECT id FROM "s3tablescatalog/bkt".sales.orders', False),
+        (
+            "AwsDataCatalog",
+            "WITH o AS (SELECT id FROM lake.sales.orders)"
+            " SELECT o.id FROM o JOIN sales.orders s ON s.id = o.id",
+            False,
+        ),
+        (
+            "s3tablescatalog%2Fbkt",
+            'SELECT id FROM "s3tablescatalog/bkt".sales.orders',
+            True,
+        ),
+        ("s3tablescatalog%2Fbkt", "SELECT id FROM awsdatacatalog.sales.orders", False),
+    ],
+)
+def test_history_leaves_out_a_statement_that_reads_another_catalog(
+    catalog: str, query: str, kept: bool
+) -> None:
+    """The extractor drops the catalog, so it would be linked to this one's
+    ``sales.orders``."""
+    from auto_ontology.catalog.parsers.sqlglot_extractor import (
+        extract_tables_and_columns,
+    )
+
+    database = AthenaDatabase(
+        f"athena://us-east-1/{catalog}?include_query_history=true"
+    )
+    _with_history(
+        database, "primary", [_execution(query, catalog=database.database_name)]
+    )
+
+    texts = database.get_queries()["query_text"].tolist()
+
+    assert texts == ([query] if kept else [])
+    schemas = {
+        "sales": SimpleNamespace(
+            columns_df=pd.DataFrame({"table_name": ["orders"], "column_name": ["id"]}),
+            table_exists=lambda table: table == "orders",
+        )
+    }
+    for text in texts:
+        matches = extract_tables_and_columns(text, ["athena"], schemas).tables
+        assert [match.schema_name for match in matches.values()] == ["sales"]
 
 
 def test_a_failure_on_a_later_page_keeps_the_history_already_read() -> None:
@@ -2869,6 +3555,20 @@ def test_close_releases_the_client() -> None:
     database.close()
 
     assert fake.closed is True
+    assert database._athena is None  # noqa: SLF001
+
+
+def test_an_error_while_closing_is_not_raised() -> None:
+    database = AthenaDatabase(URL)
+    fake = _wire(database)
+
+    def fail() -> None:
+        raise OSError("already closed")
+
+    fake.close = fail  # type: ignore[method-assign]
+
+    database.close()
+
     assert database._athena is None  # noqa: SLF001
 
 

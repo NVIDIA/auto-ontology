@@ -136,7 +136,7 @@ athena://eu-west-1?output_location=s3://my-bucket/athena/&profile=analytics
 
 `profile`, `history_workgroup`, `endpoint_url` and `max_rows` can only be set
 in a `CONNECTION_STRINGS` URL. A connection saved through the API is scoped
-with a `schemas` list instead of `schema`.
+with a `schemas` list; a `schema` field sent there is dropped.
 
 A `CONNECTION_STRINGS` URL normally carries no credentials and runs as the
 pod's IAM role. It can carry a key pair instead, as
@@ -149,10 +149,12 @@ for the credentials again, and changing the region re-ingests it.
 
 The identity needs `athena:StartQueryExecution`, `athena:GetQueryExecution`,
 `athena:GetQueryResults` and `athena:StopQueryExecution` on the workgroup, and
-read access to the Glue Data Catalog and the data in S3. It also needs read and
-write access to the result location when results go to your own bucket, and
-`athena:GetDataCatalog` on the `datacatalog` resource of a catalog other than
-`AwsDataCatalog`.
+read access to the Glue Data Catalog and the data in S3. When results go to your
+own bucket, it needs read and write access to the result location and
+`s3:GetBucketLocation` on the bucket. A catalog other than `AwsDataCatalog`
+needs `athena:GetDataCatalog` on its `datacatalog` resource, and a federated one
+also `lambda:InvokeFunction` on its function. Encrypted data or results need
+access to the KMS key, and Lake Formation tables `lakeformation:GetDataAccess`.
 
 Each connection needs its own catalog name. To connect a second account or
 region, register its Glue catalog in Athena under another name and point the
@@ -162,18 +164,29 @@ qualified with their schema.
 
 Athena bills by bytes scanned and a client cannot cap a query, so run the
 connection in a dedicated workgroup with a per-query data usage limit, and
-scope it to the schemas you need. A query result longer than `max_rows` is cut
-there and a warning is logged; metadata queries are not cut. Profiling reads
-the first rows of a table, not a random sample, because Athena would scan, and
-bill for, the whole table to pick one. On a table loaded by date, those rows
-can all come from one day.
+scope it to the schemas you need. A query stopped by that limit, or by a lack
+of resources, is not treated as bad SQL: a foreign-key check that hits it is
+listed as skipped, not counted as no match. A query result longer than
+`max_rows` is cut there and a warning is logged; metadata queries are not cut.
+Profiling reads the first rows of a table, not a random sample, because Athena
+would scan, and bill for, the whole table to pick one. On a table loaded by
+date, those rows can all come from one day.
 
-Query history is off by default. With `include_query_history=true` (Ingest
-Query History in the UI), ingestion reads successful `SELECT` statements that
-finished in the last 24 hours in the connection's workgroup, or in those named
-by `history_workgroup`, and stores their text. In a shared workgroup that is
-other people's SQL, with the values they typed. It needs
-`athena:ListQueryExecutions` and `athena:BatchGetQueryExecution`.
+Numbers, booleans, `date` and `timestamp` are converted in results. Other types
+stay as Athena's text, such as `time`, `timestamp with time zone`, `varbinary`,
+`array`, `map` and `row`; `CAST(... AS JSON)` makes the last three unambiguous.
+
+With `include_query_history=true` (Ingest Query History in the UI), ingestion
+reads successful `SELECT` statements that finished in the last 24 hours in the
+connection's workgroup, or in those named by `history_workgroup`, and stores
+their text. In a shared workgroup that is other people's SQL, with the values
+they typed. Statements that ran in a database that is not ingested, read another
+catalog, or name tables that cannot be worked out are left out. Reading history
+needs `athena:ListQueryExecutions` and `athena:BatchGetQueryExecution`. Athena
+cannot list it by time, so each ingestion reads a workgroup's executions in
+batches of 50, two API calls each, until it has looked at 50,000 or kept 10,000.
+After changing the history setting or the workgroup, start an ingestion
+manually. Turning history off does not remove SQL already stored.
 
 #### Rolling back to a release without Athena
 

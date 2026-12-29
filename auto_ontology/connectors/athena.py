@@ -57,10 +57,13 @@ import numbers
 import re
 import threading
 import time
+import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import date, datetime, timedelta, timezone
+from datetime import time as time_of_day
 from decimal import Decimal, InvalidOperation
+from enum import Enum
 from typing import Any, Callable, Mapping, NamedTuple, Optional
 from urllib.parse import ParseResult, parse_qs, unquote, urlparse
 
@@ -129,6 +132,23 @@ _ENDPOINT_HOST = re.compile(r"^athena(-fips)?\.([a-z0-9-]+)\.")
 # catalog does not have. Any other failure of the same statement is a real one.
 _RELATION_UNAVAILABLE = ("NOT_SUPPORTED", "TABLE_NOT_FOUND", "SCHEMA_NOT_FOUND")
 
+# Why Athena ended a valid query that needed too much: the workgroup's
+# per-query data limit (state CANCELLED), or the engine out of resources (state
+# FAILED). ``db_errors.is_resource_exhausted`` reads the ``error_type`` set for
+# them, which is Trino's name for the same thing, so that such a query is not
+# taken for wrong SQL and run again, billing another scan.
+#
+# The wording comes from AWS's documentation and was not reproduced on a live
+# workgroup. "Troubleshoot workgroup errors" has "query state CANCELED. Bytes
+# scanned limit was exceeded."; "Athena error catalog" has "Query exhausted
+# resources at this scale factor" for each ``AthenaError.ErrorType`` from 0 to 8,
+# and no type for the data limit. If AWS words a reason differently, the error
+# is treated like any other failed query.
+_DATA_LIMIT_REASON = "bytes scanned limit was exceeded"
+_EXHAUSTED_REASON = "query exhausted resources at this scale factor"
+_EXHAUSTED_ERROR_TYPES = range(9)
+_INSUFFICIENT_RESOURCES = "INSUFFICIENT_RESOURCES"
+
 # AWS error codes that reject the credentials themselves, so no other query can
 # succeed. Permission errors (``AccessDeniedException``) are left out: they can
 # concern one table or bucket.
@@ -141,6 +161,9 @@ _SIGNATURE_REJECTED = (
     "the request signature was rejected (wrong AWS secret access key, or this "
     "machine's clock is off)"
 )
+_SIGNATURE_MALFORMED = (
+    "the request signature was not readable (check the AWS access key ID)"
+)
 _CREDENTIAL_ERRORS = {
     "ExpiredTokenException": _CREDENTIALS_EXPIRED,
     "ExpiredToken": _CREDENTIALS_EXPIRED,
@@ -148,6 +171,9 @@ _CREDENTIAL_ERRORS = {
     "InvalidClientTokenId": _CREDENTIALS_UNKNOWN,
     "InvalidSignatureException": _SIGNATURE_REJECTED,
     "SignatureDoesNotMatch": _SIGNATURE_REJECTED,
+    # AWS can quote the Authorization header in the text of these.
+    "IncompleteSignatureException": _SIGNATURE_MALFORMED,
+    "IncompleteSignature": _SIGNATURE_MALFORMED,
 }
 
 # botocore's errors for having no usable credentials to send. Matched by name,
@@ -176,6 +202,10 @@ _NO_CREDENTIALS_ERRORS = {
     ),
     "ProfileNotFound": "the AWS profile was not found",
 }
+
+# Neither can be part of a credential, and a line break in one makes the HTTP
+# client refuse the header it is sent in, quoting the header in its error.
+_NOT_IN_A_CREDENTIAL = re.compile(r"[\s\x00-\x1f\x7f-\x9f]")
 
 # Whatever may come before a statement's first keyword: whitespace, comments
 # and opening parentheses.
@@ -217,7 +247,9 @@ class AthenaQueryError(RuntimeError):
 
     The message is Athena's own, so the text-to-SQL loop can read what was wrong
     with the SQL. ``error_category`` is Athena's classification where it gives
-    one: 1 is a system error, 2 a user error, 3 anything else. ``reason`` is
+    one: 1 is a system error, 2 a user error, 3 anything else. ``error_type``
+    is ``"INSUFFICIENT_RESOURCES"`` when the query was valid but needed more
+    data or memory than it was allowed, and ``None`` otherwise. ``reason`` is
     Athena's text on its own, without the prefix the message adds.
     """
 
@@ -228,12 +260,14 @@ class AthenaQueryError(RuntimeError):
         query_execution_id: str,
         state: str,
         error_category: int | None = None,
+        error_type: str | None = None,
         reason: str = "",
     ) -> None:
         super().__init__(message)
         self.query_execution_id = query_execution_id
         self.state = state
         self.error_category = error_category
+        self.error_type = error_type
         self.reason = reason
 
 
@@ -355,6 +389,18 @@ def _parse_connection_string(connection_string: str) -> dict[str, Any]:
         raise ValueError(
             "Athena session_token is only valid together with an access key pair"
         )
+    for name, value in (
+        ("access key ID", access_key_id),
+        ("secret access key", secret_access_key),
+        # As it came, before ``_first`` trims it: a + at its end is a space here.
+        ("session_token", query.get("session_token", [None])[0]),
+    ):
+        if value and _NOT_IN_A_CREDENTIAL.search(value):
+            raise ValueError(
+                f"Athena {name} must not contain spaces, line breaks or control "
+                f"characters. Percent-encode it in the URL: a plain + there can "
+                f"be read as a space"
+            )
 
     output_location = _first(query, "output_location", "s3_staging_dir")
     if output_location and not output_location.lower().startswith("s3://"):
@@ -488,6 +534,11 @@ def _convert(text: str | None, converter: Callable[[str], Any] | None) -> Any:
         return text
 
 
+def _clock_precision(value: datetime | time_of_day) -> str:
+    """Milliseconds, Athena's own precision, unless *value* holds finer ones."""
+    return "microseconds" if value.microsecond % 1000 else "milliseconds"
+
+
 def _timestamp_text(value: datetime) -> str:
     """Write a naive datetime the way a ``TIMESTAMP`` literal takes it.
 
@@ -498,8 +549,7 @@ def _timestamp_text(value: datetime) -> str:
     """
     if isinstance(value, pd.Timestamp) and value.nanosecond:
         return value.isoformat(sep=" ", timespec="nanoseconds")
-    precision = "microseconds" if value.microsecond % 1000 else "milliseconds"
-    return value.isoformat(sep=" ", timespec=precision)
+    return value.isoformat(sep=" ", timespec=_clock_precision(value))
 
 
 def _literal(value: Any) -> str:
@@ -514,11 +564,20 @@ def _literal(value: Any) -> str:
     Raises:
         ValueError: *value* is NaN or infinite, or has more digits than a
             ``DECIMAL`` can hold. A bare ``nan`` would be read as a column
-            name.
+            name. Or it is a time of day with a time zone.
+        TypeError: *value* is of a type with no literal here, such as a list.
+            Its Python text would be compared as a string and match nothing.
     """
+    if isinstance(value, Enum):
+        # Before ``str`` and ``int``, which a member may also be.
+        return _literal(value.value)
     if isinstance(value, np.datetime64):
         # Convert first, so NaT and nanoseconds are handled below.
         value = pd.Timestamp(value)
+    elif isinstance(value, np.timedelta64):
+        # numpy counts it as an integer. Converted, a NaT is NULL and any other
+        # is refused below.
+        value = pd.Timedelta(value)
     if value is None or value is pd.NaT or value is pd.NA:
         return "NULL"
     if isinstance(value, (bool, np.bool_)):
@@ -550,7 +609,11 @@ def _literal(value: Any) -> str:
         number = float(value)
         if not math.isfinite(number):
             raise ValueError(f"Athena has no literal for {value!r}")
-        return repr(number)
+        # Always with an exponent: the engine reads a plain ``1.0`` as a
+        # DECIMAL, and ``1.0 / 3`` would be decimal arithmetic. ``repr`` has the
+        # digits that read back as exactly this value.
+        text = repr(number).upper()
+        return text if "E" in text else f"{text}E0"
     if isinstance(value, datetime):
         if value.tzinfo is not None:
             # The instant is kept, written in UTC with the zone named: the
@@ -561,7 +624,21 @@ def _literal(value: Any) -> str:
         return f"TIMESTAMP {_quoted_literal(_timestamp_text(value))}"
     if isinstance(value, date):
         return f"DATE {_quoted_literal(value.isoformat())}"
-    return _quoted_literal(str(value))
+    if isinstance(value, time_of_day):
+        if value.tzinfo is not None:
+            # A zone such as Europe/Paris has no offset without a date, and
+            # Athena's TIME has no zone: dropping it would change the value.
+            raise ValueError("Athena has no literal for a time with a time zone")
+        text = value.isoformat(timespec=_clock_precision(value))
+        return f"TIME {_quoted_literal(text)}"
+    if isinstance(value, (bytes, bytearray, memoryview)):
+        return f"X{_quoted_literal(bytes(value).hex().upper())}"
+    if isinstance(value, uuid.UUID):
+        return f"UUID {_quoted_literal(str(value))}"
+    if isinstance(value, str):
+        return _quoted_literal(str(value))
+    # The type and not the value, which may be a whole column of data.
+    raise TypeError(f"Athena has no literal for a {type(value).__name__}")
 
 
 def _is_header(row: dict[str, Any], columns: list[str]) -> bool:
@@ -644,12 +721,23 @@ def _tables_outside_ctes(statement: exp.Expression) -> list[exp.Table]:
     return tables
 
 
-def _bare_tables(query_text: str) -> list[exp.Table] | None:
+def _is_foreign(table: exp.Table, catalog: str) -> bool:
+    """Whether *table* is outside *catalog*, or is one of its metadata views."""
+    if table.db.casefold() == _SYSTEM_SCHEMA:
+        return True
+    return bool(table.catalog) and table.catalog.casefold() != catalog.casefold()
+
+
+def _bare_tables(query_text: str, catalog: str) -> list[exp.Table] | None:
     """Return the tables *query_text* names without a database.
 
-    Names of CTEs are not tables and are left out. ``None`` means the tables
-    cannot be worked out: sqlglot does not parse the text, or reads part of it
-    as something other than a query.
+    Names of CTEs are not tables and are left out. ``None`` means the statement
+    is not to be used. Either its tables cannot be worked out: sqlglot does not
+    parse the text, or reads part of it as something other than a query, or the
+    statement reads a table function, which may query another catalog. Or one
+    of them is not in *catalog*: whoever reads the history looks at the schema
+    and the table only, and would link it to this catalog's table of that name.
+    Or one is in the catalog's ``information_schema``.
     """
     try:
         statement = sqlglot.parse_one(query_text, read="athena")
@@ -669,6 +757,12 @@ def _bare_tables(query_text: str) -> list[exp.Table] | None:
             return None
         if any(_is_table_keyword(name) for name in statement.find_all(exp.Identifier)):
             return None
+        for table in statement.find_all(exp.Table):
+            # A table function has a call where a table has its name.
+            if not isinstance(table.this, exp.Identifier):
+                return None
+            if _is_foreign(table, catalog):
+                return None
         return _tables_outside_ctes(statement)
     except Exception as error:
         # Any error, not only a syntax one: sqlglot recurses, so deep nesting is
@@ -703,6 +797,21 @@ def _with_database(
     return f"{_quoted_identifier(database)}.".join(pieces)
 
 
+def _ran_out_of_resources(state: str, reason: str, error_type: int | None) -> bool:
+    """Whether Athena ended a valid query for needing too much; see the constants."""
+    text = reason.strip().lower()
+    if state == "CANCELLED":
+        # Anywhere in the reason: it is Athena's own text, which does not quote
+        # the SQL, and some surfaces put a prefix before the phrase.
+        return _DATA_LIMIT_REASON in text
+    if state != "FAILED":
+        return False
+    if error_type is not None:
+        return error_type in _EXHAUSTED_ERROR_TYPES
+    # Only at the start: a failure can quote a value from the SQL further on.
+    return text.startswith(_EXHAUSTED_REASON)
+
+
 def _relation_unavailable(error: AthenaQueryError) -> bool:
     """Whether a statement failed because the catalog lacks what it read."""
     return error.state == "FAILED" and error.reason.upper().startswith(
@@ -724,8 +833,10 @@ def _naming_connection_errors() -> Iterator[None]:
         ClientError,
         ConnectionClosedError,
         ConnectTimeoutError,
+        HTTPClientError,
         NoCredentialsError,
         PartialCredentialsError,
+        ProxyConnectionError,
         ReadTimeoutError,
     )
 
@@ -742,6 +853,16 @@ def _naming_connection_errors() -> Iterator[None]:
         # signed request, session token included. ``from None`` keeps it out of
         # a logged traceback too.
         raise RuntimeError(f"Could not connect to Athena: {problem} [{code}]") from None
+    except (HTTPClientError, ProxyConnectionError) as error:
+        # Whatever else went wrong while sending. Its text is the HTTP client's,
+        # which quotes a header it refuses, session token included, or it is the
+        # proxy's URL, in which botocore can fail to mask the password.
+        # ``EndpointConnectionError`` and ``SSLError`` are neither, and are
+        # raised unchanged below: they name only the endpoint and the reason.
+        raise RuntimeError(
+            "Could not connect to Athena: the request could not be sent or its "
+            f"answer not read [{type(error).__name__}]"
+        ) from None
     except BotoCoreError as error:
         names = [kind.__name__ for kind in type(error).__mro__]
         problem = next(
@@ -1000,7 +1121,8 @@ class AthenaDatabase(SQLDatabase):
             request["ResultConfiguration"] = {
                 "OutputLocation": self._settings["output_location"]
             }
-        if parameters:
+        # Not ``if parameters``: a numpy array of them has no truth value.
+        if parameters is not None and len(parameters):
             request["ExecutionParameters"] = [_literal(value) for value in parameters]
         return str(client.start_query_execution(**request)["QueryExecutionId"])
 
@@ -1079,6 +1201,11 @@ class AthenaDatabase(SQLDatabase):
             query_execution_id=query_execution_id,
             state=state,
             error_category=error.get("ErrorCategory"),
+            error_type=(
+                _INSUFFICIENT_RESOURCES
+                if _ran_out_of_resources(state, reason, error.get("ErrorType"))
+                else None
+            ),
             reason=reason,
         )
 
@@ -1117,7 +1244,7 @@ class AthenaDatabase(SQLDatabase):
         truncated = False
         # Only a SELECT-style result repeats its column names as the first row;
         # DDL and utility statements (SHOW, DESCRIBE, EXPLAIN) start with data.
-        has_header = execution.get("StatementType") == "DML"
+        header_expected = execution.get("StatementType") == "DML"
 
         pages = iter(
             client.get_paginator("get_query_results").paginate(
@@ -1138,13 +1265,16 @@ class AthenaDatabase(SQLDatabase):
                 raise StatementTimeout.since(timeout_s, started)
             result_set = page.get("ResultSet", {})
             page_rows = result_set.get("Rows", [])
-            if columns is None:
+            if not columns:
                 info = result_set.get("ResultSetMetadata", {}).get("ColumnInfo", [])
                 columns = [str(column["Name"]) for column in info]
                 converters = [
                     _converter_for(str(column.get("Type", ""))) for column in info
                 ]
-                if has_header and page_rows and _is_header(page_rows[0], columns):
+            # The first row there is, which need not be on the first page.
+            if header_expected and page_rows:
+                header_expected = False
+                if _is_header(page_rows[0], columns):
                     page_rows = page_rows[1:]
             for row in page_rows:
                 if max_rows is not None and len(rows) >= max_rows:
@@ -1174,11 +1304,18 @@ class AthenaDatabase(SQLDatabase):
         # past 2**53: a BIGINT key would come back as a different key. Such a
         # column keeps its Python ints and None instead. By position, because
         # a result may repeat a column name.
+        #
+        # A float column is treated the same when it holds a NULL and a NaN,
+        # which pandas would both show as NaN. With only one of them it stays
+        # float64 (or all None, when there is nothing but NULLs).
         for position, convert in enumerate(converters):
-            if convert is int and any(row[position] is None for row in rows):
-                frame.isetitem(
-                    position, pd.Series([row[position] for row in rows], dtype=object)
-                )
+            if convert not in (int, float):
+                continue
+            values = [row[position] for row in rows]
+            if any(value is None for value in values) and (
+                convert is int or any(value != value for value in values)
+            ):
+                frame.isetitem(position, pd.Series(values, dtype=object))
         return frame
 
     # ------------------------------------------------------------------
@@ -1332,7 +1469,8 @@ class AthenaDatabase(SQLDatabase):
 
         A workgroup is shared by every database its users query, so a statement
         run with another catalog as its context, or with a database outside the
-        schema allowlist, is left out. Bare table names in the others are given
+        schema allowlist, is left out, and so is one that names a table in
+        another catalog. Bare table names in the others are given
         the database the statement ran in.
         """
         if not self._settings["include_query_history"]:
@@ -1382,6 +1520,22 @@ class AthenaDatabase(SQLDatabase):
             ids = page.get("QueryExecutionIds", [])
             if not ids:
                 continue
+            # Judged here and not after the batch, so that the warning is given
+            # only when there was more to read.
+            if len(rows) >= _QUERY_HISTORY_LIMIT:
+                limit = f"{_QUERY_HISTORY_LIMIT} statements kept"
+            elif examined >= _QUERY_HISTORY_SCAN_LIMIT:
+                limit = f"{_QUERY_HISTORY_SCAN_LIMIT} executions examined"
+            else:
+                limit = None
+            if limit:
+                logger.warning(
+                    "Athena query history of workgroup %s was not read to its end; "
+                    "limit reached: %s",
+                    workgroup,
+                    limit,
+                )
+                break
             batch = client.batch_get_query_execution(QueryExecutionIds=ids)
             # Counted as listed, not as returned: an execution Athena hands
             # back unprocessed cost a request all the same, and a run of such
@@ -1394,11 +1548,6 @@ class AthenaDatabase(SQLDatabase):
                 row = self._history_row(execution, window_start)
                 if row is not None:
                     rows.append(row)
-            if (
-                len(rows) >= _QUERY_HISTORY_LIMIT
-                or examined >= _QUERY_HISTORY_SCAN_LIMIT
-            ):
-                break
 
     def _history_row(
         self, execution: dict[str, Any], window_start: datetime
@@ -1436,15 +1585,15 @@ class AthenaDatabase(SQLDatabase):
             return None
         if not substatement and not _reads_as_select(query_text):
             return None
-        if _SYSTEM_SCHEMA in query_text.lower():
-            return None
         end_time = status.get("CompletionDateTime") or status.get("SubmissionDateTime")
         if end_time is None or end_time < window_start:
             return None
         # Left out when its tables cannot be worked out: a bare name still in
         # the text could be linked to a table in the wrong schema.
-        tables = _bare_tables(query_text)
-        if tables is None or (tables and not ingested):
+        tables = _bare_tables(query_text, self._catalog)
+        if tables is None:
+            return None
+        if tables and (not ingested or database.casefold() == _SYSTEM_SCHEMA):
             return None
         qualified = _with_database(query_text, tables, database)
         return None if qualified is None else (end_time, qualified)
