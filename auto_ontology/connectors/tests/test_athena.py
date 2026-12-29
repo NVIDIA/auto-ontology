@@ -11,6 +11,7 @@ client, so no account, workgroup or bucket has to exist.
 from __future__ import annotations
 
 import logging
+import traceback
 from collections.abc import Iterator
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
@@ -22,6 +23,7 @@ import numpy as np
 import pandas as pd
 import pytest
 from botocore.exceptions import (
+    ClientError,
     ConnectionClosedError,
     ConnectTimeoutError,
     ReadTimeoutError,
@@ -230,7 +232,8 @@ def test_a_fips_endpoint_as_the_host_is_refused(host: str) -> None:
     with pytest.raises(ValueError, match="FIPS") as caught:
         _parse_connection_string(f"athena://{host}")
 
-    assert f"endpoint_url=https://{host}" in str(caught.value)
+    assert "endpoint_url=https://" in str(caught.value)
+    assert host not in str(caught.value)
 
 
 def test_catalog_and_workgroup_have_defaults() -> None:
@@ -250,11 +253,31 @@ def test_a_host_that_is_not_a_region_is_rejected() -> None:
         _parse_connection_string("athena://localhost/AwsDataCatalog")
 
 
-def test_a_rejected_host_is_shown_as_it_was_typed() -> None:
-    with pytest.raises(ValueError, match="got 'not a region'"):
+def test_a_region_that_is_not_one_is_rejected_when_saved() -> None:
+    with pytest.raises(ValueError, match="AWS region"):
         _parse_connection_string(
             build_connection_string(_connection(region="not a region"))
         )
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        # An unencoded "@" or "/" ends the credentials early, and what follows
+        # is taken for the host.
+        "athena://AKIA:ab@zqsecret/ef@us-east-1/AwsDataCatalog",
+        "athena://zqsecret/ef@us-east-1/AwsDataCatalog",
+        # ``urlparse`` refuses these itself, and quotes what it was given.
+        "athena://AKIA:zqsecret\u2100@us-east-1/AwsDataCatalog",
+        "athena://AKIA:x@[zqsecret]/AwsDataCatalog",
+        f"{URL}?endpoint_url=https://user:zqsecret%E2%84%80@host/",
+    ],
+)
+def test_a_rejected_url_does_not_show_a_piece_of_its_secret(url: str) -> None:
+    with pytest.raises(ValueError) as caught:
+        _parse_connection_string(url)
+
+    assert "zqsecret" not in "".join(traceback.format_exception(caught.value))
 
 
 def test_region_is_required() -> None:
@@ -339,6 +362,36 @@ def test_an_endpoint_override_that_hides_its_host_is_refused(endpoint: str) -> N
 def test_output_location_must_be_s3() -> None:
     with pytest.raises(ValueError, match="s3://"):
         _parse_connection_string("athena://us-east-1?output_location=/tmp/results")
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "zqsecret://us-east-1/AwsDataCatalog",
+        "athena://zqsecret/AwsDataCatalog",
+        "athena://athena-fips.zqsecret.amazonaws.com/AwsDataCatalog",
+        "athena://zqsecret@us-east-1/AwsDataCatalog",
+        "athena://:zqsecret@us-east-1/AwsDataCatalog",
+        "athena://AKIA:secret@us-east-1?profile=zqsecret",
+        f"{URL}?session_token=zqsecret",
+        f"{URL}?output_location=https://user:zqsecret@host/x",
+        f"{URL}?s3_staging_dir=zqsecret",
+        f"{URL}?max_rows=zqsecret",
+        f"{URL}?endpoint_url=zqsecret",
+        f"{URL}?endpoint_url=http://zqsecret.example.com",
+        f"{URL}?endpoint_url=https://user:zqsecret@host/",
+        # These are free text, so they are refused only beside a bad setting.
+        "athena://us-east-1/zqsecret?max_rows=0&workgroup=zqsecret&schema=zqsecret"
+        "&history_workgroup=zqsecret&include_query_history=zqsecret&zqsecret=1",
+    ],
+)
+def test_a_rejected_setting_is_not_repeated_in_the_error(url: str) -> None:
+    """The error is logged and returned to the caller, and any setting can hold
+    a credential that was pasted into the wrong place."""
+    with pytest.raises(ValueError) as caught:
+        _parse_connection_string(url)
+
+    assert "zqsecret" not in "".join(traceback.format_exception(caught.value))
 
 
 def test_pyathena_parameter_names_are_accepted() -> None:
@@ -1420,6 +1473,133 @@ def test_a_connection_lost_while_reading_history_is_logged_as_one(
     assert is_infrastructure_error(exc_info[1])
 
 
+def _client_error(code: str) -> ClientError:
+    return ClientError(
+        {"Error": {"Code": code, "Message": "token SECRET-FROM-AWS"}},
+        "StartQueryExecution",
+    )
+
+
+@pytest.mark.parametrize(
+    ("code", "problem"),
+    [
+        ("ExpiredTokenException", "expired"),
+        ("ExpiredToken", "expired"),
+        ("UnrecognizedClientException", "not recognised"),
+        ("InvalidClientTokenId", "not recognised"),
+        ("InvalidSignatureException", "secret access key"),
+        ("SignatureDoesNotMatch", "secret access key"),
+    ],
+)
+@pytest.mark.parametrize(
+    ("call", "stopped"),
+    [
+        ("start_query_execution", []),
+        ("get_query_execution", ["q1"]),
+        ("get_paginator", []),
+    ],
+)
+def test_rejected_credentials_are_not_mistaken_for_bad_sql(
+    call: str, stopped: list[str], code: str, problem: str
+) -> None:
+    database = AthenaDatabase(URL)
+    fake = _wire(database)
+    error = _client_error(code)
+
+    def rejected(*_: Any, **__: Any) -> Any:
+        raise error
+
+    setattr(fake, call, rejected)
+
+    # What the connection test runs, and shows the message of.
+    with pytest.raises(RuntimeError, match="^Could not connect to Athena") as caught:
+        database.get_schemas()
+
+    assert is_infrastructure_error(caught.value)
+    assert problem in str(caught.value)
+    assert code in str(caught.value)
+    # AWS's own text can quote the signed request, session token included, and
+    # callers log the traceback as well as the message.
+    logged = "".join(traceback.format_exception(caught.value))
+    assert "SECRET-FROM-AWS" not in logged
+    assert fake.stopped == stopped
+
+
+@pytest.mark.parametrize(
+    "stop_error",
+    [
+        _client_error("InvalidSignatureException"),
+        ConnectionClosedError(endpoint_url="https://athena.us-east-1.amazonaws.com/"),
+    ],
+    ids=lambda e: type(e).__name__,
+)
+def test_a_failed_stop_does_not_log_what_aws_said_about_the_credentials(
+    caplog: pytest.LogCaptureFixture, stop_error: Exception
+) -> None:
+    """The stop fails while the first error is being handled, so a traceback of
+    the second would carry the first."""
+    database = AthenaDatabase(URL)
+    fake = _wire(database)
+    fake.stop_error = stop_error
+
+    def rejected(**_: Any) -> Any:
+        raise _client_error("InvalidSignatureException")
+
+    fake.get_query_execution = rejected  # type: ignore[method-assign]
+
+    with caplog.at_level(logging.DEBUG), pytest.raises(RuntimeError):
+        database.execute("SELECT 1")
+
+    assert "Failed to stop Athena query q1" in caplog.text
+    assert "Could not connect to Athena" in caplog.text
+    assert "SECRET-FROM-AWS" not in caplog.text
+
+
+@pytest.mark.parametrize("call", ["get_paginator", "batch_get_query_execution"])
+def test_credentials_rejected_while_reading_history_are_logged_as_such(
+    caplog: pytest.LogCaptureFixture, call: str
+) -> None:
+    database = AthenaDatabase(HISTORY_URL)
+    fake = _wire(database)
+    fake.history = {"primary": [["h0"]]}
+
+    def rejected(*_: Any, **__: Any) -> Any:
+        raise _client_error("InvalidSignatureException")
+
+    setattr(fake, call, rejected)
+
+    with caplog.at_level(logging.ERROR, logger=athena.__name__):
+        assert database.get_queries().empty
+
+    exc_info = caplog.records[0].exc_info
+    assert exc_info is not None and exc_info[1] is not None
+    assert is_infrastructure_error(exc_info[1])
+    # ``caplog.text`` is what is written out, traceback included.
+    assert "Could not connect to Athena" in caplog.text
+    assert "SECRET-FROM-AWS" not in caplog.text
+
+
+@pytest.mark.parametrize("code", ["AccessDeniedException", "InvalidRequestException"])
+def test_a_refusal_that_is_not_about_the_credentials_is_raised_unchanged(
+    code: str,
+) -> None:
+    """Another query may well be allowed, so this one is not a dead connection."""
+    database = AthenaDatabase(URL)
+    fake = _wire(database)
+    error = _client_error(code)
+
+    def refused(**_: Any) -> Any:
+        raise error
+
+    fake.start_query_execution = refused  # type: ignore[method-assign]
+
+    with pytest.raises(ClientError) as caught:
+        database.execute("SELECT 1")
+
+    assert caught.value is error
+    assert not is_infrastructure_error(caught.value)
+
+
 def test_a_statement_inside_the_cap_is_not_stopped(clock: _Clock) -> None:
     database = AthenaDatabase(URL)
     fake = _wire(database)
@@ -1808,14 +1988,14 @@ def test_history_returns_recent_successful_selects_newest_first() -> None:
 def test_history_without_a_catalog_belongs_to_the_default_one() -> None:
     """Athena leaves the catalog out of an execution that ran in the default
     one, so a connection to another catalog must not take it as its own."""
-    executions = [_execution("SELECT * FROM orders", catalog=None)]
+    executions = [_execution("SELECT * FROM orders", catalog=None, database="sales")]
     default = AthenaDatabase(HISTORY_URL)
     _with_history(default, "primary", executions)
     other = AthenaDatabase("athena://us-east-1/lake?include_query_history=true")
     _with_history(other, "primary", executions)
 
     assert default.get_queries(hours=24)["query_text"].tolist() == [
-        "SELECT * FROM orders"
+        'SELECT * FROM "sales".orders'
     ]
     assert other.get_queries(hours=24).empty
 
@@ -1840,7 +2020,7 @@ def test_history_leaves_out_what_is_not_worth_learning_from() -> None:
         database,
         "primary",
         [
-            _execution("SELECT kept FROM t"),
+            _execution("SELECT kept FROM t", database="sales"),
             _execution(MARKER + "SELECT * FROM t LIMIT 1000"),
             _execution("SELECT * FROM information_schema.tables"),
             _execution("SELECT broken", state="FAILED"),
@@ -1853,7 +2033,7 @@ def test_history_leaves_out_what_is_not_worth_learning_from() -> None:
 
     frame = database.get_queries(hours=24)
 
-    assert frame["query_text"].tolist() == ["SELECT kept FROM t"]
+    assert frame["query_text"].tolist() == ['SELECT kept FROM "sales".t']
 
 
 def test_history_leaves_out_queries_run_in_a_schema_that_was_not_ingested() -> None:
@@ -1866,6 +2046,7 @@ def test_history_leaves_out_queries_run_in_a_schema_that_was_not_ingested() -> N
             _execution("SELECT 1 FROM orders", database="sales"),
             _execution("SELECT 2 FROM orders", database="finance"),
             _execution("SELECT 3 FROM sales.orders"),
+            _execution("SELECT 4 FROM sales.orders", database="finance"),
         ],
     )
 
@@ -1873,6 +2054,56 @@ def test_history_leaves_out_queries_run_in_a_schema_that_was_not_ingested() -> N
         'SELECT 1 FROM "sales".orders',
         "SELECT 3 FROM sales.orders",
     ]
+
+
+@pytest.mark.parametrize("database_field", [{}, {"Database": ""}, {"Database": None}])
+@pytest.mark.parametrize(
+    ("schemas", "expected"),
+    [
+        (["sales"], []),
+        (["sales", "Default"], ['SELECT * FROM "default".orders']),
+        (None, ['SELECT * FROM "default".orders']),
+    ],
+)
+def test_history_without_a_database_ran_in_the_default_one(
+    schemas: list[str] | None, expected: list[str], database_field: dict[str, Any]
+) -> None:
+    """Its ``orders`` is ``default.orders``, not the ``orders`` in ``sales``."""
+    execution = _execution("SELECT * FROM orders")
+    execution["QueryExecutionContext"].update(database_field)
+    database = AthenaDatabase(HISTORY_URL, schemas=schemas)
+    _with_history(database, "primary", [execution])
+
+    assert database.get_queries()["query_text"].tolist() == expected
+
+
+@pytest.mark.parametrize(
+    ("query", "kept"),
+    [
+        ("SELECT * FROM sales.orders", True),
+        ("SELECT * FROM orders", False),
+        ("SELECT * FROM sales.orders o JOIN items i ON i.id = o.id", False),
+        ("SELECT * FROM sales.orders WHERE id IN (SELECT id FROM items)", False),
+        ("SELECT * FROM (sales.orders CROSS JOIN items)", False),
+        # A CTE is not a table, whatever the case it is written in.
+        ("WITH Recent AS (SELECT * FROM sales.orders) SELECT * FROM recent", True),
+        ("WITH orders AS (SELECT * FROM orders) SELECT * FROM orders", False),
+        ("SELECT FROM WHERE (", False),
+        ("SELECT * FROM sales.items, (TABLE orders) t", False),
+        ("WITH a AS (TABLE orders) SELECT * FROM a", False),
+        ("TABLE orders", False),
+        ("VALUES 1, 2", True),
+        ("VALUES ((SELECT max(n) FROM orders))", False),
+    ],
+)
+def test_history_without_a_database_is_dropped_only_for_a_bare_table(
+    query: str, kept: bool
+) -> None:
+    """Only a bare name reads ``default``, which was not ingested here."""
+    database = AthenaDatabase(HISTORY_URL, schemas=["sales"])
+    _with_history(database, "primary", [_execution(query)])
+
+    assert database.get_queries()["query_text"].tolist() == ([query] if kept else [])
 
 
 def test_history_is_not_narrowed_without_a_schema_allowlist() -> None:
@@ -2197,7 +2428,130 @@ def test_history_is_empty_for_a_quiet_workgroup() -> None:
             "SELECT x FROM t CROSS JOIN UNNEST(arr) AS u(x)",
             'SELECT x FROM "sales".t CROSS JOIN UNNEST(arr) AS u(x)',
         ),
-        ("SELECT FROM WHERE (", "SELECT FROM WHERE ("),
+        # ``TABLE`` is a keyword, but quoted it is an ordinary table.
+        ('SELECT * FROM "table"', 'SELECT * FROM "sales"."table"'),
+        (
+            "SELECT * FROM orders AS table_alias",
+            'SELECT * FROM "sales".orders AS table_alias',
+        ),
+        (
+            "SELECT * FROM TABLE(sequence(1, 3)) s, orders",
+            'SELECT * FROM TABLE(sequence(1, 3)) s, "sales".orders',
+        ),
+        (
+            "SELECT * FROM (VALUES 1, 2) v(x), orders FOR VERSION AS OF 7",
+            'SELECT * FROM (VALUES 1, 2) v(x), "sales".orders FOR VERSION AS OF 7',
+        ),
+        (
+            'SELECT * FROM "sales"."orders", awsdatacatalog.sales.items',
+            'SELECT * FROM "sales"."orders", awsdatacatalog.sales.items',
+        ),
+        (
+            "SELECT * FROM orders WHERE day = (SELECT max(day) FROM orders)",
+            'SELECT * FROM "sales".orders'
+            ' WHERE day = (SELECT max(day) FROM "sales".orders)',
+        ),
+        (
+            "SELECT * FROM finance.orders WHERE id IN (SELECT id FROM orders)",
+            'SELECT * FROM finance.orders WHERE id IN (SELECT id FROM "sales".orders)',
+        ),
+        (
+            "SELECT (SELECT max(n) FROM items) FROM orders o"
+            " CROSS JOIN LATERAL (SELECT o.n FROM parts) p",
+            'SELECT (SELECT max(n) FROM "sales".items) FROM "sales".orders o'
+            ' CROSS JOIN LATERAL (SELECT o.n FROM "sales".parts) p',
+        ),
+        (
+            "SELECT * FROM (orders CROSS JOIN items) TABLESAMPLE BERNOULLI (10)",
+            'SELECT * FROM ("sales".orders CROSS JOIN "sales".items)'
+            " TABLESAMPLE BERNOULLI (10)",
+        ),
+        (
+            "SELECT * FROM orders MATCH_RECOGNIZE (PATTERN (A) DEFINE A AS true) m",
+            'SELECT * FROM "sales".orders MATCH_RECOGNIZE'
+            " (PATTERN (A) DEFINE A AS true) m",
+        ),
+        (
+            "WITH RECURSIVE t(n) AS"
+            " (SELECT n FROM orders UNION ALL SELECT n + 1 FROM t) SELECT * FROM t",
+            "WITH RECURSIVE t(n) AS"
+            ' (SELECT n FROM "sales".orders UNION ALL SELECT n + 1 FROM t)'
+            " SELECT * FROM t",
+        ),
+        (
+            "WITH a AS (WITH b AS (SELECT * FROM orders) SELECT * FROM b)"
+            " (SELECT * FROM a) EXCEPT (SELECT * FROM b)",
+            'WITH a AS (WITH b AS (SELECT * FROM "sales".orders) SELECT * FROM b)'
+            ' (SELECT * FROM a) EXCEPT (SELECT * FROM "sales".b)',
+        ),
+        (
+            'SELECT "table" AS t, table_x.id FROM orders table_x',
+            'SELECT "table" AS t, table_x.id FROM "sales".orders table_x',
+        ),
+        # Joins in parentheses, with and without an alias.
+        (
+            "SELECT * FROM (orders JOIN items ON true) AS pair",
+            'SELECT * FROM ("sales".orders JOIN "sales".items ON true) AS pair',
+        ),
+        (
+            "WITH o AS (SELECT * FROM orders)"
+            " SELECT * FROM (o JOIN items ON true) AS pair",
+            'WITH o AS (SELECT * FROM "sales".orders)'
+            ' SELECT * FROM (o JOIN "sales".items ON true) AS pair',
+        ),
+        ("SELECT * FROM (orders) AS o", 'SELECT * FROM ("sales".orders) AS o'),
+        (
+            "SELECT * FROM ((orders JOIN items ON true) JOIN parts ON true) x",
+            'SELECT * FROM (("sales".orders JOIN "sales".items ON true)'
+            ' JOIN "sales".parts ON true) x',
+        ),
+        (
+            "SELECT * FROM ((orders JOIN items ON true) y JOIN parts ON true) x",
+            'SELECT * FROM (("sales".orders JOIN "sales".items ON true) y'
+            ' JOIN "sales".parts ON true) x',
+        ),
+        (
+            "SELECT * FROM parts JOIN (orders JOIN items ON true) x ON true",
+            'SELECT * FROM "sales".parts'
+            ' JOIN ("sales".orders JOIN "sales".items ON true) x ON true',
+        ),
+        (
+            "WITH a AS (SELECT * FROM (orders JOIN items ON true) x)"
+            " SELECT * FROM a WHERE EXISTS"
+            " (SELECT 1 FROM (parts JOIN a ON true) z)",
+            'WITH a AS (SELECT * FROM ("sales".orders JOIN "sales".items ON true) x)'
+            " SELECT * FROM a WHERE EXISTS"
+            ' (SELECT 1 FROM ("sales".parts JOIN a ON true) z)',
+        ),
+        (
+            "SELECT * FROM (orders JOIN (SELECT * FROM items) i"
+            " ON i.id = (SELECT max(id) FROM parts)) x",
+            'SELECT * FROM ("sales".orders JOIN (SELECT * FROM "sales".items) i'
+            ' ON i.id = (SELECT max(id) FROM "sales".parts)) x',
+        ),
+        # A CTE is visible to the ones after it and to the query, not before.
+        (
+            "WITH a AS (SELECT * FROM b), b AS (SELECT * FROM a) SELECT * FROM b",
+            'WITH a AS (SELECT * FROM "sales".b), b AS (SELECT * FROM a)'
+            " SELECT * FROM b",
+        ),
+        ("VALUES 1, 2", "VALUES 1, 2"),
+        (
+            "VALUES ((SELECT max(n) FROM orders))",
+            'VALUES ((SELECT max(n) FROM "sales".orders))',
+        ),
+        # What follows the semicolon is not a second statement.
+        ("SELECT * FROM sales.orders; -- audit",) * 2,
+        (
+            "-- caf\u00e9\nSELECT * FROM orders; -- orders",
+            '-- caf\u00e9\nSELECT * FROM "sales".orders; -- orders',
+        ),
+        ("SELECT * FROM orders; /* a */", 'SELECT * FROM "sales".orders; /* a */'),
+        ("SELECT * FROM orders;;", 'SELECT * FROM "sales".orders;;'),
+        (
+            "SELECT 1 UNION ALL VALUES ((SELECT max(n) FROM orders))",
+            'SELECT 1 UNION ALL VALUES ((SELECT max(n) FROM "sales".orders))',
+        ),
     ],
 )
 def test_history_names_the_database_a_bare_table_was_read_from(
@@ -2207,6 +2561,127 @@ def test_history_names_the_database_a_bare_table_was_read_from(
     _with_history(database, "primary", [_execution(query, database="sales")])
 
     assert database.get_queries()["query_text"].tolist() == [expected]
+
+
+@pytest.mark.parametrize("database_name", ["sales", None])
+@pytest.mark.parametrize("schemas", [["sales", "finance"], ["default"], None])
+@pytest.mark.parametrize(
+    "query",
+    [
+        "SELECT FROM WHERE (",
+        "SELECT * FROM orders; SELECT * FROM items; -- audit",
+        # sqlglot has no reading of the query ``TABLE orders``: it takes the
+        # keyword for a table, or the whole for a column with an alias.
+        "TABLE orders",
+        "SELECT * FROM (TABLE orders) t",
+        "SELECT * FROM (table orders), items",
+        "WITH a AS (TABLE orders) SELECT * FROM a, customers",
+        "SELECT (TABLE orders) FROM sales.customers",
+        "SELECT 1 FROM sales.customers WHERE id = ANY (table orders)",
+        "SELECT 1 FROM sales.customers WHERE id IN (TABLE orders)",
+        "SELECT 1 FROM sales.customers WHERE EXISTS (TABLE orders)",
+    ],
+)
+def test_history_leaves_out_a_statement_whose_tables_are_not_known(
+    query: str, schemas: list[str] | None, database_name: str | None
+) -> None:
+    """A bare name left in the text could be linked to the wrong schema."""
+    database = AthenaDatabase(HISTORY_URL, schemas=schemas)
+    _with_history(database, "primary", [_execution(query, database=database_name)])
+
+    assert database.get_queries().empty
+
+
+def test_a_statement_nested_too_deeply_to_read_does_not_end_the_history_walk() -> None:
+    nested = "SELECT * FROM " + "(SELECT * FROM " * 5000 + "orders" + ")" * 5000
+    database = AthenaDatabase(HISTORY_URL)
+    _with_history(
+        database,
+        "primary",
+        [_execution(nested, database="sales"), _execution("SELECT 1")],
+    )
+
+    assert database.get_queries()["query_text"].tolist() == ["SELECT 1"]
+
+
+def test_history_reads_a_statement_with_thousands_of_ctes() -> None:
+    """Each reads the one before it; the first and the last also read a table."""
+    ctes = ["c0 AS (SELECT * FROM orders)"]
+    ctes += [f"c{n} AS (SELECT * FROM C{n - 1})" for n in range(1, 3000)]
+    query = f"WITH {', '.join(ctes)} SELECT * FROM c2999, c0, items, c3000"
+    database = AthenaDatabase(HISTORY_URL)
+    _with_history(database, "primary", [_execution(query, database="sales")])
+
+    assert database.get_queries()["query_text"].tolist() == [
+        query.replace("FROM orders", 'FROM "sales".orders').replace(
+            "items, c3000", '"sales".items, "sales".c3000'
+        )
+    ]
+
+
+@pytest.mark.parametrize("ctes", ["", "WITH recent AS (SELECT * FROM items) "])
+def test_history_reads_a_union_of_thousands_of_branches(ctes: str) -> None:
+    """sqlglot nests one level deeper for every branch."""
+    branches = ["SELECT * FROM orders", "SELECT * FROM Recent"] * 4000
+    query = ctes + " UNION ALL ".join(branches)
+    expected = query.replace("FROM orders", 'FROM "sales".orders').replace(
+        "FROM items", 'FROM "sales".items'
+    )
+    if not ctes:
+        expected = expected.replace("FROM Recent", 'FROM "sales".Recent')
+    database = AthenaDatabase(HISTORY_URL)
+    _with_history(database, "primary", [_execution(query, database="sales")])
+
+    assert database.get_queries()["query_text"].tolist() == [expected]
+
+
+def _history_after(query: str) -> list[str]:
+    """Read *query* and one ordinary statement listed after it."""
+    database = AthenaDatabase(HISTORY_URL)
+    _with_history(
+        database,
+        "primary",
+        [_execution(query, database="sales"), _execution("SELECT 1")],
+    )
+    return sorted(database.get_queries()["query_text"])
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "SELECT * FROM orders WHERE v IS JSON WITH UNIQUE KEYS",
+        "SELECT JSON_QUERY(v, 'lax $.a' WITH WRAPPER) FROM orders",
+        "SELECT * FROM orders CROSS JOIN UNNEST(xs) WITH ORDINALITY AS t(x, n)",
+        "SELECT CAST(d AS TIMESTAMP WITH TIME ZONE) FROM orders",
+        "SELECT * FROM orders ORDER BY id FETCH FIRST 3 ROWS WITH TIES",
+        "SELECT a, count(*) FROM orders GROUP BY a WITH ROLLUP",
+    ],
+)
+def test_a_with_that_defines_no_cte_is_read_like_any_other_text(query: str) -> None:
+    qualified = query.replace("FROM orders", 'FROM "sales".orders')
+
+    assert _history_after(query) == sorted([qualified, "SELECT 1"])
+
+
+def test_a_create_table_as_select_in_the_history_is_left_out() -> None:
+    query = "CREATE TABLE x WITH (format = 'PARQUET') AS SELECT * FROM orders"
+
+    assert _history_after(query) == ["SELECT 1"]
+
+
+def test_an_unexpected_parser_error_does_not_end_the_history_walk(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    parse = athena.sqlglot.parse_one
+
+    def fail_on_orders(text: str, **options: Any) -> Any:
+        if "orders" in text:
+            raise AttributeError("a shape the parser did not expect")
+        return parse(text, **options)
+
+    monkeypatch.setattr(athena.sqlglot, "parse_one", fail_on_orders)
+
+    assert _history_after("SELECT * FROM orders") == ["SELECT 1"]
 
 
 def test_history_links_a_bare_table_to_the_schema_it_ran_in() -> None:

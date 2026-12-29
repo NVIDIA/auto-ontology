@@ -163,7 +163,10 @@ qualified with their schema.
 Athena bills by bytes scanned and a client cannot cap a query, so run the
 connection in a dedicated workgroup with a per-query data usage limit, and
 scope it to the schemas you need. A query result longer than `max_rows` is cut
-there and a warning is logged; metadata queries are not cut.
+there and a warning is logged; metadata queries are not cut. Profiling reads
+the first rows of a table, not a random sample, because Athena would scan, and
+bill for, the whole table to pick one. On a table loaded by date, those rows
+can all come from one day.
 
 Query history is off by default. With `include_query_history=true` (Ingest
 Query History in the UI), ingestion reads successful `SELECT` statements that

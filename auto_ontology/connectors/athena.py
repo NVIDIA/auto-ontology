@@ -61,14 +61,13 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
-from typing import Any, Callable, Mapping, Optional
-from urllib.parse import parse_qs, unquote, urlparse
+from typing import Any, Callable, Mapping, NamedTuple, Optional
+from urllib.parse import ParseResult, parse_qs, unquote, urlparse
 
 import numpy as np
 import pandas as pd
 import sqlglot
 from sqlglot import exp
-from sqlglot.optimizer.scope import traverse_scope
 
 from auto_ontology.catalog.constants import TableTypes
 from auto_ontology.connectors.base import SQLDatabase, StatementTimeout
@@ -76,6 +75,8 @@ from auto_ontology.connectors.base import SQLDatabase, StatementTimeout
 logger = logging.getLogger(__name__)
 
 DEFAULT_CATALOG = "AwsDataCatalog"
+# The database a statement runs in when its context names none.
+DEFAULT_DATABASE = "default"
 DEFAULT_WORKGROUP = "primary"
 
 # Every catalog's own metadata schema, never worth ingesting.
@@ -127,6 +128,27 @@ _ENDPOINT_HOST = re.compile(r"^athena(-fips)?\.([a-z0-9-]+)\.")
 # The engine's error names, which lead the failure reason, for a relation the
 # catalog does not have. Any other failure of the same statement is a real one.
 _RELATION_UNAVAILABLE = ("NOT_SUPPORTED", "TABLE_NOT_FOUND", "SCHEMA_NOT_FOUND")
+
+# AWS error codes that reject the credentials themselves, so no other query can
+# succeed. Permission errors (``AccessDeniedException``) are left out: they can
+# concern one table or bucket.
+_CREDENTIALS_EXPIRED = "the AWS credentials have expired"
+_CREDENTIALS_UNKNOWN = (
+    "the AWS access key or session token was not recognised (wrong, deleted or "
+    "deactivated)"
+)
+_SIGNATURE_REJECTED = (
+    "the request signature was rejected (wrong AWS secret access key, or this "
+    "machine's clock is off)"
+)
+_CREDENTIAL_ERRORS = {
+    "ExpiredTokenException": _CREDENTIALS_EXPIRED,
+    "ExpiredToken": _CREDENTIALS_EXPIRED,
+    "UnrecognizedClientException": _CREDENTIALS_UNKNOWN,
+    "InvalidClientTokenId": _CREDENTIALS_UNKNOWN,
+    "InvalidSignatureException": _SIGNATURE_REJECTED,
+    "SignatureDoesNotMatch": _SIGNATURE_REJECTED,
+}
 
 # Whatever may come before a statement's first keyword: whitespace, comments
 # and opening parentheses.
@@ -221,7 +243,7 @@ def _positive_int(text: str | None, default: int, name: str) -> int:
     except ValueError:
         value = 0
     if value < 1:
-        raise ValueError(f"Athena {name} must be a positive whole number, got {text!r}")
+        raise ValueError(f"Athena {name} must be a positive whole number, e.g. 1000")
     return value
 
 
@@ -230,25 +252,40 @@ def _region_of(host: str) -> str:
 
     A FIPS host is rejected: only the region is kept, so the client would
     silently use the non-FIPS endpoint.
+
+    The errors do not show the host: with an unencoded ``@`` or ``/`` in the
+    secret access key, it is a piece of the secret.
     """
     endpoint = _ENDPOINT_HOST.match(host)
     region = endpoint.group(2) if endpoint else host
     if not _REGION.match(region):
         raise ValueError(
             f"Athena connection string needs an AWS region as its host, e.g. "
-            f"athena://us-east-1/{DEFAULT_CATALOG}; got {unquote(host)!r}"
+            f"athena://us-east-1/{DEFAULT_CATALOG}. Percent-encode any "
+            f"credentials in it"
         )
     if endpoint and endpoint.group(1):
         raise ValueError(
-            f"Athena connection string names a FIPS endpoint as its host; give "
-            f"the region ({region}) as the host and the FIPS endpoint as "
-            f"endpoint_url=https://{host}"
+            "Athena connection string names a FIPS endpoint as its host; give "
+            "the region as the host and the FIPS endpoint as "
+            "endpoint_url=https://..."
         )
     return region
 
 
+def _parse_url(url: str, name: str) -> ParseResult:
+    """``urlparse``, without its error text: that can quote the credentials."""
+    try:
+        return urlparse(url)
+    except ValueError:
+        raise ValueError(f"Athena {name} is not a valid URL") from None
+
+
 def _parse_connection_string(connection_string: str) -> dict[str, Any]:
     """Parse an Athena URL into the settings this connector needs.
+
+    The errors say what is expected and never repeat a value from the URL: they
+    are logged and returned to the caller, and the value may hold a credential.
 
     Expected format::
 
@@ -262,7 +299,7 @@ def _parse_connection_string(connection_string: str) -> dict[str, Any]:
     it is a FIPS one. With no credentials in the URL the AWS default credential
     chain is used.
     """
-    parsed = urlparse(connection_string)
+    parsed = _parse_url(connection_string, "connection string")
     if parsed.scheme.split("+", 1)[0].lower() != "athena":
         raise ValueError("Not an Athena URL")
     if not parsed.hostname:
@@ -295,7 +332,7 @@ def _parse_connection_string(connection_string: str) -> dict[str, Any]:
     output_location = _first(query, "output_location", "s3_staging_dir")
     if output_location and not output_location.lower().startswith("s3://"):
         raise ValueError(
-            f"Athena output_location must be an s3:// URI, got {output_location!r}"
+            "Athena output_location must be an s3:// URI, e.g. s3://bucket/prefix/"
         )
 
     endpoint_url = _first(query, "endpoint_url")
@@ -303,7 +340,7 @@ def _parse_connection_string(connection_string: str) -> dict[str, Any]:
         # Over plain HTTP the SQL, the results and a session token's header
         # would cross the network in the clear. A loopback address is the
         # exception, for a local emulator.
-        endpoint = urlparse(endpoint_url)
+        endpoint = _parse_url(endpoint_url, "endpoint_url")
         # ``urlparse`` and the HTTP client disagree on such URLs: for
         # ``http://other.example\@127.0.0.1`` urlparse reports 127.0.0.1, but
         # the client connects to ``other.example``.
@@ -517,52 +554,126 @@ def _reads_as_select(query_text: str) -> bool:
     return _QUERY_KEYWORD.match(query_text, start) is not None
 
 
-def _with_database(query_text: str, database: str) -> str:
-    """Prefix the bare table names in *query_text* with the database it ran in.
+def _is_table_keyword(name: exp.Identifier) -> bool:
+    """Whether *name* is really the keyword of the query ``TABLE orders``.
 
-    The history hands over text alone, and the catalog matches a bare name to
-    any ingested schema that has a table called that. The prefix is spliced in
-    where each name stands, so the rest of the text is kept as typed. Names of
-    CTEs are left alone. Text sqlglot cannot parse is returned as it is: the
-    catalog reads it with the same parser and leaves it out.
+    sqlglot reads that as a table or a column named ``TABLE`` with the alias
+    ``orders``. The word is reserved, so a real name is always quoted.
+    """
+    return name.name.upper() == "TABLE" and not name.args.get("quoted")
+
+
+class _VisibleCtes(NamedTuple):
+    """The CTEs of one ``WITH`` that part of a statement can refer to."""
+
+    # Where each name is first defined, and how many definitions count.
+    positions: dict[str, int]
+    count: int
+    # Those of the ``WITH`` around this one.
+    outer: _VisibleCtes | None
+
+
+def _names_a_cte(name: str, visible: _VisibleCtes | None) -> bool:
+    while visible is not None:
+        if visible.positions.get(name, visible.count) < visible.count:
+            return True
+        visible = visible.outer
+    return False
+
+
+def _tables_outside_ctes(statement: exp.Expression) -> list[exp.Table]:
+    """Return the bare table names in *statement* that are not names of CTEs.
+
+    A CTE is visible to the query its ``WITH`` belongs to. Inside a CTE's own
+    body only the CTEs before it are, and itself when the ``WITH`` is recursive.
+    sqlglot's scopes are not used for this: they skip some tables, such as those
+    of nested joins in parentheses. Athena ignores the case of names, quoted or
+    not.
+
+    One pass from the top, without recursion: a long ``UNION ALL`` is a tree
+    thousands of levels deep.
+    """
+    tables: list[exp.Table] = []
+    pending: list[tuple[exp.Expression, _VisibleCtes | None]] = [(statement, None)]
+    while pending:
+        node, visible = pending.pop()
+        # A table function is a table with no name.
+        if isinstance(node, exp.Table) and node.name and not node.db:
+            if not _names_a_cte(node.name.lower(), visible):
+                tables.append(node)
+        # ``IS JSON WITH UNIQUE KEYS`` also has a ``with_``, which is a flag.
+        with_ = node.args.get("with_")
+        if isinstance(with_, exp.With):
+            positions: dict[str, int] = {}
+            for index, cte in enumerate(with_.expressions):
+                positions.setdefault(cte.alias.lower(), index)
+            for index, cte in enumerate(with_.expressions):
+                count = index + 1 if with_.recursive else index
+                pending.append((cte, _VisibleCtes(positions, count, visible)))
+            visible = _VisibleCtes(positions, len(with_.expressions), visible)
+        pending.extend(
+            (child, visible) for child in node.iter_expressions() if child is not with_
+        )
+    return tables
+
+
+def _bare_tables(query_text: str) -> list[exp.Table] | None:
+    """Return the tables *query_text* names without a database.
+
+    Names of CTEs are not tables and are left out. ``None`` means the tables
+    cannot be worked out: sqlglot does not parse the text, or reads part of it
+    as something other than a query.
     """
     try:
         statement = sqlglot.parse_one(query_text, read="athena")
-        # Athena ignores the case of names and sqlglot does not: ``RECENT``
-        # would not be found to be the CTE ``recent``. Names are lower-cased
-        # while the scopes are worked out, then put back as typed.
-        spellings = [(name, name.this) for name in statement.find_all(exp.Identifier)]
-        for name, spelling in spellings:
-            name.set("this", spelling.lower())
-        tables = {
-            id(source): source
-            for scope in traverse_scope(statement)
-            for source in scope.sources.values()
-            if isinstance(source, exp.Table) and source.name and not source.db
-        }
-        for name, spelling in spellings:
-            name.set("this", spelling)
-    except (sqlglot.errors.SqlglotError, ValueError):
-        logger.debug("Could not parse a history statement to qualify its tables")
-        return query_text
+        if isinstance(statement, exp.Block):
+            # A comment or a second semicolon after the closing one makes a
+            # block of the query and of parts that are empty.
+            parts = [
+                part
+                for part in statement.expressions
+                if part is not None and not isinstance(part, exp.Semicolon)
+            ]
+            if len(parts) != 1:
+                return None
+            statement = parts[0]
+        queries = [statement, *(cte.this for cte in statement.find_all(exp.CTE))]
+        if not all(isinstance(query, (exp.Query, exp.Values)) for query in queries):
+            return None
+        if any(_is_table_keyword(name) for name in statement.find_all(exp.Identifier)):
+            return None
+        return _tables_outside_ctes(statement)
+    except Exception as error:
+        # Any error, not only a syntax one: sqlglot recurses, so deep nesting is
+        # a RecursionError, and one statement must not end the history walk.
+        logger.debug(
+            "Could not find the tables of a history statement: %s",
+            type(error).__name__,
+        )
+        return None
 
+
+def _with_database(
+    query_text: str, tables: list[exp.Table], database: str
+) -> str | None:
+    """Prefix *tables*, the bare ones in *query_text*, with the database it ran in.
+
+    The history hands over text alone, and the catalog matches a bare name to
+    any ingested schema that has a table called that. The prefix is spliced in
+    where each name stands, so the rest of the text is kept as typed. ``None``
+    means a name was not found where sqlglot says it stands.
+    """
     starts: set[int] = set()
-    located = True
-    for table in tables.values():
+    for table in tables:
         start = table.this.meta.get("start")
-        if isinstance(start, int) and query_text.startswith(
+        if not isinstance(start, int) or not query_text.startswith(
             (table.name, _quoted_identifier(table.name)), start
         ):
-            starts.add(start)
-        else:
-            located = False
-        table.set("db", exp.to_identifier(database, quoted=True))
-    if not located:
-        return statement.sql(dialect="athena")
-    prefix = f"{_quoted_identifier(database)}."
-    for start in sorted(starts, reverse=True):
-        query_text = query_text[:start] + prefix + query_text[start:]
-    return query_text
+            return None
+        starts.add(start)
+    edges = [0, *sorted(starts), len(query_text)]
+    pieces = [query_text[start:end] for start, end in zip(edges, edges[1:])]
+    return f"{_quoted_identifier(database)}.".join(pieces)
 
 
 def _relation_unavailable(error: AthenaQueryError) -> bool:
@@ -574,13 +685,14 @@ def _relation_unavailable(error: AthenaQueryError) -> bool:
 
 @contextmanager
 def _naming_connection_errors() -> Iterator[None]:
-    """Re-raise botocore connection errors with a message ``db_errors`` knows.
+    """Re-raise connection and credential errors with a message ``db_errors`` knows.
 
     ``auto_ontology.connectors.db_errors`` classifies errors by message text,
-    and botocore's messages for these three do not match it. Without this,
-    profiling keeps sampling an endpoint that is down.
+    and botocore's messages for these do not match it. Without this, profiling
+    keeps sampling an endpoint that is down or that rejects the credentials.
     """
     from botocore.exceptions import (
+        ClientError,
         ConnectionClosedError,
         ConnectTimeoutError,
         ReadTimeoutError,
@@ -590,6 +702,15 @@ def _naming_connection_errors() -> Iterator[None]:
         yield
     except (ConnectTimeoutError, ReadTimeoutError, ConnectionClosedError) as error:
         raise RuntimeError(f"Could not connect to Athena: {error}") from error
+    except ClientError as error:
+        code = error.response.get("Error", {}).get("Code", "")
+        problem = _CREDENTIAL_ERRORS.get(code)
+        if problem is None:
+            raise
+        # AWS's own text is left out: for a signature error it can quote the
+        # signed request, session token included. ``from None`` keeps it out of
+        # a logged traceback too.
+        raise RuntimeError(f"Could not connect to Athena: {problem} [{code}]") from None
 
 
 class AthenaDatabase(SQLDatabase):
@@ -879,12 +1000,15 @@ class AthenaDatabase(SQLDatabase):
     def _stop(self, client: Any, query_execution_id: str) -> None:
         """Ask Athena to stop a statement; best effort, never raises."""
         try:
-            client.stop_query_execution(QueryExecutionId=query_execution_id)
-        except Exception:
+            with _naming_connection_errors():
+                client.stop_query_execution(QueryExecutionId=query_execution_id)
+        except Exception as error:
+            # No traceback: it would include the error that led to the stop,
+            # whose text from AWS can hold a session token.
             logger.warning(
-                "Failed to stop Athena query %s; it may run to completion",
+                "Failed to stop Athena query %s; it may run to completion: %s",
                 query_execution_id,
-                exc_info=True,
+                error,
             )
 
     def _failure(
@@ -1251,13 +1375,15 @@ class AthenaDatabase(SQLDatabase):
             return None
         # An unqualified table name means the context database. Run from one
         # that was not ingested, it would be matched to a table of the same
-        # name in one that was.
-        database = context.get("Database")
-        if (
-            self._schema_filter is not None
-            and database
-            and str(database).casefold() not in self._schema_filter
-        ):
+        # name in one that was. An execution that names no database ran in the
+        # default one, often because its tables are all qualified, so that one
+        # is judged by its text below.
+        named = context.get("Database")
+        database = str(named or DEFAULT_DATABASE)
+        ingested = (
+            self._schema_filter is None or database.casefold() in self._schema_filter
+        )
+        if named and not ingested:
             return None
         query_text = str(execution.get("Query") or "").strip()
         if not query_text or _issued_here(query_text):
@@ -1269,9 +1395,13 @@ class AthenaDatabase(SQLDatabase):
         end_time = status.get("CompletionDateTime") or status.get("SubmissionDateTime")
         if end_time is None or end_time < window_start:
             return None
-        if database:
-            query_text = _with_database(query_text, str(database))
-        return end_time, query_text
+        # Left out when its tables cannot be worked out: a bare name still in
+        # the text could be linked to a table in the wrong schema.
+        tables = _bare_tables(query_text)
+        if tables is None or (tables and not ingested):
+            return None
+        qualified = _with_database(query_text, tables, database)
+        return None if qualified is None else (end_time, qualified)
 
     def get_pks(self) -> pd.DataFrame:
         """The Glue Data Catalog declares no primary keys, so this is always empty."""

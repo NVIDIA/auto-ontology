@@ -9,8 +9,9 @@ from __future__ import annotations
 import logging
 import os
 import re
+import unicodedata
 from typing import Any, Mapping
-from urllib.parse import unquote_plus, urlparse
+from urllib.parse import unquote, unquote_plus, urlparse
 
 from auto_ontology.catalog.table_filter import TableFilter, from_connection
 from auto_ontology.connectors.base import SQLDatabase
@@ -95,9 +96,33 @@ _SECRET_QUERY_NAME = re.compile(
 )
 
 
-# ``urlparse`` drops literal tabs and line breaks from a URL before the query is
-# parsed, so a name holding one still reaches the connector under its real name.
+# ``urlparse`` drops literal tabs and line breaks from a URL, and any control
+# character or space in front of it, before it parses the rest.
 _DROPPED_BY_URLPARSE = str.maketrans("", "", "\t\r\n")
+_STRIPPED_BY_URLPARSE = "".join(map(chr, range(0x21)))
+
+
+# Far more layers of percent-encoding than a real value has.
+_MAX_DECODE_PASSES = 5
+
+
+def _may_hold_userinfo(value: str) -> bool:
+    """Tell whether a query value may be a URL with a user name and password.
+
+    An ``endpoint_url`` can be one. The value is decoded until it stops
+    changing, so encoding it twice (``%2540``) does not hide the ``@``. One still
+    changing after ``_MAX_DECODE_PASSES`` is assumed to hide something: each pass
+    may strip only two characters, so going on could take quadratic time. A
+    missing ``//`` does not clear a value: ``user:password@host`` is as secret
+    without it.
+    """
+    for _ in range(_MAX_DECODE_PASSES):
+        decoded = unquote(value)
+        if decoded == value:
+            value = unicodedata.normalize("NFKC", value)
+            return "@" in value and ":" in value
+        value = decoded
+    return True
 
 
 def _redact_query(query: str) -> str:
@@ -105,21 +130,49 @@ def _redact_query(query: str) -> str:
 
     Connectors read names with ``parse_qs``, which percent-decodes them, so
     ``%63redentials=KEY`` is the ``credentials`` parameter and must be masked
-    like it. ``urlparse`` has dropped any literal tab or line break by then, so
-    ``session_to<TAB>ken`` is ``session_token`` and is matched as that. The name
-    is kept as written; only its value is replaced.
+    like it. The name is kept as written; only its value is replaced. A value
+    that may itself be a URL with credentials is masked whole, whatever its name.
     """
     pairs = []
     for pair in query.split("&"):
         name, separator, value = pair.partition("=")
-        decoded = unquote_plus(name.translate(_DROPPED_BY_URLPARSE))
+        decoded = unquote_plus(name)
         if separator and value:
             if decoded == "truststore_data":
                 pair = f"{name}=<keystore>"
-            elif _SECRET_QUERY_NAME.search(decoded):
+            elif _SECRET_QUERY_NAME.search(decoded) or _may_hold_userinfo(value):
                 pair = f"{name}=***"
         pairs.append(pair)
     return "&".join(pairs)
+
+
+# Connectors whose URL is a file path. A ``:`` in one is usually part of the path
+# (``sqlite::memory:``, ``sqlite:C:/data/x.db``), not the start of a password.
+_FILE_PATH_SCHEMES = frozenset(
+    name
+    for name, connector_class in CONNECTOR_REGISTRY.items()
+    if connector_class in (DuckDBDatabase, SQLiteDatabase)
+)
+
+_URL_SCHEME = re.compile(r"[a-zA-Z][a-zA-Z0-9+.-]*://")
+
+# ``[userinfo@]host[:port]``, with several comma-separated hosts allowed.
+_HOST = r"(?:\[[^\]]*\]|[^:@\[\],]*)(?::[0-9]+)?"
+_AUTHORITY = re.compile(rf"(?:.*@)?{_HOST}(?:,{_HOST})*")
+
+
+def _rejected_with_userinfo(url: str) -> bool:
+    """Tell whether ``urlparse`` rejects *url* and it may hold user info.
+
+    It rejects look-alikes such as a full-width ``：``, which NFKC turns into the
+    real character. With one of those the user name cannot be told apart either.
+    """
+    try:
+        urlparse(url)
+    except ValueError:
+        plain = unicodedata.normalize("NFKC", url)
+        return "@" in plain or any(plain.count(c) > url.count(c) for c in ":/")
+    return False
 
 
 def redact_connection_string(connection_string: str) -> str:
@@ -134,15 +187,47 @@ def redact_connection_string(connection_string: str) -> str:
     than the password slot — a BigQuery service-account key, a Snowflake private
     key and its passphrase, a Kyuubi truststore password, an Athena session
     token — are masked by name.
+
+    A password holding an unencoded ``/``, ``?``, ``#`` or ``@`` (``/`` is common
+    in AWS secret keys) makes it impossible to tell where it ends. So unless the
+    host part is well formed and no ``@`` follows it, everything after the first
+    ``:`` is masked, host included, or the whole URL after its scheme when the
+    host part has no ``:``. That also cuts short a valid URL with an ``@`` in its
+    path or query, which is accepted.
+
+    The result is built from the URL as ``urlparse`` reads it, so a stray tab or
+    line break cannot make this function and a connector see different URLs.
     """
+    connection_string = connection_string.translate(_DROPPED_BY_URLPARSE).lstrip(
+        _STRIPPED_BY_URLPARSE
+    )
     base, question, query = connection_string.partition("?")
-    connection_string = base + question + _redact_query(query)
-    parsed = urlparse(connection_string)
-    if not parsed.password:
-        return connection_string
-    userinfo, hostinfo = parsed.netloc.rsplit("@", 1)
-    username = userinfo.split(":", 1)[0]
-    return parsed._replace(netloc=f"{username}:***@{hostinfo}").geturl()
+    redacted = base + question + _redact_query(query)
+    name = connection_string.partition(":")[0].split("+")[0].lower()
+    is_file_path = name in _FILE_PATH_SCHEMES
+    match = _URL_SCHEME.match(connection_string)
+    if is_file_path and not match:
+        return redacted  # ``sqlite:path`` has no host part to hold a password.
+    start = match.end() if match else 0
+    scheme, rest = redacted[:start], redacted[start:]
+    # Read from the original: masking a query value may have removed an ``@``.
+    raw = connection_string[start:]
+    authority = re.split(r"[/?#]", raw, maxsplit=1)[0]
+    if _rejected_with_userinfo(connection_string):
+        return f"{scheme}***"
+    at_sign_follows = "@" in unicodedata.normalize("NFKC", raw[len(authority) :])
+    well_formed = _AUTHORITY.fullmatch(authority) and not at_sign_follows
+    if well_formed or is_file_path:
+        userinfo = authority.rpartition("@")[0]
+        username, _, password = userinfo.partition(":")
+        if not password:
+            return redacted
+        return f"{scheme}{username}:***{rest[len(userinfo) :]}"
+    username, colon, _ = authority.partition(":")
+    if colon:
+        return f"{scheme}{username}:***"
+    # With no user name to keep, all of it may be a secret: ``abc/def@host``.
+    return f"{scheme}***" if at_sign_follows else redacted
 
 
 def schema_filter(connection: Mapping[str, Any]) -> list[str] | None:
@@ -206,7 +291,14 @@ def create_connector(
     down into each driver's introspection query.
     """
     try:
-        parsed = urlparse(connection_string)
+        try:
+            parsed = urlparse(connection_string)
+        except ValueError:
+            # The original message can quote the user info, password included.
+            raise ValueError(
+                "Invalid connection string: not a valid URL. Percent-encode any "
+                "special characters in the user name and password."
+            ) from None
         scheme = parsed.scheme
 
         if not scheme:
