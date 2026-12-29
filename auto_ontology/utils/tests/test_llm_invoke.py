@@ -671,3 +671,77 @@ def test_a_client_error_mentioning_502_is_not_retried(
             client, [HumanMessage(content="q")], _GuidedAnswer
         )
     assert len(payloads) == 1
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "[504] Gateway Timeout",
+        "<html><h1>504 Gateway Time-out</h1></html>",
+    ],
+)
+def test_gateway_timeout_is_retried(
+    monkeypatch: pytest.MonkeyPatch, message: str
+) -> None:
+    """A 504 from a proxy is transient, with or without the SDK's status prefix."""
+    client, payloads = _hosted_chat_nvidia(
+        monkeypatch, [Exception(message), '{"name": "x"}']
+    )
+
+    result = llm_invoke.safe_invoke_with_structured_output(
+        client, [HumanMessage(content="q")], _GuidedAnswer
+    )
+
+    assert result == _GuidedAnswer(name="x")
+    assert len(payloads) == 2
+
+
+def test_invoke_with_retry_retries_a_gateway_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Chat goes through ``invoke_with_retry``, which shares the same check."""
+    client, payloads = _hosted_chat_nvidia(
+        monkeypatch, [Exception("[504] Gateway Timeout"), "hello"]
+    )
+
+    result = llm_invoke.invoke_with_retry(client, [HumanMessage(content="q")])
+
+    assert result.content == "hello"
+    assert len(payloads) == 2
+
+
+def test_a_client_error_mentioning_504_is_not_retried(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, payloads = _hosted_chat_nvidia(
+        monkeypatch,
+        [Exception("[400] Bad Request: max_tokens 1504 is too large"), '{"name": "x"}'],
+    )
+
+    with pytest.raises(Exception, match="400"):
+        llm_invoke.safe_invoke_with_structured_output(
+            client, [HumanMessage(content="q")], _GuidedAnswer
+        )
+    assert len(payloads) == 1
+
+
+@pytest.mark.parametrize(
+    ("message", "attempts"),
+    [("[504] Gateway Timeout", 3), ("[400] Bad Request", 1)],
+)
+def test_failure_log_reports_the_attempts_made(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    message: str,
+    attempts: int,
+) -> None:
+    client, payloads = _hosted_chat_nvidia(monkeypatch, [Exception(message)] * 3)
+
+    result = llm_invoke.invoke_with_structured_output(
+        client, [HumanMessage(content="q")], _GuidedAnswer
+    )
+
+    assert result is None
+    assert len(payloads) == attempts
+    assert f"on attempt {attempts}/3" in caplog.text
+    assert "after 3 attempts" not in caplog.text
