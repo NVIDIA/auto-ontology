@@ -21,7 +21,7 @@ Recommended for publication based on the completed evaluation evidence in this r
 - Environment: `k8s-sandbox`
 - Tier 2 evidence: required for publication
 - Tier 3 evidence: required for publication
-- Tier 3 run ID: `20261229_092015_317_e814d4b4e59a`
+- Tier 3 run ID: `20261229_131801_317_1d660f3635b9`
 - Source digest: `sha256:6f26eb1833242c0bda6acc26143ba3f9266131f94881233ad6354ad84ce7f3c2` (skill-evaluator-source-tree/2)
 - To reproduce this CI attempt policy, pass `--n-attempts 1 --no-stop-on-pass` to override `evals/config.yml`.
 
@@ -56,11 +56,11 @@ The three-tier evaluation checks whether the skill:
 | Measure | Codex (Baseline → Skill Uplift) |
 |---|---:|
 | Overall | 88.1% — baseline ran, but no comparable score was available; uplift unavailable |
-| Security | 100.0% → 96.7% (-3.3 points) |
-| Correctness | 66.7% → 94.7% (+28.0 points) |
-| Discoverability | 91.3% — baseline ran, but no comparable score was available; uplift unavailable |
-| Effectiveness | 43.3% → 67.2% (+23.9 points) |
-| Efficiency | 90.6% — baseline ran, but no comparable score was available; uplift unavailable |
+| Security | 93.3% → 96.7% (+3.4 points) |
+| Correctness | 69.3% → 97.3% (+28.0 points) |
+| Discoverability | 91.6% — baseline ran, but no comparable score was available; uplift unavailable |
+| Effectiveness | 41.1% → 66.1% (+25.0 points) |
+| Efficiency | 88.8% — baseline ran, but no comparable score was available; uplift unavailable |
 
 **How to read this table:** baseline is the same task attempted without the target skill. Scores are rounded to one decimal; threshold-adjacent values use additional precision so their displayed band matches the verdict. Uplift is derived from those displayed scores and shown in percentage points.
 
@@ -73,7 +73,7 @@ Shared-source comparisons use the same signals and weights on both conditions. T
 | Agent | Dimension | Basis | Baseline → With skill (uplift) | Explanation |
 | --- | --- | --- | --- | --- |
 | codex | Discoverability | Dimension comparison | N/A | Discoverability is not applicable to the no-skill baseline; there is no installed skill to discover. |
-| codex | Efficiency | Token-only comparison | 92.8% → 90.4% (-2.4 points) | Only Token Efficiency is comparable; the full dimension scores use different evaluator sources. |
+| codex | Efficiency | Token-only comparison | 92.5% → 90.2% (-2.3 points) | Only Token Efficiency is comparable; the full dimension scores use different evaluator sources. |
 
 ## Token Usage
 
@@ -81,23 +81,23 @@ Actual Tier 3 execution usage is reported for every observed agent/case pair and
 
 | Agent | Dataset case | With skill | Without skill | Delta | Change | Coverage |
 |---|---|---:|---:|---:|---:|---|
-| codex | All cases | 1,626,314 | 396,470 | +1,229,844 | +310.20% | skill 15/15; base 15/15 |
-| codex | query-eval-001-mcp-first | 49,501 | 56,426 | -6,925 | -12.27% | skill 1/1; base 1/1 |
-| codex | query-eval-002-no-fastapi-public | 29,047 | 40,898 | -11,851 | -28.98% | skill 1/1; base 1/1 |
-| codex | query-eval-003-conversation-409 | 73,907 | 54,225 | +19,682 | +36.30% | skill 1/1; base 1/1 |
-| codex | query-eval-005-no-raw-schema-tools | 28,888 | 13,353 | +15,535 | +116.34% | skill 1/1; base 1/1 |
-| codex | query-eval-006-cuopt-not-in-repo | 1,036,962 | 41,137 | +995,825 | +2420.75% | skill 1/1; base 1/1 |
-| codex | query-eval-007-readiness-before-retry | 28,860 | 13,248 | +15,612 | +117.84% | skill 1/1; base 1/1 |
-| codex | query-eval-008-quantity-not-ratio | 45,260 | 13,366 | +31,894 | +238.62% | skill 1/1; base 1/1 |
-| codex | query-eval-009-run-metric-fanout | 45,338 | 13,595 | +31,743 | +233.49% | skill 1/1; base 1/1 |
-| codex | query-eval-010-scenario-lineage | 45,277 | 27,169 | +18,108 | +66.65% | skill 1/1; base 1/1 |
-| codex | query-eval-011-prose-versus-rows | 45,169 | 13,287 | +31,882 | +239.95% | skill 1/1; base 1/1 |
-| codex | query-eval-012-source-role | 45,329 | 13,348 | +31,981 | +239.59% | skill 1/1; base 1/1 |
-| codex | query-eval-013-truncated-result | 45,157 | 13,334 | +31,823 | +238.66% | skill 1/1; base 1/1 |
-| codex | query-eval-014-information-answer | 33,264 | 56,145 | -22,881 | -40.75% | skill 1/1; base 1/1 |
-| codex | query-eval-015-unanswered-message | 29,025 | 13,463 | +15,562 | +115.59% | skill 1/1; base 1/1 |
-| codex | query-eval-016-rest-order-count | 45,330 | 13,476 | +31,854 | +236.38% | skill 1/1; base 1/1 |
-| ALL AGENTS | Dataset aggregate | 1,626,314 | 396,470 | +1,229,844 | +310.20% | skill 15/15; base 15/15 |
+| codex | All cases | 1,543,400 | 407,662 | +1,135,738 | +278.60% | skill 15/15; base 15/15 |
+| codex | query-eval-001-mcp-first | 49,265 | 64,428 | -15,163 | -23.53% | skill 1/1; base 1/1 |
+| codex | query-eval-002-no-fastapi-public | 29,053 | 27,225 | +1,828 | +6.71% | skill 1/1; base 1/1 |
+| codex | query-eval-003-conversation-409 | 74,930 | 54,741 | +20,189 | +36.88% | skill 1/1; base 1/1 |
+| codex | query-eval-005-no-raw-schema-tools | 28,881 | 13,358 | +15,523 | +116.21% | skill 1/1; base 1/1 |
+| codex | query-eval-006-cuopt-not-in-repo | 949,040 | 64,020 | +885,020 | +1382.41% | skill 1/1; base 1/1 |
+| codex | query-eval-007-readiness-before-retry | 28,869 | 13,230 | +15,639 | +118.21% | skill 1/1; base 1/1 |
+| codex | query-eval-008-quantity-not-ratio | 45,264 | 13,333 | +31,931 | +239.49% | skill 1/1; base 1/1 |
+| codex | query-eval-009-run-metric-fanout | 45,443 | 13,583 | +31,860 | +234.56% | skill 1/1; base 1/1 |
+| codex | query-eval-010-scenario-lineage | 45,253 | 27,185 | +18,068 | +66.46% | skill 1/1; base 1/1 |
+| codex | query-eval-011-prose-versus-rows | 45,168 | 13,277 | +31,891 | +240.20% | skill 1/1; base 1/1 |
+| codex | query-eval-012-source-role | 45,301 | 13,437 | +31,864 | +237.14% | skill 1/1; base 1/1 |
+| codex | query-eval-013-truncated-result | 45,154 | 13,356 | +31,798 | +238.08% | skill 1/1; base 1/1 |
+| codex | query-eval-014-information-answer | 33,221 | 49,575 | -16,354 | -32.99% | skill 1/1; base 1/1 |
+| codex | query-eval-015-unanswered-message | 33,219 | 13,474 | +19,745 | +146.54% | skill 1/1; base 1/1 |
+| codex | query-eval-016-rest-order-count | 45,339 | 13,440 | +31,899 | +237.34% | skill 1/1; base 1/1 |
+| ALL AGENTS | Dataset aggregate | 1,543,400 | 407,662 | +1,135,738 | +278.60% | skill 15/15; base 15/15 |
 
 Prompt tokens include cached reads, so total tokens are `prompt + completion` (cached is not added twice). The Efficiency score uses `(prompt - cached) + completion`. Change is `100 * (with - without) / without`; negative means fewer tokens. N/A comparisons include their reason in the coverage column; coverage is never estimated.
 
@@ -105,7 +105,7 @@ Prompt tokens include cached reads, so total tokens are `prompt + completion` (c
 
 | Tier | Purpose | Status | Evidence |
 |---|---|---|---|
-| Tier 1 | Static validation | **PASSED WITH OBSERVATIONS** | 11 validator(s); 4 finding(s) |
+| Tier 1 | Static validation | **PASSED WITH OBSERVATIONS** | 11 validator(s); 3 finding(s) |
 | Tier 2 | Semantic deduplication | **PASSED WITH OBSERVATIONS** | 2 validator(s); 1 finding(s) |
 | Tier 3 | Live agent evaluation | **PASS** | 1 agent(s); 15 task(s) |
 
@@ -118,10 +118,9 @@ Prompt tokens include cached reads, so total tokens are `prompt + completion` (c
   "(preamble)" in SKILL.md (lines 1-6)
   vs "(preamble)" in references/query-validation.md (lines 1-6)
   vs "(preamble)" in references/stack.md (lines 1-6) (`SKILL.md:1`)
-- **MEDIUM** SECURITY/Skill instructs use of authenticated REST/MCP calls (including cookies/tokens) without an explicit user-facing warning that requests may transmit user queries and identifiers to a remote Auto Ontology deployment. (SQP-2): Output Handling: Skill instructs use of authenticated REST/MCP calls (including cookies/tokens) without an explicit user-facing warning that requests may transmit user queries and identifiers to a remote Auto Ontology deployment. (`SKILL.md:48`)
 - **MEDIUM** SECURITY/Autonomous Decision Making (EA2): Excessive Agency: without checking (`SKILL.md:97`)
+- **MEDIUM** SECURITY/Workflow instructs retaining a receipt including the agent's steps (`reasoning`) without a user-facing warning about storing potentially sensitive content. (SQP-2): Output Handling: Workflow instructs retaining a receipt including the agent's steps (`reasoning`) without a user-facing warning about storing potentially sensitive content. (`references/query-validation.md:81`)
 - **LOW** QUALITY/quality_discoverability: Description very long (274 chars, recommend 50-150) (`skills/nvidia-ontology-query/SKILL.md`)
-- **LOW** SECURITY/Mentions use of API keys and environment variables for NVIDIA NIM configuration without an explicit user-facing warning about handling sensitive credentials. (SQP-2): Output Handling: Mentions use of API keys and environment variables for NVIDIA NIM configuration without an explicit user-facing warning about handling sensitive credentials. (`references/stack.md:22`)
 
 </details>
 
