@@ -40,10 +40,13 @@ The **frontend** (`frontend/`) and the **Python API** (`auto_ontology/`) must bo
 ### One-time setup
 
 ```bash
-cp .env.example .env   # then edit credentials as needed
+cp .env.example .env   # then set the values it leaves empty (below)
 cd frontend && pnpm install
 uv sync                # from the repo root
 ```
+
+`.env.example` ships no secrets. Set `POSTGRES_PASSWORD`, `PGADMIN_PASSWORD`,
+`AUTH_SECRET` and `AUTO_ONTOLOGY_ADMIN_PASSWORD` in `.env` before starting anything.
 
 ### Start development
 

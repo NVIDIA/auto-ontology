@@ -739,6 +739,22 @@ def test_create_connection_drops_the_schema_shorthand() -> None:
     assert stored["schemas"] == ["sales"]
 
 
+@pytest.mark.parametrize("name", ["slack", "slack-nvidia"])
+def test_create_connection_refuses_a_name_slack_uses(name: str) -> None:
+    """``slack-<workspace>`` is a Slack token's Vault secret, and ``slack`` its memory."""
+    with (
+        patch.object(service, "_database_already_connected", return_value=False),
+        patch.object(service, "insert_connection") as insert_connection,
+        patch.object(service, "write_secret") as write_secret,
+        patch.object(service, "trigger_ingest"),
+        pytest.raises(ValueError, match="reserved for Slack"),
+    ):
+        service.create_connection(connection={**_fabric_connection(), "database": name})
+
+    insert_connection.assert_not_called()
+    write_secret.assert_not_called()
+
+
 def test_create_connection_refuses_a_fabric_record_missing_a_required_field() -> None:
     """A record the factory rejects would fail the load of every saved
     connection, so it is refused at save time instead."""
