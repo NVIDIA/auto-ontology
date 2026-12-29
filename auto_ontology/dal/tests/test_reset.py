@@ -18,9 +18,8 @@ otherwise be discovered by a user:
   database, so there is no scope to match it by -- and a scoped reset silently
   wiping every predictive analysis in the deployment would be worse.
 
-The pgvector side is stubbed. These tests are about which rows the store keeps,
-and a real embedding round trip would only add a way for them to fail for an
-unrelated reason.
+The pgvector side is stubbed except for the shared Term lifecycle test, which
+uses an isolated semantic collection with synthetic vectors.
 
 **The unscoped variants run inside a rolled-back transaction.** They are not
 scoped to a test fixture by construction — ``delete_all_data(None)`` means every
@@ -33,6 +32,7 @@ from __future__ import annotations
 
 import os
 import uuid
+from collections.abc import Callable, Collection
 from contextlib import contextmanager
 
 import pytest
@@ -80,6 +80,23 @@ class _StubVdb:
     def __init__(self) -> None:
         self.deleted_all = 0
         self.deleted_databases: list[str] = []
+        # Metadata ids the stub holds vectors for; each test sets its own.
+        self.vector_ids: list[str] = []
+        self.kept: list[set[str]] = []
+
+    def metadata_ids_for_database(self, database_name: str) -> list[str]:
+        return list(self.vector_ids)
+
+    def delete_by_database_keeping(
+        self, database_name: str, keep_ids: Collection[str]
+    ) -> list[str]:
+        self.deleted_databases.append(database_name)
+        self.kept.append(set(keep_ids))
+        return [i for i in self.vector_ids if i not in keep_ids]
+
+    def delete_by_ids(self, node_ids: list[str]) -> int:
+        # This stub has no vectors tagged with a different database.
+        return 0
 
     def delete_all(self) -> int:
         self.deleted_all += 1
@@ -243,6 +260,118 @@ def test_a_term_shared_with_another_database_survives(world) -> None:
     assert _exists(s.term, shared), "a shared Term must not be deleted"
     assert not _exists(s.term, own)
     assert _exists(s.catalog_column, warehouse.column)
+
+
+def test_a_shared_terms_vector_survives_the_scoped_reset(
+    world: tuple[str, Callable[[str], Database]], stub_vdbs: dict[str, _StubVdb]
+) -> None:
+    """#499: the shared Term survives, so its vector must too. Deleting every
+    vector the database tagged left the Term unsearchable, and recompiling
+    never restored it because its table still had a Term."""
+    _, make = world
+    shop, warehouse = make("shop"), make("warehouse")
+    shared = shop.term("Product")
+    _link(s.table__term, table_id=warehouse.table, term_id=shared)
+    own = shop.term("Order")
+    stub_vdbs["semantic"].vector_ids = [shared, own]
+
+    r.delete_semantic_layer(shop.name)
+
+    assert stub_vdbs["semantic"].kept == [{shared}]
+
+
+@pytest.mark.parametrize("order", ["AB", "BA"])
+def test_shared_term_vector_follows_last_table(world, monkeypatch, order) -> None:
+    """The vector's original database tag need not match the last owner."""
+    import psycopg
+    from psycopg import sql
+
+    from auto_ontology.infra.postgres import get_postgres_connection_string
+    from auto_ontology.vdb.postgres import PostgresVDB
+
+    _, make = world
+    a, b, control = make("A"), make("B"), make("C")
+    shared = a.term("shared")
+    _link(s.table__term, table_id=b.table, term_id=shared)
+    other = control.term("other")
+    first, last = (a, b) if order == "AB" else (b, a)
+
+    vdb = PostgresVDB(
+        connection_string=get_postgres_connection_string(),
+        collection_name=f"reset_{uuid.uuid4().hex}",
+        vector_size=2,
+    )
+    monkeypatch.setattr(r, "get_semantic_vdb", lambda: vdb)
+    table = sql.Identifier(vdb.schema_name, vdb.collection_name)
+    records = [
+        {
+            "text": term,
+            "metadata": {
+                "id": term,
+                "label": "Term",
+                "database_name": db.name,
+                "embedding": embedding,
+            },
+        }
+        for term, db, embedding in [(shared, a, [1, 0]), (other, control, [0, 1])]
+    ]
+    with psycopg.connect(vdb.connection_string, autocommit=True) as conn:
+
+        def vectors():
+            query = sql.SQL(
+                "SELECT langchain_metadata ->> 'id', embedding::text FROM {}"
+            ).format(table)
+            return sorted(conn.execute(query).fetchall())
+
+        try:
+            vdb.create_index()
+            assert vdb.write_to_index(records) == 2
+            assert vdb.metadata_ids_for_database(a.name) == [shared]
+            assert r.delete_all_data(first.name).semantic_rows == 0
+            assert _exists(s.term, shared) and _exists(s.term, other)
+            assert vectors() == sorted([(shared, "[1,0]"), (other, "[0,1]")])
+
+            result = r.delete_all_data(last.name)
+            assert not _exists(s.term, shared)
+            assert _exists(s.term, other) and _exists(s.catalog_table, control.table)
+            assert vectors() == [(other, "[0,1]")]
+            assert result.semantic_rows == 1
+        finally:
+            conn.execute(sql.SQL("DROP TABLE IF EXISTS {}").format(table))
+
+
+def test_recreated_term_is_not_removed_by_late_vector_cleanup(
+    world: tuple[str, Callable[[str], Database]],
+    monkeypatch: pytest.MonkeyPatch,
+    stub_vdbs: dict[str, _StubVdb],
+) -> None:
+    _, make = world
+    db = make("current")
+    restored = db.term("restored")
+    removed = str(uuid.uuid4())
+    deleted: list[str] = []
+
+    def cleanup(ids: list[str]) -> int:
+        deleted.extend(ids)
+        return len(ids)
+
+    monkeypatch.setattr(stub_vdbs["semantic"], "delete_by_ids", cleanup)
+    r._delete_semantic_vectors(db.name, [restored, removed])
+    assert deleted == [removed]
+
+
+def test_with_nothing_shared_every_vector_of_the_database_goes(
+    world: tuple[str, Callable[[str], Database]], stub_vdbs: dict[str, _StubVdb]
+) -> None:
+    _, make = world
+    shop = make("shop")
+    own = shop.term("Order")
+    stub_vdbs["semantic"].vector_ids = [own]
+
+    r.delete_semantic_layer(shop.name)
+
+    assert stub_vdbs["semantic"].kept == []
+    assert stub_vdbs["semantic"].deleted_databases == [shop.name]
 
 
 def test_an_analysis_spanning_two_databases_survives(world) -> None:
