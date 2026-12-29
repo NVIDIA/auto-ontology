@@ -13,6 +13,7 @@ from typing import Any
 from sqlalchemy import and_, delete, insert, or_, select
 
 from auto_ontology.conversations.store import (
+    Memory,
     Owner,
     in_memory,
     matches_transcript,
@@ -60,7 +61,7 @@ def _database_id(database_name: str) -> str | None:
 
 
 def fetch_nodes(
-    database_name: str | None,
+    database_name: Memory,
     *,
     owner: Owner,
     conversation_id: str | None = None,
@@ -116,7 +117,7 @@ def fetch_nodes(
 
 
 def session_index_by_turn(
-    database_name: str | None, *, owner: Owner
+    database_name: Memory, *, owner: Owner
 ) -> dict[tuple[str, int], int]:
     """Which sitting each of *owner*'s turns belongs to, by ``(conversation_id, turn_index)``.
 

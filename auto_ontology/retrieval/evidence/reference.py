@@ -114,7 +114,9 @@ class Citations:
 #: database whose memory the episode is answering from, or ``None`` when it
 #: answers from every one, and *owner* is the user it answers for: a reader of
 #: a source with owners returns only theirs, and nothing for ``None``.
-Reader = Callable[["Reference", "str | None", "str | None"], "Excerpt | None"]
+Reader = Callable[
+    ["Reference", "str | tuple[str, ...] | None", "str | None"], "Excerpt | None"
+]
 
 #: Reader per source kind, which each source registers as it is imported.
 #:
@@ -127,7 +129,7 @@ READERS: dict[str, Reader] = {}
 
 
 def resolve(
-    reference: Reference, scope: str | None, owner: str | None
+    reference: Reference, scope: str | tuple[str, ...] | None, owner: str | None
 ) -> Excerpt | None:
     """The evidence *reference* names, or ``None`` when it cannot be read.
 

@@ -47,6 +47,7 @@ from auto_ontology.conversations.semantic.extract import STATEMENT_KINDS
 from auto_ontology.conversations.semantic.note import note_text
 from auto_ontology.conversations.semantic.paths import graph_text
 from auto_ontology.conversations.store import (
+    Memory,
     Owner,
     fetch_turns,
     owned_transcripts,
@@ -134,7 +135,7 @@ def _query_vector(query: str) -> list[float] | None:
 def _matched_ids(
     vector: list[float] | None,
     *,
-    database_name: str | None,
+    database_name: Memory,
     owned: set[tuple[str, str]] | None,
     top_k: int,
 ) -> list[str]:
@@ -180,7 +181,7 @@ def _matched_ids(
 def _matched_path_endpoints(
     vector: list[float] | None,
     *,
-    database_name: str | None,
+    database_name: Memory,
     owned: set[tuple[str, str]] | None,
     path_k: int,
 ) -> list[str]:
@@ -254,7 +255,7 @@ def _matched_path_endpoints(
 def search_semantic(
     query: str,
     *,
-    database_name: str | None,
+    database_name: Memory,
     owner: Owner,
     top_k: int = 5,
     widen: int = 0,
@@ -299,7 +300,7 @@ def search_semantic(
     ``distance`` of ``None``, so a caller can still tell which route delivered
     what.
 
-    *database_name* of ``None`` searches every memory. Transcripts are then
+    *database_name* of ``None`` searches every memory, a tuple those memories. Transcripts are then
     named as :func:`~auto_ontology.conversations.store.transcript_id` writes
     them, on the turns, the nodes and every key built from them, so turn 5 of
     two memories' ``notes`` stays two turns.
@@ -482,9 +483,7 @@ def _by_relevance(
     return order
 
 
-def _sessions(
-    database_name: str | None, owner: Owner
-) -> dict[tuple[str, int], int] | None:
+def _sessions(database_name: Memory, owner: Owner) -> dict[tuple[str, int], int] | None:
     """The turn-to-sitting map the note renders from, or nothing on failure.
 
     One small query per retrieval, which is the price of not denormalising the
