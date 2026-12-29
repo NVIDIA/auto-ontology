@@ -10,6 +10,7 @@ from unittest.mock import MagicMock
 import pandas as pd
 
 from auto_ontology.catalog.parsers.sqlglot_extractor import (
+    JoinPair,
     extract_tables_and_columns,
 )
 from auto_ontology.catalog.sql_parse import parse_query_single
@@ -364,3 +365,10 @@ def test_ambiguous_qualified_schema_does_not_fall_back_to_an_arbitrary_owner() -
     assert parse_query_single(sql=sql, schemas=schemas, dialects=["fabric"]) is None
     for schema in schemas.values():
         schema.get_table_node.assert_not_called()
+
+
+def test_join_comparison_follows_canonical_column_order() -> None:
+    for op, inverse in ((">", "<"), ("<", ">"), (">=", "<="), ("<=", ">=")):
+        sql = f"SELECT * FROM orders o JOIN limits l ON o.amount {op} l.minimum"
+        (pair,) = extract_tables_and_columns(sql, ["postgres"], {}).joins
+        assert pair == JoinPair("limits", "minimum", "orders", "amount", inverse)

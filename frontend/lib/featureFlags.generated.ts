@@ -20,6 +20,7 @@ export const FEATURE_FLAG_DEFAULTS = {
 	bridge_tables_enabled: true,
 	term_families_enabled: true,
 	semantic_fk_validation_enabled: true,
+	supplement_digest_enabled: false,
 	custom_analysis_enabled: true,
 	semantic_compilation_enabled: false,
 	visualization_enabled: true,
@@ -117,6 +118,12 @@ export const FEATURE_FLAG_DETAILS: Record<FeatureFlagKey, FeatureFlagDetails> = 
 		group: "Semantic Layer",
 		category: "Structured - population",
 		description: "Queries the warehouse to confirm inferred foreign keys: value probes on key columns and a join check before an inferred FK is stored.",
+	},
+	supplement_digest_enabled: {
+		name: "Supplement Digest",
+		group: "Semantic Layer",
+		category: "Structured - population",
+		description: "At the end of each compile, turns the Supplements (the custom prompts) into notes on tables and columns, SqlAttributes and rewritten descriptions. Off by default because those prompts also hold agent prompt overrides not written for the semantic layer.",
 	},
 	custom_analysis_enabled: {
 		name: "Custom Analysis",

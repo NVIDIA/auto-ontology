@@ -30,11 +30,12 @@ from auto_ontology.dal.attributes import (
 from auto_ontology.semantic.cancellation import is_cancelled
 from auto_ontology.semantic.date_format import is_date_type
 from auto_ontology.semantic.deterministic import describe_columns
-from auto_ontology.utils.scale_rules import SCALE_RULE
+from auto_ontology.semantic.value_notes import EVIDENCE_RULES, prompt_note
 from auto_ontology.utils.sample_values import (
     parse_sample_values,
     stringify_sample_values,
 )
+from auto_ontology.utils.scale_rules import SCALE_RULE
 
 logger = logging.getLogger(__name__)
 
@@ -46,14 +47,15 @@ _MAX_FINITE_VALUES = 25
 _MAX_SAMPLE_CHARS = _MAX_SAMPLES * _MAX_SAMPLE_LEN
 _MAX_REFERRERS = 5
 
-_SYSTEM = """\
+_SYSTEM = (
+    """\
 You are writing the business glossary of a semantic layer. For every column \
 you are given, write ONE sentence of at most 30 words saying what the \
 attribute means in business terms.
 
 Use all the evidence given: the Term and table the attribute belongs to, the \
-column's own description, its data type, sample values and value format, \
-the columns it references or that reference it, and the table family.
+column's own description, its data type, sample values, value format and \
+notes, the columns it references or that reference it, and the table family.
 
 Rules:
 - Write a new sentence; never copy the column, table or Term description.
@@ -63,7 +65,11 @@ placed the order"), not as a table and column name.
 - Keep units, thresholds and direction with the measure they describe. Leave \
 relationships between scales open when the evidence is missing or conflicting.
 - Only what the evidence supports — no speculation.
+"""
+    + EVIDENCE_RULES
+    + """
 - Return exactly one entry per column, using the physical column name."""
+)
 
 
 def describe_column_attributes(database_name: str) -> int:
@@ -256,6 +262,8 @@ def _column_line(
             facts.append(f"samples: {', '.join(samples)}")
     if row.get("format"):
         facts.append(f"format: {row['format']}")
+    if row.get("value_notes"):
+        facts.append(f"notes: {prompt_note(row['value_notes'])}")
     if references:
         facts.append(f"references: {', '.join(sorted(references))}")
     if referrers:

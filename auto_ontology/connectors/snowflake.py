@@ -336,7 +336,8 @@ class SnowflakeDatabase(SQLDatabase):
             SELECT
                 TABLE_SCHEMA AS "table_schema",
                 TABLE_NAME   AS "table_name",
-                TABLE_TYPE   AS "table_type"
+                TABLE_TYPE   AS "table_type",
+                NULLIF(COMMENT, '') AS "description"
             FROM INFORMATION_SCHEMA.TABLES
             WHERE TABLE_SCHEMA != 'INFORMATION_SCHEMA'
             ORDER BY TABLE_SCHEMA, TABLE_NAME
@@ -361,7 +362,8 @@ class SnowflakeDatabase(SQLDatabase):
                     ELSE DATA_TYPE
                 END              AS "data_type",
                 IS_NULLABLE = 'YES' AS "is_nullable",
-                ORDINAL_POSITION AS "ordinal_position"
+                ORDINAL_POSITION AS "ordinal_position",
+                NULLIF(COMMENT, '') AS "description"
             FROM INFORMATION_SCHEMA.COLUMNS
             WHERE TABLE_SCHEMA != 'INFORMATION_SCHEMA'
             ORDER BY TABLE_SCHEMA, TABLE_NAME, ORDINAL_POSITION
