@@ -333,16 +333,40 @@ def test_stored_text_is_cleaned_or_refused(
         assert pdf._page_text(document, 0) == read
 
 
-@pytest.mark.parametrize(
-    "pages", [["", ""], ["one", ""]], ids=["blank", "nothing read"]
-)
+def test_a_page_the_reader_finds_nothing_on_gets_its_stored_text(
+    tmp_path: Path,
+    reader: Callable[[Handler], None],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("PARSE_MAX_CONCURRENCY", "1")
+    answers = iter(["first", " \n", "third"])
+    reader(lambda _: _answer(next(answers)))
+
+    parsed = PdfParser(FileType.PDF).parse(
+        _pdf(tmp_path / "a.pdf", ["one", "two", "three"])
+    )
+
+    assert [(e.locator.page, e.text) for e in parsed.elements] == [
+        (1, "first"),
+        (2, "two"),
+        (3, "third"),
+    ]
+    assert parsed.parser == pdf.STORED_TEXT_PARSER
+
+
+@pytest.mark.parametrize("scanned", [False, True], ids=["blank", "photo"])
 def test_a_pdf_without_any_text_fails(
-    tmp_path: Path, reader: Callable[[Handler], None], pages: list[str]
+    tmp_path: Path, reader: Callable[[Handler], None], scanned: bool
 ) -> None:
     reader(lambda _: _answer(""))
+    path = _pdf(tmp_path / "a.pdf", ["", ""])
+    if scanned:
+        photo = Image.new("RGB", (600, 800), "white")
+        photo.paste("black", (100, 100, 300, 120))
+        photo.save(path)
 
     with pytest.raises(ParseFailedError, match="No text was found in this pdf"):
-        PdfParser(FileType.PDF).parse(_pdf(tmp_path / "a.pdf", pages))
+        PdfParser(FileType.PDF).parse(path)
 
 
 def test_an_answer_that_cannot_be_decoded_counts_as_none(

@@ -369,11 +369,16 @@ its text, split into chunks, and their embeddings are kept.
 - **Reading:** docx, pptx and html are read locally with Docling, and txt, md and
   json by built-in readers. Pdf pages, and the pictures inside docx and pptx
   files, are sent as images to the `PARSE` model: Nemotron Parse, or a general
-  model that takes images, which is asked for markdown. The document's `parser`
-  is `nemotron-parse` or `vision-model`. No link in a file is followed.
+  model that takes images, which is asked for markdown. No link in a file is
+  followed.
   When that model does not answer, a pdf's own stored text is used: table layout,
   headings and text inside pictures are lost, and a scanned page fails the
   document. Upload the file again with `replace=true` to read it in full later.
+  A single page on which the model finds nothing also gets its stored text, if it
+  has any.
+  The document's `parser` says how it was read: `docling` (docx, pptx, html),
+  `text` (txt, md), `json`, and for a pdf `nemotron-parse`, `vision-model`, or
+  `pdf-stored-text` when any page came from the stored text.
 - **Replacing:** `replace=true` uploads a new version. The current one stays
   searchable until the new one is ready, and text that did not change keeps its
   embedding.

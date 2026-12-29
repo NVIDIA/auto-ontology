@@ -8,6 +8,7 @@ When Nemotron Parse stops answering, the pages it has not read are taken from
 the text stored in the pdf itself. That keeps the words but not the layout:
 tables become lines, headings are not told apart, and text inside pictures is
 missing. A wrong setting is not covered up this way; it fails the document.
+A page on which the reader finds nothing gets its stored text too, if it has any.
 
 A page that cannot be read fails the document. The pages are all there is, so
 one left out would be missing without anyone being told. A scanned page has no
@@ -81,7 +82,17 @@ class PdfParser:
             document.init_forms()
             for number, regions in client.read_all(_page_images(document)):
                 try:
-                    elements += to_elements(regions.result(), Locator(page=number))
+                    locator = Locator(page=number)
+                    found = to_elements(regions.result(), locator)
+                    if not found and (text := _page_text(document, number - 1)):
+                        logger.warning(
+                            "The page reader found nothing on page %d; "
+                            "using its stored text",
+                            number,
+                        )
+                        found = [Element(ElementKind.PARAGRAPH, text, locator)]
+                        parser, parser_version = STORED_TEXT_PARSER, "1"
+                    elements += found
                 except NoAnswerError as exc:
                     logger.warning(
                         "Reading the stored text from page %d on: %s", number, exc
@@ -92,6 +103,10 @@ class PdfParser:
                 except ParseFailedError as exc:
                     raise ParseFailedError(
                         f"Page {number} could not be read. {exc}"
+                    ) from exc
+                except pdfium.PdfiumError as exc:
+                    raise InvalidFileError(
+                        f"Page {number} of this pdf is damaged and cannot be read."
                     ) from exc
         if not elements:
             raise ParseFailedError(

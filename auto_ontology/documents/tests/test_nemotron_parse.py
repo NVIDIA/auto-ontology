@@ -241,6 +241,24 @@ def test_a_comment_in_code_is_not_a_heading() -> None:
     assert region.text == "```sh\n# install\n\nmake\n```"
 
 
+def test_separate_code_blocks_are_not_one_wrapper() -> None:
+    content = "```md\n# First\n```\n# Actual section\n```md\n# Second\n```"
+    assert [(r.label, r.text) for r in markdown_regions(content)] == [
+        ("Table", "```md\n# First\n```"),
+        ("Section-header", "# Actual section"),
+        ("Table", "```md\n# Second\n```"),
+    ]
+
+
+def test_a_wrapper_may_have_code_inside() -> None:
+    content = "```markdown\n# Setup\n```sh\n# install\n```\n# Use\n```"
+    assert [(r.label, r.text) for r in markdown_regions(content)] == [
+        ("Section-header", "# Setup"),
+        ("Table", "```sh\n# install\n```"),
+        ("Section-header", "# Use"),
+    ]
+
+
 @pytest.mark.parametrize("content", ["NO_TEXT", " `NO_TEXT`.\n", "", "\n\n"])
 def test_an_image_without_text_has_no_regions(content: str) -> None:
     assert markdown_regions(content) == []

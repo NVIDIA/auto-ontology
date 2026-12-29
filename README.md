@@ -402,11 +402,13 @@ ingestion service. With your own server, set `PARSE_ENDPOINT` to its
 OpenAI-compatible base URL. Any model without `parse` in its name is asked for
 markdown instead of Parse's own format. It reads scans, tables and headings, but
 unlike Nemotron Parse it is not built only for documents, and it can change or
-leave out a word. To go back, remove `PARSE_MODEL` and restart; files that were
-already read stay as they are until you upload them again with Replace.
+leave out a word. To go back, remove `PARSE_MODEL`, remove `PARSE_ENDPOINT` too
+if you set it for that model, and restart. Files that were already read stay as
+they are until you upload them again with Replace.
 
 When the page reader does not answer, a pdf is read from the text stored in it,
-without its table layout and headings. A scanned page has no stored text, so that
+without its table layout and headings. The same goes for a single page on which
+the reader finds nothing. A scanned page has no stored text, so that
 document fails.
 
 ### Predictions

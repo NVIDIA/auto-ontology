@@ -520,14 +520,32 @@ def split_regions(content: str) -> list[Region]:
 _FENCED = re.compile(r"\s*```(?:markdown|md)?[ \t]*\n(.*?)\n?```\s*", re.DOTALL)
 
 
+def _unwrapped(content: str) -> str:
+    """*content* without the code block around all of it, if one block is.
+
+    An answer that begins and ends with blocks of its own is left alone: there,
+    a closing fence comes before any that opens inside.
+    """
+    fenced = _FENCED.fullmatch(content)
+    if not fenced:
+        return content
+    in_code = False
+    for line in fenced[1].splitlines():
+        fence = line.strip()
+        if fence.startswith("```"):
+            if fence == "```" and not in_code:
+                return content
+            in_code = not in_code
+    return content if in_code else fenced[1]
+
+
 def markdown_regions(content: str) -> list[Region]:
     """A general model's markdown as regions: each heading, and each block between.
 
     A block is labelled a table whether or not it has one, which only means that
     :func:`to_elements` looks for tables in it.
     """
-    if fenced := _FENCED.fullmatch(content):
-        content = fenced[1]
+    content = _unwrapped(content)
     if content.strip().strip("`*.") == _NO_TEXT:
         return []
     regions: list[Region] = []
