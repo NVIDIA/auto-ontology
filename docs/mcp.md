@@ -260,6 +260,13 @@ empty results.
   included in the YAML, an existing term–table link omitted from `represents` is
   still removed (and the term disappears from glossary reads if that was its
   only table).
+
+  A matched custom analysis keeps its saved SQL. With `replace=true`, check
+  `summary.conflicts` for `entity: custom_analysis` and `reason: SQL not applied`
+  before relying on a correction. The import compares the statement text,
+  ignoring surrounding whitespace. A missing statement or multiple distinct
+  statements also trigger review. The entry identifies the analysis and omits
+  both SQL texts. The skipped count includes unchanged analyses too.
 - **MCP read & discovery tools (backed by the imported semantic layer)**:
   `search_terms`, `get_term`, `get_term_columns`, `get_term_sql_attributes`,
   `get_sql_attribute`, `describe_table`, and `check_readiness`. Note that with

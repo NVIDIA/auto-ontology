@@ -2053,6 +2053,65 @@ def _post_document(
     )
 
 
+@pytest.mark.parametrize("use_exported_id", [False, True], ids=["imported", "live"])
+def test_replace_reports_only_changed_analysis_sql(
+    world: World, use_exported_id: bool
+) -> None:
+    from auto_ontology.server.model_interchange.schemas import ModelCustomAnalysis
+
+    document = _document(world)
+    original = "SELECT COUNT(id) / COUNT(DISTINCT customer_id) FROM public.orders"
+    corrected = original.replace(" / ", " * 1e0 / ")
+    for name, sql in [
+        ("ratio", original),
+        ("count", "SELECT COUNT(id) FROM public.orders"),
+    ]:
+        document.semantic_layer.custom_analyses.append(
+            ModelCustomAnalysis(
+                id=f"{world.prefix}-{name}",
+                name=f"{world.prefix}-{name}",
+                sql=sql,
+                sql_column_is=[world.order_id, world.customer_ref],
+            )
+        )
+    first = _post_document(document, replace=True)
+    assert first.status_code == 200, first.text
+    assert first.json()["summary"]["created"]["custom_analyses"] == 2
+    exported = _document(world)
+
+    def ratio(doc: mi.AutoOntologyModelDocument) -> ModelCustomAnalysis:
+        return next(
+            a
+            for a in doc.semantic_layer.custom_analyses
+            if a.name == f"{world.prefix}-ratio"
+        )
+
+    if use_exported_id:
+        document = exported
+    submitted = ratio(document)
+    submitted.sql = corrected
+    merge = _post_document(document)
+    assert merge.status_code == 200, merge.text
+    assert merge.json()["summary"]["conflicts"] == []
+
+    response = _post_document(document, replace=True)
+    assert response.status_code == 200, response.text
+    summary = response.json()["summary"]
+    assert summary["skipped"]["custom_analyses"] == 2
+    assert summary["conflicts"] == [
+        {
+            "entity": "custom_analysis",
+            "id": ratio(exported).id,
+            "yaml_id": submitted.id,
+            "field": "sql",
+            "reason": "SQL not applied",
+            "kept": None,
+            "document": None,
+        }
+    ]
+    assert ratio(_document(world)).sql == original
+
+
 def test_http_export_and_bind_recovers_from_foreign_physical_ids(world: World) -> None:
     import yaml
     from auto_ontology.server.model_interchange.schemas import ModelColumn

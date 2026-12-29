@@ -1474,7 +1474,7 @@ def apply_import_model(
     }
     skipped: dict[str, int] = {key: 0 for key in created}
     # ``replace`` only: matched rows that took the document's values, and the
-    # certified fields that kept theirs (#525).
+    # certified fields (#525) or analysis SQL that kept their stored values.
     updated: dict[str, int] = {key: 0 for key in created}
     conflicts: list[dict[str, Any]] = []
     # Terms this import renamed: their attributes' denormalised term_name
@@ -1547,7 +1547,13 @@ def apply_import_model(
             document, id_map, created, skipped, embed_buffer, term_names, schema_cache
         )
         _import_custom_analyses(
-            document, id_map, created, skipped, embed_buffer, schema_cache
+            document,
+            id_map,
+            created,
+            skipped,
+            embed_buffer,
+            schema_cache,
+            conflicts=conflicts if replace else None,
         )
         _mark_term_dependents(renamed_terms, embed_buffer)
 
@@ -3255,6 +3261,41 @@ def _import_sql_attributes(
             )
 
 
+def _report_retained_analysis_sql(
+    matched: dict[str, ModelCustomAnalysis], conflicts: list[dict[str, Any]]
+) -> None:
+    """Distinguish a replay from a SQL edit the replace import did not apply."""
+    if not matched:
+        return
+    link = s.custom_analysis__sql
+    rows = store().query_read(
+        select(link.c.analysis_id, s.sql_query.c.sql_full_query)
+        .select_from(link.join(s.sql_query, link.c.sql_query_id == s.sql_query.c.id))
+        .where(
+            link.c.analysis_id
+            == any_(literal(list(matched), ARRAY(link.c.analysis_id.type)))
+        )
+    )
+    # An analysis usually has one statement. A missing or conflicting link
+    # cannot confirm the submitted SQL either.
+    stored: dict[str, set[str]] = {}
+    for row in rows:
+        stored.setdefault(row["analysis_id"], set()).add(row["sql_full_query"].strip())
+    for live_id, analysis in matched.items():
+        if stored.get(live_id) != {analysis.sql.strip()}:
+            # SQL may contain sensitive literals. Keep both texts out of the response.
+            _conflict(
+                conflicts,
+                "custom_analysis",
+                live_id,
+                analysis.id,
+                "sql",
+                None,
+                None,
+                "SQL not applied",
+            )
+
+
 def _import_custom_analyses(
     document: AutoOntologyModelDocument,
     id_map: dict[str, str],
@@ -3262,6 +3303,8 @@ def _import_custom_analyses(
     skipped: dict[str, int],
     embed_buffer: ImportEmbedBuffer | None,
     schema_cache: dict[str | None, tuple[list[str], dict[str, Any]]],
+    *,
+    conflicts: list[dict[str, Any]] | None,
 ) -> None:
     analyses = document.semantic_layer.custom_analyses
     results = _resolve_entities_batch(
@@ -3273,6 +3316,11 @@ def _import_custom_analyses(
     )
     for analysis in analyses:
         id_map[analysis.id] = results[analysis.id][0]
+
+    if conflicts is not None:
+        _report_retained_analysis_sql(
+            {id_map[a.id]: a for a in analyses if not results[a.id][1]}, conflicts
+        )
 
     live_column: dict[str, str | None] = {}
     lookup_ids: list[str] = []
