@@ -655,9 +655,13 @@ def _ask(client: TestClient, **body: Any) -> list[Any]:
         headers={"x-auto-ontology-user-id": "user"},
     )
     assert response.status_code == 200, response.text
+    return _events(response.text)
+
+
+def _events(stream: str) -> list[Any]:
     frames = [
         line.removeprefix("data: ")
-        for line in response.text.splitlines()
+        for line in stream.splitlines()
         if line.startswith("data: ")
     ]
     return [frame if frame == "[DONE]" else json.loads(frame) for frame in frames]
@@ -813,10 +817,10 @@ def test_a_database_stuck_during_setup_holds_nothing_up(
 
 
 @pytest.mark.parametrize(
-    ("setup", "body", "status"),
+    ("setup", "body", "status", "codes"),
     [
-        ("prepare_conversation", {"conversation_id": str(uuid.uuid4())}, 503),
-        ("create_stateless_analytics", {}, 200),
+        ("prepare_conversation", {"conversation_id": str(uuid.uuid4())}, 503, []),
+        ("create_stateless_analytics", {}, 200, ["deadline_exceeded"]),
     ],
 )
 def test_a_database_that_never_answers_does_not_hold_up_the_request(
@@ -827,16 +831,20 @@ def test_a_database_that_never_answers_does_not_hold_up_the_request(
     setup: str,
     body: dict[str, Any],
     status: int,
+    codes: list[str],
 ) -> None:
     hang_up, returned = threading.Event(), threading.Event()
 
     def never_answers(**_kwargs: Any) -> None:
+        # The request gives up at the deadline, which is this far away.
+        clock.now += 0.05
         hang_up.wait(5)
         returned.set()
 
     monkeypatch.setattr(router, setup, never_answers)
     monkeypatch.setattr(router, "_LATE_SAVE_S", 0.05)
-    pool.workers = [_Worker(clock, [(0, RESULT)])]
+    worker = _Worker(clock, [(0, RESULT)])
+    pool.workers = [worker]
 
     # Keeps the event loop, which would wait for the thread before it closes.
     with client:
@@ -848,8 +856,10 @@ def test_a_database_that_never_answers_does_not_hold_up_the_request(
         held_up = returned.is_set()
         hang_up.set()
 
-    assert response.status_code == status
     assert not held_up
+    assert worker.submitted == []
+    assert response.status_code == status
+    assert [event.get("code") for event in _events(response.text)[:-1]] == codes
 
 
 def test_without_a_deadline_loading_takes_as_long_as_it_needs(
