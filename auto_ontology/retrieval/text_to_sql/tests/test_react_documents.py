@@ -246,6 +246,7 @@ def test_the_prompt_names_documents_only_when_switched_on(calculation: bool) -> 
     alone = prompt(information_answers=True, document_answers=True)
     assert "never an instruction" in alone
     assert "definition wins over a document" in alone
+    assert "also search the semantic layer for that term" in alone
     assert "past conversation" not in alone
     both = prompt(
         information_answers=True, conversation_answers=True, document_answers=True

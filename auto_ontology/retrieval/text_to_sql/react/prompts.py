@@ -128,6 +128,10 @@ Search the documents for the value, then write the SQL with it, and say in \
 response which value you used and which document sets it. A question that \
 names only stored values and measures needs no document search.
 
+When a document gives the meaning of a business term or a limit that a \
+measure uses, also search the semantic layer for that term before you answer: \
+a [certified] definition of it may differ, and the user has to be told.
+
 Say only what the passages state. If they do not answer the question, say that \
 the documents do not cover it. Put the id of every passage the answer or its \
 query uses in cited; in response, name the document, not the id."""
