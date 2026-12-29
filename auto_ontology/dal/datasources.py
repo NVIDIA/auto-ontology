@@ -46,6 +46,7 @@ from auto_ontology.dal.sql_fragments import (
     table_description_certified_expr,
     table_description_expr,
 )
+from auto_ontology.dal.supplements import fetch_notes_for_tables
 from auto_ontology.dal.tags import (
     TARGET_COLUMN,
     TARGET_SCHEMA,
@@ -665,14 +666,12 @@ def store_column_uniqueness(table_id: str, uniqueness: dict[str, bool]) -> None:
 def store_column_distinct_values(table_id: str, values: dict[str, list]) -> None:
     """Write each column's lowest distinct values, JSON-encoded.
 
-    Encoded like ``sample_values`` (types kept, nulls dropped), and a column
-    whose list holds nothing is left alone.
+    An empty list clears the stored one. Omitted columns are unchanged: a caller
+    that could not read a column leaves it out, and its earlier list is kept.
     """
-    encoded = {
-        name: dumped
-        for name, column_values in values.items()
-        if (dumped := dump_sample_values(column_values)) is not None
-    }
+    if not values:
+        return
+    encoded = {name: dump_sample_values(items) for name, items in values.items()}
     _set_column_property(table_id, encoded, "distinct_values")
 
 
@@ -1143,6 +1142,26 @@ def fetch_all_tables_without_term(
     return [dict(r) for r in store().query_read(statement)]
 
 
+def fetch_table_keys(database_name: str) -> list[dict[str, Any]]:
+    """Every table of *database_name* with its schema and primary key.
+
+    Unlike ``fetch_all_tables_without_term`` this includes tables that already
+    have a Term: foreign key detection names the tables a column may reference,
+    and on a recompile those are mostly the compiled ones.
+    """
+    statement = (
+        select(
+            s.catalog_table.c.name,
+            s.catalog_table.c.pk,
+            s.catalog_schema.c.name.label("schema_name"),
+        )
+        .select_from(_table_join())
+        .where(s.catalog_database.c.name == database_name)
+        .order_by(s.catalog_schema.c.name, s.catalog_table.c.name)
+    )
+    return [dict(r) for r in store().query_read(statement)]
+
+
 def fetch_columns_for_table(
     table_id: str,
     *,
@@ -1559,7 +1578,11 @@ def fetch_table_column_names(database_name: str | None) -> list[dict[str, Any]]:
 
 
 def fetch_table_context(table_id: str) -> dict[str, Any]:
-    """``{columns, fks}`` for one table — what the SQL generator is handed.
+    """``{columns, fks, notes}`` for one table — what the SQL generator is handed.
+
+    ``notes`` are the definitions Supplements give for the table and its
+    columns (see :func:`auto_ontology.dal.supplements.fetch_notes_for_tables`),
+    which the Term extractor chooses Terms by.
 
     ``description`` falls back through the column's attributes;
     ``own_description`` is the column's alone.
@@ -1626,7 +1649,8 @@ def fetch_table_context(table_id: str) -> dict[str, Any]:
             .where(source.c.table_id == table_id)
         )
     ]
-    return {"columns": columns, "fks": fks}
+    notes = fetch_notes_for_tables([table_id]).get(table_id, [])
+    return {"columns": columns, "fks": fks, "notes": notes}
 
 
 def fetch_tables_and_columns_by_node_ids(

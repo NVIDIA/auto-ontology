@@ -1282,3 +1282,36 @@ def test_the_last_attempt_still_respects_the_cutoff(
     refusal = conv_module.cutoff_refusal(limited)
     assert refusal is not None and "May-20-2024" in refusal
     assert "submit again" not in refusal
+
+
+@pytest.mark.parametrize(
+    ("database_name", "chosen", "slack", "scope"),
+    [
+        ("shop", True, False, "shop"),
+        ("shop", True, True, ("shop", "slack")),
+        ("", True, True, ("slack",)),
+        ("", True, False, ""),
+        ("slack", True, True, "slack"),
+        (None, False, True, None),
+    ],
+)
+def test_the_slack_memory_is_read_beside_the_chosen_database(
+    database_name: str | None, chosen: bool, slack: bool, scope: object
+) -> None:
+    ctx = ToolContext(
+        connectors=[],
+        memory_owner=OWNER,
+        database_name=database_name,
+        database_chosen=chosen,
+        slack_memory=slack,
+    )
+    assert ctx.memory_scope == scope
+
+
+def test_a_note_cited_beside_the_slack_memory_names_both() -> None:
+    ctx = ToolContext(
+        connectors=[], memory_owner=OWNER, database_name="shop", slack_memory=True
+    )
+    assert conv_module._cited_reference(ctx, "note") == Reference(
+        conv_module.NOTE, "shop,slack", ""
+    )

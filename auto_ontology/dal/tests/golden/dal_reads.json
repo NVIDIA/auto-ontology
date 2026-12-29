@@ -3961,7 +3961,8 @@
           "target_table": "language",
           "target_table_id": "<table:pagila.public.language>"
         }
-      ]
+      ],
+      "notes": []
     },
     "datasources.fetch_tables_and_columns_by_node_ids": [
       "pagila",

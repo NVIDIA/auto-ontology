@@ -19,6 +19,11 @@ from auto_ontology.semantic.domain import DomainSummary, load_domain_summary
 from auto_ontology.semantic.embed import build_semantic_embedder
 from auto_ontology.semantic.extension_tables import resolve_extension_tables
 from auto_ontology.semantic.semantic_fk import resolve_semantic_fks
+from auto_ontology.semantic.supplements import (
+    SupplementDigestCounts,
+    digest_supplements,
+    remove_stale_supplements,
+)
 from auto_ontology.semantic.term_families import resolve_term_families
 from auto_ontology.semantic.unmatched_fks import attach_unmatched_fk_columns
 
@@ -26,6 +31,7 @@ from auto_ontology.semantic.pipeline import (
     TableCompilationError,
     compile_semantic_layer,
 )
+from auto_ontology.semantic.visit_enter import report_skipped_probes
 from auto_ontology.utils.llm_invoke import limit_inflight
 
 logger = logging.getLogger(__name__)
@@ -59,6 +65,29 @@ def _report_fallback_terms(database_name: str) -> None:
         )
 
 
+def _digest_supplements(database_name: str) -> SupplementDigestCounts:
+    """Digest the Supplements last: the digest searches the finished layer and
+    rewrites the descriptions the stages above wrote without its notes.
+
+    ``frontend.prompts`` also holds prompt overrides never written for the
+    semantic layer, so the digest is opt-in. Supplements are optional input:
+    a failure here is logged and the compile goes on.
+    """
+    try:
+        if not is_flag_enabled("supplement_digest_enabled"):
+            logger.info(
+                "Skipping the Supplement digest — supplement_digest_enabled is off"
+            )
+            return SupplementDigestCounts()
+        logger.info("=" * 60)
+        logger.info("Digesting Supplements…")
+        logger.info("=" * 60)
+        return digest_supplements(database_name)
+    except Exception:
+        logger.exception("Supplement digest failed; the compile goes on without it")
+        return SupplementDigestCounts()
+
+
 def run_semantic_compilation(
     database_name: str,
     *,
@@ -72,7 +101,12 @@ def run_semantic_compilation(
     compile.
     """
     with limit_inflight(SEMANTIC_LLM_MAX_INFLIGHT):
-        return _run_semantic_compilation(database_name, domain_summary=domain_summary)
+        try:
+            return _run_semantic_compilation(
+                database_name, domain_summary=domain_summary
+            )
+        finally:
+            report_skipped_probes(database_name)
 
 
 def _run_semantic_compilation(
@@ -92,6 +126,13 @@ def _run_semantic_compilation(
         database_name,
     )
     logger.info("=" * 60)
+
+    try:
+        remove_stale_supplements(database_name)
+    except Exception:
+        logger.exception(
+            "Removing stale Supplement notes failed; the compile goes on without it"
+        )
 
     # A failed table must fail the pass, but the stages below still run: they
     # build on the tables that did compile. The error is re-raised once those
@@ -120,9 +161,9 @@ def _run_semantic_compilation(
     if is_cancelled():
         _report_fallback_terms(database_name)
         logger.info(
-            "Semantic compilation cancelled (database=%r) — skipping the term "
-            "family, extension-table, FK, unmatched-FK, SqlAttribute, bridge-table and "
-            "attribute-description stages; "
+            "Semantic compilation cancelled (database=%r) — skipping the "
+            "term family, extension-table, FK, unmatched-FK, SqlAttribute, bridge-table, "
+            "attribute-description and Supplement digest stages; "
             "%d table(s) "
             "compiled in %.1fs",
             database_name,
@@ -133,8 +174,8 @@ def _run_semantic_compilation(
             raise table_failure
         return count
 
-    later_stage = "term family resolution"
     try:
+        later_stage = "term family resolution"
         family_count = 0
         if is_flag_enabled("term_families_enabled"):
             logger.info("=" * 60)
@@ -158,8 +199,11 @@ def _run_semantic_compilation(
         logger.info("=" * 60)
         logger.info("Resolving semantic FK edges…")
         logger.info("=" * 60)
+        deferred_fk_columns: set[str] = set()
         fk_count = resolve_semantic_fks(
-            database_name, excluded_table_ids=failed_table_ids
+            database_name,
+            excluded_table_ids=failed_table_ids,
+            deferred_column_ids=deferred_fk_columns,
         )
         logger.info("Semantic FK edges created: %d", fk_count)
 
@@ -167,11 +211,18 @@ def _run_semantic_compilation(
         logger.info("=" * 60)
         logger.info("Attaching unmatched FK columns…")
         logger.info("=" * 60)
+        if deferred_fk_columns:
+            logger.warning(
+                "%d FK column(s) could not be checked in this run; left "
+                "for the next compile",
+                len(deferred_fk_columns),
+            )
         unmatched_count = attach_unmatched_fk_columns(
             database_name,
             embedder,
             domain_summary=summary,
             excluded_table_ids=failed_table_ids,
+            deferred_column_ids=frozenset(deferred_fk_columns),
         )
         logger.info("Unmatched FK columns attached: %d", unmatched_count)
 
@@ -217,6 +268,9 @@ def _run_semantic_compilation(
                 "Skipping ColumnAttribute descriptions — "
                 "description_generation_enabled is off"
             )
+
+        later_stage = "Supplement digest"
+        supplements = _digest_supplements(database_name)
     except Exception as later_error:
         if table_failure is not None:
             logger.exception(
@@ -249,12 +303,13 @@ def _run_semantic_compilation(
     logger.log(
         logging.INFO if table_failure is None else logging.ERROR,
         "Semantic calculation finished %s (database=%r) — "
-        "%d table(s), %d term family(ies), %d extension table(s), "
+        "%d Supplement(s) digested, %d table(s), %d term family(ies), %d extension table(s), "
         "%d semantic FK edge(s), %d unmatched FK column(s) attached, "
         "%d SqlAttribute(s), %d bridge table(s), "
         "%d ColumnAttribute(s) described in %.1fs",
         verdict,
         database_name,
+        supplements.supplements,
         count,
         family_count,
         extension_count,
