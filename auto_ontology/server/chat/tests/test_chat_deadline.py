@@ -812,6 +812,65 @@ def test_a_database_stuck_during_setup_holds_nothing_up(
     assert pool.calls == [("return_alive", worker)]
 
 
+@pytest.mark.parametrize(
+    ("setup", "body", "status"),
+    [
+        ("prepare_conversation", {"conversation_id": str(uuid.uuid4())}, 503),
+        ("create_stateless_analytics", {}, 200),
+    ],
+)
+def test_a_database_that_never_answers_does_not_hold_up_the_request(
+    client: TestClient,
+    clock: _Clock,
+    pool: _Pool,
+    monkeypatch: pytest.MonkeyPatch,
+    setup: str,
+    body: dict[str, Any],
+    status: int,
+) -> None:
+    hang_up, returned = threading.Event(), threading.Event()
+
+    def never_answers(**_kwargs: Any) -> None:
+        hang_up.wait(5)
+        returned.set()
+
+    monkeypatch.setattr(router, setup, never_answers)
+    monkeypatch.setattr(router, "_LATE_SAVE_S", 0.05)
+    pool.workers = [_Worker(clock, [(0, RESULT)])]
+
+    # Keeps the event loop, which would wait for the thread before it closes.
+    with client:
+        response = client.post(
+            "/chat/completions",
+            json={"question": "q", "deadline_s": 0.05, **body},
+            headers={"x-auto-ontology-user-id": "user"},
+        )
+        held_up = returned.is_set()
+        hang_up.set()
+
+    assert response.status_code == status
+    assert not held_up
+
+
+def test_without_a_deadline_loading_takes_as_long_as_it_needs(
+    client: TestClient,
+    clock: _Clock,
+    pool: _Pool,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    moments: list[float | None] = []
+
+    def load(*, until: float | None, **_kwargs: Any) -> PreparedConversation:
+        moments.append(until)
+        return PreparedConversation(history=[], analytics_id="a")
+
+    monkeypatch.setattr(router, "prepare_conversation", load)
+    pool.workers = [_Worker(clock, [(1, RESULT)])]
+
+    assert _ask(client, conversation_id=str(uuid.uuid4()))[0] == RESULT
+    assert moments == [None]
+
+
 def test_the_conversation_takes_its_next_question_at_once(
     client: TestClient, clock: _Clock, pool: _Pool
 ) -> None:

@@ -81,7 +81,7 @@ import time
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Any, Generator
+from typing import Any, Generator, TypeVar
 from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Request
@@ -114,6 +114,8 @@ from auto_ontology.utils.llm_invoke import get_llm_client, get_non_reasoning_llm
 from auto_ontology.server.responses import ChatCancelResponse
 
 logger = logging.getLogger(__name__)
+
+_T = TypeVar("_T")
 
 router = APIRouter()
 
@@ -162,8 +164,8 @@ _SEMANTIC_MISSING_MSG = (
 # a navigate-away → come-back-and-ask flow always finds the slot free.
 _DISCONNECT_POLL_S = 0.1
 
-# How long saving a turn may take once the deadline has passed. It takes
-# milliseconds unless the database is stuck.
+# What loading or saving the conversation gets at least, however little time the
+# question has left. It takes milliseconds unless the database is stuck.
 _LATE_SAVE_S = 1.0
 
 # How often `_stream_slot` re-checks `slot.buffer` for new events when it
@@ -270,8 +272,9 @@ class _Slot:
     def storage_until(self) -> float | None:
         """``until`` for loading or saving the conversation.
 
-        The stream waits for both, so a stuck database must not hold it up past the
-        deadline, or for more than a moment once that has passed.
+        That is the deadline, because the client waits for both and a stuck database
+        must not hold it up. But it is always a moment away, or an answer that came
+        just in time could not be saved any more.
         """
         if self.deadline_at is None:
             return None
@@ -386,6 +389,19 @@ def _wait_until(until: float | None, what: str, work: Callable[[], None]) -> Non
     thread.join(max(0.0, until - time.monotonic()))
     if thread.is_alive():
         logger.warning("Out of time: went on without %s", what)
+
+
+async def _in_thread(until: float | None, work: Callable[..., _T], **kwargs: Any) -> _T:
+    """What *work* returns, called on a thread with *until* as one more argument.
+
+    The request waits for it no longer than that either, for the same reason as in
+    :func:`_wait_until`.
+
+    Raises:
+        TimeoutError: it was not done by then.
+    """
+    left = None if until is None else until - time.monotonic()
+    return await asyncio.wait_for(asyncio.to_thread(work, **kwargs, until=until), left)
 
 
 def _charts_before_deadline(slot: _Slot, **kwargs: Any) -> Visualization:
@@ -789,13 +805,13 @@ async def chat_completions(
     conversation_history: list[dict[str, str | None]] = []
     if request.conversation_id is not None and user_id is not None:
         try:
-            prepared = await asyncio.to_thread(
+            prepared = await _in_thread(
+                slot.storage_until(),
                 prepare_conversation,
                 conversation_id=request.conversation_id,
                 user_id=user_id,
                 question=request.question,
                 source=http_request.headers.get("x-auto-ontology-source") or "api",
-                until=slot.storage_until(),
             )
         except ConversationAccessError as exc:
             _release(slot)
@@ -820,12 +836,12 @@ async def chat_completions(
         ]
     elif user_id is not None:
         try:
-            slot.analytics_id = await asyncio.to_thread(
+            slot.analytics_id = await _in_thread(
+                slot.storage_until(),
                 create_stateless_analytics,
                 user_id=user_id,
                 question=request.question,
                 source=http_request.headers.get("x-auto-ontology-source") or "api",
-                until=slot.storage_until(),
             )
         except Exception:  # noqa: BLE001 — analytics is best-effort
             logger.exception("Failed to create stateless conversation analytics")
