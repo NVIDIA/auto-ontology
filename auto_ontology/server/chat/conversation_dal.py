@@ -65,10 +65,13 @@ def _transaction(timeout_s: float | None) -> Iterator[psycopg.Connection]:
                 else "statement_timeout"
             )
             conn.execute(
-                "SELECT set_config(%s, %s, true)",
+                "SELECT set_config(%s, %s, false)",
                 # Not 0, which Postgres takes for no limit.
                 (limit, f"{max(1, math.ceil(timeout_s * 1000))}ms"),
             )
+            # A transaction keeps the limit it started with, and this one may have
+            # started with a default of the database. The next one gets ours.
+            conn.commit()
         yield conn
 
 

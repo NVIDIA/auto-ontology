@@ -168,7 +168,13 @@ def test_a_locked_table_fails_the_call_instead_of_holding_it_up(
     call(**arguments, timeout_s=5)
 
 
-def test_the_limit_is_for_all_statements_together() -> None:
+@pytest.mark.parametrize("default", ["0", "5s"])
+def test_the_limit_is_for_all_statements_together(
+    monkeypatch: pytest.MonkeyPatch, default: str
+) -> None:
+    """Whatever limit the database gives a transaction by default."""
+    monkeypatch.setenv("PGOPTIONS", f"-c transaction_timeout={default}")
+
     with pytest.raises(psycopg.errors.TransactionTimeout):
         with conversation_dal._transaction(0.2) as conn:
             for _ in range(50):
