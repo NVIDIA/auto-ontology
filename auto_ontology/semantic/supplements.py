@@ -897,7 +897,7 @@ def _define(pending: _Pending, catalog: _Catalog, database_name: str) -> _Pendin
 
     Asked for a Supplement whose first phase drafted a query or that is about
     several tables, where a computation across them is easily read as
-    guidance. The search runs again: the first phase rewrote descriptions.
+    guidance. The search runs again: the first phase stored notes.
     """
     text = pending.content.strip()
     found = _look_up(text, database_name)
