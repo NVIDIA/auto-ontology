@@ -128,9 +128,14 @@ async def _raise_for_status(response: httpx.Response) -> None:
         return
 
     await response.aread()
+    detail: Any = None
     try:
-        detail = response.json().get("detail") or response.json().get("error")
+        payload = response.json()
     except (json.JSONDecodeError, ValueError):
+        payload = None
+    if isinstance(payload, dict):
+        detail = payload.get("detail") or payload.get("error")
+    if not detail:
         detail = response.text.strip()[:300]
 
     if response.status_code in (401, 403):
