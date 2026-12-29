@@ -52,6 +52,21 @@ def test_nullable_relation_identifiers_are_normalized_without_boolean_coercion()
     assert _relation_keys(frame) == {("", "orders")}
 
 
+def test_relation_keys_distinguish_schemas_across_repeated_columns() -> None:
+    frame = pd.DataFrame(
+        [
+            ("sales", "orders", "id"),
+            ("sales", "orders", "amount"),
+            ("archive", "orders", "id"),
+        ],
+        columns=["table_schema", "table_name", "column_name"],
+    )
+
+    assert _relation_keys(frame) == {("sales", "orders"), ("archive", "orders")}
+    assert _relation_keys(frame.drop(columns="table_schema")) == {("", "orders")}
+    assert _relation_keys(frame.drop(columns="table_name")) == set()
+
+
 def test_every_listed_relation_with_columns_is_valid() -> None:
     connector = _connector(
         [
