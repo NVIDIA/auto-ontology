@@ -4,6 +4,7 @@
 
 """Shaping persisted messages into safe agent context, and a stuck database."""
 
+import time
 import uuid
 from collections.abc import Callable, Iterator
 from typing import Any
@@ -102,6 +103,10 @@ def test_one_large_turn_is_bounded() -> None:
 # A stuck database
 # ----------------------------------------------------------------------
 
+# A transaction past its limit. Which error it is depends on where it was: Postgres
+# hangs up on the client, in the middle of a statement or between two.
+_STOPPED = psycopg.Error
+
 _CONVERSATION = {"conversation_id": uuid.uuid4(), "user_id": "user"}
 _ANSWER = {"analytics_id": str(uuid.uuid4()), "response": "one", "sql_code": None}
 _QUESTION = {"question": "how many orders?", "source": "api"}
@@ -162,7 +167,7 @@ def test_a_locked_table_fails_the_call_instead_of_holding_it_up(
     call = getattr(conversation_dal, function)
 
     with lock_tables():
-        with pytest.raises(psycopg.errors.TransactionTimeout):
+        with pytest.raises(_STOPPED):
             call(**arguments, timeout_s=0.05)
 
     call(**arguments, timeout_s=5)
@@ -175,10 +180,25 @@ def test_the_limit_is_for_all_statements_together(
     """Whatever limit the database gives a transaction by default."""
     monkeypatch.setenv("PGOPTIONS", f"-c transaction_timeout={default}")
 
-    with pytest.raises(psycopg.errors.TransactionTimeout):
+    with pytest.raises(_STOPPED):
         with conversation_dal._transaction(0.2) as conn:
             for _ in range(50):
                 conn.execute("SELECT pg_sleep(0.05)")
+
+
+def test_connecting_counts_towards_the_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Or a turn could still be saved when nobody waits for it any more."""
+    connect = psycopg.connect
+
+    def slow_connect(*args: Any, **kwargs: Any) -> Any:
+        time.sleep(0.4)
+        return connect(*args, **kwargs)
+
+    monkeypatch.setattr(psycopg, "connect", slow_connect)
+
+    with pytest.raises(_STOPPED):
+        with conversation_dal._transaction(0.5) as conn:
+            conn.execute("SELECT pg_sleep(0.3)")
 
 
 def test_an_older_postgres_limits_each_statement(

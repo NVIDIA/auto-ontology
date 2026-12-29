@@ -116,7 +116,7 @@ At the deadline:
   and bill for it. The call that writes a chart or a table title is the exception:
   it is left to finish, and its result is dropped.
 - **A turn that cannot be saved is skipped.** If Auto-Ontology's own database is
-  stuck, the stream waits for it only until the deadline, or for a few seconds
+  stuck, the stream waits for it only until the deadline, or for a second or two
   after it. The turn is then missing from the conversation's history.
 
 After a timeout, the conversation takes the next question at once. That question

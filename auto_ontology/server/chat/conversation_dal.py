@@ -4,16 +4,17 @@
 
 """Postgres persistence and bounded history loading for chat conversations.
 
-Every function that opens a connection takes ``timeout_s``, the longest its
-statements may take together, waiting for locks included. A question with a
-deadline passes it, so that a stuck database fails the call instead of holding
-the question up. ``None`` waits for as long as it takes.
+Every function that opens a connection takes ``timeout_s``. That long after the
+call its transaction is stopped, even while it waits for a lock. A question with a
+deadline passes it, so that a stuck database fails the call instead of holding the
+question up. ``None`` waits for as long as it takes.
 """
 
 from __future__ import annotations
 
 import logging
 import math
+import time
 import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -56,8 +57,12 @@ class PreparedConversation:
 
 @contextmanager
 def _transaction(timeout_s: float | None) -> Iterator[psycopg.Connection]:
+    called = time.monotonic()
     with psycopg.connect(get_postgres_connection_string(), connect_timeout=3) as conn:
         if timeout_s is not None:
+            # Connecting counts too: once the time is up the caller has gone on, and a
+            # turn saved after that could end up behind the next question.
+            left = timeout_s - (time.monotonic() - called)
             # An older Postgres can only limit each statement by itself.
             limit = (
                 "transaction_timeout"
@@ -67,7 +72,7 @@ def _transaction(timeout_s: float | None) -> Iterator[psycopg.Connection]:
             conn.execute(
                 "SELECT set_config(%s, %s, false)",
                 # Not 0, which Postgres takes for no limit.
-                (limit, f"{max(1, math.ceil(timeout_s * 1000))}ms"),
+                (limit, f"{max(1, math.ceil(left * 1000))}ms"),
             )
             # A transaction keeps the limit it started with, and this one may have
             # started with a default of the database. The next one gets ours.

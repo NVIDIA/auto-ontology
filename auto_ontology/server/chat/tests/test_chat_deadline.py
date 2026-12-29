@@ -349,28 +349,74 @@ def test_a_turn_is_saved_in_the_time_left_or_a_moment(
     assert [turn["timeout_s"] for turn in persisted] == timeouts
 
 
-def test_a_database_that_never_answers_does_not_hold_up_the_timeout(
+@pytest.mark.parametrize(
+    ("script", "silent", "events"),
+    [
+        ([(9, None)], "persist_assistant_result", ["error"]),
+        ([(7.95, RESULT)], "persist_assistant_result", ["result", "charts"]),
+        ([(7.95, RESULT)], "is_flag_enabled", ["result", "charts"]),
+        ([(7.95, RESULT)], "persist_result_message", ["result", "charts"]),
+    ],
+)
+def test_a_database_that_never_answers_holds_nothing_up(
     clock: _Clock,
     persisted: list[dict[str, Any]],
     pool: _Pool,
     monkeypatch: pytest.MonkeyPatch,
+    script: list[tuple[float, Any]],
+    silent: str,
+    events: list[str],
 ) -> None:
     """Its own limit is no help when the connection to it has gone silent."""
     hang_up, returned = threading.Event(), threading.Event()
 
-    def silent(**_kwargs: Any) -> None:
+    def never_answers(*_args: Any, **_kwargs: Any) -> None:
         hang_up.wait(5)
         returned.set()
 
-    monkeypatch.setattr(router, "persist_assistant_result", silent)
+    monkeypatch.setattr(router, silent, never_answers)
     monkeypatch.setattr(router, "_LATE_SAVE_S", 0.05)
 
-    slot, worker = _pump(clock, [(9, None)])
+    slot, _worker = _pump(clock, script)
 
     assert not returned.is_set()
-    assert slot.buffer == [TIMED_OUT]
+    assert [event["type"] for event in slot.buffer] == events
     assert slot.finished.is_set()
-    assert worker.wound_down
+    hang_up.set()
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_only_a_failed_save_is_followed_by_another(
+    clock: _Clock,
+    persisted: list[dict[str, Any]],
+    pool: _Pool,
+    monkeypatch: pytest.MonkeyPatch,
+    fails: bool,
+) -> None:
+    """After one left behind, both would end up in the conversation later on."""
+    hang_up = threading.Event()
+    saved: list[str] = []
+
+    def save(*, response: str, **_kwargs: Any) -> None:
+        saved.append(response)
+        if fails:
+            raise ConnectionError
+        hang_up.wait(5)
+
+    def answers_and_crashes() -> Iterator[Any]:
+        clock.now += 7.95
+        yield RESULT
+        raise RuntimeError("the worker is gone")
+
+    monkeypatch.setattr(router, "persist_assistant_result", save)
+    monkeypatch.setattr(router, "_LATE_SAVE_S", 0.05)
+    worker = _Worker(clock, [])
+    worker.events = answers_and_crashes  # type: ignore[method-assign]
+
+    router._pump(_slot(worker, clock.now, 8.0))
+
+    failure = "Agent stream failed: the worker is gone"
+    assert saved == [RESULT["answer"]["response"]] + [failure] * fails
     hang_up.set()
 
 
@@ -556,6 +602,25 @@ def test_a_chart_or_table_title_made_in_time_is_sent(
 
     assert event is not None and event["content"].startswith(content)
     assert event["sql_response"] == sql_response
+
+
+@pytest.mark.parametrize("deadline_s", [None, 8.0])
+def test_no_chart_is_made_with_charts_turned_off(
+    clock: _Clock,
+    persisted: list[dict[str, Any]],
+    monkeypatch: pytest.MonkeyPatch,
+    deadline_s: float | None,
+) -> None:
+    calls: list[dict[str, Any]] = []
+    monkeypatch.setattr(router, "is_flag_enabled", lambda _key: False)
+    monkeypatch.setattr(
+        router, "analyze_and_visualize", lambda **kwargs: calls.append(kwargs)
+    )
+
+    event = _charts_event(_slot(None, clock.now, deadline_s))
+
+    assert calls == []
+    assert event is not None and event["content"] == ""
 
 
 # ----------------------------------------------------------------------

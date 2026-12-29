@@ -74,12 +74,12 @@ poll interval (~100 ms), freeing the slot for any follow-up request.
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import json
 import logging
 import threading
 import time
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any, Generator
 from uuid import UUID
@@ -369,30 +369,48 @@ async def _watch_disconnect(http_request: Request, slot: _Slot) -> None:
         await asyncio.sleep(_DISCONNECT_POLL_S)
 
 
-def _charts_before_deadline(slot: _Slot, **kwargs: Any) -> Visualization:
-    """``analyze_and_visualize``, or an empty ``Visualization`` once out of time.
+def _wait_at_most(seconds: float | None, what: str, work: Callable[[], None]) -> None:
+    """Run *work* and wait for it, but go on without it after *seconds*.
 
-    The model call runs in this process, so it cannot be killed the way a worker
-    is. With a deadline it gets a thread of its own, which is left behind when
-    time is up; the call it is in may still finish, but it starts no other.
+    What runs in this process cannot be killed the way a worker is, whether it is
+    a model call or a database that has stopped answering. So *work* gets a thread
+    of its own, which is left behind when time is up. ``None`` runs it here, for as
+    long as it takes.
     """
-    left = slot.time_left()
-    if left is None:
-        return analyze_and_visualize(**kwargs)
+    if seconds is None:
+        work()
+        return
+    thread = threading.Thread(target=work, daemon=True)
+    thread.start()
+    thread.join(seconds)
+    if thread.is_alive():
+        logger.warning("Out of time: went on without %s", what)
+
+
+def _charts_before_deadline(slot: _Slot, **kwargs: Any) -> Visualization:
+    """``analyze_and_visualize``, if charts are on and there is time for it.
+
+    Otherwise an empty ``Visualization``. A model call that is under way when time
+    is up may still finish, but no other starts.
+    """
     visualization = Visualization()
-    if left <= 0:
+    left = slot.time_left()
+    if left is not None and left <= 0:
         return visualization
 
     def run() -> None:
         nonlocal visualization
         # Not the seconds left: they would count from whenever this thread runs.
         deadline.start_at(slot.deadline_at)
-        with contextlib.suppress(deadline.DeadlineExceeded):
-            visualization = analyze_and_visualize(**kwargs)
+        try:
+            if is_flag_enabled("visualization_enabled"):
+                visualization = analyze_and_visualize(**kwargs)
+        except deadline.DeadlineExceeded:
+            pass
+        except Exception:  # noqa: BLE001 — charts are best-effort
+            logger.exception("Chart generation failed")
 
-    thread = threading.Thread(target=run, daemon=True)
-    thread.start()
-    thread.join(left)
+    _wait_at_most(left, "the chart", run)
     return visualization
 
 
@@ -420,18 +438,13 @@ def _build_charts_event(slot: _Slot, answer: dict[str, Any]) -> dict[str, Any] |
     visualization = Visualization()
     llm = _non_reasoning_llm or _reasoning_llm
     if llm is not None:
-        try:
-            is_visualization_enabled = is_flag_enabled("visualization_enabled")
-            if is_visualization_enabled:
-                visualization = _charts_before_deadline(
-                    slot,
-                    llm=llm,
-                    question=slot.question,
-                    sql=str(answer.get("sql_code") or ""),
-                    sql_response_from_db=sql_response_from_db,
-                )
-        except Exception:  # noqa: BLE001 — charts are best-effort
-            logger.exception("Chart generation failed")
+        visualization = _charts_before_deadline(
+            slot,
+            llm=llm,
+            question=slot.question,
+            sql=str(answer.get("sql_code") or ""),
+            sql_response_from_db=sql_response_from_db,
+        )
 
     if slot.cancelled.is_set():
         return None
@@ -446,17 +459,21 @@ def _build_charts_event(slot: _Slot, answer: dict[str, Any]) -> dict[str, Any] |
     if slot.cancelled.is_set():
         return None
 
-    try:
-        persist_result_message(
-            conversation_id=slot.conversation_id,
-            user_id=slot.user_id,
-            content=content,
-            sql_response=sql_response,
-            timeout_s=slot.storage_timeout(),
-        )
-    except Exception:  # noqa: BLE001 — persistence must not break SSE
-        logger.exception("Failed to persist chart/result message")
+    timeout_s = slot.storage_timeout()
 
+    def save() -> None:
+        try:
+            persist_result_message(
+                conversation_id=slot.conversation_id,
+                user_id=slot.user_id,
+                content=content,
+                sql_response=sql_response,
+                timeout_s=timeout_s,
+            )
+        except Exception:  # noqa: BLE001 — persistence must not break SSE
+            logger.exception("Failed to persist chart/result message")
+
+    _wait_at_most(timeout_s, "saving the chart or table", save)
     return {"type": "charts", "content": content, "sql_response": sql_response}
 
 
@@ -500,29 +517,37 @@ def _pump(slot: _Slot) -> None:
         if not response and not sql_code:
             return
 
-        try:
-            if slot.conversation_id is not None:
-                persist_assistant_result(
-                    conversation_id=slot.conversation_id,
-                    user_id=slot.user_id,
-                    analytics_id=slot.analytics_id,
-                    response=response,
-                    sql_code=sql_code,
-                    target_db=target_db,
-                    timeout_s=slot.storage_timeout(),
-                )
-            else:
-                persist_analytics_result(
-                    analytics_id=slot.analytics_id,
-                    user_id=slot.user_id,
-                    response=response,
-                    sql_code=sql_code,
-                    target_db=target_db,
-                    timeout_s=slot.storage_timeout(),
-                )
-            persisted = True
-        except Exception:  # noqa: BLE001 — persistence must not break SSE
-            logger.exception("Failed to persist assistant conversation turn")
+        timeout_s = slot.storage_timeout()
+        # Before it is done, so that one left behind is not followed by another.
+        persisted = True
+
+        def save() -> None:
+            nonlocal persisted
+            try:
+                if slot.conversation_id is not None:
+                    persist_assistant_result(
+                        conversation_id=slot.conversation_id,
+                        user_id=slot.user_id,
+                        analytics_id=slot.analytics_id,
+                        response=response,
+                        sql_code=sql_code,
+                        target_db=target_db,
+                        timeout_s=timeout_s,
+                    )
+                else:
+                    persist_analytics_result(
+                        analytics_id=slot.analytics_id,
+                        user_id=slot.user_id,
+                        response=response,
+                        sql_code=sql_code,
+                        target_db=target_db,
+                        timeout_s=timeout_s,
+                    )
+            except Exception:  # noqa: BLE001 — persistence must not break SSE
+                persisted = False
+                logger.exception("Failed to persist assistant conversation turn")
+
+        _wait_at_most(timeout_s, "saving the turn", save)
 
     def time_out() -> None:
         if slot.cancelled.is_set():
@@ -538,11 +563,7 @@ def _pump(slot: _Slot) -> None:
             ),
             "deadline_s": slot.deadline_s,
         }
-        # Time is up, so this waits a moment and no longer. The limit inside the
-        # database covers neither connecting to it nor a connection gone silent.
-        saving = threading.Thread(target=persist_event, args=(event,), daemon=True)
-        saving.start()
-        saving.join(_LATE_SAVE_S)
+        persist_event(event)
         with slot.buffer_lock:
             slot.buffer.append(event)
 
