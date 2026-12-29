@@ -15,6 +15,7 @@ Local development helpers: environment setup, database seeding, and ingest.
 | `setup_env.sh` | Brings the docker-compose stack up. Human-invoked. |
 | `local_ingest.py` | Ingests the local Postgres source into the pgvector store. |
 | `generate_backend_openapi.py` | Dumps the FastAPI OpenAPI specs to `docs/openapi/`. Run by `ci-openapi.yml`. |
+| [`compare_review_modes.py`](#comparing-paired-reviews) | Compares transcript-only and trace-assisted decisions on the same tasks. |
 | `release_helm_chart.py` | Packages the chart and publishes it to the NGC Helm registry. Run by `release-helm.yml`. |
 | `_add_spdx_headers.py` | One-off OSRB helper; kept so the header insertion is reproducible. |
 | `fixtures/` | The test fixtures. **CI depends on these** — see below. |
@@ -138,6 +139,36 @@ Service ports and credentials come from `.env` at the repo root (read by `docker
 docker compose down       # stop everything
 docker compose down -v    # stop + wipe volumes (Postgres, pgAdmin data)
 ```
+
+## Comparing paired reviews
+
+Select one approved panel and hold the question, source revision and review
+criteria fixed. Record a decision for each task with the transcript alone
+and with the transcript plus trace. Use opaque references and elapsed whole
+seconds. Keep the evidence itself outside the CSV.
+
+```bash
+python -m dev_tools.compare_review_modes --project books <<'CSV'
+project,task_ref,mode,disposition,seconds
+books,q1,transcript,eval_only,20
+books,q2,transcript,neither,30
+books,q2,with_trace,eval_only,40
+books,q1,with_trace,neither,25
+CSV
+```
+
+Both modes yield one eval candidate here, but the two decisions changed in
+opposite directions. Read `transitions` from `transcript` to `with_trace`.
+The four decisions are `eval_only`, `proposal_only`, `both` and `neither`.
+`both` adds one to each candidate count. Divide each count by `pairs` for its
+yield. `seconds` is the total time per mode.
+
+Supply the entire panel in one call. A repeated or unmatched task, a different
+project or a malformed record fails the comparison without a partial report.
+Check the panel against the original roster separately because a task omitted
+from both modes is invisible. The tool compares decisions across evidence
+conditions. It cannot establish correctness, reviewer agreement within a
+condition or permission to use a trace.
 
 ## Container & Kubernetes deployment
 
