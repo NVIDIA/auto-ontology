@@ -715,6 +715,10 @@ def _column_line(
         details.append(samples)
     if column.get("format"):
         details.append(f"format: {column['format']}")
+    if column.get("value_notes"):
+        details.append(
+            f"notes: {_clip(column['value_notes'], config.max_description_chars())}"
+        )
     if column.get("semantic_fk"):
         details.append(f"references {column['semantic_fk']}")
     if details:
