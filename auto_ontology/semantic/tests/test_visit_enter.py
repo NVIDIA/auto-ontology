@@ -10,6 +10,7 @@ import os
 import re
 import uuid
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, nullcontext
 from datetime import date, datetime
 from decimal import Decimal
@@ -25,6 +26,7 @@ from auto_ontology.semantic.cancellation import clear_cancel, request_cancel
 from auto_ontology.semantic.visit_enter import (
     _EMPTY_COLUMN_COUNT_BATCH,
     _MAX_CONSECUTIVE_SAMPLE_FAILURES,
+    _MAX_PROBE_TIMEOUTS,
     _distinct_values_if_low_cardinality,
     _PROFILING_QUERY_TIMEOUT_SECONDS,
     _PROFILING_SAMPLE_LIMIT,
@@ -1132,6 +1134,63 @@ def test_process_table_marks_a_wide_llm_junction() -> None:
     mock_mark.assert_called_once_with("line")
 
 
+@pytest.mark.parametrize("role", ["name", "declared", "model", "uuid"])
+def test_name_hint_is_not_a_second_junction_role(role: str) -> None:
+    from auto_ontology.semantic import fk_suggester, visit_enter
+    from auto_ontology.semantic.models import FkAndPkResult, PotentialFkSuggestion
+
+    table = {"id": "line", "name": "order_product", "schema_name": "public"}
+    fks = [{"source_column": "order_id", "target_table": "orders"}]
+    if role == "declared":
+        fks.append({"source_column": "product_id", "target_table": "products"})
+    ctx = {
+        "columns": [
+            {"name": "order_id", "data_type": "integer"},
+            {
+                "name": "product_id",
+                "data_type": "uuid" if role == "uuid" else "integer",
+            },
+            {"name": "quantity", "data_type": "integer"},
+        ],
+        "fks": fks,
+    }
+    keyed = fk_suggester.build_key_table_index(
+        [{"name": "product", "schema_name": "public", "pk": ["id"]}]
+    )
+    decision = FkAndPkResult(
+        is_junction_table=True,
+        fk_suggestions=[PotentialFkSuggestion(column_name="product_id")]
+        if role == "model"
+        else [],
+    )
+    with (
+        patch.object(fk_suggester, "get_llm_client"),
+        patch.object(
+            fk_suggester, "invoke_with_structured_output", return_value=decision
+        ),
+        patch.object(visit_enter, "_resolve_connector", return_value=MagicMock()),
+        patch.object(
+            visit_enter,
+            "calculate_columns_profiling",
+            return_value={"product_id": {"is_unique": False}},
+        ),
+        patch.object(visit_enter, "set_not_useful_columns"),
+        patch.object(visit_enter, "column_attribute_specs", return_value=[]) as specs,
+        patch.object(visit_enter, "mark_table_as_junction") as mark,
+    ):
+        process_table(
+            table,
+            ctx,
+            domain_summary=None,
+            key_tables=keyed,
+            probe_key_values=False,
+            generate_descriptions=False,
+        )
+
+    assert specs.call_args.kwargs["suggested_fk_columns"] == {"order_id", "product_id"}
+    assert mark.called is (role != "name")
+
+
 def test_process_table_does_not_mark_a_junction_when_the_flag_is_off() -> None:
     from auto_ontology.semantic.models import PotentialFkResult
 
@@ -1167,6 +1226,44 @@ def test_process_table_does_not_mark_a_junction_when_the_flag_is_off() -> None:
     mock_mark.assert_not_called()
 
 
+@pytest.mark.parametrize("validation", [True, False])
+def test_same_name_nomination_needs_fk_validation(validation: bool) -> None:
+    from auto_ontology.semantic.models import PotentialFkResult
+
+    table = {"id": "t1", "name": "sessions_v", "schema_name": "main"}
+    ctx = {"columns": [{"name": "ZoneName", "data_type": "VARCHAR"}], "fks": []}
+
+    with (
+        patch(
+            "auto_ontology.semantic.visit_enter.suggest_potential_foreign_keys",
+            return_value=PotentialFkResult(),
+        ) as suggest,
+        patch(
+            "auto_ontology.semantic.visit_enter._resolve_connector",
+            return_value=MagicMock(),
+        ),
+        patch(
+            "auto_ontology.semantic.visit_enter.calculate_columns_profiling",
+            return_value={},
+        ),
+        patch("auto_ontology.semantic.visit_enter.set_not_useful_columns"),
+        patch(
+            "auto_ontology.semantic.visit_enter.column_attribute_specs", return_value=[]
+        ),
+    ):
+        process_table(
+            table,
+            ctx,
+            domain_summary=None,
+            probe_key_values=validation,
+            generate_descriptions=False,
+            same_name_keys={},
+        )
+
+    is_key = suggest.call_args.kwargs["is_same_name_key"]
+    assert (is_key is not None) is validation
+
+
 @pytest.mark.parametrize(("generate", "expected_calls"), [(True, 1), (False, 0)])
 def test_process_table_writes_descriptions_only_when_the_flag_is_on(
     generate: bool, expected_calls: int
@@ -1191,6 +1288,45 @@ def test_process_table_writes_descriptions_only_when_the_flag_is_on(
         process_table(table, ctx, domain_summary=None, generate_descriptions=generate)
 
     assert mock_describe.call_count == expected_calls
+
+
+def test_process_table_describes_foreign_key_columns_with_their_reference() -> None:
+    from auto_ontology.semantic.models import PotentialFkResult
+
+    table = {"id": "t1", "name": "orders", "schema_name": "public"}
+    ctx = {
+        "columns": [
+            {"name": "amount", "data_type": "numeric"},
+            {"name": "ship_to_id", "data_type": "integer"},
+        ],
+        "fks": [
+            {
+                "source_column": "ship_to_id",
+                "target_table": "customers",
+                "target_column": "id",
+            }
+        ],
+    }
+
+    with (
+        patch(
+            "auto_ontology.semantic.visit_enter.suggest_potential_foreign_keys",
+            return_value=PotentialFkResult(),
+        ),
+        patch(
+            "auto_ontology.semantic.visit_enter.column_attribute_specs", return_value=[]
+        ),
+        patch(
+            "auto_ontology.semantic.visit_enter.fill_missing_column_descriptions"
+        ) as mock_describe,
+    ):
+        process_table(table, ctx, domain_summary=None, generate_descriptions=True)
+
+    described = [c["name"] for c in mock_describe.call_args.args[1]]
+    assert described == ["amount", "ship_to_id"]
+    assert mock_describe.call_args.kwargs["references"] == {
+        "ship_to_id": "customers.id"
+    }
 
 
 @pytest.mark.parametrize(
@@ -1560,27 +1696,18 @@ def test_resetting_one_database_leaves_another_run_alone() -> None:
     )
 
 
-def test_distinct_probe_timeouts_stop_the_probes_but_not_the_samples() -> None:
-    """The probe is a full column scan; silent timeouts burn the cap per column.
-
-    They have a streak of their own: the row samples of later tables go on.
-    """
-    connector = _CappedConnector()
-    dead = _CappedConnector(TimeoutError("cancelled"))
-    for _ in range(_MAX_CONSECUTIVE_SAMPLE_FAILURES):
+def test_distinct_probe_timeouts_preserve_row_sampling() -> None:
+    """The probe is a full column scan; silent timeouts burn the cap per column."""
+    connector = _CappedConnector(TimeoutError("cancelled"))
+    for index in range(_MAX_PROBE_TIMEOUTS):
         assert (
-            _distinct_values_if_low_cardinality(dead, "`raw`.`elk_log`", "status", 25)
+            _distinct_values_if_low_cardinality(
+                connector, "raw.elk_log", f"status{index}", 25
+            )
             is None
         )
-
-    assert _sampling_breaker.distinct_is_open(connector)
     assert not _sampling_breaker.is_open(connector)
-    calls = len(dead.calls)
-    assert (
-        _distinct_values_if_low_cardinality(dead, "`raw`.`elk_log`", "status", 25)
-        is None
-    )
-    assert len(dead.calls) == calls
+    assert len(connector.calls) == _MAX_PROBE_TIMEOUTS
 
 
 @patch("auto_ontology.semantic.visit_enter.calculate_columns_profiling")
@@ -1705,13 +1832,15 @@ def test_key_value_probe_of_a_column_with_no_values_returns_none_of_them(
     assert not _sampling_breaker.is_open(connector)
 
 
-def test_key_value_probe_failure_counts_toward_the_breaker() -> None:
+def test_key_probe_timeouts_stop_only_optional_probes() -> None:
     connector = _CappedConnector(TimeoutError("cancelled"))
 
-    for _ in range(_MAX_CONSECUTIVE_SAMPLE_FAILURES):
-        assert probe_ascending_distinct_values(connector, "raw", "t", "id") is None
+    for index in range(_MAX_PROBE_TIMEOUTS):
+        assert (
+            probe_ascending_distinct_values(connector, "raw", "t", f"id{index}") is None
+        )
 
-    assert _sampling_breaker.is_open(connector)
+    assert not _sampling_breaker.is_open(connector)
     calls = len(connector.calls)
     assert probe_ascending_distinct_values(connector, "raw", "t", "id") is None
     assert len(connector.calls) == calls
@@ -3649,3 +3778,189 @@ def test_a_never_analyzed_partitioned_table_is_counted_not_read_as_empty() -> No
     finally:
         with engine.begin() as conn:
             conn.execute(sa.text(f"DROP TABLE {table}"))
+
+
+@pytest.mark.parametrize(
+    "error",
+    [ConnectionError("Connection refused"), TimeoutError("connection timed out")],
+)
+def test_optional_probe_connection_failure_stops_source_sampling(
+    error: Exception,
+) -> None:
+    connector = _CappedConnector(error)
+    for index in range(_MAX_CONSECUTIVE_SAMPLE_FAILURES):
+        assert (
+            probe_ascending_distinct_values(connector, "raw", "t", f"id{index}") is None
+        )
+    assert _sampling_breaker.is_open(connector)
+
+
+def test_a_source_that_answers_quickly_is_probed_in_full() -> None:
+    connector = _CappedConnector()
+    for i in range(40):
+        assert _distinct_values_if_low_cardinality(connector, "raw.t", f"c{i}", 25)
+        assert probe_ascending_distinct_values(connector, "raw", "t", f"c{i}")
+    assert len(connector.calls) == 80
+
+
+def test_slow_probes_that_succeed_spend_the_runs_time_budget(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    connector = _CappedConnector()
+    clock = iter(range(0, 1_000_000, 100))
+    with (
+        patch("auto_ontology.semantic.visit_enter._MAX_PROBE_SECONDS", 1800),
+        patch("auto_ontology.semantic.visit_enter.time.monotonic", lambda: next(clock)),
+    ):
+        for i in range(100):
+            _distinct_values_if_low_cardinality(connector, f"raw.t{i}", "status", 25)
+            probe_ascending_distinct_values(connector, "raw", f"t{i}", "id")
+    assert 0 < len(connector.calls) < 20
+    assert not _sampling_breaker.is_open(connector)
+    _sampling_breaker.report_probes("nvdp")
+    lines = [r.getMessage() for r in caplog.records if "summary" in r.getMessage()]
+    assert len(lines) == 2  # one per kind and reason, however many columns
+    assert "incomplete ascending check on `raw`.`t" in lines[0]
+    assert "incomplete distinct check on raw.t" in lines[1]
+    for line in lines:
+        names, _, rest = line.partition(" and ")
+        assert names.count(", ") == 4
+        assert "more (probe time budget exhausted)" in rest
+    assert "sampled values only" in caplog.text and "are kept" in caplog.text
+    reset_sampling_breaker("nvdp")
+    assert probe_ascending_distinct_values(connector, "raw", "t99", "id") == [1, 2]
+
+
+@pytest.mark.parametrize("error", [None, TimeoutError("cancelled")])
+def test_concurrent_requests_share_one_probe(error: Exception | None) -> None:
+    connector = _CappedConnector(error)
+
+    def read(_: int) -> list[Any] | None:
+        return probe_ascending_distinct_values(connector, "raw", "t", "id")
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        results = list(pool.map(read, range(16)))
+    assert results == [None if error else [1, 2]] * 16
+    assert len(connector.calls) == 1
+    connector.error = None
+    assert probe_ascending_distinct_values(connector, "raw", "t", "id2") == [1, 2]
+    reset_sampling_breaker("nvdp")
+    assert read(0) == [1, 2]
+    assert len(connector.calls) == 3
+
+
+def test_cheap_category_probes_do_not_clear_the_key_probes_timeouts() -> None:
+    """Two slow keys and a quick status column per table: the keys still stop."""
+    connector = _CappedConnector()
+    for i in range(_MAX_PROBE_TIMEOUTS):
+        connector.error = TimeoutError("cancelled")
+        for key in ("k1", "k2"):
+            assert (
+                probe_ascending_distinct_values(connector, "raw", f"t{i}", key) is None
+            )
+        connector.error = None
+        assert _distinct_values_if_low_cardinality(connector, f"raw.t{i}", "s", 25)
+    assert len(connector.calls) == _MAX_PROBE_TIMEOUTS + _MAX_PROBE_TIMEOUTS
+    assert not _sampling_breaker.is_open(connector)
+
+
+def test_one_large_table_with_several_keys_does_not_stop_the_probes() -> None:
+    connector = _CappedConnector(TimeoutError("cancelled"))
+    for i in range(5):
+        assert probe_ascending_distinct_values(connector, "raw", "big", f"k{i}") is None
+    connector.error = None
+    assert probe_ascending_distinct_values(connector, "raw", "small", "id") == [1, 2]
+
+
+def test_a_few_large_tables_do_not_stop_the_probes_of_the_others() -> None:
+    connector = _CappedConnector()
+    for i in range(6):
+        connector.error = TimeoutError("cancelled")
+        assert (
+            probe_ascending_distinct_values(connector, "raw", f"big{i}", "id") is None
+        )
+        connector.error = None
+        assert probe_ascending_distinct_values(connector, "raw", f"t{i}", "id")
+        assert _distinct_values_if_low_cardinality(connector, f"raw.t{i}", "s", 25)
+
+
+def test_a_query_cut_off_while_running_does_not_stop_source_sampling() -> None:
+    """A proxy may drop long queries while the server takes new connections."""
+    lost = Exception("2013 (HY000): Lost connection to MySQL server during query")
+    connector = _CappedConnector(lost)
+    for i in range(_MAX_PROBE_TIMEOUTS + 1):
+        assert probe_ascending_distinct_values(connector, "raw", "t", f"id{i}") is None
+    assert len(connector.calls) == _MAX_PROBE_TIMEOUTS
+    assert not _sampling_breaker.is_open(connector)
+
+
+def test_row_samples_cut_off_while_running_do_not_stop_source_sampling() -> None:
+    lost = Exception("2013 (HY000): Lost connection to MySQL server during query")
+    connector = _CappedConnector(lost)
+    for _ in range(_MAX_CONSECUTIVE_SAMPLE_FAILURES + 1):
+        assert _profile(TABLE, COLUMNS, connector) == {}
+        assert not _sampling_breaker.is_open(connector)
+        _sampling_breaker.record_failure(connector, lost, counting=True)
+    assert _sampling_breaker.count_is_open(connector)  # a streak of its own
+    down = Exception("2003 (HY000): Can't connect to MySQL server on 'db:3306'")
+    for _ in range(_MAX_CONSECUTIVE_SAMPLE_FAILURES):
+        _sampling_breaker.record_failure(connector, down)
+    assert _sampling_breaker.is_open(connector)
+
+
+@patch("auto_ontology.semantic.visit_enter.store_column_date_formats")
+@patch("auto_ontology.semantic.visit_enter.store_column_uniqueness")
+@patch("auto_ontology.semantic.visit_enter.store_column_sample_values")
+def test_every_category_of_a_wide_table_gets_its_full_list(
+    *_mocks: MagicMock,
+) -> None:
+    names = list("abcdefgh")
+    connector = _CountingConnector(_full_sample(**{n: "common" for n in names}))
+    result = _profile(TABLE, _typed(*names, data_type="text"), connector)
+    assert all("y" in result[n]["sample_values"] for n in names)
+
+
+def test_the_summary_names_a_table_whose_sample_was_lost(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    connector = _CappedConnector(TimeoutError("cancelled"))
+    _profile(TABLE, COLUMNS, connector)
+    _sampling_breaker.report_probes("nvdp")
+    assert "row sample check on `raw`.`elk_log` (TimeoutError)" in caplog.text
+    caplog.clear()
+    _sampling_breaker.report_probes("nvdp")
+    assert "Compilation summary" not in caplog.text
+
+
+def test_skipped_key_probe_cannot_disprove_a_rare_fk_value() -> None:
+    from auto_ontology.semantic.fk_values import containment
+
+    connector = _CappedConnector(TimeoutError("cancelled"))
+    for i in range(_MAX_PROBE_TIMEOUTS):
+        probe_ascending_distinct_values(connector, "raw", "keys", f"c{i}")
+    connector.error = None
+    values = probe_ascending_distinct_values(connector, "raw", "keys", "id")
+    assert len(connector.calls) == _MAX_PROBE_TIMEOUTS
+    assert values is None
+    assert containment([999], values, limit=20) is None
+
+
+def test_profiling_leaves_no_values_in_the_runs_probe_results() -> None:
+    """A column tagged PII later in the run is cleared from the catalog only."""
+    from auto_ontology.semantic.visit_enter import _store_key_distinct_values
+
+    connector = _CappedConnector()
+    table = {"id": "t1", "schema_name": "raw", "name": "t"}
+    with patch(
+        "auto_ontology.semantic.visit_enter.store_column_distinct_values"
+    ) as store:
+        _store_key_distinct_values(table, connector, {"id"})
+    assert _distinct_values_if_low_cardinality(connector, "raw.t", "status", 25)
+
+    store.assert_called_once_with("t1", {"id": [1, 2]})
+    probes = _sampling_breaker._probes["nvdp"]
+    assert len(probes) == 2
+    assert all(probe.result() is None for probe in probes.values())
+    # The attempts still count: neither column is read a second time.
+    assert probe_ascending_distinct_values(connector, "raw", "t", "id") is None
+    assert len(connector.calls) == 2

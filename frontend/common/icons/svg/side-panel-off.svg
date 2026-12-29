@@ -1,0 +1,6 @@
+<svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+<g id="AO-IL System / Side Panel Off">
+<path id="Union" d="M15 5C17.2091 5 19 6.79086 19 9V15C19 17.14 17.3194 18.8879 15.2061 18.9951C15.1378 18.9986 15.0691 19 15 19H9C6.79086 19 5 17.2091 5 15V9C5 6.79086 6.79086 5 9 5H15ZM9 6C7.34315 6 6 7.34315 6 9V15C6 16.6569 7.34315 18 9 18H13V6H9Z" fill="currentColor"/>
+<path id="Vector 926" transform="rotate(180 9.5 12) translate(6.5 9.5)" d="M5.5 2.5H0.5M2.5 4.5L0.5 2.5L2.5 0.5" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+</svg>
