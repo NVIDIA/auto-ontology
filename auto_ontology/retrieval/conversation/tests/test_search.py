@@ -296,3 +296,14 @@ def test_no_widening_asks_only_for_the_hits() -> None:
     windows = _windows({("1", 5): 0.1, ("1", 80): 0.2}, widen=0)
 
     assert sorted(windows) == [("1", 5, 5), ("1", 80, 80)]
+
+
+def test_a_filter_over_several_memories_matches_any_of_them() -> None:
+    from auto_ontology.retrieval.conversation.search import memory_filter
+
+    assert memory_filter(("shop", "slack")) == {
+        "database_name": {"$in": ["shop", "slack"]},
+        "label": "Conversation",
+    }
+    assert memory_filter("shop") == {"database_name": "shop", "label": "Conversation"}
+    assert memory_filter(None) == {"label": "Conversation"}
