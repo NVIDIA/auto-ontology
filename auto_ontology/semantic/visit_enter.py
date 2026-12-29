@@ -2074,13 +2074,16 @@ def _holds_each_value_once(
 
     ``None`` when the count could not run (see :func:`_table_distinct_ratios`).
     """
-    ratio = _table_distinct_ratios(
+    measured = _table_distinct_ratios(
         connector,
         table_name,
         connector.qualify(schema_name or None, table_name),
         [column],
     ).get(column)
-    return None if ratio is None else ratio >= 1.0
+    if measured is None:
+        return None
+    ratio, _ = measured
+    return ratio >= 1.0
 
 
 def process_table(

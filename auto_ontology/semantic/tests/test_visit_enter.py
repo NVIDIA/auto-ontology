@@ -3205,6 +3205,20 @@ class _UniquenessConnector(_CappedConnector):
         return self.sample
 
 
+@pytest.mark.parametrize(
+    ("non_null", "distinct", "expected"),
+    [(4, 4, True), (3, 3, True), (3, 2, False), (0, 0, None)],
+)
+def test_same_name_key_checks_uniqueness_among_non_null_values(
+    non_null: int, distinct: int, expected: bool | None
+) -> None:
+    from auto_ontology.semantic.visit_enter import _holds_each_value_once
+
+    connector = _mock_connector()
+    connector.execute.return_value = pd.DataFrame([[non_null, distinct, 4]])
+    assert _holds_each_value_once(connector, "public", "stock", "item") is expected
+
+
 def _ids_then(**columns: list[object]) -> pd.DataFrame:
     """A full sample: ``product_id`` distinct in every row, plus *columns*."""
     return pd.DataFrame({"product_id": list(range(_PROFILING_SAMPLE_LIMIT)), **columns})
