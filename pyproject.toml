@@ -71,6 +71,7 @@ dependencies = [
     # cannot take it away.
     "boto3>=1.35.0",
     "oracledb>=26.1.0",
+    "slack-sdk>=3.53.0",
 ]
 
 [project.optional-dependencies]
