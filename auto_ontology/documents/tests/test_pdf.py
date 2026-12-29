@@ -250,6 +250,89 @@ def test_a_page_that_fails_fails_the_document_by_name(
     assert calls == 2
 
 
+def test_pages_the_reader_does_not_answer_for_come_from_the_stored_text(
+    tmp_path: Path,
+    reader: Callable[[Handler], None],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("PARSE_MAX_CONCURRENCY", "1")
+    calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        if calls > 1:
+            raise httpx.ReadTimeout("silent", request=request)
+        return _answer("read by the reader")
+
+    reader(handler)
+    path = _pdf(tmp_path / "a.pdf", ["one", "two", "", "four"])
+
+    parsed = PdfParser(FileType.PDF).parse(path)
+
+    assert [(e.locator.page, e.text) for e in parsed.elements] == [
+        (1, "read by the reader"),
+        (2, "two"),
+        (4, "four"),
+    ]
+    assert parsed.parser == pdf.STORED_TEXT_PARSER
+    assert parsed.page_count == 4
+    # Page 2 twice; the pages after it are not sent.
+    assert calls == 3
+
+
+def test_the_stored_text_has_the_values_typed_into_a_form(
+    tmp_path: Path, reader: Callable[[Handler], None]
+) -> None:
+    reader(lambda _: httpx.Response(503))
+    path = _pdf(tmp_path / "form.pdf", ["Name:"], form_value="Jane")
+
+    (element,) = PdfParser(FileType.PDF).parse(path).elements
+    assert "Name:" in element.text and "Jane" in element.text
+
+
+def test_a_scanned_page_fails_when_the_reader_does_not_answer(
+    tmp_path: Path, reader: Callable[[Handler], None]
+) -> None:
+    reader(lambda _: httpx.Response(503))
+    scan = Image.new("RGB", (600, 800), "white")
+    scan.paste("black", (100, 100, 300, 120))
+    path = tmp_path / "scan.pdf"
+    scan.save(path)
+
+    with pytest.raises(
+        ParseFailedError, match=r"Page 1 .* no text of its own.*HTTP 503"
+    ):
+        PdfParser(FileType.PDF).parse(path)
+
+
+def test_a_refused_key_is_not_covered_up_by_the_stored_text(
+    tmp_path: Path, reader: Callable[[Handler], None]
+) -> None:
+    reader(lambda _: httpx.Response(401))
+
+    with pytest.raises(ParseFailedError, match="PARSE_API_KEY"):
+        PdfParser(FileType.PDF).parse(_pdf(tmp_path / "a.pdf", ["one"]))
+
+
+@pytest.mark.parametrize(
+    ("stored", "read"),
+    [
+        ("docu\ufffement", "document"),
+        ("docu\x02\r\nment", "document"),
+        ("\ue001\ue002\ue003 a", None),
+        ("\uf0b7 a", "• a"),
+        (" \r\n", None),
+    ],
+)
+def test_stored_text_is_cleaned_or_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stored: str, read: str | None
+) -> None:
+    monkeypatch.setattr(pdf, "_text", lambda _: stored)
+    with open_pdf(_pdf(tmp_path / "a.pdf", ["one"])) as document:
+        assert pdf._page_text(document, 0) == read
+
+
 @pytest.mark.parametrize(
     "pages", [["", ""], ["one", ""]], ids=["blank", "nothing read"]
 )
@@ -262,7 +345,7 @@ def test_a_pdf_without_any_text_fails(
         PdfParser(FileType.PDF).parse(_pdf(tmp_path / "a.pdf", pages))
 
 
-def test_an_answer_that_cannot_be_decoded_names_the_page(
+def test_an_answer_that_cannot_be_decoded_counts_as_none(
     tmp_path: Path, reader: Callable[[Handler], None]
 ) -> None:
     reader(
@@ -273,8 +356,8 @@ def test_an_answer_that_cannot_be_decoded_names_the_page(
         )
     )
 
-    with pytest.raises(ParseFailedError, match="Page 1 could not be read"):
-        PdfParser(FileType.PDF).parse(_pdf(tmp_path / "a.pdf", ["one"]))
+    parsed = PdfParser(FileType.PDF).parse(_pdf(tmp_path / "a.pdf", ["one"]))
+    assert [element.text for element in parsed.elements] == ["one"]
 
 
 def test_too_many_pages_are_refused_before_any_is_sent(

@@ -90,6 +90,14 @@ class PageReaderDownError(ParseFailedError):
     """The endpoint failed, not the image: the next image would fail as well."""
 
 
+class NoAnswerError(PageReaderDownError):
+    """The endpoint is unreachable, overloaded or failing, whatever it is sent.
+
+    Unlike a refusal or an address that is not valid, no setting is known to be
+    wrong.
+    """
+
+
 #: x1, y1, x2, y2 as fractions of the image.
 Box = tuple[float, float, float, float]
 
@@ -336,7 +344,7 @@ class ParseClient:
             if attempt >= attempts or self._closing.wait(wait):
                 break
             delay = min(delay * 2, _BACKOFF_MAX_SECONDS)
-        raise PageReaderDownError(
+        raise NoAnswerError(
             f"The page reader did not answer ({problem}). Try again later."
         )
 
