@@ -39,6 +39,7 @@ from auto_ontology.dal.sql_attribute_reviews import (
     flag_untracked_of_sources,
     mark_reviews_of_deleted_sources,
 )
+from auto_ontology.dal.supplements import clear_supplement_digests
 from auto_ontology.vdb import (
     get_conversation_semantic_vdb,
     get_conversation_vdb,
@@ -224,7 +225,9 @@ def delete_semantic_layer(database_name: str | None = None) -> int:
     """Delete semantic rows and their pgvector embeddings. Catalog rows survive.
 
     Custom analyses, SQL and predictive alike, are part of what goes: they are
-    user-authored, so nothing recompiles them afterwards.
+    user-authored, so nothing recompiles them afterwards. The Supplements'
+    digests of the database are forgotten, so the next compile writes again
+    what they wrote.
 
     Returns the number of **pgvector rows** deleted, not database rows — the
     caller reports it as "embeddings removed". The row count is logged.
@@ -240,6 +243,7 @@ def _delete_semantic_rows(database_name: str | None) -> int:
         deleted = _delete_all_semantic()
     else:
         deleted = _delete_scoped_semantic(database_name)
+    clear_supplement_digests(database_name)
     logger.info(
         "delete_semantic_layer: removed %d semantic rows for database %s",
         deleted,

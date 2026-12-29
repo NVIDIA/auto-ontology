@@ -159,7 +159,7 @@ when that is set lower.
 | Infer date formats from samples | Rules (`semantic/date_format.py`) | On | `date_time_format_detection_enabled` flag |
 | Find foreign key candidates; mark junction tables | LLM, merged with declared keys (`semantic/fk_suggester.py`) | On; a table is marked as a junction only when the `junction_tables_enabled` flag is on (on by default; env `JUNCTION_TABLES_ENABLED`) | — |
 | Write column descriptions | LLM (`semantic/deterministic.py`) | When the `description_generation_enabled` flag is on (on by default; env `DESCRIPTION_GENERATION_ENABLED`). Also gates the descriptions written for unmatched foreign key columns | — |
-| Name terms, with descriptions, synonyms, and display names | LLM (`semantic/term_extractor.py`) | On | — |
+| Name terms, with descriptions, synonyms, and display names. The first call labels the first `TERM_COLUMN_BATCH_SIZE` (40) columns and sees the rest by name, type and a short description, so its terms cover the whole table; each further batch gets a follow-up call that assigns its columns to those terms, asking once more for any it leaves out. Columns whose follow-up fails, or that are still left out or given no usable label, keep their column names and are named in the compile log | LLM (`semantic/term_extractor.py`) | On | `TERM_COLUMN_BATCH_SIZE`, `TERM_MAX_TOKENS` (4,096) |
 | Embed terms | `EMBED` (`semantic/embed.py`) | On | — |
 | Propose derived-metric SQL attributes from each term's columns | LLM + rules (`semantic/sql_attribute_extractor.py`) | Off | `table_sql_attributes_enabled` flag (env `TABLE_SQL_ATTRIBUTES_ENABLED`) |
 
@@ -176,6 +176,7 @@ when that is set lower.
 | Suggest SQL attributes from up to 10 expressions per term in query history. Usage ranking isn't active yet, so these are the first 10 found, not the most used | Parse (rules) + LLM | On | `sql_attributes_from_history_enabled` flag; `semantic/sql_attribute_suggester.py` |
 | Write SQL attributes for bridge tables; the reranker picks the term that owns each | LLM + `RERANK` | On | `semantic/bridge_tables.py` |
 | Describe each column attribute in one sentence from its term, column, samples, format, the foreign keys at either end, and its family | LLM | When the `description_generation_enabled` flag is on | `semantic/attribute_descriptions.py` (`describe_column_attributes`) |
+| Digest the Supplements (`frontend.prompts`) this database hasn't digested: notes on tables and columns, and SQL attributes. Notes never rewrite a description: they are shown after it wherever it is embedded or shown to the SQL agent, and the Terms of noted tables are re-embedded. A note that contradicts a certified or person-edited Term or attribute description is not stored. A failure is logged and doesn't fail the compile | `EMBED` + LLM | Off; `supplement_digest_enabled` flag (env `SUPPLEMENT_DIGEST_ENABLED`). Flag or not, the compile starts by removing the notes and SQL attributes of deleted Supplements and the notes of edited ones (`remove_stale_supplements`) | `semantic/supplements.py` (`digest_supplements`) |
 | Replay tagging rules over the catalog and ontology | Rules | On when rules exist | `ingestion_service/semantic_scheduler.py` |
 
 `RERANK` is used only in the bridge-table step. Answering doesn't call it.
@@ -407,6 +408,8 @@ single replica.
 | Environment | `DOCUMENTS_*` | Limits for [uploaded files](#uploaded-files), and where they are kept while processed |
 | Environment | `KUMO_RFM_API_URL`, `KUMO_RFM_API_KEY`, `KUMO_PREDICTION_ENABLED`, `KUMO_MAX_*` | Predictions |
 | Environment | `TEXT_TO_SQL_REACT_*` | ReAct limits (see [Limits](#limits)) and the optional `submit` checks |
+| Environment | `SEMANTIC_PROBE_BUDGET_SECONDS`, `SEMANTIC_PROBE_MAX_TIMEOUTS`, `SEMANTIC_FK_CHECK_BUDGET_SECONDS` | How long one compile may spend on value probes and on foreign key checks per source |
 | Environment | `SEMANTIC_LLM_MAX_INFLIGHT`, `SEMANTIC_FK_VALIDATION_ENABLED`, `TABLE_SQL_ATTRIBUTES_ENABLED` | Compilation concurrency, whether foreign key inference queries the source, and whether terms get table-derived SQL attributes. The last two replace `PREVENT_SEMANTIC_FK_DB_QUERIES` (inverted: `true` there is `SEMANTIC_FK_VALIDATION_ENABLED=false`) and `ENABLE_TABLE_SQL_ATTRIBUTES`, which are no longer read |
+| Environment | `TERM_COLUMN_BATCH_SIZE`, `TERM_MAX_TOKENS` | Term extraction: columns per call, and the output token cap of the Term calls |
 
 [`.env.example`](../.env.example) documents every environment variable.
