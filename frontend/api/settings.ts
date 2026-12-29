@@ -9,6 +9,8 @@ import type { ResponseWithError } from './types';
 export type Prompt = {
 	id: string;
 	content: string;
+	/** The catalog database the prompt is about; `null` for every database. */
+	database: string | null;
 };
 
 export type Acronym = {
@@ -28,14 +30,14 @@ async function json<T>(input: RequestInfo, init?: RequestInit): Promise<T> {
 export const promptsApi = {
 	get: () => json<Prompt[]>('/api/custom-prompts'),
 
-	create: (data: { content?: string } = {}) =>
+	create: (data: { content?: string; database?: string | null } = {}) =>
 		json<Prompt>('/api/custom-prompts', {
 			method: 'POST',
 			headers: { 'Content-Type': 'application/json' },
 			body: JSON.stringify(data),
 		}),
 
-	update: (id: string, data: { content?: string }) =>
+	update: (id: string, data: { content?: string; database?: string | null }) =>
 		json<Prompt>(`/api/custom-prompts/${id}`, {
 			method: 'PATCH',
 			headers: { 'Content-Type': 'application/json' },

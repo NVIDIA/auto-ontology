@@ -42,18 +42,32 @@ def fetch_acronyms() -> list[dict[str, str]]:
         return []
 
 
-def fetch_custom_prompts() -> str:
-    """Return all stored prompts joined into one string (blank if none).
+def fetch_custom_prompts(target_db: str | None = None) -> str:
+    """Return the stored prompts joined into one string (blank if none).
 
-    The agent embeds this verbatim into the system prompt
-    (see ``auto_ontology.retrieval.text_to_sql.main._build_state``).
+    With *target_db*, a prompt scoped to another database is left out; without
+    it, every prompt is returned. The agent embeds this verbatim into the
+    system prompt (see ``auto_ontology.retrieval.text_to_sql.main._build_state``).
     """
     try:
         with psycopg.connect(
             get_postgres_connection_string(), connect_timeout=3
         ) as conn:
             with conn.cursor() as cur:
-                cur.execute(f"SELECT content FROM {FRONTEND_SCHEMA}.prompts")
+                cur.execute(
+                    "SELECT 1 FROM information_schema.columns WHERE "
+                    "table_schema = %s AND table_name = 'prompts' "
+                    "AND column_name = 'database'",
+                    (FRONTEND_SCHEMA,),
+                )
+                if target_db is not None and cur.fetchone():
+                    cur.execute(
+                        f"SELECT content FROM {FRONTEND_SCHEMA}.prompts "
+                        "WHERE database IS NULL OR database = %s",
+                        (target_db,),
+                    )
+                else:
+                    cur.execute(f"SELECT content FROM {FRONTEND_SCHEMA}.prompts")
                 rows = cur.fetchall()
     except Exception:
         logger.exception("Failed to fetch custom prompts; continuing with empty string")

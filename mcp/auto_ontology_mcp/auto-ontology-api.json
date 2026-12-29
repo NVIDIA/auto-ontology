@@ -3770,9 +3770,20 @@
                       },
                       "content": {
                         "type": "string"
+                      },
+                      "database": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "description": "The catalog database the prompt is scoped to: only its semantic compile digests it and only its chat reads it. Null or blank means every database."
                       }
                     },
-                    "required": ["id", "content"],
+                    "required": ["id", "content", "database"],
                     "additionalProperties": false
                   }
                 }
@@ -3800,11 +3811,11 @@
       "post": {
         "tags": ["custom-prompts"],
         "summary": "Create a custom prompt from `content`, which defaults to empty when omitted.",
-        "description": "Create a custom prompt from `content`, which defaults to empty when omitted.",
+        "description": "Create a custom prompt from `content`, which defaults to empty when omitted.\n`database` scopes it to one catalog database; omitted, null or blank, it is\nabout every database.",
         "operationId": "post_api_custom_prompts",
         "requestBody": {
           "required": true,
-          "description": "An omitted `content` creates an empty prompt.",
+          "description": "An omitted `content` creates an empty prompt; an omitted `database` scopes it to every database.",
           "content": {
             "application/json": {
               "schema": {
@@ -3812,6 +3823,17 @@
                 "properties": {
                   "content": {
                     "type": "string"
+                  },
+                  "database": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "The catalog database the prompt is scoped to: only its semantic compile digests it and only its chat reads it. Null or blank means every database."
                   }
                 }
               }
@@ -3832,9 +3854,37 @@
                     },
                     "content": {
                       "type": "string"
+                    },
+                    "database": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "description": "The catalog database the prompt is scoped to: only its semantic compile digests it and only its chat reads it. Null or blank means every database."
                     }
                   },
-                  "required": ["id", "content"],
+                  "required": ["id", "content", "database"],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`database` is neither a string nor null.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": ["error"],
                   "additionalProperties": false
                 }
               }
@@ -3928,9 +3978,20 @@
                     },
                     "content": {
                       "type": "string"
+                    },
+                    "database": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "description": "The catalog database the prompt is scoped to: only its semantic compile digests it and only its chat reads it. Null or blank means every database."
                     }
                   },
-                  "required": ["id", "content"],
+                  "required": ["id", "content", "database"],
                   "additionalProperties": false
                 }
               }
@@ -3973,12 +4034,12 @@
       },
       "patch": {
         "tags": ["custom-prompts"],
-        "summary": "Update a custom prompt's text.",
-        "description": "Update a custom prompt's text. `content` is the only writable field, and a\nbody without it leaves the prompt unchanged. Changed content empties the\ndigests, so every database's next semantic compile digests the new text. The\nwrite applies only while the stored text is the one compared, so a save\nracing another cannot keep digests of text that is no longer there.",
+        "summary": "Update a custom prompt's text and the database it is scoped to.",
+        "description": "Update a custom prompt's text and the database it is scoped to. `content`\nand `database` are the writable fields; a field left out keeps its value,\nand a null or blank `database` scopes the prompt to every database. A\nchanged text or scope empties the digests, so the next semantic compile of\neach database in scope digests it again, and those left out of scope drop\nwhat it gave them. The write applies only while the stored text and scope\nare the ones compared, so a save racing another cannot keep digests that no\nlonger hold.",
         "operationId": "patch_api_custom_prompts_id_",
         "requestBody": {
           "required": true,
-          "description": "Only `content` is writable; a non-string value is ignored. Changed content makes every database’s next semantic compile digest it again.",
+          "description": "`content` and `database` are writable; an omitted field keeps its value and a non-string `content` is ignored. A changed text or scope makes the next semantic compile of every database in scope digest it again, and a database left out of scope drops what it gave.",
           "content": {
             "application/json": {
               "schema": {
@@ -3986,6 +4047,17 @@
                 "properties": {
                   "content": {
                     "type": "string"
+                  },
+                  "database": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "The catalog database the prompt is scoped to: only its semantic compile digests it and only its chat reads it. Null or blank means every database."
                   }
                 }
               }
@@ -4017,9 +4089,37 @@
                     },
                     "content": {
                       "type": "string"
+                    },
+                    "database": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "description": "The catalog database the prompt is scoped to: only its semantic compile digests it and only its chat reads it. Null or blank means every database."
                     }
                   },
-                  "required": ["id", "content"],
+                  "required": ["id", "content", "database"],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`database` is neither a string nor null.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": ["error"],
                   "additionalProperties": false
                 }
               }

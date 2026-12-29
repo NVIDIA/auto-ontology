@@ -47,9 +47,17 @@ export const messageSchema = z.object({
 	created_at: timestamp(),
 });
 
+export const promptDatabaseSchema = z
+	.string()
+	.nullable()
+	.describe(
+		'The catalog database the prompt is scoped to: only its semantic compile digests it and only its chat reads it. Null or blank means every database.',
+	);
+
 export const promptSchema = z.object({
 	id: uuid(),
 	content: z.string(),
+	database: promptDatabaseSchema,
 });
 
 export const acronymSchema = z.object({

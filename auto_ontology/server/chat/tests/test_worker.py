@@ -75,7 +75,8 @@ def _run_loop(
         "auto_ontology.server.chat.settings_dal.fetch_acronyms", lambda: []
     )
     monkeypatch.setattr(
-        "auto_ontology.server.chat.settings_dal.fetch_custom_prompts", lambda: ""
+        "auto_ontology.server.chat.settings_dal.fetch_custom_prompts",
+        lambda target_db=None: "",
     )
     monkeypatch.setattr(
         "auto_ontology.retrieval.text_to_sql.main.stream_agent_response", fake_stream

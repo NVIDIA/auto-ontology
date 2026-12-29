@@ -55,10 +55,14 @@ model Message {
 // when done, {error, failed_at} when the next compile should try again.
 // Editing the content empties digests, so every database digests the new text.
 // The API does not return digests: they name catalog tables and columns.
+// database scopes the Supplement to one catalog database: only its compile
+// digests it and only its chat reads it. Null means every database.
+// Changing it empties digests too.
 model Prompt {
-  id      String @id @default(uuid()) @db.Uuid
-  content String @default("")
-  digests Json   @default("{}") @map("digests")
+  id       String  @id @default(uuid()) @db.Uuid
+  content  String  @default("")
+  digests  Json    @default("{}") @map("digests")
+  database String? @map("database")
 
   @@map("prompts")
   @@schema("frontend")

@@ -30,7 +30,8 @@ queries another one defines. Then each Supplement is recorded as digested
 by this database.
 
 Each database digests a Supplement once per text, so one naming tables of
-two databases is digested by the compile of each. A digest records the
+two databases is digested by the compile of each; one scoped to a database is
+digested by that database's compile alone. A digest records the
 tables the Supplement named that the catalog lacked; once one of them is in
 the catalog, the database digests the Supplement again. The digest of a new text
 first removes the SQL attributes the old one wrote in that database, before
@@ -456,7 +457,8 @@ def remove_stale_supplements(database_name: str) -> None:
 def remove_deleted_supplements() -> None:
     """Remove the notes and SqlAttributes of Supplements that were deleted.
 
-    A SqlAttribute a person certified or edited is released from its
+    So is what a Supplement left in a database it is no longer scoped to. A
+    SqlAttribute a person certified or edited is released from its
     Supplement first, and kept.
     """
     if released := unlink_curated_supplement_sql_attributes():
@@ -467,13 +469,16 @@ def remove_deleted_supplements() -> None:
         )
     if removed := delete_orphan_supplement_notes():
         logger.info(
-            "Supplements: removed %d note(s) of deleted Supplements", len(removed)
+            "Supplements: removed %d note(s) of deleted or rescoped Supplements",
+            len(removed),
         )
         _reembed_tables(removed)
     orphans = fetch_orphan_supplement_sql_attributes()
     if removed := len(orphans) - len(_delete_sql_attributes(orphans)):
         logger.info(
-            "Supplements: removed %d SqlAttribute(s) of deleted Supplements", removed
+            "Supplements: removed %d SqlAttribute(s) of deleted or rescoped "
+            "Supplements",
+            removed,
         )
 
 
