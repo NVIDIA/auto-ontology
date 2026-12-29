@@ -16,7 +16,7 @@ Authenticate with a session cookie or an API token (see
 [authentication.md](./authentication.md)). The request and response schemas are
 in [`openapi/auto-ontology-api.json`](./openapi/auto-ontology-api.json).
 
-For transcript-only questions, POST to `/api/chat/transcript-completions`. Pass `conversation_scope` with the exact `database_name` returned by a conversation upload. The signed-in caller needs chat permission, enabled conversation memory, and readable transcripts in that scope. This is a one-shot question without SQL, prediction, caller-supplied evidence, or persistent chat history. The ordinary chat endpoint keeps its database readiness checks. A deployment without the transcript endpoint returns an error, rather than trying the question against a database.
+For transcript-only questions, POST to `/api/chat/transcript-completions`. Pass `conversation_scope` with the exact `database_name` returned by a conversation upload. The signed-in caller needs chat permission, enabled conversation memory, and readable transcripts in that scope. This is a one-shot question without SQL, prediction, caller-supplied evidence, or persistent chat history. With citation recording enabled, the agent must supply the supporting locators in its submission. If it cannot support an answer after a bounded repair, it reports that limitation without a receipt. The ordinary chat endpoint keeps its database readiness checks. A deployment without the transcript endpoint returns an error, rather than trying the question against a database.
 
 ## Response stream
 

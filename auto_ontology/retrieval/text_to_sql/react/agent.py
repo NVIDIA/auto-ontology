@@ -121,6 +121,7 @@ class ReactSQLAgent(BaseAgent):
                 "target_db_chosen", bool(path_state.get("target_db"))
             ),
             memory_owner=state.get("memory_owner"),
+            scoped_transcript=bool(path_state.get("only_selected_memory")),
             slack_memory=sources["conversation"]
             and not path_state.get("only_selected_memory", False)
             and is_flag_enabled(SLACK_CONVERSATION_ENABLED_KEY),
