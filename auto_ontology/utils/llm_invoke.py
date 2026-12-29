@@ -258,13 +258,22 @@ def _retry_after_seconds(e: BaseException | None) -> float | None:
     return None
 
 
+def _backoff(base: float, attempt: int, cap: float) -> float:
+    """*base* doubled *attempt* times, at most *cap*.
+
+    The exponent is bounded: the attempt count is configurable, and a float
+    overflows past 2**1023 before the cap applies.
+    """
+    return min(cap, base * 2.0 ** min(attempt, 64))
+
+
 def _retry_wait(attempt: int, e: BaseException | None = None) -> float:
     """Seconds to wait after failed try *attempt* (0-based) of a structured call.
 
     Doubles from 2s, capped at ``_RETRY_MAX_WAIT_S``, and never shorter than a
     ``Retry-After`` the endpoint sent.
     """
-    wait = min(_RETRY_MAX_WAIT_S, 2.0 ** (attempt + 1))
+    wait = _backoff(2.0, attempt, _RETRY_MAX_WAIT_S)
     retry_after = _retry_after_seconds(e)
     if retry_after is not None:
         wait = max(wait, retry_after)
@@ -699,7 +708,7 @@ def invoke_with_retry(
                 or timeouts >= max_timeouts
             ):
                 raise
-            wait = min(max_wait, base_wait * 2**attempt)
+            wait = _backoff(base_wait, attempt, max_wait)
             retry_after = _retry_after_seconds(e)
             if retry_after is not None:
                 # Longer than the backoff when asked, but never past max_wait.

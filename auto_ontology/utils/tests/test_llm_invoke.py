@@ -795,6 +795,24 @@ def test_retry_waits_are_capped(monkeypatch: pytest.MonkeyPatch) -> None:
     assert llm_invoke._retry_after_seconds(_HttpError("429", {})) is None
 
 
+def test_a_very_high_attempt_count_does_not_overflow_the_wait(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The wait stays capped after more tries than a float can double."""
+    monkeypatch.setattr(llm_invoke.random, "uniform", lambda *_: 0.0)
+    assert llm_invoke._retry_wait(1100) == llm_invoke._RETRY_MAX_WAIT_S
+
+    waits: list[float] = []
+    monkeypatch.setattr(llm_invoke.time, "sleep", waits.append)
+    monkeypatch.setattr(llm_invoke, "RETRY_MAX_ATTEMPTS", 1100)
+    llm = MagicMock()
+    llm.invoke.side_effect = Exception("[429] Too Many Requests")
+    with pytest.raises(Exception, match="429"):
+        llm_invoke.invoke_with_retry(llm, [])
+    assert llm.invoke.call_count == 1100
+    assert waits[-1] == 60.0
+
+
 def test_a_not_a_number_retry_after_is_ignored() -> None:
     for value in ("nan", "inf"):
         error = _HttpError("429", {"retry-after": value})
