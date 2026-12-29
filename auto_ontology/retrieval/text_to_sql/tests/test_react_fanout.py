@@ -430,6 +430,44 @@ def test_owner_grain_and_pre_aggregation_pass_with_the_oracle_values(
     assert rows == {supplier: expected(supplier) for supplier in ASNS_PER_SUPPLIER}
 
 
+def test_window_ranks_groups_by_a_repeated_count(
+    db: sqlite3.Connection, profiles: dict[str, KeyProfile]
+) -> None:
+    # Suppliers 1 and 2 together have fewer ASNs than supplier 3 alone.
+    # Counting joined rows reverses the ranking by number of suppliers.
+    sql = (
+        "SELECT s.id = 3 AS bucket, RANK() OVER (ORDER BY COUNT(s.id) DESC) "
+        "FROM suppliers s JOIN asn a ON a.supplier_id = s.id GROUP BY bucket"
+    )
+    distinct = sql.replace("COUNT(s.id)", "COUNT(DISTINCT s.id)")
+    assert _rows(db, sql) == {0: (2,), 1: (1,)}
+    assert _rows(db, distinct) == {0: (1,), 1: (2,)}
+    assert _fanouts(distinct, profiles) == []
+    assert _fanouts(sql.replace("COUNT(s.id)", "COUNT(a.id)"), profiles) == []
+    (finding,) = _fanouts(sql, profiles)
+    assert (finding.aggregate, finding.detail) == ("COUNT(s.id)", "asn")
+
+
+@pytest.mark.parametrize(
+    "window",
+    [
+        "SUM(COUNT(s.id)) OVER ()",
+        "RANK() OVER (PARTITION BY COUNT(s.id) ORDER BY s.id)",
+    ],
+)
+def test_group_count_inside_a_window(
+    db: sqlite3.Connection, profiles: dict[str, KeyProfile], window: str
+) -> None:
+    sql = (
+        f"SELECT s.id, {window} FROM suppliers s "
+        "JOIN asn a ON a.supplier_id = s.id GROUP BY s.id"
+    )
+    assert _rows(db, sql) != _rows(
+        db, sql.replace("COUNT(s.id)", "COUNT(DISTINCT s.id)")
+    )
+    assert [f.aggregate for f in _fanouts(sql, profiles)] == ["COUNT(s.id)"]
+
+
 @pytest.mark.parametrize(
     "sql",
     [
@@ -444,6 +482,8 @@ def test_owner_grain_and_pre_aggregation_pass_with_the_oracle_values(
         "SELECT SUM(a.qty * s.rate) FROM suppliers s "
         "JOIN asn a ON a.supplier_id = s.id",
         # A window does not collapse rows.
+        "SELECT a.id, SUM(s.rate) FILTER (WHERE a.qty > 0) OVER () "
+        "FROM suppliers s JOIN asn a ON a.supplier_id = s.id",
         "SELECT a.id, SUM(s.rate) OVER () FROM suppliers s "
         "JOIN asn a ON a.supplier_id = s.id",
         # Grouped by the detail's unique key: one detail row per group.
