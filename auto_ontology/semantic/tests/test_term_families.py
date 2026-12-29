@@ -275,3 +275,80 @@ def test_resolve_re_embeds_only_tables_whose_family_changed() -> None:
         "attr:moved",
     ]
     assert embedder.embed_column_attributes.call_count == 3
+
+
+# --------------------------------------------------------------------------
+# Non-ASCII table names (issue #709)
+# --------------------------------------------------------------------------
+
+_CJK_COLUMNS = {
+    chr(0x623F + 0) + chr(0x95F4): [
+        chr(0x623F) + chr(0x95F4) + chr(0x5F) + "ID",
+        "BUILDING_ID",
+        "FLOOR",
+        "CAPACITY",
+        "NAME",
+    ],  # room_id
+    chr(0x697C) + chr(0x5B87): [
+        "BUILDING_ID",
+        "ADDRESS",
+        "CITY",
+        "FLOORS",
+        "NAME",
+    ],  # building
+    chr(0x5458) + chr(0x5DE5): [
+        "STAFF_ID",
+        "ROOM_ID",
+        "FIRST_NAME",
+        "LAST_NAME",
+        "ROLE",
+    ],  # staff
+}
+
+
+def test_cjk_prefixed_tables_form_a_family() -> None:
+    prefix = chr(0x65E7)  # old
+    bases = [
+        chr(0x623F) + chr(0x95F4),
+        chr(0x697C) + chr(0x5B87),
+        chr(0x5458) + chr(0x5DE5),
+    ]
+    rows = _copies(prefix, bases) + _copies(chr(0x65B0), bases)  # new prefix
+    families = detect_term_families(rows, [])
+
+    prefixes = [f.prefix for f in families]
+    assert chr(0x65B0) in prefixes  # new
+    assert chr(0x65E7) in prefixes  # old
+
+
+def test_accented_latin_prefix_is_preserved() -> None:
+    prefix = chr(0x00C9) + "TAT"  # ETAT
+    bases = ["ROOMS", "BUILDING", "STAFF"]
+    rows = _copies(prefix, bases) + _copies("NEW", bases)
+    families = detect_term_families(rows, [])
+
+    assert any(f.prefix == prefix.upper() for f in families)
+
+
+def test_cjk_single_token_table_is_skipped() -> None:
+    rows = [
+        _table(chr(0x8BA2) + chr(0x5355)),  # one CJK word, no prefix separator
+        _table(chr(0x6570) + chr(0x636E)),  # another single CJK word
+        _table(chr(0x5E93) + chr(0x5B58)),  # another single CJK word
+    ]
+    assert detect_term_families(rows, []) == []
+
+
+def test_mixed_ascii_cjk_prefix_works() -> None:
+    prefix = "V1"
+    bases = [
+        chr(0x623F) + chr(0x95F4),
+        chr(0x697C) + chr(0x5B87),
+        chr(0x5458) + chr(0x5DE5),
+    ]
+    rows = _copies(prefix, bases) + _copies("V2", bases)
+    families = detect_term_families(rows, [])
+
+    assert [f.prefix for f in families] == ["V1", "V2"]
+    v1 = next(f for f in families if f.prefix == "V1")
+    assert len(v1.members) == 3
