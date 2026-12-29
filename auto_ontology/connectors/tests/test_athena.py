@@ -2237,6 +2237,43 @@ def test_athenas_own_timeout_is_a_statement_timeout() -> None:
         database.execute("SELECT * FROM huge", timeout_s=3600)
 
 
+_CAST_OF_A_TIMEOUT = "INVALID_CAST_ARGUMENT: Cannot cast 'query timeout' to INT"
+
+
+@pytest.mark.parametrize(
+    ("reason", "error_type", "timed_out"),
+    [
+        ("unrelated", 206, True),
+        ("unrelated", 210, True),
+        (" QUERY TIMEOUT", None, True),
+        ("Query timed out", None, True),
+        # Where there is a type, it decides against the text too.
+        ("Query timeout", 1001, False),
+        # The failure quotes a value from the statement.
+        (_CAST_OF_A_TIMEOUT, 1001, False),
+        (_CAST_OF_A_TIMEOUT, None, False),
+    ],
+)
+@pytest.mark.parametrize("timeout_s", [3600, None])
+def test_athenas_own_timeout_is_told_from_a_failure_that_mentions_one(
+    timeout_s: float | None, reason: str, error_type: int | None, timed_out: bool
+) -> None:
+    database = AthenaDatabase(URL)
+    fake = _wire(database)
+    fake.states = ["FAILED"]
+    fake.status = {"StateChangeReason": reason}
+    if error_type is not None:
+        fake.status["AthenaError"] = {"ErrorType": error_type}
+
+    with pytest.raises((StatementTimeout, AthenaQueryError)) as caught:
+        database.execute("SELECT * FROM huge", timeout_s=timeout_s)
+
+    # Without a cap there is no statement timeout to report.
+    expected = StatementTimeout if timed_out and timeout_s else AthenaQueryError
+    assert type(caught.value) is expected
+    assert not is_resource_exhausted(caught.value)
+
+
 def test_athenas_own_timeout_without_a_cap_is_a_query_error() -> None:
     database = AthenaDatabase(URL)
     fake = _wire(database)

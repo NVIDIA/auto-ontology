@@ -149,6 +149,11 @@ _EXHAUSTED_REASON = "query exhausted resources at this scale factor"
 _EXHAUSTED_ERROR_TYPES = range(9)
 _INSUFFICIENT_RESOURCES = "INSUFFICIENT_RESOURCES"
 
+# Athena's own timeout. "Athena error catalog" has "Query timed out" for error
+# types 206 and 210; "Query timeout" is the other wording accepted.
+_TIMEOUT_REASONS = ("query timeout", "query timed out")
+_TIMEOUT_ERROR_TYPES = frozenset({206, 210})
+
 # AWS error codes that reject the credentials themselves, so no other query can
 # succeed. Permission errors (``AccessDeniedException``) are left out: they can
 # concern one table or bucket.
@@ -812,6 +817,13 @@ def _ran_out_of_resources(state: str, reason: str, error_type: int | None) -> bo
     return text.startswith(_EXHAUSTED_REASON)
 
 
+def _ran_out_of_time(reason: str, error_type: int | None) -> bool:
+    """Whether Athena's own timeout ended a query, told as in the function above."""
+    if error_type is not None:
+        return error_type in _TIMEOUT_ERROR_TYPES
+    return reason.strip().lower().startswith(_TIMEOUT_REASONS)
+
+
 def _relation_unavailable(error: AthenaQueryError) -> bool:
     """Whether a statement failed because the catalog lacks what it read."""
     return error.state == "FAILED" and error.reason.upper().startswith(
@@ -1192,9 +1204,10 @@ class AthenaDatabase(SQLDatabase):
         reason = str(
             status.get("StateChangeReason") or error.get("ErrorMessage") or ""
         ).strip()
+        error_type = error.get("ErrorType")
         # Athena's own DML timeout (30 minutes unless the quota was raised) can
         # fire before the caller's cap; that is still a statement timeout.
-        if timeout_s is not None and "query timeout" in reason.lower():
+        if timeout_s is not None and _ran_out_of_time(reason, error_type):
             return StatementTimeout.since(timeout_s, started)
         return AthenaQueryError(
             f"Athena query {state.lower()}: {reason or 'no reason given'}",
@@ -1203,7 +1216,7 @@ class AthenaDatabase(SQLDatabase):
             error_category=error.get("ErrorCategory"),
             error_type=(
                 _INSUFFICIENT_RESOURCES
-                if _ran_out_of_resources(state, reason, error.get("ErrorType"))
+                if _ran_out_of_resources(state, reason, error_type)
                 else None
             ),
             reason=reason,
