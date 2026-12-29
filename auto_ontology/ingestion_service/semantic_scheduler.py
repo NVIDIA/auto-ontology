@@ -40,7 +40,9 @@ import time
 from datetime import timedelta
 
 from auto_ontology.infra.feature_flags import is_flag_enabled
-from auto_ontology.ingestion_service.connections import resolve_database_names
+from auto_ontology.ingestion_service.connections import (
+    resolve_database_names_and_rejected_count,
+)
 from auto_ontology.ingestion_service.history import (
     RUN_FAILED,
     RUN_SUCCEEDED,
@@ -152,17 +154,22 @@ class SemanticScheduler(IntervalScheduler):
             # after the very first one returns immediately here.
             await self._depends_on.wait_first_pass()
 
-        databases = resolve_database_names()
-        if not databases:
+        databases, rejected = resolve_database_names_and_rejected_count()
+        if not databases and not rejected:
             logger.info(
                 "semantic: no connections configured; nothing to compile. "
                 "Add a connection in Settings → Connections."
             )
             return
 
-        logger.info("semantic: starting (%d database(s))", len(databases))
+        total = len(databases) + rejected
+        logger.info("semantic: starting (%d database(s))", total)
         started = time.monotonic()
-        succeeded = failed = 0
+        succeeded = 0
+        # Rejected at resolve time means not compiled this pass; count
+        # them failed from the start, as the data scheduler does, or
+        # the tally reports success over a partial set.
+        failed = rejected
         total_tables = 0
         run_id = record_run_start()
         # Starts optimistic; only ever downgraded, never upgraded back — a
@@ -171,7 +178,7 @@ class SemanticScheduler(IntervalScheduler):
         # was also stopped. An explicit stop/disable downgrades to None instead,
         # which record_run_finish treats as a no-op — see history.py on why an
         # aborted run leaves the row NULL rather than storing an outcome.
-        outcome: str | None = RUN_SUCCEEDED
+        outcome: str | None = RUN_FAILED if rejected else RUN_SUCCEEDED
         try:
             for index, database_name in enumerate(databases):
                 # Checked per database rather than once per pass, so a stop
@@ -246,10 +253,16 @@ class SemanticScheduler(IntervalScheduler):
                     outcome = None
                 return
 
-            # Before the rules, so a rule matching on the PII tag sees the
-            # attributes compilation just created already labelled.
-            await run_pii_propagation_in_thread(self.name)
-            await self._reapply_rules()
+            # Only a pass that resolved a database to compile does the
+            # post-compilation work. An all-rejected pass compiled
+            # nothing; PII propagation and rule replay then would
+            # relabel the existing catalog on the authority of a
+            # failed pass, which recording RUN_FAILED does not grant.
+            if databases:
+                # Before the rules, so a rule matching on the PII tag
+                # sees the attributes compilation just created labelled.
+                await run_pii_propagation_in_thread(self.name)
+                await self._reapply_rules()
         finally:
             # A no-op when outcome is None (stop/disable) — see
             # record_run_finish's docstring on why that leaves the row NULL
@@ -266,7 +279,7 @@ class SemanticScheduler(IntervalScheduler):
                     "semantic: stopped — %d of %d database(s) compiled, "
                     "%d table(s) processed in %.1fs",
                     succeeded,
-                    len(databases),
+                    total,
                     total_tables,
                     elapsed,
                 )
@@ -275,7 +288,7 @@ class SemanticScheduler(IntervalScheduler):
                     "semantic: finished with errors — %d of %d database(s) succeeded, "
                     "%d failed, %d table(s) processed in %.1fs",
                     succeeded,
-                    len(databases),
+                    total,
                     failed,
                     total_tables,
                     elapsed,

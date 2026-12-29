@@ -52,13 +52,21 @@ def _pql_tables(pql: str) -> set[str]:
 
 
 def _with_example_tables(
-    tables: list[dict[str, Any]], examples: list[dict[str, str]]
+    tables: list[dict[str, Any]],
+    examples: list[dict[str, str]],
+    database_names: list[str],
 ) -> list[dict[str, Any]]:
     """*tables* plus any table a PQL example references that is not among them.
 
     PQL generation is guided by the examples, so a table one of them names must
-    be in the graph or the generated PQL cannot parse.
+    be in the graph or the generated PQL cannot parse. The lookup is scoped
+    to *database_names*, the databases with a live connector for this
+    prediction: the catalog still holds a rejected database's tables, and
+    fetching by name alone could return that copy to be read through a
+    surviving connector. No live database name means no enrichment.
     """
+    if not database_names:
+        return list(tables)
     existing = {str(t.get("name") or "").upper() for t in tables}
     referenced: set[str] = set()
     for example in examples:
@@ -68,7 +76,7 @@ def _with_example_tables(
     for name in sorted(referenced):
         if name.upper() in existing:
             continue
-        row = fetch_table_by_name(name)
+        row = fetch_table_by_name(name, database_names)
         if not row or not row.get("name"):
             continue
         enriched.append(
@@ -76,6 +84,7 @@ def _with_example_tables(
                 "id": row.get("id"),
                 "name": row.get("name"),
                 "schema_name": row.get("schema_name") or "",
+                "database_name": row.get("database_name") or "",
                 "description": row.get("description") or "",
                 "pk": row.get("pk"),
                 "label": Labels.TABLE,
@@ -220,8 +229,18 @@ def predict(
     from auto_ontology.retrieval.kumo.rag import fetch_pql_examples
 
     examples = fetch_pql_examples(get_semantic_objects_retriever(), ctx.question)
-    tables = _with_example_tables(list(ctx.seen_tables.values()), examples)
     connector = connector_for(ctx)
+    if connector is not None:
+        database_names = [str(getattr(connector, "database_name", "") or "")]
+    else:
+        database_names = [
+            str(getattr(c, "database_name", "") or "") for c in ctx.connectors
+        ]
+    tables = _with_example_tables(
+        list(ctx.seen_tables.values()),
+        examples,
+        [name for name in database_names if name],
+    )
     try:
         context = build_prediction_context(
             [connector] if connector is not None else ctx.connectors,

@@ -3773,6 +3773,7 @@
       }
     ],
     "datasources.fetch_table_by_id": {
+      "database_name": "pagila",
       "description": null,
       "id": "<table:pagila.public.film>",
       "name": "film",
@@ -3783,6 +3784,7 @@
     },
     "datasources.fetch_table_by_id__unknown": null,
     "datasources.fetch_table_by_name": {
+      "database_name": "pagila",
       "description": null,
       "id": "<table:pagila.public.film>",
       "name": "film",

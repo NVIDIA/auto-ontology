@@ -372,7 +372,7 @@ def _parse_connection_string(
     """
     parsed = urlparse(connection_string)
     if parsed.scheme.split("+", 1)[0].lower() != "databricks":
-        raise ValueError(f"Not a Databricks URL: {connection_string}")
+        raise ValueError("Not a Databricks URL")
 
     if not parsed.hostname:
         raise ValueError(

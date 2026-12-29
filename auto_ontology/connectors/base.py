@@ -153,6 +153,14 @@ class SQLDatabase(ABC):
     #: connector honours it without implementing anything.
     table_filter: "TableFilter | None" = None
 
+    #: Whether this connector was built from a connection configured to
+    #: authenticate as the signed-in user, so its stored credential must
+    #: never serve a chat request. Set by the registry at build time from
+    #: the same connection that built the string; the per-user exchange
+    #: path builds its connector outside the registry and leaves this
+    #: False. Ingestion ignores it: the stored credential is correct there.
+    requires_sso_federation: bool = False
+
     @abstractmethod
     def __init__(self, connection_string: str) -> None: ...
 
