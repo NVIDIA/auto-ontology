@@ -817,10 +817,10 @@ def test_a_database_stuck_during_setup_holds_nothing_up(
 
 
 @pytest.mark.parametrize(
-    ("setup", "body", "status", "codes"),
+    ("setup", "body", "status", "stream"),
     [
         ("prepare_conversation", {"conversation_id": str(uuid.uuid4())}, 503, []),
-        ("create_stateless_analytics", {}, 200, ["deadline_exceeded"]),
+        ("create_stateless_analytics", {}, 200, ["deadline_exceeded", "[DONE]"]),
     ],
 )
 def test_a_database_that_never_answers_does_not_hold_up_the_request(
@@ -831,7 +831,7 @@ def test_a_database_that_never_answers_does_not_hold_up_the_request(
     setup: str,
     body: dict[str, Any],
     status: int,
-    codes: list[str],
+    stream: list[str],
 ) -> None:
     hang_up, returned = threading.Event(), threading.Event()
 
@@ -859,7 +859,8 @@ def test_a_database_that_never_answers_does_not_hold_up_the_request(
     assert not held_up
     assert worker.submitted == []
     assert response.status_code == status
-    assert [event.get("code") for event in _events(response.text)[:-1]] == codes
+    events = _events(response.text)
+    assert [event if event == "[DONE]" else event["code"] for event in events] == stream
 
 
 def test_without_a_deadline_loading_takes_as_long_as_it_needs(
