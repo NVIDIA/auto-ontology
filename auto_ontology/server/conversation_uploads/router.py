@@ -53,14 +53,23 @@ _CONFLICT_CODES: dict[type[Exception], str] = {
 _INTERNAL = frozenset({"build_heartbeat_at", "build_claimed_at", "source_version"})
 
 
+_PRIVATE_ORIGINS = frozenset(
+    {ConversationOrigin.APP.value, ConversationOrigin.SLACK.value}
+)
+
+
 def _visible(upload: Mapping[str, Any], request: Request) -> bool:
     """Whether the caller may see and manage *upload*.
 
     An uploaded file is any upload manager's. An app chat's memory is private
     to the user who had the chat: managing uploads is not a say over someone
-    else's chats, and deleting the chat is what removes its memory.
+    else's chats, and deleting the chat is what removes its memory. A Slack
+    channel's is nobody's here: it is read by the channel's members, which
+    who chose it need not be one of, and removing the channel deletes it.
     """
-    if upload.get("origin") != ConversationOrigin.APP.value:
+    if upload.get("origin") == ConversationOrigin.SLACK.value:
+        return False
+    if upload.get("origin") not in _PRIVATE_ORIGINS:
         return True
     user = resolve_internal_user(request, required=False)
     return user is not None and upload.get("uploaded_by") == user
@@ -231,8 +240,9 @@ def list_conversation_uploads(
 
     ``file_types`` and ``states`` in the response are the values present among
     every uploaded file, whatever the filters, and ``processing`` counts the
-    files still ingesting, building or deleting. App chats' memory is not
-    listed: it is kept in step with the chats, not uploaded.
+    files still ingesting, building or deleting. App chats' and Slack
+    channels' memory is not listed: it is kept in step with the chats and
+    channels, not uploaded.
     """
     enforce_edit(request, _READ)
     wanted_states = _csv(states)

@@ -48,7 +48,7 @@ from auto_ontology.dal import conversation_uploads as uploads_dal
 from auto_ontology.dal.schema import ConversationOrigin, ConversationUploadStatus
 from auto_ontology.infra.feature_flags import (
     APP_CONVERSATION_ENABLED_KEY,
-    is_flag_enabled,
+    is_memory_source_enabled,
 )
 from auto_ontology.ingestion_service.scheduler import IntervalScheduler
 from auto_ontology.server.conversation_uploads import service as uploads_service
@@ -239,7 +239,9 @@ class AppChatMemoryScheduler(IntervalScheduler):
         self._on_remembered = on_remembered
 
     async def _run_once(self) -> None:
-        enabled = await asyncio.to_thread(is_flag_enabled, APP_CONVERSATION_ENABLED_KEY)
+        enabled = await asyncio.to_thread(
+            is_memory_source_enabled, APP_CONVERSATION_ENABLED_KEY
+        )
         result = await asyncio.to_thread(sync_app_chat_memory, remember=enabled)
         if result.remembered and self._on_remembered is not None:
             self._on_remembered()
