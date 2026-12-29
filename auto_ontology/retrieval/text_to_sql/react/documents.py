@@ -1,0 +1,162 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES.
+# All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""``retrieve(purpose="document")``: what the uploaded documents say.
+
+A fourth source, for what neither the data nor the catalog records: a policy,
+an agreed definition, how a process works, the threshold a rule sets.
+
+Each passage is shown with a short id, and the id is what an answer cites. The
+reference behind it is kept here rather than shown: a model asked to copy a key
+and a hash gets them wrong, and an id that was never handed out cannot pass for
+a passage that was read.
+"""
+
+from __future__ import annotations
+
+import html
+import re
+from typing import Any
+
+from auto_ontology.documents.evidence import DOCUMENT
+from auto_ontology.documents.search import DocumentHit, retrieve_documents
+from auto_ontology.retrieval.evidence import Reference
+from auto_ontology.retrieval.text_to_sql.react import config
+from auto_ontology.retrieval.text_to_sql.react.context import (
+    DocumentPassage,
+    ToolContext,
+)
+from auto_ontology.retrieval.text_to_sql.react.information import _cut
+
+_PASSAGE = "document_passage"
+_NOTE = "document_note"
+
+#: Any spelling of the tags below inside a passage. A document is an untrusted
+#: file: a closing tag in it would let the rest read as something else, and an
+#: opening one would pass its own words off as another document's.
+_TAG = re.compile(rf"<(?=\s*/?\s*(?:{_PASSAGE}|{_NOTE})\b)", re.IGNORECASE)
+
+
+def _fence(tag: str, attributes: str, body: str, room: int) -> str:
+    """*body* inside ``<tag>``, cut so that the whole block fits in *room*."""
+    head, tail = f"<{tag}{attributes}>\n", f"\n</{tag}>"
+    body = _TAG.sub("<\\\\", body)
+    space = room - len(head) - len(tail)
+    if len(body) > space:
+        body = _cut(body, max(space, 1))
+    return head + body + tail
+
+
+def _passage_id(ctx: ToolContext, reference: Reference) -> str:
+    """The id *reference* is shown under: the one it already has, or the next."""
+    for passage_id, passage in ctx.document_passages.items():
+        if passage.reference == reference:
+            return passage_id
+    return f"d{len(ctx.document_passages) + 1}"
+
+
+def _reference(hit: DocumentHit) -> Reference:
+    return Reference(DOCUMENT, hit.document_key, str(hit.ordinal), hit.content_hash)
+
+
+def documents(ctx: ToolContext, query: str) -> str:
+    """The passages of the uploaded documents nearest *query*.
+
+    Sets ``ctx.document_retrieved`` once the search has returned, including when
+    it found nothing, as a conversation search does. Only a passage that was
+    shown gets an id, so one there was no room for cannot be cited.
+    """
+    query = (query or "").strip()
+    if not query:
+        return "Error: say what to look for. A document search needs a query."
+    found = retrieve_documents(query)
+    ctx.document_retrieved = True
+    if not found.passages and not found.note:
+        return (
+            f"The uploaded documents hold nothing on {query!r}. The answer is not here."
+        )
+
+    room = config.max_document_observation_chars() - 200
+    blocks: list[str] = []
+    if ctx.recorded_cutoff is not None:
+        blocks.append(
+            "Documents have no recorded date, so the limit "
+            f"{ctx.recorded_cutoff.phrase()} was not applied to these."
+        )
+    if found.note:
+        blocks.append(_fence(_NOTE, "", found.note, room // 2))
+    room -= sum(len(block) + 2 for block in blocks)
+
+    shown = 0
+    for hit in found.passages:
+        reference = _reference(hit)
+        passage_id = _passage_id(ctx, reference)
+        # A file name is the uploader's text too.
+        source = html.escape(" ".join(hit.label.split()), quote=True)
+        attributes = f' id="{passage_id}" source="{source}"'
+        whole = _fence(_PASSAGE, attributes, hit.content, 10**9)
+        if len(whole) > room:
+            if shown:
+                break
+            # The first is shown whatever its length: a narrower query would
+            # find the same passage and could not make it shorter.
+            whole = _fence(_PASSAGE, attributes, hit.content, room)
+        blocks.append(whole)
+        room -= len(whole) + 2
+        shown += 1
+        ctx.document_passages[passage_id] = DocumentPassage(reference, hit.label)
+        ctx.shown.add(reference)
+        ctx.received.add(reference)
+    if rest := len(found.passages) - shown:
+        blocks.append(
+            f"… {rest} more passages not shown; narrow the query to see them."
+        )
+    return "\n\n".join(blocks)
+
+
+def document_citations(ctx: ToolContext) -> list[dict[str, Any]]:
+    """The passages the submission cited, as the answer carries them.
+
+    Only ones the model was shown, each once, in the order cited. What is kept
+    is where the text is and its hash, never the text: opening a citation reads
+    the document as it is then.
+    """
+    if ctx.citations is None:
+        return []
+    cited: dict[Reference, DocumentPassage] = {}
+    for text in ctx.citations.read:
+        passage = ctx.document_passages.get(text.strip().lower())
+        if passage is not None:
+            cited.setdefault(passage.reference, passage)
+    return [
+        {
+            "document_key": passage.reference.source_id,
+            "ordinal": int(passage.reference.locator),
+            "content_hash": passage.reference.revision,
+            "label": passage.label,
+        }
+        for passage in cited.values()
+    ]
+
+
+def uncited_refusal(ctx: ToolContext) -> str | None:
+    """Why ``submit`` sends back an answer that names no passage; ``None`` to accept.
+
+    Once, and never on the last attempt. An answer may well rest on none of
+    them, so it asks and takes the second submission as it comes: without this,
+    an answer drawn from a document can reach the user with no source.
+    """
+    if (
+        not ctx.document_passages
+        or ctx.citation_asked
+        or ctx.last_answer_attempt
+        or ctx.citations is not None
+    ):
+        return None
+    ctx.citation_asked = True
+    return (
+        "Not accepted yet. You were shown document passages and cite none. If "
+        "the answer or its query uses anything from one, submit again with its "
+        "id in cited. If it uses none of them, submit the same answer again."
+    )

@@ -35,6 +35,10 @@ from auto_ontology.dal.owners import EditSubject
 from auto_ontology.dal.schema import ConversationOrigin
 from auto_ontology.dal.uploaded_files import CONVERSATION, DOCUMENT
 from auto_ontology.documents.errors import DocumentError
+from auto_ontology.infra.feature_flags import (
+    DOCUMENT_CHAT_ENABLED_KEY,
+    is_flag_enabled,
+)
 from auto_ontology.server.conversation_uploads import service as conversations
 from auto_ontology.server.documents import service
 from auto_ontology.server.documents.body_limit import BoundedUploadRoute
@@ -49,6 +53,7 @@ from auto_ontology.server.pagination import LIMIT_QUERY, SKIP_QUERY
 from auto_ontology.server.responses import (
     DeletedFileResponse,
     DocumentChunkPageResponse,
+    DocumentPassageResponse,
     DocumentSearchResponse,
     UploadedFilePageResponse,
     UploadedFileResponse,
@@ -349,6 +354,38 @@ def search_documents(
     from auto_ontology.documents.search import search_documents as search
 
     return {"data": [asdict(hit) for hit in search(query, k)]}
+
+
+@router.get("/documents/passage", response_model=DocumentPassageResponse)
+def get_cited_passage(
+    request: Request,
+    document_key: str = Query(min_length=1, max_length=200),
+    ordinal: int = Query(ge=0, le=2**31 - 1),
+    content_hash: str = Query(min_length=1, max_length=200),
+) -> dict[str, Any]:
+    """Open the passage of a document that a chat answer cites.
+
+    The three parameters are those of one of the answer's `document_citations`.
+    For anyone who uses chat, while **Documents in Chat** is on. Text that has
+    changed since is never returned in place of the text cited.
+    """
+    resolve_internal_user(request, required=True)
+    if not is_flag_enabled(DOCUMENT_CHAT_ENABLED_KEY):
+        return {"data": {"status": "unavailable"}}
+    # Importing the reader is what registers it.
+    from auto_ontology.documents.evidence import DOCUMENT as DOCUMENT_REFERENCE
+    from auto_ontology.retrieval.evidence import Reference, resolve
+
+    excerpt = resolve(
+        Reference(DOCUMENT_REFERENCE, document_key, str(ordinal), content_hash),
+        scope=None,
+        owner=None,
+    )
+    if excerpt is None:
+        return {"data": {"status": "unavailable"}}
+    if excerpt.truncated:
+        return {"data": {"status": "changed", "label": excerpt.label}}
+    return {"data": {"status": "current", "label": excerpt.label, "text": excerpt.text}}
 
 
 @router.get(

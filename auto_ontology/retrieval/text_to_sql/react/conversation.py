@@ -599,11 +599,13 @@ def _cited_reference(ctx: ToolContext, text: str) -> Reference | None:
     """The reference a citation names, or ``None`` when it names nothing.
 
     Unparsable and unknown are deliberately one answer. A citation that is
-    not a turn and not the note cites something this episode cannot have
+    not a turn, a document passage or the note cites something this episode cannot have
     shown, whether it is a typo, a hallucinated transcript or prose where an
     identifier belongs, and in every case the answer leans on nothing.
     """
     text = (text or "").strip()
+    if (passage := ctx.document_passages.get(text.lower())) is not None:
+        return passage.reference
     if text.lower() == NOTE_CITATION:
         return Reference(NOTE, memory_label(ctx.memory_scope), "")
     source, separator, number = text.rpartition(_CITATION_SEPARATOR)
@@ -745,7 +747,8 @@ def unread_refusal(ctx: ToolContext) -> str | None:
         reasons.append(
             f"{', '.join(repr(text) for text in unshown)} names no turn you "
             "were shown: a turn is cited as the conversation value of its tag, "
-            "#, and its n, as in 7#29, and the conversation note as note. "
+            "#, and its n, as in 7#29, the conversation note as note, and a "
+            "document passage as its id. "
             "Correct it or take it out of cited"
         )
     return f"Not accepted. {'. '.join(reasons)}, then submit again."

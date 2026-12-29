@@ -2593,6 +2593,44 @@
                             ],
                             "description": "Serialised result table / chart payload for the bubble."
                           },
+                          "document_citations": {
+                            "anyOf": [
+                              {
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "document_key": {
+                                      "type": "string"
+                                    },
+                                    "ordinal": {
+                                      "type": "integer",
+                                      "minimum": -9007199254740991,
+                                      "maximum": 9007199254740991
+                                    },
+                                    "content_hash": {
+                                      "type": "string"
+                                    },
+                                    "label": {
+                                      "type": "string",
+                                      "description": "The file and the place in it, such as `Q3 Review.pptx, slide 2`."
+                                    }
+                                  },
+                                  "required": [
+                                    "document_key",
+                                    "ordinal",
+                                    "content_hash",
+                                    "label"
+                                  ],
+                                  "additionalProperties": false
+                                }
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "description": "The passages of uploaded documents the answer cites; null when it cites none."
+                          },
                           "created_at": {
                             "type": "string",
                             "format": "date-time"
@@ -2605,6 +2643,7 @@
                           "content",
                           "sql_code",
                           "sql_response",
+                          "document_citations",
                           "created_at"
                         ],
                         "additionalProperties": false
@@ -2870,6 +2909,44 @@
                       ],
                       "description": "Serialised result table / chart payload for the bubble."
                     },
+                    "document_citations": {
+                      "anyOf": [
+                        {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "document_key": {
+                                "type": "string"
+                              },
+                              "ordinal": {
+                                "type": "integer",
+                                "minimum": -9007199254740991,
+                                "maximum": 9007199254740991
+                              },
+                              "content_hash": {
+                                "type": "string"
+                              },
+                              "label": {
+                                "type": "string",
+                                "description": "The file and the place in it, such as `Q3 Review.pptx, slide 2`."
+                              }
+                            },
+                            "required": [
+                              "document_key",
+                              "ordinal",
+                              "content_hash",
+                              "label"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "description": "The passages of uploaded documents the answer cites; null when it cites none."
+                    },
                     "created_at": {
                       "type": "string",
                       "format": "date-time"
@@ -2882,6 +2959,7 @@
                     "content",
                     "sql_code",
                     "sql_response",
+                    "document_citations",
                     "created_at"
                   ],
                   "additionalProperties": false
@@ -4230,6 +4308,87 @@
         "x-auto-ontology-source": "frontend/app/api/documents/[file_id]/rebuild/route.ts",
         "x-auto-ontology-permissions": {
           "conversationUpload": ["manage"]
+        },
+        "x-auto-ontology-proxied": true
+      }
+    },
+    "/api/documents/passage": {
+      "get": {
+        "description": "The passage of a document that a chat answer cites. For everyone who uses\nchat, unlike document search: opening one takes the hash of its text, which\nonly an answer or an admin's search gives out.",
+        "operationId": "get_api_documents_passage",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "document_key",
+            "required": true,
+            "schema": {
+              "maxLength": 200,
+              "minLength": 1,
+              "title": "Document Key",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "ordinal",
+            "required": true,
+            "schema": {
+              "maximum": 2147483647,
+              "minimum": 0,
+              "title": "Ordinal",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "content_hash",
+            "required": true,
+            "schema": {
+              "maxLength": 200,
+              "minLength": 1,
+              "title": "Content Hash",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DocumentPassageResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "description": "No authenticated caller could be resolved"
+          },
+          "403": {
+            "description": "The caller lacks the required permission"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "The passage of a document that a chat answer cites.",
+        "tags": ["documents"],
+        "security": [
+          {
+            "ApiToken": []
+          }
+        ],
+        "x-auto-ontology-source": "frontend/app/api/documents/passage/route.ts",
+        "x-auto-ontology-permissions": {
+          "chat": ["use"]
         },
         "x-auto-ontology-proxied": true
       }
@@ -11961,6 +12120,54 @@
         },
         "required": ["document_key"],
         "title": "DocumentDetails",
+        "type": "object"
+      },
+      "DocumentPassage": {
+        "additionalProperties": true,
+        "description": "The passage an answer cited, as the documents hold it now.\n\n``text`` is set only when ``status`` is ``current``: the passage still says\nwhat the answer was based on. ``changed`` means the document was updated and\nno longer has that text. ``unavailable`` means the document was deleted, or\nchat no longer answers from documents.",
+        "properties": {
+          "label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Label"
+          },
+          "status": {
+            "enum": ["current", "changed", "unavailable"],
+            "title": "Status",
+            "type": "string"
+          },
+          "text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Text"
+          }
+        },
+        "required": ["status"],
+        "title": "DocumentPassage",
+        "type": "object"
+      },
+      "DocumentPassageResponse": {
+        "additionalProperties": true,
+        "description": "The passage behind one citation.",
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/DocumentPassage"
+          }
+        },
+        "required": ["data"],
+        "title": "DocumentPassageResponse",
         "type": "object"
       },
       "DocumentSearchHit": {

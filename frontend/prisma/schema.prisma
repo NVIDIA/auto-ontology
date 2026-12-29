@@ -41,6 +41,9 @@ model Message {
   // Catalog database an assistant answer ran against; null on user turns,
   // chart bubbles and failed runs.
   target_db       String?      @map("target_db")
+  // The passages of uploaded documents an answer cites: a list of
+  // `{document_key, ordinal, content_hash, label}`. Null when it cites none.
+  document_citations Json?     @map("document_citations")
   created_at      DateTime     @default(now()) @map("created_at") @db.Timestamptz
   conversation    Conversation @relation(fields: [conversation_id], references: [id], onDelete: Cascade)
 

@@ -27,6 +27,15 @@ describe('isUnansweredReply', () => {
 		expect(isUnansweredReply(reply("I couldn't…\n```chart\n{}\n```"))).toBe(false);
 	});
 
+	it('does not flag an answer that cites a document, whatever the policy forbids', () => {
+		const citation = { document_key: 'k', ordinal: 0, content_hash: 'h', label: 'Travel.docx' };
+		expect(
+			isUnansweredReply(
+				reply('Contractors cannot expense flights', { documentCitations: [citation] }),
+			),
+		).toBe(false);
+	});
+
 	it('does not flag a normal answer or a user message', () => {
 		expect(isUnansweredReply(reply('Archer Lamble has the most invoices'))).toBe(false);
 		expect(isUnansweredReply({ ...reply("I can't"), role: 'user' })).toBe(false);

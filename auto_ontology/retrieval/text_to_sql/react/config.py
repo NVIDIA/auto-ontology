@@ -57,6 +57,7 @@ def max_sql_runs() -> int:
 #: general one was set before it can decide to stand aside for it.
 _OBSERVATION_CAP = "TEXT_TO_SQL_REACT_MAX_OBSERVATION_CHARS"
 _CONVERSATION_CAP = "TEXT_TO_SQL_REACT_MAX_CONVERSATION_OBSERVATION_CHARS"
+_DOCUMENT_CAP = "TEXT_TO_SQL_REACT_MAX_DOCUMENT_OBSERVATION_CHARS"
 
 
 def max_observation_chars() -> int:
@@ -83,6 +84,19 @@ def max_conversation_observation_chars() -> int:
     """
     if os.environ.get(_CONVERSATION_CAP, "").strip():
         return _int_env(_CONVERSATION_CAP, 24000)
+    if os.environ.get(_OBSERVATION_CAP, "").strip():
+        return max_observation_chars()
+    return 24000
+
+
+def max_document_observation_chars() -> int:
+    """Ceiling on one document search.
+
+    A passage is a page, a slide or a section and may run to 8,000 characters,
+    so the general ceiling would often hold only one.
+    """
+    if os.environ.get(_DOCUMENT_CAP, "").strip():
+        return _int_env(_DOCUMENT_CAP, 24000)
     if os.environ.get(_OBSERVATION_CAP, "").strip():
         return max_observation_chars()
     return 24000

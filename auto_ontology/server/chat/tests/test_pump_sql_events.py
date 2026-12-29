@@ -203,6 +203,16 @@ def test_result_persists_the_database_it_ran_against(
     assert persisted[0]["target_db"] == "sales"
 
 
+@pytest.mark.parametrize("cited", [[{"document_key": "k", "ordinal": 0}], []])
+def test_result_persists_the_passages_it_cites(
+    persisted: list[dict[str, Any]], cited: list[dict[str, Any]]
+) -> None:
+    answer = {"response": "ok", "document_citations": cited}
+    _run_pump([{"type": "result", "answer": answer}])
+
+    assert persisted[0]["document_citations"] == (cited or None)
+
+
 def test_error_persists_no_database(
     persisted: list[dict[str, Any]],
 ) -> None:

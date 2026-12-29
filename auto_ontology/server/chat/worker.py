@@ -216,6 +216,22 @@ def _worker_loop(
             if conversation:
                 agent_payload["conversation"] = True
                 agent_payload["user_id"] = user_id
+            # Documents are shared, so no user is needed. Not offered while
+            # there is nothing to search: the agent pays for a source it is
+            # told of on every question.
+            try:
+                if feature_flags.is_flag_enabled(
+                    feature_flags.DOCUMENT_CHAT_ENABLED_KEY
+                ):
+                    from auto_ontology.documents.search import has_ready_documents
+
+                    agent_payload["document"] = has_ready_documents()
+            except Exception:  # noqa: BLE001 — answer without documents instead
+                logger.warning(
+                    "Could not tell whether there are documents to search; "
+                    "answering without them",
+                    exc_info=True,
+                )
             for event in stream_agent_response(agent_payload):
                 out_q.put((_TAG_EVENT, event))
         except BaseException as exc:  # noqa: BLE001 — surface to parent

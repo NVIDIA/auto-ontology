@@ -154,6 +154,10 @@ CONVERSATION_ENABLED_KEY = "conversation_enabled"
 APP_CONVERSATION_ENABLED_KEY = "app_conversation_enabled"
 SLACK_CONVERSATION_ENABLED_KEY = "slack_conversation_enabled"
 
+# Whether the chat agent searches the uploaded documents, and whether the
+# passages its answers cite can be opened.
+DOCUMENT_CHAT_ENABLED_KEY = "document_chat_enabled"
+
 # Written by the SQL Query Timeout field on Settings > Management: how long
 # a statement the text-to-SQL agent issues may run before it is cancelled. An
 # instance without the frontend never writes the row and gets the default.

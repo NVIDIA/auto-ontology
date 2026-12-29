@@ -49,6 +49,7 @@ __all__ = [
     "DeletedFile",
     "DocumentChunk",
     "DocumentDetails",
+    "DocumentPassage",
     "DocumentSearchHit",
     "ExplorationEdge",
     "ExplorationRelatedNode",
@@ -681,6 +682,20 @@ class DocumentChunk(ApiModel):
     kind: str
     content: str
     locator: dict[str, Any]
+
+
+class DocumentPassage(ApiModel):
+    """The passage an answer cited, as the documents hold it now.
+
+    ``text`` is set only when ``status`` is ``current``: the passage still says
+    what the answer was based on. ``changed`` means the document was updated and
+    no longer has that text. ``unavailable`` means the document was deleted, or
+    chat no longer answers from documents.
+    """
+
+    status: Literal["current", "changed", "unavailable"]
+    label: str | None = None
+    text: str | None = None
 
 
 class DocumentSearchHit(ApiModel):

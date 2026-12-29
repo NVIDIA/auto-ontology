@@ -63,6 +63,10 @@ from auto_ontology.retrieval.text_to_sql.react.conversation import (
     read_turn,
     unread_refusal,
 )
+from auto_ontology.retrieval.text_to_sql.react.documents import (
+    documents,
+    uncited_refusal,
+)
 from auto_ontology.retrieval.text_to_sql.react.empty_result import (
     empty_result_rejection,
     held_back_result,
@@ -126,6 +130,8 @@ def _prose_sources(ctx: ToolContext) -> str:
         offered.append("the catalog (purpose=information)")
     if prompts.conversation_answers_offered(ctx.conversation_answers):
         offered.append("past conversations (purpose=conversation)")
+    if prompts.document_answers_offered(ctx.document_answers):
+        offered.append("the uploaded documents (purpose=document)")
     return " or ".join(offered)
 
 
@@ -164,21 +170,21 @@ def submit(
     # Before the checks, so that a submission recorded at any of the exits
     # below carries what it claimed; every attempt overwrites it, one citing
     # nothing included, since the submission that stands is the last one made.
-    # Under the same two conditions that put cited in the schema: a model can
-    # still send an argument it was not offered, and a SQL episode has no turn
-    # a citation could name.
-    if config.citations_recorded() and prompts.conversation_answers_offered(
-        ctx.conversation_answers
-    ):
+    # Under the same condition that puts cited in the schema: a model can still
+    # send an argument it was not offered, and a SQL episode has nothing a
+    # citation could name.
+    if prompts.citations_offered(ctx.conversation_answers, ctx.document_answers):
         ctx.citations = citations(ctx, cited) if cited else None
         # The cutoff first: telling the model to read a turn it may not use
         # spends a call on a refusal.
-        if refusal := cutoff_refusal(ctx) or unread_refusal(ctx):
+        if refusal := (
+            cutoff_refusal(ctx) or unread_refusal(ctx) or uncited_refusal(ctx)
+        ):
             return refusal, None
     sql = (sql or "").strip().rstrip(";")
     if not sql:
         if not prompts.prose_answers_offered(
-            ctx.information_answers, ctx.conversation_answers
+            ctx.information_answers, ctx.conversation_answers, ctx.document_answers
         ):
             return "Error: sql is empty.", None
         response = (response or "").strip()
@@ -193,10 +199,14 @@ def submit(
                 "Error: response must be real content, not an ellipsis placeholder.",
                 None,
             )
-        # Either source will do, and which one is not checked against what the
+        # Any source will do, and which one is not checked against what the
         # answer says: the rule is that the words were looked up, not that they
         # came from a particular place.
-        if not (ctx.information_retrieved or ctx.conversation_retrieved):
+        if not (
+            ctx.information_retrieved
+            or ctx.conversation_retrieved
+            or ctx.document_retrieved
+        ):
             return (
                 f"Not accepted. An answer without SQL has to come from "
                 f"{_prose_sources(ctx)}: retrieve what you will say first, or "
@@ -362,11 +372,11 @@ def _retrieve(
     recorded_through: str | None = None,
     recorded_before: str | None = None,
 ) -> str:
-    """The SQL view, or one of the other two when their source is switched on.
+    """The SQL view, or one of the others when its source is switched on.
 
-    One function rather than a tool each, because the three are one search
-    rendered three ways and the stated direction is that the sources converge.
-    A view is cheap to fold into another view; three sibling tools are not.
+    One function rather than a tool each, because they are one search
+    rendered in several ways and the stated direction is that the sources converge.
+    A view is cheap to fold into another view; sibling tools are not.
     """
     refusal = _set_cutoff(ctx, purpose, recorded_through, recorded_before)
     if refusal is not None:
@@ -389,6 +399,8 @@ def _retrieve(
         # The search sets conversation_retrieved itself: a refused query or a
         # missing database returns without searching, and is not evidence.
         return conversation(ctx, query)
+    if purpose == "document" and prompts.document_answers_offered(ctx.document_answers):
+        return documents(ctx, query)
     if purpose != "sql" or not ctx.calculation_answers:
         # The catalog is the SQL view, so falling through to it when querying
         # is switched off searches a source this episode was told not to use.
@@ -403,6 +415,7 @@ def _retrieve(
                 ctx.information_answers,
                 ctx.conversation_answers,
                 _lookups(ctx),
+                document_answers=ctx.document_answers,
             )
         )
         return (
@@ -669,6 +682,7 @@ def _dispatch(
         ctx.information_answers,
         ctx.conversation_answers,
         _lookups(ctx),
+        document_answers=ctx.document_answers,
     )
     first_purpose = purposes[0] if purposes else "sql"
     handlers: dict[str, Callable[..., str]] = {
@@ -778,6 +792,7 @@ def run_episode(
         calculation_answers=ctx.calculation_answers,
         information_answers=ctx.information_answers,
         conversation_answers=ctx.conversation_answers,
+        document_answers=ctx.document_answers,
         conversation_briefing=briefing,
     )
     if custom_prompts:
@@ -834,6 +849,7 @@ def run_episode(
             calculation_answers=ctx.calculation_answers,
             information_answers=ctx.information_answers,
             conversation_answers=ctx.conversation_answers,
+            document_answers=ctx.document_answers,
             conversation_briefing=briefing,
             ask_user=asks,
             lookups=_lookups(ctx),
@@ -866,6 +882,7 @@ def run_episode(
                 calculation_answers=ctx.calculation_answers,
                 information_answers=ctx.information_answers,
                 conversation_answers=ctx.conversation_answers,
+                document_answers=ctx.document_answers,
             )
             messages.append(HumanMessage(content=last_call))
             trajectory.append({"role": "human", "content": last_call})
@@ -913,6 +930,7 @@ def run_episode(
                 calculation_answers=ctx.calculation_answers,
                 information_answers=ctx.information_answers,
                 conversation_answers=ctx.conversation_answers,
+                document_answers=ctx.document_answers,
             )
             messages.append(HumanMessage(content=nudge))
             trajectory.append({"role": "human", "content": nudge})

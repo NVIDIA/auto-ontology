@@ -9,9 +9,11 @@ from __future__ import annotations
 import logging
 import uuid
 from dataclasses import dataclass
+from typing import Any
 
 import psycopg
 from psycopg.rows import dict_row
+from psycopg.types.json import Jsonb
 
 from auto_ontology.infra.postgres import FRONTEND_SCHEMA, get_postgres_connection_string
 
@@ -165,12 +167,14 @@ def persist_assistant_result(
     response: str,
     sql_code: str | None,
     target_db: str | None = None,
+    document_citations: list[dict[str, Any]] | None = None,
 ) -> None:
     """Persist one final assistant turn and complete its analytics row.
 
     *target_db* is the catalog database the answer was produced against. It is
     left ``None`` for a run that failed, so a stored database means the turn
-    holds an answer rather than an error message.
+    holds an answer rather than an error message. *document_citations* is which
+    passages of the uploaded documents the answer cites.
     """
 
     conversation_str = str(conversation_id)
@@ -182,14 +186,25 @@ def persist_assistant_result(
             )
             if cur.fetchone() is None:
                 raise ConversationAccessError(conversation_str)
+            message_id = str(uuid.uuid4())
             cur.execute(
                 f"""
                 INSERT INTO {FRONTEND_SCHEMA}.messages
                     (id, conversation_id, role, content, sql_code, target_db, created_at)
                 VALUES (%s, %s, 'assistant', %s, %s, %s, NOW())
                 """,
-                (str(uuid.uuid4()), conversation_str, response, sql_code, target_db),
+                (message_id, conversation_str, response, sql_code, target_db),
             )
+            if document_citations:
+                # On its own, so that only an answer with citations needs the
+                # column: the frontend adds it, and may be upgraded second.
+                cur.execute(
+                    f"""
+                    UPDATE {FRONTEND_SCHEMA}.messages
+                    SET document_citations = %s WHERE id = %s
+                    """,
+                    (Jsonb(document_citations), message_id),
+                )
             cur.execute(
                 f"""
                 UPDATE {FRONTEND_SCHEMA}.conversation_analytics

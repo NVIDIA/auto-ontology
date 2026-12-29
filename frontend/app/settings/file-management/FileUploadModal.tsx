@@ -278,6 +278,11 @@ export const FileUploadModal = ({
 								variant={TextVariant.Note}
 								text={formatsNote(unavailableTypes, MAX_FILES)}
 							/>
+							<Text
+								as="p"
+								variant={TextVariant.Note}
+								text="Documents are shared: with Documents in Chat on, everyone who uses chat can get answers from them. They are not checked for personal data."
+							/>
 						</div>
 					</div>
 				) : (

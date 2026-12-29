@@ -6,7 +6,7 @@
 
 import { Hint } from '@/common/Hint';
 import { useMemo, useRef, useState } from 'react';
-import type { ChatMessage } from '@/types/chat';
+import type { ChatMessage, DocumentCitation } from '@/types/chat';
 import { Button, CopyButton } from '@/common/Button';
 import { ButtonTheme, Size } from '@/enums/button';
 import { formatDate } from '@/common/date';
@@ -16,6 +16,7 @@ import { UserAvatar } from '@/common/UserAvatar';
 import { downloadCsvText, tableToCsv } from '@/components/ResultChart';
 import { printChartAsPdf } from '@/components/ResultChart/export-pdf';
 import { firstMarkdownTable } from '@/lib/formatMessageContent';
+import { DocumentPassageModal } from './DocumentPassageModal';
 import { DynamicTable } from './DynamicTable';
 import { FormattedContent } from './FormattedContent';
 import { Icon, IconName } from '@/common/icons';
@@ -137,10 +138,21 @@ const MessageMeta = ({
 	</div>
 );
 
-/** The row under an answer: each table it was read from, as a link to its page in Data. */
-const SourceLinks = ({ sources }: { sources: Source[] }) => {
+/**
+ * The row under an answer: each table it was read from, as a link to its page in Data,
+ * and each document passage it cites, which opens the passage. Open from the start when
+ * there are passages: they are the only sign of where an answer in words came from.
+ */
+const SourceLinks = ({
+	sources,
+	citations,
+}: {
+	sources: Source[];
+	citations: DocumentCitation[];
+}) => {
 	const router = useRouter();
-	const [expanded, setExpanded] = useState(false);
+	const [expanded, setExpanded] = useState(citations.length > 0);
+	const [opened, setOpened] = useState<DocumentCitation | null>(null);
 	const resolved = useResolvedSources(sources);
 	const open = async (source: Source) => {
 		try {
@@ -160,7 +172,7 @@ const SourceLinks = ({ sources }: { sources: Source[] }) => {
 					aria-expanded={expanded}
 					onClick={() => setExpanded((open) => !open)}
 				>
-					Sources ({sources.length})
+					Sources ({sources.length + citations.length})
 					<Icon
 						name={expanded ? IconName.ChevronDown : IconName.ChevronRight}
 						className="h-6 w-6"
@@ -182,8 +194,17 @@ const SourceLinks = ({ sources }: { sources: Source[] }) => {
 							/>
 						);
 					})}
+					{citations.map((citation) => (
+						<Tag
+							key={`${citation.document_key}-${citation.ordinal}-${citation.content_hash}`}
+							outline
+							label={citation.label}
+							onClick={() => setOpened(citation)}
+						/>
+					))}
 				</div>
 			)}
+			<DocumentPassageModal citation={opened} onClose={() => setOpened(null)} />
 		</div>
 	);
 };
@@ -216,6 +237,8 @@ export const MessageBubble = ({
 	// A result table's content is its title, not prose.
 	const showText = Boolean(message.content.trim()) && !showQueryResults;
 	const sources = useMemo(() => (message.sql ? sourcesOf(message.sql) : []), [message.sql]);
+
+	const citations = message.documentCitations ?? [];
 
 	const cardRef = useRef<HTMLDivElement>(null);
 	// A table written into the answer text gets the same PDF/CSV actions a chart has.
@@ -330,7 +353,9 @@ export const MessageBubble = ({
 								title={message.content.trim() || question?.trim()}
 							/>
 						)}
-						{sources.length > 0 && <SourceLinks sources={sources} />}
+						{sources.length + citations.length > 0 && (
+							<SourceLinks sources={sources} citations={citations} />
+						)}
 					</div>
 					{(showText || onRetry) && (
 						<div className="mt-2 flex h-6 items-center gap-2">

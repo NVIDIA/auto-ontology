@@ -16,6 +16,7 @@
 // regardless of whether any browser tab stuck around to watch.
 
 import { stringifySqlResponse } from '@/lib/sqlResponse';
+import type { DocumentCitation } from '@/types/chat';
 
 export const GENERIC_ANSWER_ERROR =
 	'Something went wrong. Please try again, and if the issue persists, contact our support';
@@ -25,6 +26,7 @@ export type AgentAnswer = {
 	response?: string | null;
 	sql_code?: string | null;
 	sql_response_from_db?: unknown;
+	document_citations?: DocumentCitation[] | null;
 	thoughts?: string | null;
 };
 
@@ -32,6 +34,7 @@ export type AnswerMessage = {
 	content: string;
 	sql?: string;
 	sqlResponse?: string;
+	documentCitations?: DocumentCitation[];
 	thoughts?: string;
 };
 
@@ -59,11 +62,16 @@ export const isResultMessage = (message: {
 
 /** Message 1 — prose + SQL, ready the moment the agent's answer lands. */
 export const buildSqlAnswerMessage = (answer: AgentAnswer): AnswerMessage | null => {
-	const { response, sql_code: sqlCode, thoughts } = answer;
+	const { response, sql_code: sqlCode, document_citations: citations, thoughts } = answer;
 	const prose = stripChartFences(response ?? '');
 
 	if (prose || sqlCode) {
-		return { content: prose, sql: sqlCode ?? undefined, thoughts: thoughts ?? undefined };
+		return {
+			content: prose,
+			sql: sqlCode ?? undefined,
+			documentCitations: citations?.length ? citations : undefined,
+			thoughts: thoughts ?? undefined,
+		};
 	}
 
 	// Nothing to say and no executed result for Message 2 to fall back on —

@@ -6,6 +6,7 @@
 
 from typing import Any
 
+import pytest
 from pytest import MonkeyPatch, raises
 
 from auto_ontology.server.chat import worker as worker_module
@@ -154,6 +155,25 @@ def test_a_question_with_no_user_is_answered_without_conversation_memory(
 
     assert "conversation" not in payload
     assert "user_id" not in payload
+
+
+@pytest.mark.parametrize("ready", [True, False])
+def test_documents_are_offered_to_anyone_once_there_are_some(
+    monkeypatch: MonkeyPatch, ready: bool
+) -> None:
+    monkeypatch.setattr(
+        "auto_ontology.infra.feature_flags.is_flag_enabled",
+        lambda key: key == "document_chat_enabled",
+    )
+    monkeypatch.setattr(
+        "auto_ontology.documents.search.has_ready_documents", lambda: ready
+    )
+
+    payload = _run_loop(
+        monkeypatch, connector_batches=[["boot-connector"]], user_id=None
+    )
+
+    assert payload["document"] is ready
 
 
 def test_worker_forwards_evidence_without_changing_question(

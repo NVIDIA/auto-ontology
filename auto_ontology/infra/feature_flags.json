@@ -175,6 +175,14 @@
       "category": "Conversations - retrieval",
       "default": true,
       "description": "Writes dated notes on each past conversation when its memory is built, and lets the agent list its subjects, outline and notes before searching it."
+    },
+    {
+      "key": "document_chat_enabled",
+      "name": "Documents in Chat",
+      "group": "Documents",
+      "category": "Documents - retrieval",
+      "default": false,
+      "description": "Lets the chat agent answer from the files uploaded in File Management, and cite them. Every user who can chat can get answers from every uploaded document, and documents are not checked for personal data."
     }
   ]
 }

@@ -32,6 +32,7 @@ from auto_ontology.retrieval.text_to_sql.react.answer_synthesis import (
 )
 from auto_ontology.retrieval.text_to_sql.react.config import answer_synthesis_enabled
 from auto_ontology.retrieval.text_to_sql.react.context import ToolContext
+from auto_ontology.retrieval.text_to_sql.react.documents import document_citations
 from auto_ontology.retrieval.text_to_sql.react.loop import run_episode
 from auto_ontology.retrieval.text_to_sql.react.mode import ToolName, episode_mode
 from auto_ontology.retrieval.text_to_sql.react.provenance import custom_analyses_used
@@ -63,6 +64,8 @@ def _tool_thought(call: dict[str, Any]) -> str:
         return f"Looking up the catalog: {args.get('query') or 'everything'}"
     if name == ToolName.RETRIEVE and args.get("purpose") == "conversation":
         return f"Looking through past conversations: {args.get('query', '')}"
+    if name == ToolName.RETRIEVE and args.get("purpose") == "document":
+        return f"Looking through the documents: {args.get('query', '')}"
     if name == ToolName.RETRIEVE:
         return f"Searching for: {args.get('query', '')}"
     if name == ToolName.READ_TURN:
@@ -127,6 +130,7 @@ class ReactSQLAgent(BaseAgent):
             calculation_answers=sources["calculation"],
             information_answers=sources["information"],
             conversation_answers=sources["conversation"],
+            document_answers=sources["document"],
             question=get_standalone_question(state),
             evidence=state.get("evidence") or "",
             prediction_llm=state.get("llm"),
@@ -159,6 +163,7 @@ class ReactSQLAgent(BaseAgent):
         # path_state arrives from the turn before, and its record is not this one's.
         path_state.pop("react_citations", None)
         path_state.pop("react_unread_refused", None)
+        path_state["document_citations"] = document_citations(ctx)
         if ctx.citations is not None:
             path_state["react_citations"] = asdict(ctx.citations)
         if ctx.unread_refused:
@@ -210,6 +215,7 @@ class ReactSQLAgent(BaseAgent):
                 "sql_code": "",
                 "sql_columns": [],
                 "custom_analyses_used": custom_analyses_used(ctx, None, dialect),
+                "document_citations": path_state["document_citations"],
                 "sql_response_from_db": None,
             }
             return {

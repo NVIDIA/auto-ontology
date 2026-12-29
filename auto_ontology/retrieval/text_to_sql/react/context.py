@@ -61,6 +61,14 @@ class SubmitOutcome:
     follow_up: str = ""
 
 
+@dataclass(frozen=True)
+class DocumentPassage:
+    """A passage of a document as the model was shown it."""
+
+    reference: Reference
+    label: str
+
+
 @dataclass
 class ToolContext:
     """Per-question inputs and memory for the ReAct tools.
@@ -197,6 +205,12 @@ class ToolContext:
     unreadable — which the answer names neutrally, without claiming a
     side was followed.
 
+    ``document_answers`` and ``document_retrieved`` are the same pair for the
+    uploaded documents. ``document_passages`` holds each passage a search showed
+    the model, under the short id it was shown with: the id is what an answer
+    cites, and one that is not here was never shown. ``citation_asked`` is
+    whether ``submit`` has already sent an answer back to name its passages.
+
     ``shown`` and ``received`` are what the episode has been given to read, as
     evidence references. ``shown`` is everything a search printed, the turns
     named by their question alone included; ``received`` is the narrower set
@@ -263,6 +277,10 @@ class ToolContext:
     information_retrieved: bool = False
     conversation_answers: bool = False
     conversation_retrieved: bool = False
+    document_answers: bool = False
+    document_retrieved: bool = False
+    document_passages: dict[str, DocumentPassage] = field(default_factory=dict)
+    citation_asked: bool = False
     question: str = ""
     evidence: str = ""
     quoted_names_searched: bool = False

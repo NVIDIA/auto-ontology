@@ -421,10 +421,12 @@ def _pump(slot: _Slot) -> None:
             # in history, matching what the user watched live.
             sql_code = answer.get("sql_code") or slot.last_sql
             target_db = event.get("target_db") or None
+            citations = answer.get("document_citations") or None
         elif event_type == "error":
             response = str(event.get("message") or "")
             sql_code = slot.last_sql
             target_db = None
+            citations = None
         else:
             return
         if not response and not sql_code:
@@ -439,6 +441,7 @@ def _pump(slot: _Slot) -> None:
                     response=response,
                     sql_code=sql_code,
                     target_db=target_db,
+                    document_citations=citations,
                 )
             else:
                 persist_analytics_result(

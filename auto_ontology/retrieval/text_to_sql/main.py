@@ -68,8 +68,8 @@ def _build_state(payload: AgentRequest) -> AgentState:
     sources = resolve_sources(payload)
     if not any(sources.values()):
         raise ValueError(
-            "AgentRequest turns off calculation, information and "
-            "conversation, which leaves the agent nothing it may do. Switch at "
+            "AgentRequest turns off calculation, information, conversation "
+            "and document, which leaves the agent nothing it may do. Switch at "
             "least one on."
         )
     # An answer in words goes through the submit tool, so without it an
@@ -138,6 +138,7 @@ def _build_state(payload: AgentRequest) -> AgentState:
         "calculation": sources["calculation"],
         "information": sources["information"],
         "conversation": sources["conversation"],
+        "document": sources["document"],
         "memory_owner": payload.get("user_id"),
         "calculation_only": bool(payload.get("calculation_only")),
         "connectors": connectors,
