@@ -531,21 +531,42 @@ def _chat_nvidia_is_hosted(llm: object) -> bool | None:
     return None
 
 
-def _non_hosted_nvidia_format() -> str:
-    """The single structured-output format for non-hosted ``ChatNVIDIA``.
+# Structured-output formats a non-hosted ChatNVIDIA endpoint may speak, in
+# probe order: OpenAI response_format first (any OpenAI-compatible endpoint,
+# including OpenAI itself), then the two NVIDIA guided_json shapes a
+# self-hosted NIM may require instead.
+_NVIDIA_FORMATS = ("response_format", "guided_json", "nvext")
 
-    Defaults to OpenAI ``response_format`` json_schema, which any
-    OpenAI-compatible endpoint understands. Self-hosted NIMs that only
-    support top-level ``guided_json`` can opt back into it with
-    ``LLM_NVIDIA_STRUCTURED_FORMAT=guided_json``.
-    """
-    fmt = os.environ.get("LLM_NVIDIA_STRUCTURED_FORMAT", "response_format")
-    if fmt not in ("response_format", "guided_json"):
-        raise ValueError(
-            "LLM_NVIDIA_STRUCTURED_FORMAT must be 'response_format' or "
-            f"'guided_json', got {fmt!r}"
-        )
-    return fmt
+# (base_url, model) -> the format that endpoint proved it speaks, learned on
+# the first structured call so later calls send exactly one request.
+_NVIDIA_FORMAT_CACHE: dict[tuple[str, str], str] = {}
+_NVIDIA_FORMAT_CACHE_LOCK = threading.Lock()
+
+
+def _nvidia_cache_key(llm: object) -> tuple[str, str]:
+    """Endpoint identity for the format cache, unwrapping ``.bind()``."""
+    current = llm
+    for _ in range(_MAX_BINDING_DEPTH):
+        bound = getattr(current, "bound", None)
+        if bound is None or isinstance(bound, (str, bytes, int, float, bool)):
+            break
+        current = bound
+    base_url = getattr(current, "base_url", None) or getattr(
+        getattr(current, "_client", None), "base_url", ""
+    )
+    model = getattr(current, "model", None) or getattr(current, "model_name", "")
+    return (str(base_url), str(model))
+
+
+def _is_format_rejection(exc: Exception) -> bool:
+    """Whether *exc* says the endpoint rejected the request shape itself
+    (unknown/unsupported format field), as opposed to a transient failure
+    or a model answer that merely did not validate."""
+    text = str(exc).lower()
+    return any(
+        token in text
+        for token in ("guided_json", "nvext", "response_format", "unknown field")
+    )
 
 
 def _response_text(response: object) -> str:
@@ -574,9 +595,11 @@ def _invoke_nvidia_structured(
     OpenAI-compatible endpoint that ignores ``guided_json``/``nvext`` and
     answers in plain text, the same negotiation burns two full generations
     that are thrown away before ``response_format`` succeeds. Picking the one
-    format the endpoint speaks up front — top-level ``guided_json`` for the
-    hosted API, ``response_format`` json_schema elsewhere (see
-    :func:`_non_hosted_nvidia_format`) — makes each attempt a single request.
+    format the endpoint speaks — top-level ``guided_json`` for the hosted
+    API, and for non-hosted endpoints whichever of ``response_format`` /
+    ``guided_json`` / ``nvext`` the first call proved it speaks (see
+    :func:`_invoke_non_hosted_nvidia_structured`) — makes each attempt a
+    single request once that format is known.
 
     Parsing here instead of in langchain's forgiving parser means a malformed
     answer raises ``ValidationError`` and reaches the self-correcting retry,
@@ -593,6 +616,8 @@ def _invoke_nvidia_structured(
             guided_json=schema.model_json_schema(),
             chat_template_kwargs={"enable_thinking": False},
         )
+    elif fmt == "nvext":
+        bound = llm.bind(nvext={"guided_json": schema.model_json_schema()})
     else:
         bound = llm.bind(
             response_format={
@@ -619,6 +644,56 @@ def _invoke_nvidia_structured(
             schema.__name__,
         )
         raise
+
+
+def _invoke_non_hosted_nvidia_structured(
+    llm: BaseChatModel, messages: list[BaseMessage], schema: Type[T]
+) -> T | None:
+    """One structured call to a non-hosted ``ChatNVIDIA`` endpoint.
+
+    The first call to an endpoint probes which format it speaks — trying
+    ``response_format``, then top-level ``guided_json``, then
+    ``nvext.guided_json`` — and caches the one that returns a valid answer;
+    every later call to the same endpoint sends only that format, so the
+    negotiation cost is paid once per endpoint instead of on every call
+    (and no configuration is needed to pick the format).
+
+    A format counts as not spoken when the endpoint rejects the field, or
+    answers empty / in plain text that does not validate (an endpoint that
+    ignores the field). Transient errors (timeouts, 429/5xx) are not format
+    evidence and propagate at once. If no format works, the last validation
+    failure is raised so the caller's self-correcting retry still sees it;
+    nothing is cached, so a later call probes again.
+    """
+    key = _nvidia_cache_key(llm)
+    with _NVIDIA_FORMAT_CACHE_LOCK:
+        cached = _NVIDIA_FORMAT_CACHE.get(key)
+    if cached is not None:
+        return _invoke_nvidia_structured(llm, messages, schema, cached)
+    last_validation: ValidationError | None = None
+    for fmt in _NVIDIA_FORMATS:
+        try:
+            result = _invoke_nvidia_structured(llm, messages, schema, fmt)
+        except ValidationError as exc:
+            last_validation = exc
+            continue
+        except Exception as exc:
+            if _is_format_rejection(exc):
+                continue
+            raise
+        if result is None:
+            continue
+        with _NVIDIA_FORMAT_CACHE_LOCK:
+            _NVIDIA_FORMAT_CACHE[key] = fmt
+        logger.info(
+            "Non-hosted ChatNVIDIA endpoint %s speaks %s; caching it",
+            key[0],
+            fmt,
+        )
+        return result
+    if last_validation is not None:
+        raise last_validation
+    return None
 
 
 def _invoke_text_once(llm: BaseChatModel, prompt: str) -> str:
@@ -696,11 +771,7 @@ def safe_invoke_with_structured_output(
     nvidia_hosted = _chat_nvidia_is_hosted(llm)
     # ChatNVIDIA endpoints get exactly one format per attempt instead of
     # langchain's try-each-shape negotiation; other clients are unchanged.
-    nvidia_format = None
-    if nvidia_hosted is True:
-        nvidia_format = "guided_json"
-    elif nvidia_hosted is False:
-        nvidia_format = _non_hosted_nvidia_format()
+    nvidia_format = "guided_json" if nvidia_hosted is True else None
 
     for attempt in range(RETRY_MAX_ATTEMPTS):
         try:
@@ -709,6 +780,11 @@ def safe_invoke_with_structured_output(
                 with _inflight_guard():
                     result = _invoke_nvidia_structured(
                         llm, ordered, schema, nvidia_format
+                    )
+            elif nvidia_hosted is False:
+                with _inflight_guard():
+                    result = _invoke_non_hosted_nvidia_structured(
+                        llm, ordered, schema
                     )
             else:
                 model_llm = llm.with_structured_output(schema, **structured_kwargs)
