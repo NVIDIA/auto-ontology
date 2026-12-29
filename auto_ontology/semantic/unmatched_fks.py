@@ -56,20 +56,26 @@ def attach_unmatched_fk_columns(
     *,
     domain_summary: DomainSummary | None = None,
     excluded_table_ids: frozenset[str] = frozenset(),
+    deferred_column_ids: frozenset[str] = frozenset(),
 ) -> int:
-    """Attach every unlinked suspected FK column of *database_name*.
+    """Attach unlinked suspected FK columns that do not need more verification.
 
     The term step assigns every column it is given, so once all tables went
     through ``process_table`` a column with no ColumnAttribute is a suspected
-    FK that resolution did not link. Returns the number of ColumnAttributes
-    written.
+    FK that resolution did not link. An attached column is never resolved again,
+    so *deferred_column_ids* names those resolution could not decide in this
+    run: they stay unlinked for the next pass. A table left with nothing but
+    such columns still gets its Term, so that it can be found meanwhile. Returns
+    the number of ColumnAttributes written.
     """
     by_table: dict[str, set[str]] = defaultdict(set)
+    waiting: dict[str, set[str]] = defaultdict(set)
     for row in find_unlinked_fk_columns(
         database_name, excluded_table_ids=excluded_table_ids
     ):
-        by_table[row["table_id"]].add(row["name"])
-    if not by_table:
+        columns = waiting if row["id"] in deferred_column_ids else by_table
+        columns[row["table_id"]].add(row["name"])
+    if not by_table and not waiting:
         logger.info("attach_unmatched_fk_columns: no unmatched FK columns to attach")
         return 0
 
@@ -97,7 +103,58 @@ def attach_unmatched_fk_columns(
             logger.exception(
                 "attach_unmatched_fk_columns: failed for table %s", table_id
             )
+    for table_id in sorted(waiting.keys() - by_table.keys()):
+        if is_cancelled():
+            logger.info("attach_unmatched_fk_columns: cancelled")
+            break
+        try:
+            _create_missing_term(table_id, waiting[table_id], embedder, domain_summary)
+        except Exception:
+            logger.exception(
+                "attach_unmatched_fk_columns: no Term created for table %s", table_id
+            )
     return written
+
+
+def _create_missing_term(
+    table_id: str,
+    column_names: set[str],
+    embedder: SemanticEmbedder | None,
+    domain_summary: DomainSummary | None,
+) -> None:
+    """Give a table without a Term one, leaving *column_names* unattached.
+
+    The next pass links them or attaches them to this Term.
+    """
+    table = fetch_table_by_id(table_id)
+    if table is None:
+        return
+    with term_commit_lock:
+        if fetch_terms_and_attributes_for_table(table_id)[0]:
+            return
+        ctx = fetch_table_context(table_id)
+        columns = [col for col in ctx["columns"] if col.get("name") in column_names]
+        specs = column_attribute_specs(columns, [])
+        if not specs:
+            return
+        term_result = extract_term(table, ctx, specs, domain_summary=domain_summary)
+        term_names: list[str] = []
+        commit_terms(
+            [(term, []) for term in term_result.terms[:1]],
+            {},
+            table_id,
+            term_names,
+            [],
+            fallback_reason=term_result.fallback_reason,
+        )
+        logger.info(
+            "[%s] had no Term; created %s, FK column(s) %s wait for the next compile",
+            table["name"],
+            term_names,
+            sorted(column_names),
+        )
+        if term_names and embedder is not None:
+            _embed_table_terms(table, embedder)
 
 
 def _attach_table(
@@ -120,7 +177,9 @@ def _attach_table(
             }
             for col in columns
         }
-        fill_missing_column_descriptions(table_id, columns, profiling)
+        fill_missing_column_descriptions(
+            table_id, columns, profiling, table=table, all_columns=ctx["columns"]
+        )
     specs = column_attribute_specs(columns, [])
     if not specs:
         return 0
@@ -189,11 +248,16 @@ def _attach_to_new_term(
         fallback_reason=fallback_reason,
     )
     logger.info(
-        "[%s] had no Term; unmatched FK column(s) %s → Terms %s%s",
+        "[%s] had no Term; unmatched FK column(s) %s → Terms %s%s%s",
         table["name"],
         sorted(spec_by_column),
         term_names,
         (f" — placeholder: {fallback_reason}" if fallback_reason else ""),
+        (
+            f" — unlabelled: {', '.join(term_result.unlabelled_columns)}"
+            if term_result.unlabelled_columns
+            else ""
+        ),
     )
     return len(attr_names)
 

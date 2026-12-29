@@ -845,8 +845,9 @@ def test_get_pks_and_fks_shapes(driver: FakeDriver) -> None:
                     "referenced_schema",
                     "referenced_table",
                     "referenced_column",
+                    "constraint_name",
                 ],
-                [("dbo", "lines", "order_id", "dbo", "orders", "id")],
+                [("dbo", "lines", "order_id", "dbo", "orders", "id", "fk_lines")],
             ),
         }
     )
@@ -864,6 +865,7 @@ def test_get_pks_and_fks_shapes(driver: FakeDriver) -> None:
         }
     ]
     assert fks.iloc[0]["referenced_table"] == "orders"
+    assert fks.iloc[0]["constraint_name"] == "fk_lines"
     assert list(fks.columns) == [
         "table_schema",
         "table_name",
@@ -871,6 +873,7 @@ def test_get_pks_and_fks_shapes(driver: FakeDriver) -> None:
         "referenced_schema",
         "referenced_table",
         "referenced_column",
+        "constraint_name",
     ]
 
 
@@ -896,7 +899,7 @@ def test_pks_and_fks_are_empty_frames_where_unsupported(
         "column_name",
         "ordinal_position",
     ]
-    assert fks.empty and len(fks.columns) == 6
+    assert fks.empty and len(fks.columns) == 7
 
 
 @pytest.mark.parametrize(
@@ -1423,3 +1426,26 @@ def test_empty_result_probe_uses_the_fabric_row_cap(
     assert f"TOP {min(cap, 10)} " in sent
     if cap == 1:
         assert sent == sql
+
+
+def test_a_semicolon_free_batch_with_a_write_is_refused() -> None:
+    with pytest.raises(ReadOnlyViolation):
+        prepare_read_only("SELECT 1\nDELETE FROM dbo.orders")
+
+
+def test_merge_union_hint_is_not_a_write() -> None:
+    sql = "SELECT a FROM dbo.t UNION SELECT a FROM dbo.u OPTION (MERGE UNION)"
+    assert prepare_read_only(sql) == sql
+
+
+def test_copy_column_and_merge_join_hint_are_not_writes() -> None:
+    for sql in (
+        "SELECT copy FROM dbo.t",
+        "SELECT a FROM dbo.t JOIN dbo.u ON t.a = u.a OPTION (MERGE JOIN)",
+    ):
+        assert prepare_read_only(sql) == sql
+
+
+def test_vacuum_column_is_not_a_write() -> None:
+    sql = "SELECT vacuum FROM dbo.t"
+    assert prepare_read_only(sql) == sql

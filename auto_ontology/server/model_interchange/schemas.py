@@ -108,6 +108,8 @@ class ModelDatabase(BaseModel):
 class ModelForeignKey(BaseModel):
     source_column_id: str
     target_column_id: str
+    # Pairs sharing a name are one composite key and must be joined together.
+    constraint_name: str | None = None
 
 
 class ModelJoin(BaseModel):

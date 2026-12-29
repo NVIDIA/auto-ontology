@@ -2,6 +2,8 @@
 // All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import { buildGatewayHeaders } from './gatewayAuth';
+
 const PYTHON_API_URL = process.env.PYTHON_API_URL ?? 'http://127.0.0.1:3001';
 
 /**
@@ -16,7 +18,7 @@ export async function triggerSemanticCompilation(): Promise<void> {
 	try {
 		await fetch(`${PYTHON_API_URL}/api/semantic-compilation/trigger`, {
 			method: 'POST',
-			headers: { Accept: 'application/json' },
+			headers: { Accept: 'application/json', ...buildGatewayHeaders() },
 		});
 	} catch {
 		// Swallowed on purpose; see above.

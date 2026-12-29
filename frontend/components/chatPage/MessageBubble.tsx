@@ -5,17 +5,23 @@
 'use client';
 
 import { Hint } from '@/common/Hint';
-import { useMemo } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import type { ChatMessage } from '@/types/chat';
 import { Button, CopyButton } from '@/common/Button';
 import { ButtonTheme, Size } from '@/enums/button';
 import { formatDate } from '@/common/date';
 import { parseSqlResponse, type ParsedTable } from '@/lib/parseSqlResponse';
-import { SqlBlock } from '@/common/SqlBlock';
+import { useSession } from '@/auth/auth-client';
+import { UserAvatar } from '@/common/UserAvatar';
 import { downloadCsvText, tableToCsv } from '@/components/ResultChart';
+import { printChartAsPdf } from '@/components/ResultChart/export-pdf';
+import { firstMarkdownTable } from '@/lib/formatMessageContent';
 import { DynamicTable } from './DynamicTable';
 import { FormattedContent } from './FormattedContent';
 import { Icon, IconName } from '@/common/icons';
+import { useRouter } from 'next/navigation';
+import { Tag } from '@/common/Tag';
+import { findTableHref, sourcesOf, useResolvedSources, type Source } from '@/lib/sqlSources';
 
 type SingleCellResult = { column: string; value: string };
 
@@ -24,6 +30,8 @@ type QueryResultsSectionProps = {
 	parsedTable: ParsedTable | null;
 	singleCell: SingleCellResult | null;
 	timestamp: ChatMessage['timestamp'];
+	/** Short title the agent gave the table; empty on older answers. */
+	title?: string;
 	className?: string;
 };
 
@@ -40,16 +48,19 @@ const QueryResultsSection = ({
 	parsedTable,
 	singleCell,
 	timestamp,
+	title,
 	className,
 }: QueryResultsSectionProps) => (
 	<div className={className}>
-		<div className="mb-1 flex items-center justify-between">
-			<span className="text-xs font-semibold text-secondary">Query results</span>
+		<div className="mb-2 flex items-center justify-between gap-3">
+			<span className="text-base font-semibold leading-6 text-heading">
+				{title || 'Query results'}
+			</span>
 			{parsedTable && (
 				<Hint text="Download the Query Results as CSV">
 					<Button
-						theme={ButtonTheme.Secondary}
-						size={Size.SMALL}
+						theme={ButtonTheme.SecondaryClear}
+						size={Size.REGULAR}
 						iconPosition="left"
 						onClick={() => exportTable(parsedTable, timestamp)}
 					>
@@ -84,13 +95,109 @@ const QueryResultsSection = ({
 
 type MessageBubbleProps = {
 	message: ChatMessage;
+	/** The question this answer replies to; titles a result table that has no title of its own. */
+	question?: string;
+	/** Given only to a failed answer that can be asked again. */
+	onRetry?: () => void;
+	/** Follows another agent answer: no name, time or icon of its own. */
+	continued?: boolean;
+	/** For a question: its place among the chat's questions, shown as a "Question N" tag. */
+	questionNumber?: number;
+	/** Makes the question's tag clickable: it shows this question's answer details. */
+	onSelectQuestion?: () => void;
+	/** The details panel is showing this question's answer: its tag is highlighted. */
+	questionActive?: boolean;
 };
 
 /** True when the assistant message embeds a ResultChart fence (illumex Message 2). */
 const hasEmbeddedChart = (content: string): boolean =>
 	/(^|\n)```(?:chart|chart-carousel)\b/.test(content);
 
-export const MessageBubble = ({ message }: MessageBubbleProps) => {
+const MessageMeta = ({
+	name,
+	timestamp,
+	badge,
+	onBadgeClick,
+	badgeActive = false,
+}: {
+	name: string;
+	timestamp: number;
+	badge?: string;
+	onBadgeClick?: () => void;
+	badgeActive?: boolean;
+}) => (
+	<div className="flex h-9 items-center gap-[7px] whitespace-nowrap">
+		{badge && <Tag label={badge} muted small selected={badgeActive} onClick={onBadgeClick} />}
+		<div className="flex items-baseline gap-[7px]">
+			<span className="text-sm leading-5 font-semibold text-body">{name}</span>
+			<time className="text-xs leading-5 text-secondary">
+				{formatDate(timestamp, 'h:mm A')}
+			</time>
+		</div>
+	</div>
+);
+
+/** The row under an answer: each table it was read from, as a link to its page in Data. */
+const SourceLinks = ({ sources }: { sources: Source[] }) => {
+	const router = useRouter();
+	const [expanded, setExpanded] = useState(false);
+	const resolved = useResolvedSources(sources);
+	const open = async (source: Source) => {
+		try {
+			router.push(await findTableHref(source));
+		} catch {
+			router.push('/data');
+		}
+	};
+	return (
+		<div className="flex flex-col gap-2 text-sm">
+			{/* Pulled back over the button's own padding and border so the label lines up with the text. */}
+			<div className="-ml-2">
+				<Button
+					theme={ButtonTheme.Minimal}
+					size={Size.SMALL}
+					iconPosition="right"
+					aria-expanded={expanded}
+					onClick={() => setExpanded((open) => !open)}
+				>
+					Sources ({sources.length})
+					<Icon
+						name={expanded ? IconName.ChevronDown : IconName.ChevronRight}
+						className="h-6 w-6"
+					/>
+				</Button>
+			</div>
+			{expanded && (
+				<div className="flex flex-wrap items-center gap-x-2 gap-y-2">
+					{sources.map((source) => {
+						const database = resolved
+							.get(source.name)
+							?.crumbs.find((crumb) => crumb.type === 'database')?.label;
+						return (
+							<Tag
+								key={source.name}
+								outline
+								label={`${database ? `${database}.` : ''}${source.name}`}
+								onClick={() => void open(source)}
+							/>
+						);
+					})}
+				</div>
+			)}
+		</div>
+	);
+};
+
+export const MessageBubble = ({
+	message,
+	question,
+	onRetry,
+	continued = false,
+	questionNumber,
+	onSelectQuestion,
+	questionActive = false,
+}: MessageBubbleProps) => {
+	const { data } = useSession();
 	const isUser = message.role === 'user';
 	const parsedTable = useMemo(() => parseSqlResponse(message.sqlResponse), [message.sqlResponse]);
 
@@ -102,50 +209,149 @@ export const MessageBubble = ({ message }: MessageBubbleProps) => {
 	}, [parsedTable]);
 
 	// Illumex layout:
-	// Message 1 — text + SQL (no table)
+	// Message 1 — text; its SQL is listed in the Answer Details panel
 	// Message 2 — charts only, OR table only
 	const showCharts = !isUser && hasEmbeddedChart(message.content);
-	const showSql = !isUser && Boolean(message.sql) && !showCharts;
 	const showQueryResults = !isUser && !showCharts && Boolean(message.sqlResponse);
-	const showText = Boolean(message.content.trim());
+	// A result table's content is its title, not prose.
+	const showText = Boolean(message.content.trim()) && !showQueryResults;
+	const sources = useMemo(() => (message.sql ? sourcesOf(message.sql) : []), [message.sql]);
 
-	// Stretch assistant bubbles that carry SQL / charts / tables to the same
-	// width so Message 2 matches Message 1's SQL block.
-	const wideAssistant = !isUser && (showSql || showCharts || showQueryResults);
+	const cardRef = useRef<HTMLDivElement>(null);
+	// A table written into the answer text gets the same PDF/CSV actions a chart has.
+	const answerTable = useMemo(
+		() => (isUser || showCharts ? null : firstMarkdownTable(message.content)),
+		[isUser, showCharts, message.content],
+	);
+
+	if (isUser) {
+		const name = data?.user?.name ?? '';
+		return (
+			<div className="group flex items-start justify-end gap-2 overflow-hidden pl-11">
+				<div className="flex min-w-0 flex-1 flex-col items-end gap-1">
+					<MessageMeta
+						name="You"
+						timestamp={message.timestamp}
+						badge={questionNumber ? `Question ${questionNumber}` : undefined}
+						onBadgeClick={onSelectQuestion}
+						badgeActive={questionActive}
+					/>
+					<div className="max-w-full rounded-[20px] rounded-tr-md bg-action-selected p-4 dark:bg-divider text-sm text-body">
+						<FormattedContent content={message.content} className="text-sm" />
+					</div>
+					{/* Shown while the row is hovered or focused; the space is kept so nothing shifts. */}
+					<div className="flex h-6 items-center">
+						<CopyButton text={message.content} />
+					</div>
+				</div>
+				<div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-divider bg-surface-default">
+					<UserAvatar image={data?.user?.image} size="md">
+						{name.charAt(0).toUpperCase() || (
+							<Icon name={IconName.User} className="h-4 w-4" />
+						)}
+					</UserAvatar>
+				</div>
+			</div>
+		);
+	}
 
 	return (
-		<div className={`flex ${isUser ? 'justify-end' : 'justify-start'}`}>
+		<div className="group flex items-start gap-[9px] pr-11">
+			{/* An answer that follows another answer skips the name and icon, keeping the column. */}
 			<div
-				className={`max-w-[80%] rounded-2xl px-4 py-3 ${wideAssistant ? 'w-full' : ''} ${
-					isUser ? 'bg-action text-on-main' : 'bg-surface-header text-heading'
+				className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg ${
+					continued ? 'invisible h-0' : 'bg-action'
 				}`}
 			>
-				{showText && <FormattedContent content={message.content} className="text-sm" />}
-
-				{showSql && (
-					<SqlBlock
-						sql={message.sql!}
-						label={
-							message.sql!.trim().toUpperCase().startsWith('PREDICT') ? 'PQL' : 'SQL'
-						}
-						className={showText ? 'mt-3' : undefined}
-					/>
+				{!continued && (
+					<Icon name={IconName.ChatBubble} className="h-6 w-6 text-on-main" aria-hidden />
 				)}
-
-				{showQueryResults && (
-					<QueryResultsSection
-						sqlResponse={message.sqlResponse}
-						parsedTable={parsedTable}
-						singleCell={singleCellResult}
-						timestamp={message.timestamp}
-						className={showText || showSql ? 'mt-3' : undefined}
-					/>
-				)}
-
-				<time className="mt-1.5 block text-right text-xs opacity-50">
-					{formatDate(message.timestamp, 'HH:mm')}
-				</time>
 			</div>
+			<>
+				<div className="flex min-w-0 flex-1 flex-col">
+					{!continued && (
+						<div className="pb-1">
+							<MessageMeta name="AO Agent" timestamp={message.timestamp} />
+						</div>
+					)}
+					<div
+						ref={cardRef}
+						className="relative flex flex-col gap-4 rounded-[20px] rounded-tl-md bg-surface-default p-4 text-body"
+					>
+						{answerTable && (
+							<div
+								className="absolute top-4 right-4 flex items-center gap-2"
+								data-chart-screen-only
+							>
+								<Hint text="Download the Answer as PDF">
+									<Button
+										theme={ButtonTheme.SecondaryClear}
+										size={Size.REGULAR}
+										iconPosition="left"
+										onClick={() => {
+											if (cardRef.current)
+												printChartAsPdf(cardRef.current, 'AO Agent answer');
+										}}
+									>
+										<Icon name={IconName.Pdf} className="h-6 w-6" />
+										PDF
+									</Button>
+								</Hint>
+								<Hint text="Download the Table as CSV">
+									<Button
+										theme={ButtonTheme.SecondaryClear}
+										size={Size.REGULAR}
+										iconPosition="left"
+										onClick={() => exportTable(answerTable, message.timestamp)}
+									>
+										<Icon name={IconName.Download} className="h-6 w-6" />
+										CSV
+									</Button>
+								</Hint>
+							</div>
+						)}
+						{showText && (
+							<FormattedContent
+								content={message.content}
+								// The title shares the actions' row: it clears them and centres on them.
+								className={
+									answerTable
+										? 'text-sm [&>:first-child]:block [&>:first-child]:leading-9 [&>:first-child]:min-h-9 [&>:first-child]:mb-2 [&>:first-child]:pr-52'
+										: 'text-sm'
+								}
+							/>
+						)}
+						{showQueryResults && (
+							<QueryResultsSection
+								sqlResponse={message.sqlResponse}
+								parsedTable={parsedTable}
+								singleCell={singleCellResult}
+								timestamp={message.timestamp}
+								title={message.content.trim() || question?.trim()}
+							/>
+						)}
+						{sources.length > 0 && <SourceLinks sources={sources} />}
+					</div>
+					{(showText || onRetry) && (
+						<div className="mt-2 flex h-6 items-center gap-2">
+							{onRetry && (
+								<div className="-ml-2">
+									<Button
+										theme={ButtonTheme.Minimal}
+										size={Size.SMALL}
+										iconPosition="left"
+										onClick={onRetry}
+									>
+										<Icon name={IconName.Refresh} className="h-6 w-6" />
+										Retry
+									</Button>
+								</div>
+							)}
+							{showText && !onRetry && <CopyButton text={message.content} />}
+						</div>
+					)}
+				</div>
+			</>
 		</div>
 	);
 };

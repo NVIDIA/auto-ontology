@@ -20,10 +20,11 @@ from auto_ontology.vdb.records import write_embedded_rows
 logger = logging.getLogger(__name__)
 
 # Max length of one already-formatted sample_values list entry kept in a
-# non-JSON ColumnAttribute's embedding text. Historically the only cutoff
-# here — kept as-is for every ordinary column so this change stays scoped to
-# JSONB, not a blanket loosening.
-_MAX_EMBEDDED_SAMPLE_LEN = 30
+# non-JSON ColumnAttribute's embedding text. Matches visit_enter's
+# _MAX_REPEATED_SAMPLE_VALUE_LEN: profiling already decides which long values
+# are worth keeping, so this only stops a blob, and must not drop again what
+# profiling kept.
+_MAX_EMBEDDED_SAMPLE_LEN = 200
 
 #: Opens the sample values in a ColumnAttribute's vector text. Searched for by
 #: ``auto_ontology.semantic.pii_values`` to find vectors still holding values.

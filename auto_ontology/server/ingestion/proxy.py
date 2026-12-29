@@ -17,6 +17,8 @@ from typing import Any
 
 import httpx
 
+from auto_ontology.infra.gateway_auth import gateway_headers
+
 logger = logging.getLogger(__name__)
 
 DEFAULT_INGESTION_SERVICE_URL = "http://localhost:3002"
@@ -35,7 +37,9 @@ def trigger_ingest(connection: dict[str, Any]) -> None:
     """Ask the ingestion service to ingest a connection (best-effort)."""
     url = f"{_base_url()}/ingest"
     try:
-        httpx.post(url, json=connection, timeout=_REQUEST_TIMEOUT).raise_for_status()
+        httpx.post(
+            url, json=connection, headers=gateway_headers(), timeout=_REQUEST_TIMEOUT
+        ).raise_for_status()
     except Exception:
         logger.exception("Failed to trigger ingest via %s", url)
 
@@ -48,7 +52,9 @@ def trigger_semantic_compile() -> None:
     """
     url = f"{_base_url()}/semantic/compile"
     try:
-        httpx.post(url, timeout=_REQUEST_TIMEOUT).raise_for_status()
+        httpx.post(
+            url, headers=gateway_headers(), timeout=_REQUEST_TIMEOUT
+        ).raise_for_status()
     except Exception:
         logger.exception("Failed to trigger semantic compile via %s", url)
 
@@ -77,7 +83,9 @@ def trigger_conversation_graph_build() -> None:
 def _post_conversation_graph_build() -> None:
     url = f"{_base_url()}/conversations/graph/build"
     try:
-        httpx.post(url, timeout=_REQUEST_TIMEOUT).raise_for_status()
+        httpx.post(
+            url, headers=gateway_headers(), timeout=_REQUEST_TIMEOUT
+        ).raise_for_status()
     except Exception as exc:
         logger.warning(
             "Could not trigger a conversation graph build via %s (%s); "
@@ -85,6 +93,30 @@ def _post_conversation_graph_build() -> None:
             url,
             exc,
         )
+
+
+def trigger_slack_sync(channel: str | None = None, since: str | None = None) -> bool:
+    """Ask the ingestion service to read Slack channels now.
+
+    *channel* is a ``slack_channel_sync`` id; omitted, every enabled channel.
+    *since* is ``YYYY-MM-DD``. Returns whether the service accepted it: ``False``
+    when it cannot be reached or says the feature is off, which the caller
+    reports, since a person is waiting for this one.
+    """
+    url = f"{_base_url()}/slack/sync"
+    params = {
+        key: value
+        for key, value in (("channel", channel), ("since", since))
+        if value is not None
+    }
+    try:
+        httpx.post(
+            url, params=params, headers=gateway_headers(), timeout=_REQUEST_TIMEOUT
+        ).raise_for_status()
+    except Exception as exc:
+        logger.warning("Could not trigger a Slack sync via %s (%s)", url, exc)
+        return False
+    return True
 
 
 def is_semantic_compilation_running() -> bool:
@@ -107,7 +139,7 @@ def is_semantic_compilation_running() -> bool:
     """
     url = f"{_base_url()}/semantic/status"
     try:
-        response = httpx.get(url, timeout=_REQUEST_TIMEOUT)
+        response = httpx.get(url, headers=gateway_headers(), timeout=_REQUEST_TIMEOUT)
         response.raise_for_status()
         return bool(response.json().get("running", False))
     except Exception as exc:
@@ -130,6 +162,7 @@ def trigger_semantic_reset(database_name: str | None = None) -> None:
         httpx.post(
             url,
             params=params,
+            headers=gateway_headers(),
             timeout=_REQUEST_TIMEOUT,
         ).raise_for_status()
     except Exception:
@@ -143,6 +176,7 @@ def trigger_reset(database_name: str) -> None:
         httpx.post(
             url,
             params={"database_name": database_name},
+            headers=gateway_headers(),
             timeout=_REQUEST_TIMEOUT,
         ).raise_for_status()
     except Exception:

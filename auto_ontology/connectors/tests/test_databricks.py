@@ -586,6 +586,7 @@ def test_foreign_key_is_read_from_the_describe_constraints_section() -> None:
             "referenced_schema": "s",
             "referenced_table": "customers",
             "referenced_column": "id",
+            "constraint_name": "fk_customer",
         }
     ]
 
