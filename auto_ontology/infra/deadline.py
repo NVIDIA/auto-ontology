@@ -12,8 +12,8 @@ This is the soft half. The server also kills the worker at the deadline (see
 database is already running, so each statement has to carry its own cap.
 
 The deadline is a ``ContextVar``: a thread does not see it unless it copies its
-parent's context or calls :func:`start` itself. The worker runs every model
-call and statement of a question on one thread.
+parent's context or sets it again with :func:`start_at`. The worker runs every
+model call and statement of a question on one thread.
 """
 
 from __future__ import annotations
@@ -39,7 +39,12 @@ class DeadlineExceeded(BaseException):
 
 def start(seconds: float | None) -> None:
     """Give this context *seconds* from now, or no deadline when ``None``."""
-    _deadline.set(None if seconds is None else time.monotonic() + seconds)
+    start_at(None if seconds is None else time.monotonic() + seconds)
+
+
+def start_at(moment: float | None) -> None:
+    """Give this context until *moment*, a reading of ``time.monotonic()``."""
+    _deadline.set(moment)
 
 
 def remaining() -> float | None:

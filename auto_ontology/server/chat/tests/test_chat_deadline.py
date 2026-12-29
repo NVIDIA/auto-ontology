@@ -47,7 +47,7 @@ TIMED_OUT = {
 
 
 class _Clock:
-    """Stands in for ``time`` in the router; moves only when a test moves it."""
+    """Stands in for ``time`` in the router and in ``deadline``; only a test moves it."""
 
     def __init__(self) -> None:
         self.now = 1000.0
@@ -106,6 +106,7 @@ class _Pool:
 def clock(monkeypatch: pytest.MonkeyPatch) -> _Clock:
     fake = _Clock()
     monkeypatch.setattr(router, "time", fake)
+    monkeypatch.setattr(deadline, "time", fake)
     return fake
 
 
@@ -453,26 +454,28 @@ def test_a_chart_still_being_written_at_the_deadline_is_left_out(
     assert refused.wait(10), "the next model call was not refused"
 
 
-def test_a_chart_thread_that_starts_late_gets_no_extra_time(
+def test_a_chart_gets_exactly_the_time_its_question_has_left(
     clock: _Clock, persisted: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    asked: list[dict[str, Any]] = []
+    """Its thread can start late, or pause between any two readings of the clock."""
+    ends_at: list[float] = []
 
-    class LateThread(threading.Thread):
-        def run(self) -> None:
-            clock.now += 8
-            super().run()
+    def reading_takes_a_second() -> float:
+        clock.now += 1
+        return clock.now
 
-    def chart(**kwargs: Any) -> Visualization:
-        deadline.check()  # What every model call does first.
-        asked.append(kwargs)
+    def chart(**_kwargs: Any) -> Visualization:
+        left = deadline.remaining()
+        assert left is not None
+        ends_at.append(clock.now + left)
         return Visualization()
 
-    monkeypatch.setattr(threading, "Thread", LateThread)
+    monkeypatch.setattr(clock, "monotonic", reading_takes_a_second)
     monkeypatch.setattr(router, "analyze_and_visualize", chart)
+    slot = _slot(None, clock.now, 8.0)
 
-    assert _charts_event(_slot(None, clock.now, 8.0)) == PLAIN_TABLE
-    assert asked == []
+    assert _charts_event(slot) == PLAIN_TABLE
+    assert ends_at == [slot.deadline_at]
 
 
 @pytest.mark.parametrize(
