@@ -26,10 +26,15 @@ import pandas as pd
 import psycopg
 import pytest
 from psycopg.rows import tuple_row
+from pytest import MonkeyPatch
 
 from auto_ontology.catalog.constants import TableTypes
 from auto_ontology.catalog.extract import data_for_populate_tabular
-from auto_ontology.connectors.postgres import PostgresDatabase, _fetch_frame
+from auto_ontology.connectors.postgres import (
+    PostgresDatabase,
+    _fetch_frame,
+    _parse_schemas_from_url,
+)
 from auto_ontology.connectors.registry import create_connector
 
 logger = logging.getLogger(__name__)
@@ -630,3 +635,493 @@ def test_read_only_reads_and_does_not_leak_onto_the_pool(
     rows = pagila.execute("SELECT count(*) AS n FROM actor", read_only=True)
     assert int(rows.n.iloc[0]) > 0
     assert pagila.execute("SHOW transaction_read_only").iloc[0, 0] == "off"
+
+
+# ----------------------------------------------------------------------------
+# Schema allowlist parsing, UI enumeration, and introspection filtering
+# ----------------------------------------------------------------------------
+
+
+def test_parse_schemas_from_url_extracts_and_strips_param() -> None:
+    schemas, clean_url = _parse_schemas_from_url(
+        "postgresql://user:pass@localhost:5432/db?schemas=test"
+    )
+
+    assert schemas == ["test"]
+    assert clean_url == "postgresql://user:pass@localhost:5432/db"
+
+
+def test_parse_schemas_from_url_handles_multiple_values_and_preserves_other_params() -> (
+    None
+):
+    schemas, clean_url = _parse_schemas_from_url(
+        "postgresql://user:pass@localhost:5432/db"
+        "?sslmode=require&schemas= public , analytics &connect_timeout=5"
+    )
+
+    assert schemas == ["public", "analytics"]
+    assert (
+        clean_url
+        == "postgresql://user:pass@localhost:5432/db?sslmode=require&connect_timeout=5"
+    )
+
+
+def test_parse_schemas_from_url_supports_repeated_schemas_params() -> None:
+    schemas, clean_url = _parse_schemas_from_url(
+        "postgresql://user:pass@localhost:5432/db?schemas=public&schemas=analytics"
+    )
+
+    assert schemas == ["public", "analytics"]
+    assert clean_url == "postgresql://user:pass@localhost:5432/db"
+
+
+def test_parse_schemas_from_url_strips_empty_schemas_param() -> None:
+    schemas, clean_url = _parse_schemas_from_url(
+        "postgresql://user:pass@localhost:5432/db?schemas= , &sslmode=require"
+    )
+
+    assert schemas is None
+    assert clean_url == "postgresql://user:pass@localhost:5432/db?sslmode=require"
+
+
+def test_parse_schemas_from_url_returns_original_when_absent() -> None:
+    url = "postgresql://user:pass@localhost:5432/db?sslmode=require"
+
+    schemas, clean_url = _parse_schemas_from_url(url)
+
+    assert schemas is None
+    assert clean_url == url
+
+
+def test_parse_schemas_from_url_preserves_percent_encoded_spaces() -> None:
+    schemas, clean_url = _parse_schemas_from_url(
+        "postgresql://user:pass@localhost:5432/db"
+        "?schemas=public&options=-c%20statement_timeout%3D5000"
+    )
+
+    assert schemas == ["public"]
+    assert (
+        clean_url
+        == "postgresql://user:pass@localhost:5432/db?options=-c%20statement_timeout%3D5000"
+    )
+
+
+@pytest.mark.parametrize(
+    ("raw_url", "expected_url"),
+    [
+        (
+            "postgresql:///pagila?schemas=analytics",
+            "postgresql:///pagila",
+        ),
+        (
+            "postgres:///pagila?schemas=analytics&sslmode=require",
+            "postgres:///pagila?sslmode=require",
+        ),
+        (
+            "postgresql://?host=/var/run/postgresql&schemas=public,analytics",
+            "postgresql://?host=/var/run/postgresql",
+        ),
+        (
+            "postgres://?host=/tmp&schemas=analytics",
+            "postgres://?host=/tmp",
+        ),
+    ],
+)
+def test_parse_schemas_from_url_preserves_empty_host_prefix(
+    raw_url: str, expected_url: str
+) -> None:
+    schemas, clean_url = _parse_schemas_from_url(raw_url)
+
+    assert schemas is not None
+    assert clean_url == expected_url
+
+
+def _stub_pool_and_execute(
+    monkeypatch: MonkeyPatch,
+    *,
+    return_frame: pd.DataFrame | None = None,
+) -> tuple[list[str], list[tuple[str, list[Any] | None]]]:
+    """Capture ConnectionPool DSNs and PostgresDatabase.execute calls."""
+    pool_dsns: list[str] = []
+    executed: list[tuple[str, list[Any] | None]] = []
+
+    class _FakePool:
+        check_connection = staticmethod(lambda conn: None)
+
+        def __init__(self, dsn: str, **kwargs: Any) -> None:
+            pool_dsns.append(dsn)
+            self.closed = False
+
+        def close(self) -> None:
+            self.closed = True
+
+    def fake_execute(
+        self: PostgresDatabase,
+        sql: str,
+        parameters: list[Any] | None = None,
+        *,
+        timeout_s: float | None = None,
+        read_only: bool = False,
+    ) -> pd.DataFrame:
+        executed.append((sql, parameters))
+        if sql.strip() == "SELECT current_database()":
+            return pd.DataFrame([["pagila"]])
+        return return_frame if return_frame is not None else pd.DataFrame()
+
+    monkeypatch.setattr("auto_ontology.connectors.postgres.ConnectionPool", _FakePool)
+    monkeypatch.setattr(PostgresDatabase, "execute", fake_execute)
+    return pool_dsns, executed
+
+
+def test_init_strips_schemas_from_pool_dsn_and_prefers_explicit_list(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    pool_dsns, _ = _stub_pool_and_execute(monkeypatch)
+
+    from_url = PostgresDatabase(
+        "postgresql://user:pass@localhost:5432/pagila?schemas=public,analytics"
+    )
+    assert pool_dsns[-1] == "postgresql://user:pass@localhost:5432/pagila"
+    assert from_url._connection_string == "postgresql://user:pass@localhost:5432/pagila"
+    assert from_url._schemas == ["public", "analytics"]
+
+    overridden = PostgresDatabase(
+        "postgresql://user:pass@localhost:5432/pagila?schemas=public",
+        schemas=["analytics"],
+    )
+    assert overridden._schemas == ["analytics"]
+
+    blank_override = PostgresDatabase(
+        "postgresql://user:pass@localhost:5432/pagila?schemas=public",
+        schemas=["  ", ""],
+    )
+    assert blank_override._schemas == ["public"]
+
+
+@pytest.mark.parametrize(
+    ("method_name", "expected_column"),
+    [
+        ("get_tables", "n.nspname"),
+        ("get_columns", "n.nspname"),
+        ("get_views", "v.table_schema"),
+        ("get_pks", "ns.nspname"),
+        ("get_fks", "src_ns.nspname"),
+    ],
+)
+def test_introspection_queries_push_down_schema_allowlist(
+    monkeypatch: MonkeyPatch,
+    method_name: str,
+    expected_column: str,
+) -> None:
+    _, executed = _stub_pool_and_execute(monkeypatch)
+    database = PostgresDatabase(
+        "postgresql://user:pass@localhost:5432/pagila",
+        schemas=["analytics", "reporting"],
+    )
+    executed.clear()
+
+    getattr(database, method_name)()
+
+    assert len(executed) == 1
+    sql, params = executed[0]
+    assert f"AND {expected_column} = ANY(%s)" in sql
+    assert params == [["analytics", "reporting"]]
+
+
+def test_introspection_queries_omit_schema_filter_when_unset(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    _, executed = _stub_pool_and_execute(monkeypatch)
+    database = PostgresDatabase("postgresql://user:pass@localhost:5432/pagila")
+    executed.clear()
+
+    for method_name in ("get_tables", "get_columns", "get_views", "get_pks", "get_fks"):
+        getattr(database, method_name)()
+
+    assert len(executed) == 5
+    for sql, params in executed:
+        assert "ANY(%s)" not in sql
+        assert params is None
+
+
+@pytest.mark.parametrize("schemas", [["analytics"], None])
+def test_introspection_queries_pass_psycopg_placeholder_parsing(
+    monkeypatch: MonkeyPatch,
+    schemas: list[str] | None,
+) -> None:
+    """Parameterized queries must not contain unescaped ``%`` literals (e.g. LIKE ``%``)."""
+    from psycopg._queries import PostgresQuery
+
+    _, executed = _stub_pool_and_execute(monkeypatch)
+    database = PostgresDatabase(
+        "postgresql://user:pass@localhost:5432/pagila",
+        schemas=schemas,
+    )
+    executed.clear()
+
+    for method_name in (
+        "get_schemas",
+        "get_tables",
+        "get_columns",
+        "get_views",
+        "get_pks",
+        "get_fks",
+    ):
+        getattr(database, method_name)()
+
+    transformer = psycopg.adapt.Transformer()
+    for sql, params in executed:
+        PostgresQuery(transformer).convert(sql, params)
+
+
+def test_get_schemas_lists_accessible_user_schemas_ignoring_allowlist(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    _, executed = _stub_pool_and_execute(
+        monkeypatch,
+        return_frame=pd.DataFrame({"schema_name": ["analytics", "public"]}),
+    )
+    database = PostgresDatabase(
+        "postgresql://user:pass@localhost:5432/pagila",
+        schemas=["analytics"],
+    )
+    executed.clear()
+
+    schemas = database.get_schemas()
+
+    assert schemas == ["analytics", "public"]
+    assert len(executed) == 1
+    sql, params = executed[0]
+    assert "pg_namespace" in sql
+    assert "has_schema_privilege(oid, 'USAGE')" in sql
+    assert "ANY(%s)" not in sql
+    assert params is None
+
+
+@pytest.mark.parametrize("scheme", ["postgresql", "postgres"])
+def test_registry_forwards_schemas_to_postgres_connector(
+    monkeypatch: MonkeyPatch, scheme: str
+) -> None:
+    _stub_pool_and_execute(monkeypatch)
+
+    connector = create_connector(
+        f"{scheme}://user:pass@localhost:5432/pagila",
+        schemas=["analytics"],
+    )
+
+    assert isinstance(connector, PostgresDatabase)
+    assert connector._schemas == ["analytics"]
+
+
+def test_live_schema_allowlist_scopes_pagila_introspection(
+    pagila: PostgresDatabase,
+) -> None:
+    if not os.environ.get("POSTGRES_USER"):
+        pytest.skip("POSTGRES_* not set")
+    assert set(pagila.get_schemas()) >= {"public", "analytics"}
+
+    scoped = create_connector(_admin_dsn("pagila"), schemas=["analytics"])
+    url_scoped = create_connector(f"{_admin_dsn('pagila')}?schemas=analytics")
+    try:
+        for connector in (scoped, url_scoped):
+            tables = connector.get_tables()
+            columns = connector.get_columns()
+            pks = connector.get_pks()
+            fks = connector.get_fks()
+            assert set(tables.table_schema) == {"analytics"}
+            assert set(columns.table_schema) == {"analytics"}
+            assert set(pks.table_schema) <= {"analytics"}
+            assert set(fks.table_schema) == {"analytics"}
+    finally:
+        scoped.close()
+        url_scoped.close()
+
+
+# ----------------------------------------------------------------------------
+# Redshift speaks the Postgres wire protocol and keeps pg_constraint, but its
+# parser predates LATERAL. The key queries must stay inside what both accept.
+# ----------------------------------------------------------------------------
+
+
+def _key_query_sql(method: str) -> str:
+    """The SQL a key-introspection method sends, captured without a database."""
+    sent: list[str] = []
+    connector = PostgresDatabase.__new__(PostgresDatabase)
+    connector.execute = lambda sql, *a, **k: sent.append(sql)  # type: ignore[method-assign]
+    getattr(connector, method)()
+    assert len(sent) == 1
+    return " ".join(sent[0].split()).upper()
+
+
+@pytest.mark.parametrize("method", ["get_pks", "get_fks"])
+def test_key_queries_avoid_lateral_for_redshift(method: str) -> None:
+    sql = _key_query_sql(method)
+    assert "LATERAL" not in sql
+    assert "WITH ORDINALITY" not in sql
+    assert "GENERATE_SERIES(1, CURRENT_SETTING('MAX_INDEX_KEYS')::INT)" in sql
+
+
+_WIDE_KEY_DDL = """
+CREATE TABLE wide (
+    c1 int, c2 int, c3 int, c4 int, c5 int,
+    PRIMARY KEY (c5, c3, c1, c4, c2)
+);
+CREATE TABLE wide_ref (
+    r1 int, r2 int, r3 int, r4 int, r5 int,
+    FOREIGN KEY (r1, r2, r3, r4, r5) REFERENCES wide (c5, c3, c1, c4, c2)
+);
+"""
+
+
+def test_wide_composite_key_keeps_declared_order(fk_shapes_db: str) -> None:
+    """Every key position survives the subscript join, in declared order, and
+    each referencing column pairs with the referenced column at its position."""
+    with psycopg.connect(_admin_dsn(fk_shapes_db), autocommit=True) as conn:
+        conn.execute("CREATE SCHEMA wk")
+        conn.execute("SET search_path TO wk")
+        conn.execute(_WIDE_KEY_DDL)
+    connector = create_connector(_admin_dsn(fk_shapes_db))
+    try:
+        pks = connector.get_pks()
+        wide = pks[(pks.table_schema == "wk") & (pks.table_name == "wide")]
+        assert wide[["column_name", "ordinal_position"]].values.tolist() == [
+            ["c5", 1],
+            ["c3", 2],
+            ["c1", 3],
+            ["c4", 4],
+            ["c2", 5],
+        ]
+        fks = connector.get_fks()
+        ref = fks[(fks.table_schema == "wk") & (fks.table_name == "wide_ref")]
+        assert sorted(ref[["column_name", "referenced_column"]].values.tolist()) == [
+            ["r1", "c5"],
+            ["r2", "c3"],
+            ["r3", "c1"],
+            ["r4", "c4"],
+            ["r5", "c2"],
+        ]
+    finally:
+        connector.close()
+        with psycopg.connect(_admin_dsn(fk_shapes_db), autocommit=True) as conn:
+            conn.execute("DROP SCHEMA wk CASCADE")
+
+
+# ----------------------------------------------------------------------------
+# Relations an extension owns are server telemetry, not business tables.
+# ----------------------------------------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def extension_db() -> Iterator[str]:
+    """A scratch database with pg_stat_statements installed in ``public``."""
+    if not os.environ.get("POSTGRES_USER"):
+        pytest.skip("POSTGRES_* not set")
+    name = f"ext_views_{uuid.uuid4().hex[:8]}"
+    maintenance = os.environ.get("POSTGRES_DATABASE", "postgres")
+    try:
+        admin = psycopg.connect(_admin_dsn(maintenance), autocommit=True)
+    except Exception as exc:  # noqa: BLE001 — any failure means "no fixture DB"
+        pytest.skip(f"postgres not reachable: {exc}")
+    with admin:
+        try:
+            admin.execute(f'CREATE DATABASE "{name}"')
+            with psycopg.connect(_admin_dsn(name), autocommit=True) as scratch:
+                try:
+                    scratch.execute("CREATE EXTENSION pg_stat_statements")
+                except (
+                    psycopg.errors.FeatureNotSupported,
+                    psycopg.errors.InsufficientPrivilege,
+                    psycopg.errors.ObjectNotInPrerequisiteState,
+                    psycopg.errors.UndefinedFile,
+                ):
+                    pytest.skip("pg_stat_statements is not installed")
+                scratch.execute("CREATE TABLE orders (id int PRIMARY KEY)")
+                scratch.execute("CREATE VIEW big_orders AS SELECT id FROM orders")
+                # Extension-owned members of the other kinds: a table stays (it
+                # can be a join target, like PostGIS's spatial_ref_sys), a
+                # materialized view goes with the extension's views.
+                scratch.execute("CREATE TABLE ext_table (id int)")
+                scratch.execute(
+                    "ALTER EXTENSION pg_stat_statements ADD TABLE ext_table"
+                )
+                scratch.execute(
+                    "CREATE MATERIALIZED VIEW ext_matview AS SELECT 1 AS id"
+                )
+                scratch.execute(
+                    "ALTER EXTENSION pg_stat_statements ADD MATERIALIZED VIEW ext_matview"
+                )
+            yield name
+        finally:
+            admin.execute(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
+
+
+def test_extension_views_are_not_catalogued(extension_db: str) -> None:
+    connector = create_connector(_admin_dsn(extension_db))
+    try:
+        tables = connector.get_tables()
+        columns = connector.get_columns()
+        views = connector.get_views()
+    finally:
+        connector.close()
+    assert sorted(tables.table_name) == ["big_orders", "ext_table", "orders"]
+    assert set(columns.table_name) == {"big_orders", "ext_table", "orders"}
+    assert list(views.table_name) == ["big_orders"]
+
+
+def test_unindexed_probes_preserve_sampling_and_rare_key_evidence(
+    pagila: PostgresDatabase,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    from auto_ontology.semantic import visit_enter
+    from auto_ontology.semantic.fk_values import containment
+
+    table = "probe_" + uuid.uuid4().hex
+    qualified = pagila.qualify("public", table)
+    # Isolate the per-compilation budget from other uses of the Pagila fixture.
+    breaker = visit_enter._SamplingCircuitBreaker()
+    monkeypatch.setattr(visit_enter, "_sampling_breaker", breaker)
+    monkeypatch.setattr(visit_enter, "_MAX_PROBE_TIMEOUTS", 3)
+    pagila.execute(
+        f"CREATE TABLE {qualified} AS SELECT i % 2 AS flag, i % 3 AS status, "
+        "CASE WHEN i = 1000000 THEN 'rare' "
+        "ELSE 'common' END AS label, 'late' AS late FROM generate_series(1, 1000000) AS i"
+    )
+    try:
+        # The exact ordered probe includes the lone value beyond the first sample.
+        exact = visit_enter.probe_ascending_distinct_values(
+            pagila, "public", table, "label"
+        )
+        assert exact == ["common", "rare"]
+        assert containment(["rare"], exact, limit=20) == 1
+        # A fresh run cannot use the exact key result from the control.
+        breaker.reset(pagila.database_name)
+        # Force three real server cancellations independently of scan speed.
+        # The second session releases the lock before the sibling read.
+        with (
+            psycopg.connect(_admin_dsn(pagila.database_name)) as blocker,
+            monkeypatch.context() as short_timeout,
+        ):
+            blocker.execute(f"LOCK TABLE {qualified} IN ACCESS EXCLUSIVE MODE")
+            short_timeout.setattr(visit_enter, "_PROFILING_QUERY_TIMEOUT_SECONDS", 0.05)
+            for column in ("label", "flag", "status"):
+                assert (
+                    visit_enter.probe_ascending_distinct_values(
+                        pagila, "public", table, column
+                    )
+                    is None
+                )
+        skipped = visit_enter.probe_ascending_distinct_values(
+            pagila, "public", table, "late"
+        )
+        assert skipped is None
+        assert containment(["rare"], skipped, limit=20) is None
+        assert not breaker.is_open(pagila)
+        assert not visit_enter.execute_capped(
+            pagila, "SELECT * FROM public.actor LIMIT 10"
+        ).empty
+        breaker.report_probes(pagila.database_name)
+        assert "StatementTimeout" in caplog.text
+        assert "probe timeout budget exhausted" in caplog.text
+    finally:
+        pagila.execute(f"DROP TABLE {qualified}")

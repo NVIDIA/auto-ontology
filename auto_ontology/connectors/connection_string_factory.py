@@ -438,4 +438,78 @@ def build_connection_string(connection: Mapping[str, Any]) -> str:
             url += f"?{'&'.join(params)}"
         return url
 
+    if conn_type == "odbc":
+        # A DSN, or a driver name plus driver-specific attributes. Everything in
+        # ``attributes`` (Server, Port, Database, ...) goes to the ODBC driver
+        # verbatim; the password is only ever carried in the URL's userinfo.
+        dsn = str(connection.get("dsn") or "").strip()
+        filedsn = str(connection.get("filedsn") or "").strip()
+        driver = str(connection.get("driver") or "").strip()
+        if sum(1 for value in (dsn, filedsn, driver) if value) != 1:
+            raise ValueError(
+                "ODBC connection needs exactly one of 'dsn', 'filedsn' or 'driver'"
+            )
+        if dsn:
+            params = [f"dsn={_enc(dsn)}"]
+        elif filedsn:
+            params = [f"filedsn={_enc(filedsn)}"]
+        else:
+            params = [f"driver={_enc(driver)}"]
+        attributes = connection.get("attributes") or {}
+        if isinstance(attributes, str):
+            # The form's textarea: one KEY=VALUE per line, blank lines ignored.
+            pairs = []
+            for line in attributes.splitlines():
+                if line.strip():
+                    name, separator, value = line.partition("=")
+                    if not separator or not name.strip():
+                        raise ValueError(
+                            f"ODBC attribute {line.strip()!r} is not KEY=VALUE"
+                        )
+                    pairs.append((name.strip(), value.strip()))
+        elif isinstance(attributes, Mapping):
+            pairs = [(str(name), str(value)) for name, value in attributes.items()]
+        else:
+            raise ValueError("ODBC 'attributes' must be KEY=VALUE lines or an object")
+        # Imported here: the odbc module is only needed for ODBC connections.
+        from auto_ontology.connectors.odbc import (
+            FORM_OWNED_PARAMS,
+            validate_attribute_name,
+        )
+
+        for name, value in pairs:
+            if name.lower() in ("pwd", "password"):
+                raise ValueError(
+                    "Set the ODBC password in 'password', not 'attributes'"
+                )
+            if name.lower() in ("uid", "user"):
+                # A second UID= would compete with the user field's, and the
+                # driver picks one: maybe not the user the form shows.
+                raise ValueError("Set the ODBC user in 'user', not 'attributes'")
+            if name.lower() in FORM_OWNED_PARAMS:
+                raise ValueError(
+                    f"Set the ODBC {name!r} in its own field, not 'attributes'"
+                )
+            validate_attribute_name(name)
+            params.append(f"{_enc(name)}={_enc(value)}")
+        # The connection's identity is its ``database``; the connector reports it
+        # as its database name so SQL routes to the right connection.
+        database = str(connection.get("database") or "").strip()
+        if database:
+            params.append(f"metadata_database={_enc(database)}")
+        catalog = str(connection.get("catalog") or "").strip()
+        if catalog:
+            params.append(f"catalog={_enc(catalog)}")
+        dialect = str(connection.get("dialect") or "").strip()
+        if dialect:
+            params.append(f"dialect={_enc(dialect)}")
+        user = str(connection.get("user") or "").strip()
+        password = str(connection.get("password") or "")
+        # Either may be given alone: a DSN can supply the user name while the
+        # form supplies only the password, which must not be dropped.
+        userinfo = ""
+        if user or password:
+            userinfo = _enc(user) + (f":{_enc(password)}" if password else "") + "@"
+        return f"odbc://{userinfo}/?{'&'.join(params)}"
+
     raise ValueError(f"Unsupported connection type: {conn_type!r}")

@@ -12,6 +12,7 @@ to each other.** It is a wrong answer that looks completely reasonable — a joi
 
 from __future__ import annotations
 
+import json
 import os
 from typing import Any
 import uuid
@@ -21,6 +22,7 @@ import pytest
 pytest.importorskip("sqlalchemy")
 
 from sqlalchemy import func, select  # noqa: E402
+from sqlalchemy.dialects.postgresql import insert  # noqa: E402
 
 from auto_ontology.dal import attributes as a  # noqa: E402
 from auto_ontology.dal import datasources as d  # noqa: E402
@@ -278,6 +280,233 @@ def test_a_join_on_padded_values_is_marked_to_trim(world) -> None:
     hops = a.find_join_path(world.columns["m_cast.pid"], world.columns["person.pid"])
 
     assert [hop["trim"] for hop in hops] == [True]
+
+
+def _superstore_keys(world: World, constraint_name: str | None = "fk_1") -> None:
+    """``orders`` declares ``(product_id, region) REFERENCES product``; the
+    route crosses it over ``product_id`` alone, as a semantic FK."""
+    world.table("product", pk=["product_id", "region"])
+    world.column("product", "product_id", 1)
+    world.column("product", "region", 2)
+    world.table("orders")
+    world.column("orders", "product_id", 1)
+    world.column("orders", "region", 2)
+    world.attribute("product-id", owner="product.product_id")
+    world.references("orders.product_id", "product-id")
+    for name in ("product_id", "region"):
+        _declare_fk(world, f"orders.{name}", f"product.{name}", constraint_name)
+
+
+def _declare_fk(world: World, source: str, target: str, *names: str | None) -> None:
+    """A declared foreign-key pair, belonging to each named constraint."""
+    pair = {
+        "source_column_id": world.columns[source],
+        "target_column_id": world.columns[target],
+    }
+    store().query_write(
+        insert(s.column__foreign_key).values(**pair).on_conflict_do_nothing()
+    )
+    for name in names:
+        if name:
+            _link(s.column__foreign_key_constraint, **pair, constraint_name=name)
+
+
+def test_a_hop_over_a_declared_composite_key_carries_its_other_columns(
+    world: World,
+) -> None:
+    _superstore_keys(world)
+
+    hops = a.find_join_path(
+        world.columns["orders.product_id"], world.columns["product.product_id"]
+    )
+
+    assert [hop["also"] for hop in hops] == [
+        [
+            {
+                "source_column": "region",
+                "source_type": "",
+                "target_column": "region",
+                "target_type": "",
+                "trim": False,
+            }
+        ]
+    ]
+
+
+def test_a_route_crossing_a_composite_key_backwards_is_oriented_too(
+    world: World,
+) -> None:
+    _superstore_keys(world)
+
+    hops = a.find_join_path(
+        world.columns["product.product_id"], world.columns["orders.product_id"]
+    )
+
+    assert [(h["source_table"], h["also"][0]["source_column"]) for h in hops] == [
+        ("product", "region")
+    ]
+
+
+def test_unnamed_foreign_key_pairs_are_not_taken_for_one_key(world: World) -> None:
+    """Two keys to one table (``from_airport``, ``to_airport``) look the same
+    as one composite key unless the source names the constraint."""
+    _superstore_keys(world, constraint_name=None)
+
+    hops = a.find_join_path(
+        world.columns["orders.product_id"], world.columns["product.product_id"]
+    )
+
+    assert hops and all("also" not in hop for hop in hops)
+
+
+def _flights_to_airports(world: World) -> None:
+    """``flights`` declares two keys onto ``airports (code, region)``:
+    ``fk_origin (origin_code, region)`` and ``fk_dest (dest_code, region)``,
+    which share the ``region`` pair."""
+    world.table("airports", pk=["code", "region"])
+    world.column("airports", "code", 1)
+    world.column("airports", "region", 2)
+    world.table("flights")
+    for position, name in enumerate(("origin_code", "dest_code", "region"), 1):
+        world.column("flights", name, position)
+    world.attribute("airport-code", owner="airports.code")
+    world.references("flights.origin_code", "airport-code")
+    world.references("flights.dest_code", "airport-code")
+    _declare_fk(world, "flights.origin_code", "airports.code", "fk_origin")
+    _declare_fk(world, "flights.dest_code", "airports.code", "fk_dest")
+    _declare_fk(world, "flights.region", "airports.region", "fk_origin", "fk_dest")
+
+
+def _other_pairs(world: World) -> dict[str, list[str]]:
+    """Each flights column's crossing onto airports, and the key columns it adds."""
+    found = a._composite_key_pairs({world.tables["flights"], world.tables["airports"]})
+    target = {"origin_code": "code", "dest_code": "code", "region": "region"}
+    return {
+        source: [
+            p["source_column"]
+            for p in found.get(
+                (world.columns[f"flights.{source}"], world.columns[f"airports.{t}"]),
+                [],
+            )
+        ]
+        for source, t in target.items()
+    }
+
+
+def test_two_keys_sharing_a_pair_each_join_on_their_own_columns(
+    world: World,
+) -> None:
+    """Each key's own pair adds the shared region; the shared pair, which
+    cannot say which key it means, adds neither key's code."""
+    _flights_to_airports(world)
+
+    assert _other_pairs(world) == {
+        "origin_code": ["region"],
+        "dest_code": ["region"],
+        "region": [],
+    }
+
+
+def test_a_pair_also_in_a_one_column_key_keeps_its_one_column_join(
+    world: World,
+) -> None:
+    """``fk_x (x)`` and ``fk_xy (x, y)``: a join over x alone may be fk_x's,
+    which A = (1, NULL), B = (1, 2) satisfies but ``AND a.y = b.y`` does not."""
+    world.table("b", pk=["x"])
+    world.column("b", "x", 1)
+    world.column("b", "y", 2)
+    world.table("a")
+    world.column("a", "x", 1)
+    world.column("a", "y", 2)
+    _declare_fk(world, "a.x", "b.x", "fk_x", "fk_xy")
+    _declare_fk(world, "a.y", "b.y", "fk_xy")
+
+    found = a._composite_key_pairs({world.tables["a"], world.tables["b"]})
+
+    assert (world.columns["a.x"], world.columns["b.x"]) not in found
+    assert [
+        p["source_column"] for p in found[(world.columns["a.y"], world.columns["b.y"])]
+    ] == ["x"]
+
+
+def test_ingest_keeps_both_keys_that_share_a_pair(world: World) -> None:
+    import pandas as pd
+
+    from auto_ontology.catalog.store import schemas as store_schemas
+
+    world.table("airports", pk=["code", "region"])
+    world.column("airports", "code", 1)
+    world.column("airports", "region", 2)
+    world.table("flights")
+    for position, name in enumerate(("origin_code", "dest_code", "region"), 1):
+        world.column("flights", name, position)
+
+    def ingest(keys: dict[str, list[tuple[str, str]]]) -> None:
+        rows = [
+            {
+                "table_schema": "public",
+                "table_name": "flights",
+                "column_name": source,
+                "referenced_schema": "public",
+                "referenced_table": "airports",
+                "referenced_column": target,
+                "constraint_name": name,
+            }
+            for name, pairs in keys.items()
+            for source, target in pairs
+        ]
+        store_schemas.add_fks(
+            pd.DataFrame(rows), pd.Timestamp.now(tz="UTC"), f"{world.prefix}-shopdb"
+        )
+
+    def keys() -> dict[str, list[str]]:
+        return {
+            tuple(p["source_column"] for p in key["pairs"])[0]: [
+                p["source_column"] for p in key["pairs"]
+            ]
+            for key in d.fetch_composite_foreign_keys([world.tables["flights"]])
+        }
+
+    origin = [("origin_code", "code"), ("region", "region")]
+    dest = [("dest_code", "code"), ("region", "region")]
+    ingest({"fk_origin": origin, "fk_dest": dest})
+    assert keys() == {
+        "origin_code": ["origin_code", "region"],
+        "dest_code": ["dest_code", "region"],
+    }
+
+    # The warehouse dropped fk_dest: region keeps only fk_origin's name.
+    ingest({"fk_origin": origin})
+    assert keys() == {"origin_code": ["origin_code", "region"]}
+
+
+def test_the_rendered_predicates_of_two_keys_sharing_a_pair(world: World) -> None:
+    _flights_to_airports(world)
+    found = a._composite_key_pairs({world.tables["flights"], world.tables["airports"]})
+
+    conditions = {
+        role: react_catalog._hop_text(
+            {
+                "source_schema": "public",
+                "source_table": "flights",
+                "source_column": role,
+                "target_schema": "public",
+                "target_table": "airports",
+                "target_column": "code",
+                "also": found[
+                    (world.columns[f"flights.{role}"], world.columns["airports.code"])
+                ],
+            }
+        )
+        for role in ("origin_code", "dest_code")
+    }
+
+    assert conditions == {
+        "origin_code": "public.flights.origin_code = public.airports.code "
+        "AND public.flights.region = public.airports.region",
+        "dest_code": "public.flights.dest_code = public.airports.code "
+        "AND public.flights.region = public.airports.region",
+    }
 
 
 def test_a_hop_carries_each_sides_data_type(world) -> None:
@@ -1229,6 +1458,21 @@ def test_unlinked_excludes_columns_with_either_link(world) -> None:
     assert names == {"name", "plain"}
 
 
+def test_dual_role_column_does_not_get_an_unmatched_attribute(world: World) -> None:
+    from auto_ontology.semantic.unmatched_fks import attach_unmatched_fk_columns
+
+    world.table("zones")
+    world.column("zones", "name")
+    world.table("sessions")
+    world.column("sessions", "name")
+    world.attribute("zone-key", owner="zones.name")
+    world.attribute("login-zone", owner="sessions.name")
+    world.references("sessions.name", "zone-key")
+    database = f"{world.prefix}-shopdb"
+    assert not a.find_unlinked_fk_columns(database)
+    assert attach_unmatched_fk_columns(database) == 0
+
+
 def test_unlinked_reports_a_declared_fk_target_when_there_is_one(world) -> None:
     world.table("customers")
     world.column("customers", "id")
@@ -1272,6 +1516,56 @@ def test_unlinked_carries_the_columns_stored_distinct_values(world) -> None:
     assert row["distinct_values"] == "[1001, 1002]"
     assert row["data_type"] == "integer"
     assert row["schema_name"] == "public"
+
+
+def test_key_probe_only_replaces_evidence_after_a_successful_read(world: World) -> None:
+    from unittest.mock import MagicMock, patch
+
+    import pandas as pd
+    from auto_ontology.semantic import semantic_fk, visit_enter
+
+    database = f"{world.prefix}-shopdb"
+    table_id = world.table("orders")
+    for pos, name in enumerate("abcdefgh", 1):
+        world.column(
+            "orders",
+            name,
+            pos,
+            is_unique=True,
+            distinct_values="[777]",
+            sample_values="[42]",
+        )
+    target = world.attribute("g", owner="orders.g")
+    connector = MagicMock(dialect="postgres", database_name=database)
+    connector.qualify.return_value = "public.orders"
+    connector.execute.side_effect = [
+        pd.DataFrame({"id": [1]}),
+        pd.DataFrame(),
+        TimeoutError("cancelled"),
+        TimeoutError("cancelled"),
+        TimeoutError("cancelled"),
+    ]
+    with (
+        patch.object(
+            visit_enter, "_sampling_breaker", visit_enter._SamplingCircuitBreaker()
+        ),
+        patch.object(visit_enter, "_MAX_PROBE_TIMEOUTS", 3),
+    ):
+        visit_enter._store_key_distinct_values(
+            {"id": table_id, "schema_name": "public", "name": "orders"},
+            connector,
+            set("abcdefg"),
+        )
+        keys = semantic_fk._KeyIndex(database, connector)
+        assert keys.values(target) == [777]  # kept, and still compared
+    assert connector.execute.call_count == 5
+    rows = {r["name"]: r for r in a.find_unlinked_fk_columns(database)}
+    assert rows["a"]["distinct_values"] == "[1]"
+    assert rows["b"]["distinct_values"] is None  # successful empty read
+    assert rows["c"]["distinct_values"] == "[777]"  # timed out
+    assert rows["f"]["distinct_values"] == "[777]"  # budget exhausted
+    assert rows["h"]["distinct_values"] == "[777]"  # not requested
+    assert all(r["sample_values"] == "[42]" for r in rows.values())
 
 
 def _mark_not_useful(column: str, world: World) -> None:
@@ -1385,11 +1679,14 @@ def test_value_key_candidates_scope_to_one_database(world) -> None:
     world.database("otherdb")
     world.table("there", database="otherdb")
     world.column("there", "id")
-    world.attribute("there-id", owner="there.id")
+    attribute = world.attribute("there-id", owner="there.id")
     _mark_unique("there.id", world, None)
+    world.table("here")
+    local = world.column("here", "id", is_unique=False)
+    _link(s.column__has_attribute, column_id=local, attribute_id=attribute)
 
     assert a.fetch_value_key_candidates(f"{world.prefix}-shopdb") == []
-    assert len(a.fetch_value_key_candidates(f"{world.prefix}-otherdb")) == 1
+    (row,) = a.fetch_value_key_candidates(f"{world.prefix}-otherdb")
 
 
 # --------------------------------------------------------------------------
@@ -1406,6 +1703,30 @@ def _keyed_table(world, name: str, pk: list[str] | None = None) -> str:
     _link(s.table__term, table_id=world.tables[name], term_id=term_id)
     _link(s.column_attribute__term, attribute_id=attribute_id, term_id=term_id)
     return world.tables[name]
+
+
+@pytest.mark.parametrize("skipped", ["clients", "crm_accounts"])
+def test_skipped_key_keeps_value_only_parent_in_shortlist(
+    world: World, skipped: str
+) -> None:
+    from unittest.mock import MagicMock, patch
+
+    from auto_ontology.semantic import extension_tables, visit_enter
+
+    database = f"{world.prefix}-shopdb"
+    for name in ("clients", "crm_accounts"):
+        table_id = _keyed_table(world, name)
+        d.store_column_distinct_values(table_id, {"id": ["ACC-001", "ACC-002"]})
+    with patch.object(
+        visit_enter, "probe_ascending_distinct_values", return_value=None
+    ):
+        visit_enter._store_key_distinct_values(
+            {"id": world.tables[skipped], "name": skipped}, MagicMock(), {"id"}
+        )
+    rows = a.fetch_extension_candidates(database)
+    child = next(r for r in rows if r["table_name"] == "crm_accounts")
+    parents = extension_tables.shortlist_parents(child, rows, {})
+    assert [r["table_name"] for r in parents] == ["clients"]
 
 
 def test_extension_candidates_are_single_key_tables_with_a_term(world) -> None:
@@ -1742,6 +2063,63 @@ def test_columns_map_is_empty_for_an_empty_list() -> None:
 # --------------------------------------------------------------------------
 # merge_semantic_fk
 # --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("change", ["stable", "moved", "shared", "declared"])
+def test_merge_requires_the_checked_owner(world: World, change: str) -> None:
+    world.table("customers")
+    original = world.column("customers", "id")
+    attr = world.attribute("customer-id", owner="customers.id")
+    world.table("orders")
+    src = world.column("orders", "buyer")
+    if change != "stable":
+        world.table("other")
+        new = world.column("other", "id")
+        if change == "declared":
+            _link(s.column__foreign_key, source_column_id=src, target_column_id=new)
+        else:
+            _link(s.column__has_attribute, column_id=new, attribute_id=attr)
+    if change == "moved":
+        store().query_write(
+            s.column__has_attribute.delete().where(
+                s.column__has_attribute.c.column_id == original
+            )
+        )
+    assert a.merge_semantic_fk(
+        src,
+        attr,
+        a.SemanticFkEvidence(method="value_confirmed", join_verified=True),
+        expected_owner=original,
+    ) == (change in {"stable", "shared"})
+    assert _semantic_fk_targets(src) == (
+        {attr} if change in {"stable", "shared"} else set()
+    )
+
+
+def test_owner_bound_fallback_requires_the_same_declarations(world: World) -> None:
+    world.table("accounts")
+    owner = world.column("accounts", "id")
+    attr = world.attribute("account-id", owner="accounts.id")
+    world.table("orders")
+    src = world.column("orders", "buyer")
+    old = world.column("accounts", "legacy")
+    other = world.column("accounts", "external")
+    _link(s.column__foreign_key, source_column_id=src, target_column_id=old)
+
+    def publish(*targets: str) -> bool:
+        return a.merge_semantic_fk(
+            src,
+            attr,
+            a.SemanticFkEvidence(method="value_confirmed", join_verified=True),
+            expected_owner=owner,
+            expected_declarations=frozenset(targets),
+        )
+
+    assert not publish(other)
+    assert not publish(old, other)
+    assert not _semantic_fk_targets(src)
+    assert publish(old)
+    assert _semantic_fk_targets(src) == {attr}
 
 
 def test_merge_semantic_fk_is_idempotent(world) -> None:
@@ -2204,3 +2582,109 @@ def test_not_useful_column_ids_returns_only_flagged_columns(world) -> None:
         [world.columns["orders.a"], world.columns["orders.b"], ""]
     )
     assert ids == {world.columns["orders.b"]}
+
+
+# --------------------------------------------------------------------------
+# Value labels reach the information view's column results
+# --------------------------------------------------------------------------
+
+
+def _column_result(world, column: str) -> str | None:
+    """The information view's line for *column*, read the way a search hit is."""
+    from auto_ontology.catalog.constants import Labels
+    from auto_ontology.dal.candidates import expand_info
+    from auto_ontology.retrieval.text_to_sql.react import information
+
+    column_id = world.columns[column]
+    hit = expand_info([{"id": column_id, "label": Labels.COLUMN}])[column_id]
+    ctx = ToolContext(connectors=[], database_name=f"{world.prefix}-shopdb")
+    return information._column_line(ctx, hit)
+
+
+def test_a_complete_list_reaches_the_information_view_whole(world) -> None:
+    tiers = [f"tier-number-{i:02d}" for i in range(25)]
+    world.table("accounts")
+    world.column(
+        "accounts",
+        "tier",
+        data_type="text",
+        sample_values=json.dumps(tiers),
+        sample_values_complete=True,
+    )
+
+    line = _column_result(world, "accounts.tier")
+
+    assert "values (all when profiled): " in line
+    assert "tier-number-24" in line  # past the 200-character clip
+
+
+def test_a_partial_list_reaches_the_information_view_labelled(world) -> None:
+    world.table("accounts")
+    world.column(
+        "accounts",
+        "city",
+        data_type="text",
+        sample_values=json.dumps(["Paris", "Lyon"]),
+        sample_values_complete=False,
+    )
+
+    assert "values (examples, not all): " in _column_result(world, "accounts.city")
+
+
+def test_a_json_columns_key_names_are_never_shown_as_all(world) -> None:
+    """A flag stored while the column was text does not carry over to JSON."""
+    world.table("accounts")
+    world.column(
+        "accounts",
+        "profile",
+        data_type="jsonb",
+        sample_values=json.dumps(["plan", "seats"]),
+        sample_values_complete=True,
+    )
+
+    assert "values (examples, not all): " in _column_result(world, "accounts.profile")
+
+
+def _stored_key_values(column_id: str) -> str | None:
+    (row,) = store().query_read(
+        select(s.catalog_column.c.distinct_values).where(
+            s.catalog_column.c.id == column_id
+        )
+    )
+    return row["distinct_values"]
+
+
+def test_a_key_tagged_pii_during_resolution_keeps_no_values(world: World) -> None:
+    from auto_ontology.semantic import semantic_fk
+
+    table_id = world.table("people")
+    column_id = world.column("people", "ssn", 1)
+    assert semantic_fk._store_key_values(table_id, column_id, "ssn", ["1"])
+    assert _stored_key_values(column_id) == '["1"]'
+
+    pii = get_or_create_tag(name=PII_TAG_NAME)
+    _link(s.tag_target, tag_id=pii["id"], column_id=column_id)
+    assert not semantic_fk._store_key_values(table_id, column_id, "ssn", ["2"])
+    assert _stored_key_values(column_id) == '["1"]'  # left to the clean-up
+
+
+def test_a_key_value_write_waits_for_a_tag_being_added(world: World) -> None:
+    """The tag is not committed when the write starts, and is still honoured."""
+    from concurrent.futures import ThreadPoolExecutor, TimeoutError
+
+    from auto_ontology.dal.session import write_transaction
+    from auto_ontology.semantic import semantic_fk
+
+    table_id = world.table("people")
+    column_id = world.column("people", "ssn", 1)
+    pii = get_or_create_tag(name=PII_TAG_NAME)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with write_transaction():
+            _link(s.tag_target, tag_id=pii["id"], column_id=column_id)
+            write = pool.submit(
+                semantic_fk._store_key_values, table_id, column_id, "ssn", ["1"]
+            )
+            with pytest.raises(TimeoutError):
+                write.result(timeout=0.5)
+        assert write.result(timeout=10) is False
+    assert _stored_key_values(column_id) is None
