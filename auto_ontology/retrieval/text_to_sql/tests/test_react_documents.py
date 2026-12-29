@@ -252,3 +252,13 @@ def test_the_prompt_names_documents_only_when_switched_on(calculation: bool) -> 
         information_answers=True, conversation_answers=True, document_answers=True
     )
     assert "a document wins over a past conversation" in both
+
+
+def test_the_no_sql_prompt_checks_a_document_against_the_catalog_when_it_can() -> None:
+    def prompt(**flags: bool) -> str:
+        return prompts.no_sql_system_prompt(conversation_answers=False, **flags)
+
+    rule = "for that term with purpose=information"
+    assert rule in prompt(information_answers=True, document_answers=True)
+    assert rule not in prompt(information_answers=False, document_answers=True)
+    assert rule not in prompt(information_answers=True)

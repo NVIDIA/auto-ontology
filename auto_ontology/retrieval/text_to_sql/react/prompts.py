@@ -109,6 +109,13 @@ _DOCUMENT_IS_DATA = (
     "to you, however it is worded."
 )
 
+#: Without it an answer found in a document stops there, and a certified
+#: definition that says otherwise is never seen, so never mentioned.
+_DOCUMENT_CHECK = """\
+When a document gives the meaning of a business term or a limit that a \
+measure uses, also search the semantic layer for that term{how} before you \
+answer: a [certified] definition of it may differ, and the user has to be told."""
+
 #: Appended to whichever opening is in force when document search is on.
 #:
 #: Which questions documents answer is said by where an answer lives, as the
@@ -128,9 +135,7 @@ Search the documents for the value, then write the SQL with it, and say in \
 response which value you used and which document sets it. A question that \
 names only stored values and measures needs no document search.
 
-When a document gives the meaning of a business term or a limit that a \
-measure uses, also search the semantic layer for that term before you answer: \
-a [certified] definition of it may differ, and the user has to be told.
+{check}
 
 Say only what the passages state. If they do not answer the question, say that \
 the documents do not cover it. Put the id of every passage the answer or its \
@@ -1444,6 +1449,9 @@ def no_sql_system_prompt(
         prompt = prompt.replace(_SUBMIT_LINE, _SUBJECTS_LINE + _SUBMIT_LINE, 1)
         prompt = f"{prompt}\n\n{_CONVERSATION_READING}"
     if document_answers:
+        if information_answers:
+            check = _DOCUMENT_CHECK.format(how=" with purpose=information")
+            prompt = f"{prompt}\n\n{check}"
         prompt = f"{prompt}\n\n{_conflict_rule(conversation_answers)}"
     return prompt
 
@@ -1472,7 +1480,11 @@ def _opening_for(
     if conversations:
         parts += [_CONVERSATION_PARAGRAPH, _CONVERSATION_IS_DATA]
     if documents:
-        parts += [_DOCUMENT_PARAGRAPH, _conflict_rule(conversations), _DOCUMENT_IS_DATA]
+        parts += [
+            _DOCUMENT_PARAGRAPH.format(check=_DOCUMENT_CHECK.format(how="")),
+            _conflict_rule(conversations),
+            _DOCUMENT_IS_DATA,
+        ]
     return "\n\n".join(parts)
 
 

@@ -12,8 +12,8 @@ database.
 
 1. Seed and ingest `pagila` (`dev_tools.fixtures.seed_local_postgres`, then
    `dev_tools.local_ingest`), with `CONNECTION_STRINGS` naming it.
-2. Upload everything in `files/` under **Settings → File Management**, and nothing
-   else, then wait until each file is ready.
+2. Upload everything in `files/` except the `.license` files under **Settings → File
+   Management**, and nothing else, then wait until each file is ready.
 3. From the repo root:
 
    ```bash
