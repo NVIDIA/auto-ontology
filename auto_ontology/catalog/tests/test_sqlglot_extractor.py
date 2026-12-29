@@ -364,3 +364,151 @@ def test_ambiguous_qualified_schema_does_not_fall_back_to_an_arbitrary_owner() -
     assert parse_query_single(sql=sql, schemas=schemas, dialects=["fabric"]) is None
     for schema in schemas.values():
         schema.get_table_node.assert_not_called()
+
+
+def test_case_distinct_columns_and_tables_keep_exact_identity() -> None:
+    """Quoted identity survives extraction; unquoted folds per dialect.
+
+    Lowercasing handed a quoted ``"Warehouse"`` read to the ``warehouse``
+    sibling column, and a join between ``"Stock"`` and ``stock`` to one
+    merged table with no join pair.
+    """
+    result = extract_tables_and_columns(
+        'SELECT s."Warehouse", t.ticker FROM shop."Stock" s '
+        'JOIN shop.stock t ON s."Id" = t.id',
+        ["postgres"],
+        {},
+    )
+    assert result.tables["shop.Stock"].columns == {"Warehouse", "Id"}
+    assert result.tables["shop.stock"].columns == {"ticker", "id"}
+    assert len(result.joins) == 1
+    join = result.joins[0]
+    assert (join.left_table, join.left_column) == ("shop.Stock", "Id")
+    assert (join.right_table, join.right_column) == ("shop.stock", "id")
+    # Unquoted mixed case folds the PostgreSQL way, table and column alike.
+    folded = extract_tables_and_columns(
+        "SELECT Ticker FROM shop.Stock", ["postgres"], {}
+    )
+    assert folded.tables["shop.stock"].columns == {"ticker"}
+
+
+def test_case_insensitive_dialects_keep_mixed_case_columns_and_joins() -> None:
+    """qualify() lowercases case-insensitive dialects; maps must agree.
+
+    Normalizing with the gate's keep-spelling rule left pre-qualify maps
+    in written case while qualify lowercased the AST, so every exact
+    lookup missed and mixed-case tables came back with no columns.
+    """
+    result = extract_tables_and_columns(
+        "SELECT s.Ticker FROM dbo.Stock S JOIN dbo.Orders o ON S.Id = o.Id",
+        ["tsql"],
+        {},
+    )
+    assert result.tables["dbo.stock"].columns == {"ticker", "id"}
+    assert result.tables["dbo.orders"].columns == {"id"}
+    assert len(result.joins) == 1
+    cte = extract_tables_and_columns(
+        "WITH Recent AS (SELECT Id FROM dbo.Stock) "
+        "SELECT r.Id FROM Recent r JOIN dbo.Orders o ON r.Id = o.Id",
+        ["duckdb"],
+        {},
+    )
+    assert set(cte.tables) == {"dbo.stock", "dbo.orders"}
+    assert len(cte.joins) == 1
+
+
+def test_star_expansion_keeps_case_distinct_sibling_columns_apart() -> None:
+    """The qualify schema dict must not fold catalog keys together."""
+    schema = MagicMock()
+    schema.columns_df = pd.DataFrame(
+        [
+            {"table_name": "stock", "column_name": "ticker"},
+            {"table_name": "stock", "column_name": "id"},
+            {"table_name": "Stock", "column_name": "Warehouse"},
+            {"table_name": "Stock", "column_name": "Id"},
+        ]
+    )
+    schema.table_exists.return_value = True
+    lower = extract_tables_and_columns(
+        "SELECT * FROM shop.stock", ["postgres"], {"shop": schema}
+    )
+    assert lower.tables["shop.stock"].columns == {"ticker", "id"}
+    quoted = extract_tables_and_columns(
+        'SELECT * FROM shop."Stock"', ["postgres"], {"shop": schema}
+    )
+    assert quoted.tables["shop.Stock"].columns == {"Warehouse", "Id"}
+
+
+def test_using_join_between_unaliased_case_distinct_tables() -> None:
+    """qualify() rejects the alias collision halfway; fallback stays exact."""
+    result = extract_tables_and_columns(
+        'SELECT "Stock"."Warehouse", stock.ticker '
+        'FROM shop."Stock" JOIN shop.stock USING (id)',
+        ["postgres"],
+        {},
+    )
+    assert len(result.joins) == 1
+    assert {result.joins[0].left_table, result.joins[0].right_table} == {
+        "shop.Stock",
+        "shop.stock",
+    }
+
+
+def test_snowflake_star_expansion_unique_fold() -> None:
+    schema = MagicMock()
+    schema.columns_df = pd.DataFrame(
+        [
+            {"table_name": "Stock", "column_name": "Warehouse"},
+            {"table_name": "Stock", "column_name": "Id"},
+        ]
+    )
+    schema.table_exists.return_value = True
+    result = extract_tables_and_columns(
+        "SELECT * FROM shop.Stock", ["snowflake"], {"shop": schema}
+    )
+    assert result.tables["shop.STOCK"].columns == {"Warehouse", "Id"}
+
+
+def test_duckdb_using_join_matches_mixed_case_catalog_columns() -> None:
+    """Case-insensitive qualification must match unquoted identifiers.
+
+    The catalog holds ``left_table.Id``; the query's unquoted ``id`` is
+    the same column on DuckDB. Exact schema keys made qualify() fail in
+    USING expansion, and the fallback statement has no Column node for
+    ``*`` or the USING name, so both tables recorded no columns.
+    """
+    schema = MagicMock()
+    schema.columns_df = pd.DataFrame(
+        [
+            {"table_name": "left_table", "column_name": "Id"},
+            {"table_name": "left_table", "column_name": "Name"},
+            {"table_name": "right_table", "column_name": "id"},
+            {"table_name": "right_table", "column_name": "value"},
+        ]
+    )
+    schema.table_exists.return_value = True
+    result = extract_tables_and_columns(
+        "SELECT * FROM left_table JOIN right_table USING (id)",
+        ["duckdb"],
+        {"main": schema},
+    )
+    assert result.tables["left_table"].columns == {"id", "name"}
+    assert result.tables["right_table"].columns == {"id", "value"}
+    assert len(result.joins) == 1
+
+    # Case-distinct sibling columns in one table keep their exact keys:
+    # folding must not merge ``Id`` into ``id`` when both are catalogued.
+    schema.columns_df = pd.DataFrame(
+        [
+            {"table_name": "left_table", "column_name": "Id"},
+            {"table_name": "left_table", "column_name": "id"},
+            {"table_name": "right_table", "column_name": "id"},
+        ]
+    )
+    siblings = extract_tables_and_columns(
+        "SELECT * FROM left_table JOIN right_table USING (id)",
+        ["duckdb"],
+        {"main": schema},
+    )
+    assert siblings.tables["left_table"].columns == {"Id", "id"}
+    assert siblings.tables["right_table"].columns == {"id"}

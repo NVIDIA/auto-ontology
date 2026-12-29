@@ -6,6 +6,7 @@ import pandas as pd
 import pytest
 
 from auto_ontology.retrieval.text_to_sql.react import run_sql as tool
+from auto_ontology.retrieval.text_to_sql.react.catalog import _tables_in_view
 from auto_ontology.retrieval.text_to_sql.react.context import ToolContext
 from auto_ontology.retrieval.text_to_sql.tests.react_fakes import (
     SHOP_CATALOG,
@@ -169,7 +170,11 @@ class _StubSchema:
         self.columns_map = {t: dict.fromkeys(cols) for t, cols in tables.items()}
 
     def table_exists(self, table: str) -> bool:
-        return table.lower() in self.columns_map
+        # As Schema: exact, else a folded match only when it names one table.
+        if table in self.columns_map:
+            return True
+        matches = [t for t in self.columns_map if t.lower() == table.lower()]
+        return len(matches) == 1
 
 
 def test_schema_catalog_guesses_no_copy_for_an_unqualified_name() -> None:
@@ -186,6 +191,165 @@ def test_schema_catalog_guesses_no_copy_for_an_unqualified_name() -> None:
     assert catalog.columns("customers", None) == ["customer_id"]
     assert catalog.columns("customers", "sales") is None
     assert sorted(catalog.schemas_with("orders")) == ["archive", "sales"]
+
+
+def test_case_distinct_tables_keep_their_own_qualifiers() -> None:
+    """``"Stock"`` and ``stock`` in one schema are two tables in the check too.
+
+    Keying the reference map on the lowercased name let the second table's
+    columns replace the first's, so a valid query reading both was refused
+    with a false unknown column.
+    """
+    catalog = tool.SchemaCatalog(
+        {"shop": _StubSchema({"Stock": ["id", "warehouse"], "stock": ["id", "ticker"]})}
+    )
+    sql = (
+        'SELECT "Stock".warehouse, stock.ticker FROM shop."Stock" CROSS JOIN shop.stock'
+    )
+    assert tool.check_sql(sql, "postgres", catalog).problems == []
+    # Each qualifier still checks against its own table only.
+    wrong = tool.check_sql(
+        'SELECT "Stock".ticker FROM shop."Stock"', "postgres", catalog
+    ).problems
+    assert len(wrong) == 1 and wrong[0].startswith("Unknown column: Stock.ticker")
+    # A folded qualifier still resolves when it names one reference.
+    assert (
+        tool.check_sql(
+            "SELECT STOCK.ticker FROM shop.stock", "postgres", catalog
+        ).problems
+        == []
+    )
+    folded_wrong = tool.check_sql(
+        "SELECT STOCK.nope FROM shop.stock", "postgres", catalog
+    ).problems
+    assert len(folded_wrong) == 1
+    assert folded_wrong[0].startswith("Unknown column: STOCK.nope")
+    # Unquoted Stock folds to stock, so it must not be pinned to "Stock".
+    assert (
+        tool.check_sql(
+            'SELECT Stock.ticker FROM shop."Stock" CROSS JOIN shop.stock',
+            "postgres",
+            catalog,
+        ).problems
+        == []
+    )
+    # A column in neither candidate is still reported.
+    neither = tool.check_sql(
+        'SELECT STOCK.nope FROM shop."Stock" CROSS JOIN shop.stock',
+        "postgres",
+        catalog,
+    ).problems
+    assert len(neither) == 1 and neither[0].startswith("Unknown column: STOCK.nope")
+    # An unquoted table name folds before lookup: shop.Stock reads stock,
+    # so ticker is known and warehouse is not. Quoted stays exact.
+    assert (
+        tool.check_sql(
+            "SELECT s.ticker FROM shop.Stock AS s", "postgres", catalog
+        ).problems
+        == []
+    )
+    assert (
+        tool.check_sql("SELECT ticker FROM shop.Stock", "postgres", catalog).problems
+        == []
+    )
+    folded_wrong_table = tool.check_sql(
+        "SELECT s.warehouse FROM shop.Stock AS s", "postgres", catalog
+    ).problems
+    assert len(folded_wrong_table) == 1
+    assert folded_wrong_table[0].startswith("Unknown column: s.warehouse")
+    # A table function is not a catalog table.
+    assert (
+        tool.check_sql(
+            "SELECT g.n FROM generate_series(1, 10) AS g(n)", "postgres", catalog
+        ).problems
+        == []
+    )
+
+
+def test_shown_sibling_does_not_cover_a_case_distinct_read() -> None:
+    """Retrieval evidence is exact where siblings exist, owners folded-wide.
+
+    ``other`` holds only folded matches for ``stock``, so exact-or-unique
+    resolution dropped it and ``shop`` looked like the sole owner; and a
+    shown ``"Stock"`` lowercased to the same entry as ``stock``. Either
+    loss let an unqualified or qualified read of ``stock`` pass on the
+    sibling's evidence alone.
+    """
+    catalog = tool.SchemaCatalog(
+        {
+            "shop": _StubSchema(
+                {"Stock": ["id", "warehouse"], "stock": ["id", "ticker"]}
+            ),
+            "other": _StubSchema({"STOCK": ["id", "x"], "sTock": ["id", "y"]}),
+        }
+    )
+    assert sorted(catalog.schemas_with("stock")) == ["other", "shop"]
+
+    def not_shown(sql: str, shown: tuple[str, str]) -> list[str]:
+        ctx = ToolContext(connectors=[])
+        ctx.show_table(*shown)
+        check = tool.check_sql(sql, "postgres", catalog)
+        assert check.problems == []
+        return tool.tables_not_shown(check.statement, ctx, catalog, "postgres")
+
+    # Sibling shown only: both forms refused.
+    assert not_shown("SELECT ticker FROM stock", ("shop", "Stock"))
+    assert not_shown("SELECT ticker FROM shop.stock", ("shop", "Stock"))
+    # Exact table shown: qualified passes; unqualified still names no schema
+    # while another schema holds folded matches.
+    assert not_shown("SELECT ticker FROM shop.stock", ("shop", "stock")) == []
+    assert not_shown("SELECT ticker FROM stock", ("shop", "stock"))
+
+
+def test_alias_reused_across_scopes_keeps_each_scopes_columns() -> None:
+    """One alias, two scopes, two siblings: neither list replaces the other."""
+    catalog = tool.SchemaCatalog(
+        {"shop": _StubSchema({"Stock": ["id", "warehouse"], "stock": ["id", "ticker"]})}
+    )
+    sql = (
+        "SELECT a.warehouse, b.ticker FROM "
+        '(SELECT s.warehouse FROM shop."Stock" AS s) a '
+        "JOIN (SELECT s.ticker FROM shop.stock AS s) b "
+        "ON a.warehouse = b.ticker"
+    )
+    assert tool.check_sql(sql, "postgres", catalog).problems == []
+    # A column in neither scope's table is still reported.
+    bogus = sql.replace("s.warehouse", "s.nope")
+    problems = tool.check_sql(bogus, "postgres", catalog).problems
+    assert len(problems) == 1 and problems[0].startswith("Unknown column: s.nope")
+
+
+def test_derived_sibling_name_does_not_shadow_the_catalog_table() -> None:
+    """A CTE called ``"Stock"`` is not the table ``stock``, and vice versa."""
+    catalog = tool.SchemaCatalog(
+        {"shop": _StubSchema({"Stock": ["id", "warehouse"], "stock": ["id", "ticker"]})}
+    )
+    for sql in (
+        'WITH "Stock" AS (SELECT 1 AS id) SELECT ticker FROM stock',
+        'WITH stock AS (SELECT 1 AS id) SELECT warehouse FROM shop."Stock"',
+        "WITH stock AS (SELECT 1 AS id) SELECT ticker FROM shop.stock",
+        'SELECT ticker FROM (SELECT 1 AS id) AS "Stock" JOIN stock ON true',
+    ):
+        check = tool.check_sql(sql, "postgres", catalog)
+        assert check.problems == [], sql
+        problems = tool.tables_not_shown(
+            check.statement, ToolContext(connectors=[]), catalog, "postgres"
+        )
+        assert problems, sql
+    # The derived name itself still reads as derived, in either folding.
+    for sql in (
+        "WITH stock AS (SELECT 1 AS id) SELECT id FROM stock",
+        "WITH stock AS (SELECT 1 AS id) SELECT id FROM STOCK",
+        'WITH "Stock" AS (SELECT 1 AS id) SELECT id FROM "Stock"',
+    ):
+        check = tool.check_sql(sql, "postgres", catalog)
+        assert check.problems == [], sql
+        assert (
+            tool.tables_not_shown(
+                check.statement, ToolContext(connectors=[]), catalog, "postgres"
+            )
+            == []
+        ), sql
 
 
 class _ThreeLevelConnector(SQLiteConnector):
@@ -495,6 +659,12 @@ def test_shards_and_partial_wildcards_check_as_the_wildcard_table(table: str) ->
 
     assert check.problems == []
     assert tool.tables_not_shown(check.statement, ctx, GA_CATALOG) == []
+    # The written shard name still qualifies columns against the wildcard.
+    if "*" not in table:
+        bogus = tool.check_sql(
+            f"SELECT {table}.bogus FROM `ga.{table}`", "bigquery", GA_CATALOG
+        )
+        assert bogus.problems == [f"Unknown column: {table}.bogus"]
 
 
 def test_a_shard_name_without_a_wildcard_table_stays_unknown() -> None:
@@ -518,3 +688,95 @@ def test_an_unshown_wildcard_is_not_in_view_by_its_shard_name() -> None:
         "Not in view: ga.ga_sessions_20170801. Retrieve it (its exact name works) "
         "before using it."
     ]
+
+
+def test_definition_sql_records_the_effective_table_name() -> None:
+    """Definition evidence folds unquoted names, keeps quoted exact.
+
+    Recording the written ``Stock`` made the gate refuse a valid
+    ``shop.stock`` read as not in view, and let ``shop."Stock"`` pass
+    on evidence that only ever read the lowercase sibling.
+    """
+    assert _tables_in_view("SELECT ticker FROM shop.Stock", "postgres") == {
+        ("shop", "stock")
+    }
+    assert _tables_in_view('SELECT warehouse FROM shop."Stock"', "postgres") == {
+        ("shop", "Stock")
+    }
+    assert _tables_in_view("SELECT ticker FROM Shop.STOCK", "postgres") == {
+        ("shop", "stock")
+    }
+
+
+def test_definition_clip_check_does_not_merge_siblings() -> None:
+    """A shown sibling must not satisfy a clipped-out quoted table."""
+    from auto_ontology.retrieval.text_to_sql.react.catalog import (
+        _MAX_DEFINITION_CHARS,
+    )
+
+    pad = "x" * _MAX_DEFINITION_CHARS
+    sql = (
+        'SELECT * FROM shop."stock" WHERE note = \''
+        + pad
+        + '\' UNION ALL SELECT * FROM shop."Stock"'
+    )
+    assert _tables_in_view(sql, "postgres") == {("shop", "stock")}
+    assert _tables_in_view("SELECT * FROM shop.stock", "postgresql") == set()
+
+
+def test_definition_clip_check_keeps_quote_state() -> None:
+    """One displayed spelling must not satisfy two effective identities.
+
+    ``shop."Stock"`` and unquoted ``shop.Stock`` share the written pair
+    but read as different tables on PostgreSQL; optional quotes in the
+    display check let whichever side of the clip was shown vouch for
+    the clipped-out sibling too. Same for a quoted schema.
+    """
+    from auto_ontology.retrieval.text_to_sql.react.catalog import (
+        _MAX_DEFINITION_CHARS,
+    )
+
+    pad = "x" * _MAX_DEFINITION_CHARS
+    quoted_shown = (
+        'SELECT * FROM shop."Stock" WHERE note = \''
+        + pad
+        + "' UNION ALL SELECT * FROM shop.Stock"
+    )
+    assert _tables_in_view(quoted_shown, "postgres") == {("shop", "Stock")}
+    unquoted_shown = (
+        "SELECT * FROM shop.Stock WHERE note = '"
+        + pad
+        + '\' UNION ALL SELECT * FROM shop."Stock"'
+    )
+    assert _tables_in_view(unquoted_shown, "postgres") == {("shop", "stock")}
+    schema_quoted_shown = (
+        'SELECT * FROM "Shop".stock WHERE note = \''
+        + pad
+        + "' UNION ALL SELECT * FROM Shop.stock"
+    )
+    assert _tables_in_view(schema_quoted_shown, "postgres") == {("Shop", "stock")}
+    # Quoting styles that wrap the pair or each part still count as shown.
+    assert _tables_in_view("SELECT * FROM `shop.Stock`", "bigquery") == {
+        ("shop", "Stock")
+    }
+    assert _tables_in_view("SELECT * FROM `shop`.`Stock`", "mysql") == {
+        ("shop", "Stock")
+    }
+    assert _tables_in_view("SELECT * FROM [shop].[Stock]", "tsql") == {
+        ("shop", "Stock")
+    }
+    # Joint quoting is a BigQuery backtick convention only. On
+    # PostgreSQL ``"shop.Stock"`` is one table name, and ``"proj.shop"``
+    # is one schema name; neither vouches for a clipped-out sibling.
+    joint_shown = (
+        'SELECT * FROM "shop.Stock" WHERE note = \''
+        + pad
+        + '\' UNION ALL SELECT * FROM "shop"."Stock"'
+    )
+    assert _tables_in_view(joint_shown, "postgres") == {(None, "shop.Stock")}
+    catalog_shown = (
+        'SELECT * FROM "proj.shop".Stock WHERE note = \''
+        + pad
+        + '\' UNION ALL SELECT * FROM "shop".Stock'
+    )
+    assert _tables_in_view(catalog_shown, "postgres") == {("proj.shop", "stock")}

@@ -29,11 +29,17 @@ class Schema:
         self.schema_node = None
         self.schema_name = ""
 
-        self.tables_to_columns = {}  # key - table node object, value - list of column names (strings) in lower case
-        self.tables_columns_pos = {}  # key - tuple of the form (table name, ordinal position), value - column name
-        self.table_nodes = {}  # key - table name in lower case, value - table node object
-        self.column_nodes = {}  # key - tuple of the form (column name in lower case, table name in lower case), value - column node object
+        self.tables_to_columns = {}  # key - table node object, value - list of exact column names
+        self.tables_columns_pos = {}  # key - tuple of the form (exact table name, ordinal position), value - column name
+        self.table_nodes = {}  # key - exact table name, value - table node object
+        self.column_nodes = {}  # key - tuple of the form (exact column name, exact table name), value - column node object
         self.id_to_node = {}  # key - node id, value - column or table "full" names (schema_name.table_name.column_name
+        # Folded-name resolution is asked once per SQL column reference, so
+        # memoise it instead of rescanning the frames every time. Cleared
+        # when a node is created, since a new name can make a folded lookup
+        # that used to be unique ambiguous.
+        self._table_resolution_cache: dict[str, str | None] = {}
+        self._column_resolution_cache: dict[tuple[str, str], tuple[str, str]] = {}
 
         self.tables_df = schema_tables_df
         self.columns_df = schema_columns_df
@@ -92,14 +98,14 @@ class Schema:
                 self.columns_df.set_index("id")["full_name"].to_dict()
             )
 
-            # This is for improving is_column_in_table
+            # Exact names only: "Stock" and "stock" in one schema are two
+            # tables (PostgreSQL quoted identifiers), and keying this on the
+            # lowercased name merged their columns into whichever table a
+            # lookup happened to find first.
             self.columns_map = {}
             for _, row in self.columns_df.iterrows():
-                if row["table_name_lower"] not in self.columns_map:
-                    self.columns_map[row["table_name_lower"]] = {}
-                self.columns_map[row["table_name_lower"]][row["column_name_lower"]] = (
-                    True
-                )
+                table_columns = self.columns_map.setdefault(row["table_name"], {})
+                table_columns[str(row["column_name"]).strip('"')] = True
 
             if is_creation_mode:  # ingestion mode
                 self.reset_tables_props()
@@ -160,6 +166,63 @@ class Schema:
     def get_database_name(self):
         return self.db_node.get_name()
 
+    def _resolve_table_name(self, table_name: str) -> str | None:
+        """The stored spelling of *table_name*, or ``None``.
+
+        Exact match first. A case-insensitive match is accepted only when it
+        names exactly one table: SQL-derived names arrive lowercased, so a
+        unique ``Customers`` must resolve from ``customers``. But when
+        ``"Stock"`` and ``stock`` coexist, a lowercased lookup cannot say
+        which one was meant, and guessing merged their columns in the
+        persisted catalog.
+        """
+        if table_name in self.table_nodes:
+            return table_name
+        if table_name in self._table_resolution_cache:
+            return self._table_resolution_cache[table_name]
+        candidates = set()
+        if self.tables_df is not None:
+            exact = self.tables_df.loc[self.tables_df["table_name"] == table_name]
+            if not exact.empty:
+                self._table_resolution_cache[table_name] = table_name
+                return table_name
+            lowered = self.tables_df.loc[
+                self.tables_df["table_name_lower"] == table_name.lower()
+            ]
+            candidates.update(lowered["table_name"].unique())
+        candidates.update(
+            name for name in self.table_nodes if name.lower() == table_name.lower()
+        )
+        resolved = candidates.pop() if len(candidates) == 1 else None
+        self._table_resolution_cache[table_name] = resolved
+        return resolved
+
+    def _table_rows(self, table_name: str) -> pd.DataFrame | None:
+        resolved = self._resolve_table_name(table_name)
+        if resolved is None or self.tables_df is None:
+            return self.tables_df.iloc[0:0] if self.tables_df is not None else None
+        return self.tables_df.loc[self.tables_df["table_name"] == resolved].replace(
+            np.nan, None
+        )
+
+    def _column_rows(self, column_name: str, table_name: str) -> pd.DataFrame | None:
+        """Rows for *column_name* in the resolved table, exact case first."""
+        resolved_table = self._resolve_table_name(table_name)
+        if resolved_table is None or self.columns_df is None:
+            return self.columns_df.iloc[0:0] if self.columns_df is not None else None
+        rows = self.columns_df.loc[
+            self.columns_df["table_name"] == resolved_table
+        ].replace(np.nan, None)
+        wanted = str(column_name).strip('"')
+        exact = rows.loc[
+            rows["column_name"].apply(lambda name: str(name).strip('"')) == wanted
+        ]
+        if not exact.empty:
+            return exact
+        lowered = rows.loc[rows["column_name_lower"] == wanted.lower()]
+        spellings = {str(name).strip('"') for name in lowered["column_name"].unique()}
+        return lowered if len(spellings) == 1 else rows.iloc[0:0]
+
     def get_table_nodes(self):
         if self.tables_df is not None:
             return self.tables_df.to_dict(orient="records")
@@ -171,20 +234,22 @@ class Schema:
         return []
 
     def get_table_columns_by_table_name(self, table_name):
-        table_name_lower = table_name.lower()
+        resolved = self._resolve_table_name(table_name)
+        if resolved is None:
+            return self.columns_df.column_name.iloc[0:0].unique()
         columns_df = self.columns_df.loc[
-            self.columns_df["table_name_lower"] == table_name_lower
+            self.columns_df["table_name"] == resolved
         ].replace(np.nan, None)
         return columns_df.column_name.unique()
 
     def add_column_to_table(self, table_node, column_node, ordinal_position=None):
-        column_name_lower = column_node.get_name().lower()
+        column_name = column_node.get_name()
         if table_node not in self.tables_to_columns.keys():
             self.tables_to_columns[table_node] = []
-        if column_name_lower not in self.tables_to_columns[table_node]:
-            self.tables_to_columns[table_node].append(column_name_lower)
+        if column_name not in self.tables_to_columns[table_node]:
+            self.tables_to_columns[table_node].append(column_name)
             self.tables_columns_pos.update(
-                {(table_node.name.lower(), ordinal_position): column_name_lower}
+                {(table_node.name, ordinal_position): column_name}
             )
 
     def get_db_schema_edge(self):
@@ -216,19 +281,22 @@ class Schema:
         edges_per_table = []
 
         if self.tables_df is not None:
-            unique_table_names = self.tables_df.table_name.unique()
-            for table_name in unique_table_names:
-                table_name_lower = table_name.lower()
-                tables_df = self.tables_df.loc[
-                    self.tables_df["table_name_lower"] == table_name_lower
-                ].replace(np.nan, None)
-                table_id = tables_df.iloc[0]["props"]["id"]
+            unique_tables = self.tables_df.drop_duplicates(
+                subset=["table_schema", "table_name"]
+            )
+            for _, table in unique_tables.iterrows():
+                # Exact name: a lowercased match handed every column of both
+                # "Stock" and stock to whichever table came first, and the
+                # other table got none.
                 column_df = self.columns_df.loc[
-                    self.columns_df["table_name_lower"] == table_name_lower
+                    self.columns_df["table_name"] == table["table_name"]
                 ].replace(np.nan, None)
+                column_df = column_df.loc[
+                    column_df["table_schema"] == table["table_schema"]
+                ]
                 table_edges = [
                     {
-                        "vid": table_id,
+                        "vid": table["props"]["id"],
                         "uid": column_id,
                         "props": {},
                     }
@@ -247,8 +315,6 @@ class Schema:
         is_nullable=None,
         ordinal_position=None,
     ):
-        column_name_lower = column_name.lower()
-        table_name_lower = table_name.lower()
         props = {"name": column_name}
         match_props = {"id": id}
         props = self.update_column_props_by_arguments(
@@ -265,7 +331,8 @@ class Schema:
             existing_id=id,
             match_props=match_props,
         )
-        self.column_nodes.update({(column_name_lower, table_name_lower): column_node})
+        self.column_nodes.update({(column_name, table_name): column_node})
+        self._column_resolution_cache.clear()
         if str(column_node.get_id()) not in self.id_to_node:
             self.id_to_node.update(
                 {
@@ -276,68 +343,58 @@ class Schema:
             )
 
     def get_column_node(self, column_name, table_name):
-        column_name_lower = column_name.lower()
-        table_name_lower = table_name.lower()
-        if (column_name_lower, table_name_lower) not in self.column_nodes:
-            column_df = self.columns_df.loc[
-                (self.columns_df["table_name_lower"] == table_name_lower)
-                & (self.columns_df["column_name_lower"] == column_name_lower)
-            ].replace(np.nan, None)
+        if (column_name, table_name) in self.column_nodes:
+            return self.column_nodes[(column_name, table_name)]
+        cached = self._column_resolution_cache.get((column_name, table_name))
+        if cached is not None and cached in self.column_nodes:
+            return self.column_nodes[cached]
+        column_df = self._column_rows(column_name, table_name)
+        if column_df is None or column_df.empty:
+            raise ValueError(f"Column {column_name} is not in table {table_name}.")
 
-            if column_df.empty:
-                raise ValueError(f"Column {column_name} is not in table {table_name}.")
-
-            row = column_df.iloc[0]
+        row = column_df.iloc[0]
+        exact_column = str(row["column_name"]).strip('"')
+        exact_table = row["table_name"]
+        self._column_resolution_cache[(column_name, table_name)] = (
+            exact_column,
+            exact_table,
+        )
+        if (exact_column, exact_table) not in self.column_nodes:
             id = row["props"]["id"] if "props" in row.index else row["id"]
             data_type = (
-                None
-                if pd.isna(column_df.iloc[0]["data_type"])
-                else column_df.iloc[0]["data_type"].strip('"')
+                None if pd.isna(row["data_type"]) else str(row["data_type"]).strip('"')
             )
-            column_name = column_df.iloc[0]["column_name"].strip('"')
             description = (
                 None
-                if "description" not in column_df.iloc[0]
-                or pd.isna(column_df.iloc[0]["description"])
-                else column_df.iloc[0]["description"]
+                if "description" not in row.index or pd.isna(row["description"])
+                else row["description"]
             )
             is_nullable = (
                 None
-                if "is_nullable" not in column_df.iloc[0]
-                or pd.isna(column_df.iloc[0]["is_nullable"])
-                else column_df.iloc[0]["is_nullable"]
+                if "is_nullable" not in row.index or pd.isna(row["is_nullable"])
+                else row["is_nullable"]
             )
             ordinal_position = (
-                None
-                if ("ordinal_position" not in column_df.iloc[0])
-                else column_df.iloc[0]["ordinal_position"]
+                None if "ordinal_position" not in row.index else row["ordinal_position"]
             )
             self.create_column_node(
-                column_name,
-                column_df.iloc[0]["table_name"],
+                exact_column,
+                exact_table,
                 data_type,
                 id=id,
                 description=description,
                 is_nullable=is_nullable,
                 ordinal_position=ordinal_position,
             )
-            column_node = self.get_column_node(
-                column_df.iloc[0]["column_name"], table_name
+            self.add_column_to_table(
+                self.get_table_node(exact_table),
+                self.column_nodes[(exact_column, exact_table)],
+                ordinal_position,
             )
-            table_node = self.get_table_node(table_name)
-            self.add_column_to_table(table_node, column_node, ordinal_position)
-        return self.column_nodes[(column_name_lower, table_name_lower)]
+        return self.column_nodes[(exact_column, exact_table)]
 
     def table_exists(self, table_name):
-        table_name_lower = table_name.lower()
-        if self.tables_df is not None:
-            result = self.tables_df.loc[
-                self.tables_df["table_name_lower"] == table_name_lower
-            ].replace(np.nan, None)
-            if result.empty:
-                return table_name.lower() in self.table_nodes
-            return True
-        return table_name_lower in self.table_nodes
+        return self._resolve_table_name(table_name) is not None
 
     def create_table_node(
         self,
@@ -347,7 +404,6 @@ class Schema:
         created=None,
         description=None,
     ):
-        table_name_lower = table_name.lower()
         props = {"name": table_name}
         match_props = {"id": id}
         props = self.update_table_props_by_arguments(
@@ -363,76 +419,63 @@ class Schema:
             existing_id=id,
             match_props=match_props,
         )
-        self.table_nodes.update({table_name_lower: table_node})
+        self.table_nodes.update({table_name: table_node})
+        self._table_resolution_cache.clear()
+        self._column_resolution_cache.clear()
         if str(table_node.get_id()) not in self.id_to_node:
             self.id_to_node.update(
                 {str(table_node.get_id()): f"{self.schema_name}.{table_name}"}
             )
 
     def get_table_node_props(self, table_name):
-        table_name_lower = table_name.lower()
-        table_df = self.tables_df.loc[
-            self.tables_df["table_name_lower"] == table_name_lower
-        ].replace(np.nan, None)
+        table_df = self._table_rows(table_name)
 
-        if table_df.empty:
+        if table_df is None or table_df.empty:
             raise Exception(f"Table {table_name} is not in schema {self.schema_name}.")
 
         table = table_df.to_dict(orient="records")[0]
         return table["props"]
 
     def get_table_node_match_props(self, table_name):
-        table_name_lower = table_name.lower()
-        table_df = self.tables_df.loc[
-            self.tables_df["table_name_lower"] == table_name_lower
-        ].replace(np.nan, None)
+        table_df = self._table_rows(table_name)
 
-        if table_df.empty:
+        if table_df is None or table_df.empty:
             raise Exception(f"Table {table_name} is not in schema {self.schema_name}.")
 
         table = table_df.to_dict(orient="records")[0]
         return table["match_props"]
 
     def get_table_node(self, table_name):
-        table_name_lower = table_name.lower()
-        if table_name_lower not in self.table_nodes:
-            table_df = self.tables_df.loc[
-                self.tables_df["table_name_lower"] == table_name_lower
-            ].replace(np.nan, None)
-
-            if table_df.empty:
-                raise ValueError(
-                    f"Table {table_name} is not in schema {self.schema_name}."
-                )
-
+        resolved = self._resolve_table_name(table_name)
+        if resolved is None:
+            raise ValueError(f"Table {table_name} is not in schema {self.schema_name}.")
+        if resolved not in self.table_nodes:
+            table_df = self._table_rows(resolved)
             row = table_df.iloc[0]
             id = row["props"]["id"] if "props" in row.index else row["id"]
             created = (
                 None
-                if "created" not in table_df.iloc[0]
-                or pd.isna(table_df.iloc[0]["created"])
-                else table_df.iloc[0]["created"]
+                if "created" not in row.index or pd.isna(row["created"])
+                else row["created"]
             )
             description = (
                 None
-                if "description" not in table_df.iloc[0]
-                or pd.isna(table_df.iloc[0]["description"])
-                else table_df.iloc[0]["description"]
+                if "description" not in row.index or pd.isna(row["description"])
+                else row["description"]
             )
             node_table_type = (
                 None
-                if "table_type" not in table_df.iloc[0]
-                or pd.isna(table_df.iloc[0]["table_type"])
-                else table_df.iloc[0]["table_type"]
+                if "table_type" not in row.index or pd.isna(row["table_type"])
+                else row["table_type"]
             )
             self.create_table_node(
-                table_df.iloc[0]["table_name"],
+                row["table_name"],
                 id,
                 node_table_type,
                 created,
                 description,
             )
-        return self.table_nodes[table_name_lower]
+        return self.table_nodes[resolved]
 
     def get_schema_node(self):
         return self.schema_node
@@ -454,19 +497,17 @@ class Schema:
             )
 
     def is_column_in_table(self, table_node, column_name):
-        column_name_lower = column_name.lower()
-        table_name_lower = table_node.name.lower()
-
         if self.columns_df is not None:
-            return (
-                table_name_lower in self.columns_map
-                and column_name_lower in self.columns_map[table_name_lower]
-            )
+            resolved = self._resolve_table_name(table_node.name)
+            if resolved is None:
+                return False
+            columns = self.columns_map.get(resolved, {})
         else:
-            if table_node in self.tables_to_columns:
-                if column_name_lower in self.tables_to_columns[table_node]:
-                    return True
-            return False
+            columns = dict.fromkeys(self.tables_to_columns.get(table_node, []))
+        if column_name in columns:
+            return True
+        lowered = [name for name in columns if name.lower() == column_name.lower()]
+        return len(set(lowered)) == 1
 
     def replace_id(self, old_id, new_id):
         if old_id in self.id_to_node:
