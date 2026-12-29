@@ -1267,6 +1267,32 @@ term__term_family = Table(
     UniqueConstraint("term_id"),
 )
 
+# A definition a Supplement gives for a table, or for one of its columns when
+# `column_id` is set. Written by the semantic compile's digest and read into
+# the prompts that describe the table's Terms and the column's attributes.
+# `prompt_id` is the Supplement's id in Prisma's ``frontend.prompts``, which
+# this schema does not own, so it carries no foreign key; a digest of the same
+# Supplement replaces its notes.
+supplement_note = Table(
+    "supplement_note",
+    METADATA,
+    _id(),
+    Column("prompt_id", Text, nullable=False),
+    Column(
+        "table_id",
+        Text,
+        ForeignKey(catalog_table.c.id, ondelete="CASCADE"),
+        nullable=False,
+    ),
+    Column(
+        "column_id",
+        Text,
+        ForeignKey(catalog_column.c.id, ondelete="CASCADE"),
+        nullable=True,
+    ),
+    Column("text", Text, nullable=False),
+)
+
 column_attribute = Table(
     "column_attribute",
     METADATA,
@@ -1434,7 +1460,9 @@ column__semantic_fk = Table(
     #                    meaning_judged (values matched by coincidence, so
     #                    the model judged names and descriptions alone) |
     #                    extension_key (the model judged the table an
-    #                    extension of the target's, and its key was demoted)
+    #                    extension of the target's, and its key was demoted) |
+    #                    supplement (a Supplement stated it, and the key holds
+    #                    the FK's values)
     #   containment      share of the FK's comparable values found in the key
     #   vector_distance  retriever distance of the chosen vector-search hit
     #   join_verified    TRUE when joining the two columns returned a row;
@@ -1450,7 +1478,7 @@ column__semantic_fk = Table(
     CheckConstraint(
         "method IS NULL OR method IN "
         "('declared', 'llm_pick', 'value_confirmed', 'value_match', "
-        "'meaning_judged', 'extension_key')",
+        "'meaning_judged', 'extension_key', 'supplement')",
         name="method_value",
     ),
 )
@@ -1476,7 +1504,8 @@ sql_attribute = Table(
     *_edited(),
     _imported_id(),
     CheckConstraint(
-        "source IS NULL OR source IN ('manual', 'sql', 'table', 'bridgeTable')",
+        "source IS NULL OR source IN "
+        "('manual', 'sql', 'table', 'bridgeTable', 'supplement')",
         name="source_value",
     ),
 )
@@ -1538,6 +1567,23 @@ sql_attribute__term = Table(
         "term_id", Text, ForeignKey(term.c.id, ondelete="CASCADE"), primary_key=True
     ),
     UniqueConstraint("attribute_id"),
+)
+
+# A SqlAttribute a Supplement's digest wrote for `database_name`. Kept apart
+# from the Supplement's `digests` record, which an edit empties and a delete
+# removes, so the digest of a new text, or of no text, can remove what the old
+# one wrote. `prompt_id` carries no foreign key, as in `supplement_note`.
+supplement_sql_attribute = Table(
+    "supplement_sql_attribute",
+    METADATA,
+    Column("prompt_id", Text, primary_key=True),
+    Column("database_name", Text, nullable=False),
+    Column(
+        "attribute_id",
+        Text,
+        ForeignKey(sql_attribute.c.id, ondelete="CASCADE"),
+        primary_key=True,
+    ),
 )
 
 # HAS_SQL: SqlAttribute -> Sql.
@@ -2183,6 +2229,14 @@ Index("ix_rule__tag_tag_id", rule__tag.c.tag_id)
 # The other side of that cascade: deleting a rule takes back every label it
 # applied, and nothing else leads with `tag_target.rule_id`.
 Index("ix_tag_target_rule_id", tag_target.c.rule_id)
+
+# A table's notes are read when its Terms are described, a Supplement's when
+# a new digest replaces them.
+Index("ix_supplement_note_table_id", supplement_note.c.table_id)
+Index("ix_supplement_note_prompt_id", supplement_note.c.prompt_id)
+Index(
+    "ix_supplement_sql_attribute_attribute_id", supplement_sql_attribute.c.attribute_id
+)
 
 # imported_id is matched alongside id during model import; non-unique.
 for _table in (

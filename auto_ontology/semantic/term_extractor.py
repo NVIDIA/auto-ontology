@@ -16,6 +16,7 @@ from langchain_core.messages import HumanMessage, SystemMessage
 from auto_ontology.semantic.cancellation import is_cancelled
 from auto_ontology.semantic.deterministic import _is_word_char, to_term_name
 from auto_ontology.semantic.domain import DomainSummary
+from auto_ontology.semantic.supplement_notes import notes_block
 from auto_ontology.utils.llm_invoke import (
     get_llm_client,
     invoke_with_structured_output,
@@ -318,6 +319,7 @@ def _label_remaining_columns(
     description: str,
     specs: list[ColumnAttributeSpec],
     domain_block: str,
+    notes: str = "",
 ) -> int:
     """Label the columns past the first batch with follow-up calls.
 
@@ -364,7 +366,7 @@ def _label_remaining_columns(
                 f"Candidate columns (assign each to exactly one Term above with a "
                 f"display_name):\n"
                 + "\n".join(_format_spec_line(spec) for spec in pending)
-                + f"\n{domain_block}"
+                + f"\n{domain_block}{notes}"
             )
             result = invoke_with_structured_output(
                 get_llm_client(temperature=0.0, max_tokens=TERM_MAX_TOKENS),
@@ -456,6 +458,7 @@ def extract_term(
             + "\n".join(_short_spec_line(s) for s in remaining)
             + "\n"
         )
+    notes = notes_block(ctx.get("notes", []))
     prompt = (
         f"Table: {table['name']}\n"
         f"Description: {description}\n"
@@ -463,6 +466,7 @@ def extract_term(
         f"{spec_lines}\n"
         f"{later_block}"
         f"{domain_block}"
+        f"{notes}"
     )
     result = invoke_with_structured_output(
         get_llm_client(temperature=0.0, max_tokens=TERM_MAX_TOKENS),
@@ -490,6 +494,7 @@ def extract_term(
             description=description,
             specs=remaining,
             domain_block=domain_block,
+            notes=notes,
         )
         # A Term proposed for later columns whose follow-up then failed holds
         # nothing; those columns are still on the first Term.
