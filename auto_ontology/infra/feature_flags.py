@@ -144,18 +144,15 @@ def _read_env_flag(name: str) -> bool | None:
 # until an admin turns the toggle on.
 PII_DETECTION_ENABLED_KEY = "pii_detection_enabled"
 
-# Whether conversation graph building checks its edges back against the turns
-# they came from. Opt-in by its registry default: it is extra model calls on
-# every build, and an instance that has never chosen pays for nothing it did
-# not ask for.
-CONVERSATION_VERIFY_ENABLED_KEY = "conversation_verify_enabled"
 CONVERSATION_BRIEFING_ENABLED_KEY = "conversation_briefing_enabled"
 
-# Whether the chat agent searches conversation memory.
+# Whether the chat agent searches conversation memory, and whether graph
+# building checks its edges back against the turns they came from.
 CONVERSATION_ENABLED_KEY = "conversation_enabled"
 
 # Whether app chats become conversation memory for the database that answered them.
 APP_CONVERSATION_ENABLED_KEY = "app_conversation_enabled"
+SLACK_CONVERSATION_ENABLED_KEY = "slack_conversation_enabled"
 
 # Written by the SQL Query Timeout field on Settings > Management: how long
 # a statement the text-to-SQL agent issues may run before it is cancelled. An
@@ -214,6 +211,15 @@ def _read_stored_flag(key: str) -> bool | None:
         "Configuration %s holds unrecognised value %r; ignoring it", key, row[0]
     )
     return None
+
+
+def is_memory_source_enabled(key: str) -> bool:
+    """Whether the memory source behind *key* is on, under Conversation Memory.
+
+    Memory nothing recalls is model calls for nothing, and it would be built
+    without the check against its turns that Conversation Memory turns on.
+    """
+    return is_flag_enabled(CONVERSATION_ENABLED_KEY) and is_flag_enabled(key)
 
 
 def is_conversation_briefing_enabled() -> bool:

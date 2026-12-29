@@ -5,6 +5,8 @@
 export enum ButtonTheme {
 	Primary = 'primary',
 	Secondary = 'secondary',
+	/** "White + Outline" without the fill: a grey outline over whatever is behind it. */
+	SecondaryClear = 'secondary-clear',
 	Outline = 'outline',
 	Danger = 'danger',
 	DangerOutline = 'danger-outline',

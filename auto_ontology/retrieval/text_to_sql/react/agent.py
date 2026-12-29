@@ -17,6 +17,10 @@ from typing import Any, Dict
 from langchain_core.messages import AIMessage
 
 from auto_ontology.dal.sql_attribute_reviews import incompatible_reviewed_sql
+from auto_ontology.infra.feature_flags import (
+    SLACK_CONVERSATION_ENABLED_KEY,
+    is_flag_enabled,
+)
 from auto_ontology.retrieval.text_to_sql.base import BaseAgent, record_thought
 from auto_ontology.retrieval.text_to_sql.models import (
     SQLGenerationModel,
@@ -118,6 +122,8 @@ class ReactSQLAgent(BaseAgent):
             ),
             unavailable_connectors=list(state.get("unavailable_connectors") or []),
             memory_owner=state.get("memory_owner"),
+            slack_memory=sources["conversation"]
+            and is_flag_enabled(SLACK_CONVERSATION_ENABLED_KEY),
             calculation_answers=sources["calculation"],
             information_answers=sources["information"],
             conversation_answers=sources["conversation"],
