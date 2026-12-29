@@ -2,12 +2,21 @@
 # All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Postgres persistence and bounded history loading for chat conversations."""
+"""Postgres persistence and bounded history loading for chat conversations.
+
+Every function that opens a connection takes ``timeout_s``, the longest any one
+of its statements may run, waiting for a lock included. A question with a
+deadline passes it, so that a stuck database fails the call instead of holding
+the question up. ``None`` waits for as long as it takes.
+"""
 
 from __future__ import annotations
 
 import logging
+import math
 import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 
 import psycopg
@@ -43,6 +52,18 @@ class PreparedConversation:
 
     history: list[ConversationTurn]
     analytics_id: str
+
+
+@contextmanager
+def _transaction(timeout_s: float | None) -> Iterator[psycopg.Connection]:
+    with psycopg.connect(get_postgres_connection_string(), connect_timeout=3) as conn:
+        if timeout_s is not None:
+            conn.execute(
+                "SELECT set_config('statement_timeout', %s, true)",
+                # Not 0, which Postgres takes for no limit.
+                (f"{max(1, math.ceil(timeout_s * 1000))}ms",),
+            )
+        yield conn
 
 
 def _is_context_assistant(row: dict) -> bool:
@@ -96,12 +117,13 @@ def prepare_conversation(
     user_id: str,
     question: str,
     source: str,
+    timeout_s: float | None = None,
 ) -> PreparedConversation:
     """Verify/create a conversation, load prior turns, then persist the user turn."""
 
     conversation_str = str(conversation_id)
     analytics_id = str(uuid.uuid4())
-    with psycopg.connect(get_postgres_connection_string(), connect_timeout=3) as conn:
+    with _transaction(timeout_s) as conn:
         with conn.cursor(row_factory=dict_row) as cur:
             cur.execute(
                 f"""
@@ -165,6 +187,7 @@ def persist_assistant_result(
     response: str,
     sql_code: str | None,
     target_db: str | None = None,
+    timeout_s: float | None = None,
 ) -> None:
     """Persist one final assistant turn and complete its analytics row.
 
@@ -174,7 +197,7 @@ def persist_assistant_result(
     """
 
     conversation_str = str(conversation_id)
-    with psycopg.connect(get_postgres_connection_string(), connect_timeout=3) as conn:
+    with _transaction(timeout_s) as conn:
         with conn.cursor() as cur:
             cur.execute(
                 f"SELECT 1 FROM {FRONTEND_SCHEMA}.conversations WHERE id = %s AND user_id = %s",
@@ -210,6 +233,7 @@ def persist_result_message(
     user_id: str,
     content: str,
     sql_response: str | None,
+    timeout_s: float | None = None,
 ) -> None:
     """Persist the chart/table bubble ("Message 2") for a completed turn.
 
@@ -220,7 +244,7 @@ def persist_result_message(
     """
 
     conversation_str = str(conversation_id)
-    with psycopg.connect(get_postgres_connection_string(), connect_timeout=3) as conn:
+    with _transaction(timeout_s) as conn:
         with conn.cursor() as cur:
             cur.execute(
                 f"SELECT 1 FROM {FRONTEND_SCHEMA}.conversations "
@@ -244,11 +268,13 @@ def persist_result_message(
             )
 
 
-def create_stateless_analytics(*, user_id: str, question: str, source: str) -> str:
+def create_stateless_analytics(
+    *, user_id: str, question: str, source: str, timeout_s: float | None = None
+) -> str:
     """Create analytics for an authenticated one-shot request."""
 
     analytics_id = str(uuid.uuid4())
-    with psycopg.connect(get_postgres_connection_string(), connect_timeout=3) as conn:
+    with _transaction(timeout_s) as conn:
         with conn.cursor() as cur:
             cur.execute(
                 f"""
@@ -268,13 +294,14 @@ def persist_analytics_result(
     response: str,
     sql_code: str | None,
     target_db: str | None = None,
+    timeout_s: float | None = None,
 ) -> None:
     """Complete an analytics row for a stateless authenticated request.
 
     *target_db* follows :func:`persist_assistant_result`.
     """
 
-    with psycopg.connect(get_postgres_connection_string(), connect_timeout=3) as conn:
+    with _transaction(timeout_s) as conn:
         with conn.cursor() as cur:
             cur.execute(
                 f"""

@@ -317,6 +317,38 @@ def test_a_worker_lost_at_the_deadline_is_a_timeout(
     assert pool.calls == [("replace", worker)]
 
 
+@pytest.mark.parametrize(
+    ("script", "deadline_s", "timeouts"),
+    [
+        # An answer is saved in two steps, its table being the second.
+        ([(2, RESULT)], 8.0, [6.0, 6.0]),
+        ([(7.5, RESULT)], 8.0, [1.0, 1.0]),
+        ([(9, None)], 8.0, [1.0]),
+        ([(9, RESULT)], None, [None, None]),
+    ],
+)
+@pytest.mark.parametrize("stateless", [False, True])
+def test_a_turn_is_saved_in_the_time_left_or_a_moment(
+    clock: _Clock,
+    persisted: list[dict[str, Any]],
+    pool: _Pool,
+    script: list[tuple[float, Any]],
+    deadline_s: float | None,
+    timeouts: list[float | None],
+    stateless: bool,
+) -> None:
+    """The stream waits for it, so a stuck database must not hold it up."""
+    slot = _slot(_Worker(clock, script), clock.now, deadline_s)
+    if stateless:
+        # Without a conversation there is no table to save.
+        slot.conversation_id = None
+        timeouts = timeouts[:1]
+
+    router._pump(slot)
+
+    assert [turn["timeout_s"] for turn in persisted] == timeouts
+
+
 def test_a_disconnected_client_does_not_lift_the_deadline(
     clock: _Clock, persisted: list[dict[str, Any]], pool: _Pool
 ) -> None:
@@ -645,6 +677,48 @@ def test_a_deadline_missed_during_setup_never_reaches_the_worker(
     ]
     assert worker.submitted == []
     assert not worker.wound_down
+    assert pool.calls == [("return_alive", worker)]
+
+
+@pytest.mark.parametrize(
+    ("setup", "body", "status"),
+    [
+        # Without its conversation a question cannot run; without analytics it can.
+        ("prepare_conversation", {"conversation_id": str(uuid.uuid4())}, 503),
+        ("create_stateless_analytics", {}, 200),
+    ],
+)
+def test_a_database_stuck_during_setup_holds_nothing_up(
+    client: TestClient,
+    clock: _Clock,
+    pool: _Pool,
+    monkeypatch: pytest.MonkeyPatch,
+    setup: str,
+    body: dict[str, Any],
+    status: int,
+) -> None:
+    worker = _Worker(clock, [(0, RESULT)])
+    pool.workers = [worker]
+    timeouts: list[float] = []
+
+    def stuck(*, timeout_s: float, **_kwargs: Any) -> None:
+        timeouts.append(timeout_s)
+        clock.now += 3
+        raise TimeoutError
+
+    monkeypatch.setattr(router, setup, stuck)
+
+    response = client.post(
+        "/chat/completions",
+        json={"question": "q", "deadline_s": 8, **body},
+        headers={"x-auto-ontology-user-id": "user"},
+    )
+
+    assert response.status_code == status
+    assert timeouts == [8.0]
+    assert [asked["deadline_s"] for asked in worker.submitted] == [5.0] * (
+        status == 200
+    )
     assert pool.calls == [("return_alive", worker)]
 
 

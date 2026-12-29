@@ -162,6 +162,10 @@ _SEMANTIC_MISSING_MSG = (
 # a navigate-away → come-back-and-ask flow always finds the slot free.
 _DISCONNECT_POLL_S = 0.1
 
+# How long a statement on the conversation store may take once the deadline has
+# passed. It takes milliseconds unless the database is stuck.
+_LATE_STATEMENT_S = 1.0
+
 # How often `_stream_slot` re-checks `slot.buffer` for new events when it
 # has caught up to the live tail. Also the SSE heartbeat cadence.
 _BUFFER_POLL_S = 0.25
@@ -262,6 +266,15 @@ class _Slot:
     def out_of_time(self) -> bool:
         left = self.time_left()
         return left is not None and left <= 0
+
+    def storage_timeout(self) -> float | None:
+        """``timeout_s`` for loading or saving the conversation.
+
+        The stream waits for both, so a stuck database must not hold it up for
+        longer than the question has left, or for a moment once that is gone.
+        """
+        left = self.time_left()
+        return None if left is None else max(left, _LATE_STATEMENT_S)
 
 
 # Keyed by authenticated user + conversation_id (or a per-request unique key
@@ -439,6 +452,7 @@ def _build_charts_event(slot: _Slot, answer: dict[str, Any]) -> dict[str, Any] |
             user_id=slot.user_id,
             content=content,
             sql_response=sql_response,
+            timeout_s=slot.storage_timeout(),
         )
     except Exception:  # noqa: BLE001 — persistence must not break SSE
         logger.exception("Failed to persist chart/result message")
@@ -495,6 +509,7 @@ def _pump(slot: _Slot) -> None:
                     response=response,
                     sql_code=sql_code,
                     target_db=target_db,
+                    timeout_s=slot.storage_timeout(),
                 )
             else:
                 persist_analytics_result(
@@ -503,6 +518,7 @@ def _pump(slot: _Slot) -> None:
                     response=response,
                     sql_code=sql_code,
                     target_db=target_db,
+                    timeout_s=slot.storage_timeout(),
                 )
             persisted = True
         except Exception:  # noqa: BLE001 — persistence must not break SSE
@@ -754,6 +770,7 @@ async def chat_completions(
                 user_id=user_id,
                 question=request.question,
                 source=http_request.headers.get("x-auto-ontology-source") or "api",
+                timeout_s=slot.storage_timeout(),
             )
         except ConversationAccessError as exc:
             _release(slot)
@@ -783,6 +800,7 @@ async def chat_completions(
                 user_id=user_id,
                 question=request.question,
                 source=http_request.headers.get("x-auto-ontology-source") or "api",
+                timeout_s=slot.storage_timeout(),
             )
         except Exception:  # noqa: BLE001 — analytics is best-effort
             logger.exception("Failed to create stateless conversation analytics")
