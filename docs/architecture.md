@@ -368,7 +368,9 @@ its text, split into chunks, and their embeddings are kept.
 
 - **Reading:** docx, pptx and html are read locally with Docling, and txt, md and
   json by built-in readers. Pdf pages, and the pictures inside docx and pptx
-  files, are sent as images to the `PARSE` model. No link in a file is followed.
+  files, are sent as images to the `PARSE` model: Nemotron Parse, or a general
+  model that takes images, which is asked for markdown. The document's `parser`
+  is `nemotron-parse` or `vision-model`. No link in a file is followed.
   When that model does not answer, a pdf's own stored text is used: table layout,
   headings and text inside pictures are lost, and a scanned page fails the
   document. Upload the file again with `replace=true` to read it in full later.

@@ -422,7 +422,7 @@ def page_reader(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[str]]:
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     monkeypatch.setenv("PARSE_ENDPOINT", f"http://127.0.0.1:{server.server_port}/parse")
-    monkeypatch.setenv("PARSE_MODEL", "stand-in")
+    monkeypatch.setenv("PARSE_MODEL", "nemotron-parse")
     monkeypatch.setenv("PARSE_API_KEY", "test")
     yield requests
     server.shutdown()

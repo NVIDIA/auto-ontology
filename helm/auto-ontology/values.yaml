@@ -64,7 +64,8 @@ embedDimensions: ""
 # the key inherits from the default triplet. Leave endpoint/model empty to
 # derive them from the key prefix, as above. Without a key, or with one that
 # belongs to a default endpoint outside NVIDIA, pdf uploads are rejected. See
-# .env.example for the two kinds of endpoint.
+# .env.example for the two kinds of endpoint, and for using a general model that
+# takes images instead of Nemotron Parse.
 parseApiKey: ""
 parseEndpoint: ""
 parseModel: ""

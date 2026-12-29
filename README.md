@@ -395,6 +395,20 @@ own `PARSE_ENDPOINT`. Use models that support structured output, and keep the
 embedding model the same for ingestion and queries.
 [`.env.example`](./.env.example) documents every variable.
 
+**Reading pdf files without Nemotron Parse.** A general model that takes images
+can stand in. With an `sk-` key, leave `PARSE_ENDPOINT` unset, set
+`PARSE_MODEL=nvidia/qwen/qwen3.6-35b-a3b`, and restart the backend and the
+ingestion service. With your own server, set `PARSE_ENDPOINT` to its
+OpenAI-compatible base URL. Any model without `parse` in its name is asked for
+markdown instead of Parse's own format. It reads scans, tables and headings, but
+unlike Nemotron Parse it is not built only for documents, and it can change or
+leave out a word. To go back, remove `PARSE_MODEL` and restart; files that were
+already read stay as they are until you upload them again with Replace.
+
+When the page reader does not answer, a pdf is read from the text stored in it,
+without its table layout and headings. A scanned page has no stored text, so that
+document fails.
+
 ### Predictions
 
 Set `KUMO_RFM_API_URL` (and `KUMO_RFM_API_KEY` if your endpoint requires

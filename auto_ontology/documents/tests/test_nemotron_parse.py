@@ -32,6 +32,8 @@ from auto_ontology.documents.parsers.nemotron_parse import (
     Region,
     fit_image,
     is_blank,
+    markdown_regions,
+    parser_name,
     parsing_available,
     split_regions,
     to_elements,
@@ -128,10 +130,114 @@ def test_another_endpoint_gets_a_chat_request(
     assert "Authorization" not in request.headers
     assert body["model"] == "nemotron-parse"
     assert body["skip_special_tokens"] is False
-    assert text["text"].endswith("<predict_text_in_pic>")
+    assert body["top_k"] == 1
+    assert "chat_template_kwargs" not in body
+    assert text["text"] == nemotron_parse._TASK_PROMPT
     encoded = image["image_url"]["url"].removeprefix("data:image/png;base64,")
     assert base64.b64decode(encoded).startswith(PNG)
     assert regions[0].label == "Title"
+
+
+def test_a_general_model_is_asked_in_words(parse_env: pytest.MonkeyPatch) -> None:
+    parse_env.setenv("PARSE_ENDPOINT", "http://models.internal/v1")
+    parse_env.setenv("PARSE_MODEL", "nvidia/qwen/qwen3.6-35b-a3b")
+    bodies = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        bodies.append(json.loads(request.content))
+        choice = {"message": {"content": "# Fees\n\nLow."}, "finish_reason": "stop"}
+        return httpx.Response(200, json={"choices": [choice]})
+
+    with _client(handler) as client:
+        regions = client.read(_image())
+
+    (body,) = bodies
+    assert body["model"] == "nvidia/qwen/qwen3.6-35b-a3b"
+    assert "predict_" not in body["messages"][0]["content"][0]["text"]
+    assert body["chat_template_kwargs"] == {"enable_thinking": False}
+    assert not {"top_k", "repetition_penalty", "skip_special_tokens"} & body.keys()
+    assert [region.text for region in regions] == ["# Fees", "Low."]
+    assert parser_name() == "vision-model"
+
+
+@pytest.mark.parametrize("option", ["chat_template_kwargs", "temperature"])
+def test_an_option_the_provider_refuses_is_left_out(
+    parse_env: pytest.MonkeyPatch, option: str
+) -> None:
+    parse_env.setenv("PARSE_ENDPOINT", "http://models.internal/v1")
+    parse_env.setenv("PARSE_MODEL", "some/vision-model")
+    with_option = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        with_option.append(option in json.loads(request.content))
+        if with_option[-1]:
+            return httpx.Response(400, text=f"`{option}` is not permitted")
+        choice = {"message": {"content": "Low."}, "finish_reason": "stop"}
+        return httpx.Response(200, json={"choices": [choice]})
+
+    with _client(handler) as client:
+        assert client.read(_image()) == client.read(_image())
+    assert with_option == [True, False, False]
+
+
+@pytest.mark.parametrize("recovers", [True, False])
+def test_a_general_model_that_runs_on_is_asked_once_more(
+    parse_env: pytest.MonkeyPatch, recovers: bool
+) -> None:
+    parse_env.setenv("PARSE_ENDPOINT", "http://models.internal/v1")
+    parse_env.setenv("PARSE_MODEL", "some/vision-model")
+    temperatures = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        temperatures.append(json.loads(request.content)["temperature"])
+        done = recovers and len(temperatures) == 2
+        choice = {
+            "message": {"content": "Low."},
+            "finish_reason": "stop" if done else "length",
+        }
+        return httpx.Response(200, json={"choices": [choice]})
+
+    with _client(handler) as client:
+        if recovers:
+            assert [region.text for region in client.read(_image())] == ["Low."]
+        else:
+            with pytest.raises(ParseFailedError, match="too much on it"):
+                client.read(_image())
+    assert temperatures == [0, 0.5]
+
+
+def test_a_general_model_needs_an_endpoint_that_can_serve_it(
+    parse_env: pytest.MonkeyPatch,
+) -> None:
+    parse_env.setenv("PARSE_MODEL", "nvidia/qwen/qwen3.6-35b-a3b")
+    with pytest.raises(ParserUnavailableError, match="serves only Nemotron Parse"):
+        ParseClient()
+
+
+def test_markdown_becomes_elements() -> None:
+    content = (
+        "```markdown\n# Policy\nBook early.\nFly economy.\n\n## Limits\n"
+        "Per day:\n| City | Hotel |\n|---|---|\n| Rome | 85 |\n\nThe end.\n```"
+    )
+    elements = to_elements(markdown_regions(content), Locator(page=1))
+    assert [(e.kind, e.level, e.text) for e in elements] == [
+        (ElementKind.HEADING, 1, "Policy"),
+        (ElementKind.PARAGRAPH, None, "Book early.\nFly economy."),
+        (ElementKind.HEADING, 2, "Limits"),
+        (ElementKind.PARAGRAPH, None, "Per day:"),
+        (ElementKind.TABLE, None, "| City | Hotel |\n|---|---|\n| Rome | 85 |"),
+        (ElementKind.PARAGRAPH, None, "The end."),
+    ]
+
+
+def test_a_comment_in_code_is_not_a_heading() -> None:
+    (region,) = markdown_regions("```sh\n# install\n\nmake\n```\n\n")
+    assert region.text == "```sh\n# install\n\nmake\n```"
+
+
+@pytest.mark.parametrize("content", ["NO_TEXT", " `NO_TEXT`.\n", "", "\n\n"])
+def test_an_image_without_text_has_no_regions(content: str) -> None:
+    assert markdown_regions(content) == []
 
 
 @pytest.mark.parametrize("status", [429, 500, 503])
