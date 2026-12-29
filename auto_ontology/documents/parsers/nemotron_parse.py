@@ -80,6 +80,9 @@ _TASK_PROMPT = (
     "</s><s><predict_bbox><predict_classes><output_markdown><predict_text_in_pic>"
 )
 _CHAT_MAX_TOKENS = 8744
+# A general model can spend more tokens on thinking than on the page itself, and
+# not every server turns that off when asked.
+_GENERAL_MAX_TOKENS = 16_000
 
 # For a second try at an image whose answer ran on without end.
 _RETRY_TEMPERATURE = 0.5
@@ -427,7 +430,8 @@ class ParseClient:
         data_uri = "data:image/png;base64," + base64.b64encode(png).decode("ascii")
         prompt = _GENERAL_PROMPT if self._general else _TASK_PROMPT
         options: dict[str, Any] = (
-            # Thinking first takes longer and does not read any better.
+            # Thinking first takes longer and does not read any better. Some
+            # gateways ignore this, inference-api.nvidia.com among them.
             {"chat_template_kwargs": {"enable_thinking": False}}
             if self._general
             else {
@@ -449,7 +453,7 @@ class ParseClient:
                 }
             ],
             "temperature": temperature,
-            "max_tokens": _CHAT_MAX_TOKENS,
+            "max_tokens": _GENERAL_MAX_TOKENS if self._general else _CHAT_MAX_TOKENS,
             **options,
         }
         return self._http.post(
@@ -613,6 +617,8 @@ _PIPE_TABLE = re.compile(
     r"(?:\n[ \t]*\|.*)*",
     re.MULTILINE,
 )
+# A bar between two cells, unless it is escaped.
+_CELL_EDGE = re.compile(r"(?<!\\)\|")
 _POSITION = re.compile(r"\s*\[[^\]]*\]")
 _RULE = re.compile(
     r"\\(?:hline|toprule|midrule|bottomrule)(?![a-zA-Z])"
@@ -657,7 +663,11 @@ def _split_tables(text: str) -> Iterator[Piece]:
 def _tables(text: str) -> Iterator[tuple[int, int, list[Piece]]]:
     """Where each convertible table of *text* is, and what replaces it."""
     for match in _PIPE_TABLE.finditer(text):
-        yield match.start(), match.end(), [(True, match[0].strip())]
+        try:
+            pieces = _markdown(_pipe_rows(match[0]))
+        except ValueError:
+            pieces = [(True, match[0].strip())]
+        yield match.start(), match.end(), pieces
     for edge, convert in (
         (_TABULAR_EDGE, _convert_tabular),
         (_HTML_EDGE, _convert_html),
@@ -693,6 +703,31 @@ def _markdown(rows: list[list[str]]) -> list[Piece]:
     lines = ["| " + " | ".join(row + [""] * (width - len(row))) + " |" for row in rows]
     lines.insert(1, "|" + " --- |" * width)
     return [(True, "\n".join(lines))]
+
+
+def _pipe_rows(source: str) -> list[list[str]]:
+    """The cells of a markdown table, without its row of dashes.
+
+    A model spaces and aligns the same table differently from one read to the
+    next. Written out one way, unchanged text keeps its hash and its embedding.
+    A column with nothing in it is left out for the same reason.
+    """
+    lines = source.strip().splitlines()
+    del lines[1]
+    rows = []
+    for line in lines:
+        cells = [" ".join(cell.split()) for cell in _CELL_EDGE.split(line.strip())]
+        # What is before the first edge, and after one that closes the row.
+        rows.append(cells[1:-1] if len(cells) > 2 and not cells[-1] else cells[1:])
+    width = max(map(len, rows))
+    if width * len(rows) > _MAX_TABLE_CHARS:
+        raise ValueError("too large")
+    used = [
+        column
+        for column in range(width)
+        if any(column < len(row) and row[column] for row in rows)
+    ]
+    return [[row[c] if c < len(row) else "" for c in used] for row in rows if any(row)]
 
 
 def _convert_tabular(source: str) -> list[Piece]:

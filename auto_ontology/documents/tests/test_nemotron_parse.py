@@ -131,6 +131,7 @@ def test_another_endpoint_gets_a_chat_request(
     assert body["model"] == "nemotron-parse"
     assert body["skip_special_tokens"] is False
     assert body["top_k"] == 1
+    assert body["max_tokens"] == 8744
     assert "chat_template_kwargs" not in body
     assert text["text"] == nemotron_parse._TASK_PROMPT
     encoded = image["image_url"]["url"].removeprefix("data:image/png;base64,")
@@ -154,6 +155,7 @@ def test_a_general_model_is_asked_in_words(parse_env: pytest.MonkeyPatch) -> Non
     (body,) = bodies
     assert body["model"] == "nvidia/qwen/qwen3.6-35b-a3b"
     assert "predict_" not in body["messages"][0]["content"][0]["text"]
+    assert body["max_tokens"] == 16_000
     assert body["chat_template_kwargs"] == {"enable_thinking": False}
     assert not {"top_k", "repetition_penalty", "skip_special_tokens"} & body.keys()
     assert [region.text for region in regions] == ["# Fees", "Low."]
@@ -225,7 +227,11 @@ def test_markdown_becomes_elements() -> None:
         (ElementKind.PARAGRAPH, None, "Book early.\nFly economy."),
         (ElementKind.HEADING, 2, "Limits"),
         (ElementKind.PARAGRAPH, None, "Per day:"),
-        (ElementKind.TABLE, None, "| City | Hotel |\n|---|---|\n| Rome | 85 |"),
+        (
+            ElementKind.TABLE,
+            None,
+            "| City | Hotel |\n| --- | --- |\n| Rome | 85 |",
+        ),
         (ElementKind.PARAGRAPH, None, "The end."),
     ]
 
@@ -662,13 +668,34 @@ def test_an_unescaped_less_than_is_text(cell: str, text: str) -> None:
 
 
 def test_a_markdown_table_is_found_below_its_caption() -> None:
-    grid = "| a | b |\n|---|---|\n| 1 | 2 |"
+    grid = "| a | b |\n| --- | --- |\n| 1 | 2 |"
     elements = to_elements([Region("Chart", f"T\n{grid}\nnote")], Locator())
     assert [(element.kind, element.text) for element in elements] == [
         (ElementKind.PARAGRAPH, "T"),
         (ElementKind.TABLE, grid),
         (ElementKind.PARAGRAPH, "note"),
     ]
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "| a | b |\n|---|---|\n| 1 | 2 |",
+        "| a | b |\n| :--- | ---: |\n| 1 | 2 |",
+        "|a|b|\n|-|-|\n|1|2|",
+        "| a | b\n| --- | ---\n| 1 | 2",
+        "|  | a   | b |\n| --- | --- | --- |\n|  | 1 | 2 |",
+    ],
+)
+def test_a_markdown_table_is_always_written_the_same_way(source: str) -> None:
+    assert _only("Table", source).text == "| a | b |\n| --- | --- |\n| 1 | 2 |"
+
+
+def test_rewriting_a_markdown_table_keeps_every_cell() -> None:
+    source = "| | Q1 |\n|---|---|\n| EMEA | |\n| a\\|b | 2 | extra |\n| | |"
+    assert _only("Table", source).text == (
+        "|  | Q1 |  |\n| --- | --- | --- |\n| EMEA |  |  |\n| a\\|b | 2 | extra |"
+    )
 
 
 # --- images -----------------------------------------------------------------
