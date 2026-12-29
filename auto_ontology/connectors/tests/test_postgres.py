@@ -740,6 +740,7 @@ def _stub_pool_and_execute(
     monkeypatch: MonkeyPatch,
     *,
     return_frame: pd.DataFrame | None = None,
+    server_version: str = "PostgreSQL 17.0",
 ) -> tuple[list[str], list[tuple[str, list[Any] | None]]]:
     """Capture ConnectionPool DSNs and PostgresDatabase.execute calls."""
     pool_dsns: list[str] = []
@@ -764,8 +765,8 @@ def _stub_pool_and_execute(
         read_only: bool = False,
     ) -> pd.DataFrame:
         executed.append((sql, parameters))
-        if sql.strip() == "SELECT current_database()":
-            return pd.DataFrame([["pagila"]])
+        if sql.strip() == "SELECT current_database(), version()":
+            return pd.DataFrame([["pagila", server_version]])
         return return_frame if return_frame is not None else pd.DataFrame()
 
     monkeypatch.setattr("auto_ontology.connectors.postgres.ConnectionPool", _FakePool)
@@ -842,6 +843,93 @@ def test_introspection_queries_omit_schema_filter_when_unset(
     for sql, params in executed:
         assert "ANY(%s)" not in sql
         assert params is None
+
+
+@pytest.mark.parametrize(
+    ("server_version", "expected_is_kingbase"),
+    [
+        ("PostgreSQL 17.0 (Debian 17.0-1)", False),
+        ("KingbaseES V009R001C001B0025", True),
+    ],
+)
+def test_init_reads_database_and_detects_kingbase_from_server_version(
+    monkeypatch: MonkeyPatch,
+    server_version: str,
+    expected_is_kingbase: bool,
+) -> None:
+    _, executed = _stub_pool_and_execute(
+        monkeypatch,
+        server_version=server_version,
+    )
+
+    database = PostgresDatabase("postgresql://user:pass@localhost:5432/pagila")
+
+    assert database.database_name == "pagila"
+    assert database._is_kingbase is expected_is_kingbase
+    assert executed == [("SELECT current_database(), version()", None)]
+
+
+_INTROSPECTION_SCHEMA_COLUMNS = [
+    ("get_schemas", "nspname"),
+    ("get_tables", "n.nspname"),
+    ("get_columns", "n.nspname"),
+    ("get_views", "v.table_schema"),
+    ("get_pks", "ns.nspname"),
+    ("get_fks", "src_ns.nspname"),
+]
+
+
+@pytest.mark.parametrize(
+    ("method_name", "expected_column"),
+    _INTROSPECTION_SCHEMA_COLUMNS,
+)
+def test_kingbase_system_schemas_are_excluded_from_introspection(
+    monkeypatch: MonkeyPatch,
+    method_name: str,
+    expected_column: str,
+) -> None:
+    _, executed = _stub_pool_and_execute(
+        monkeypatch,
+        server_version="KingbaseES V009R001C001B0025",
+    )
+    database = PostgresDatabase("postgresql://user:pass@localhost:5432/pagila")
+    executed.clear()
+
+    getattr(database, method_name)()
+
+    assert len(executed) == 1
+    sql, _ = executed[0]
+    assert (
+        f"{expected_column} NOT IN ('pg_catalog', 'information_schema', "
+        "'sys_catalog', 'sys', 'sysmac')"
+    ) in sql
+    assert f"left({expected_column}, 3) <> 'pg_'" in sql
+
+
+@pytest.mark.parametrize(
+    ("method_name", "expected_column"),
+    _INTROSPECTION_SCHEMA_COLUMNS,
+)
+def test_postgres_system_schema_filter_keeps_sys_user_schemas(
+    monkeypatch: MonkeyPatch,
+    method_name: str,
+    expected_column: str,
+) -> None:
+    _, executed = _stub_pool_and_execute(
+        monkeypatch,
+        server_version="PostgreSQL 17.0 (Debian 17.0-1)",
+    )
+    database = PostgresDatabase("postgresql://user:pass@localhost:5432/pagila")
+    executed.clear()
+
+    getattr(database, method_name)()
+
+    assert len(executed) == 1
+    sql, _ = executed[0]
+    assert (f"{expected_column} NOT IN ('pg_catalog', 'information_schema')") in sql
+    assert f"left({expected_column}, 3) <> 'pg_'" in sql
+    assert "sys_catalog" not in sql
+    assert "sysmac" not in sql
 
 
 @pytest.mark.parametrize("schemas", [["analytics"], None])
@@ -947,6 +1035,7 @@ def _key_query_sql(method: str) -> str:
     """The SQL a key-introspection method sends, captured without a database."""
     sent: list[str] = []
     connector = PostgresDatabase.__new__(PostgresDatabase)
+    connector._is_kingbase = False
     connector.execute = lambda sql, *a, **k: sent.append(sql)  # type: ignore[method-assign]
     getattr(connector, method)()
     assert len(sent) == 1
