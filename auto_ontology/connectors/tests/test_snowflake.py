@@ -319,7 +319,7 @@ def test_catalog_extracts_table_view_and_column_comments(
 
     def execute(sql: str) -> pd.DataFrame:
         if "FROM INFORMATION_SCHEMA.TABLES" in sql:
-            assert 'COMMENT AS "description"' in sql
+            assert "NULLIF(COMMENT, '') AS \"description\"" in sql
             return pd.DataFrame(
                 [
                     ("SALES", "ORDERS", "BASE TABLE", "Orders from the web store"),
@@ -330,7 +330,7 @@ def test_catalog_extracts_table_view_and_column_comments(
                 columns=["table_schema", "table_name", "table_type", "description"],
             )
         if "FROM INFORMATION_SCHEMA.COLUMNS" in sql:
-            assert 'COMMENT AS "description"' in sql
+            assert "NULLIF(COMMENT, '') AS \"description\"" in sql
             return pd.DataFrame(
                 [
                     ("SALES", "ORDERS", "ID", "NUMBER(38,0)", False, 1, "Order ID"),

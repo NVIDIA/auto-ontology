@@ -27,6 +27,7 @@ CREATE VIEW shop.big_orders AS SELECT * FROM shop.orders WHERE total > 100;
 COMMENT ON TABLE shop.customer IS 'People who buy from the shop.';
 COMMENT ON VIEW shop.big_orders IS 'Orders over 100.';
 COMMENT ON COLUMN shop.orders.total IS 'Order total in dollars.';
+COMMENT ON COLUMN shop.orders.customer_id IS '';
 """
 
 

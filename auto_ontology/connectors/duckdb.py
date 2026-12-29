@@ -164,7 +164,7 @@ class DuckDBDatabase(SQLDatabase):
             SELECT
                 t.table_schema,
                 t.table_name,
-                COALESCE(dt.comment, dv.comment) AS description
+                NULLIF(COALESCE(dt.comment, dv.comment), '') AS description
             FROM information_schema.tables t
             LEFT JOIN duckdb_tables() dt
               ON dt.database_name = t.table_catalog
@@ -194,7 +194,7 @@ class DuckDBDatabase(SQLDatabase):
                 c.data_type,
                 c.is_nullable = 'YES' AS is_nullable,
                 c.ordinal_position,
-                dc.comment AS description
+                NULLIF(dc.comment, '') AS description
             FROM information_schema.columns c
             LEFT JOIN duckdb_columns() dc
               ON dc.database_name = c.table_catalog
