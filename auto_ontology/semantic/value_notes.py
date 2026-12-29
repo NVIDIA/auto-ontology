@@ -22,9 +22,12 @@ description prompts and to text-to-SQL. Nothing here queries the warehouse.
 
 from __future__ import annotations
 
+import logging
 import re
 from collections import Counter, defaultdict
 from typing import Any
+
+logger = logging.getLogger(__name__)
 
 #: Rules for the description prompts that read these notes.
 EVIDENCE_RULES = """\
@@ -101,7 +104,7 @@ _UNIT_BY_SUFFIX = {
     "ghz": "GHz",
 }
 
-_TEXT_TYPES = ("char", "text", "string", "varchar", "clob", "nvarchar")
+_TEXT_TYPES = ("char", "text", "string", "varchar", "clob", "nvarchar", "enum")
 _NUMERIC_TYPES = (
     "int",
     "numeric",
@@ -267,27 +270,56 @@ def value_notes(
     *,
     unique: set[str] = frozenset(),
 ) -> dict[str, str | None]:
-    """A note for every column of *types* present in *rows*; None when none.
+    """A note for every column of *types*; None when there is no evidence.
+
+    Every column gets an entry, an all-null one too, so a stored note the
+    data no longer supports is cleared. Array and document values are left
+    out: they are neither codes nor markers. A column whose note fails is
+    left out, keeping its stored note, without costing the others theirs.
 
     *unique* names columns profiling found unique, which are never codes.
     """
+    rows = [
+        {name: value for name, value in row.items() if _hashable(value)} for row in rows
+    ]
     present = {name for row in rows for name in row}
     text_columns = [n for n in types if n in present and _is_text(types[n])]
     notes: dict[str, str | None] = {}
     for name, data_type in types.items():
-        if name not in present:
-            continue
-        values = [row.get(name) for row in rows if row.get(name) is not None]
-        parts: list[str] = []
-        if unit := unit_from_name(name, data_type):
-            parts.append(f"unit from the name: {unit}")
-        if _is_text(data_type) and name not in unique:
-            evidence = code_evidence(rows, name, [c for c in text_columns if c != name])
-            if evidence:
-                parts.append(evidence)
-        parts.extend(missing_markers(values, data_type))
-        text = "; ".join(parts)
-        if len(text) > _MAX_NOTES_CHARS:
-            text = text[: _MAX_NOTES_CHARS - 1].rstrip() + "…"
-        notes[name] = text or None
+        try:
+            notes[name] = _column_note(rows, name, data_type, text_columns, unique)
+        except Exception:
+            logger.warning(
+                "value note for %s could not be computed", name, exc_info=True
+            )
     return notes
+
+
+def _hashable(value: Any) -> bool:
+    try:
+        hash(value)
+    except TypeError:
+        return False
+    return True
+
+
+def _column_note(
+    rows: list[dict[str, Any]],
+    name: str,
+    data_type: str | None,
+    text_columns: list[str],
+    unique: set[str],
+) -> str | None:
+    values = [row.get(name) for row in rows if row.get(name) is not None]
+    parts: list[str] = []
+    if unit := unit_from_name(name, data_type):
+        parts.append(f"unit from the name: {unit}")
+    if _is_text(data_type) and name not in unique:
+        evidence = code_evidence(rows, name, [c for c in text_columns if c != name])
+        if evidence:
+            parts.append(evidence)
+    parts.extend(missing_markers(values, data_type))
+    text = "; ".join(parts)
+    if len(text) > _MAX_NOTES_CHARS:
+        text = text[: _MAX_NOTES_CHARS - 1].rstrip() + "…"
+    return text or None

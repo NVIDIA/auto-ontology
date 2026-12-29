@@ -159,3 +159,20 @@ def test_a_unique_column_is_never_read_as_codes() -> None:
         _SALES, {"country": "text", "region": "text"}, unique={"region"}
     )
     assert notes["region"] is None
+
+
+def test_an_enum_column_is_read_as_codes() -> None:
+    notes = value_notes(_SALES, {"country": "text", "region": "USER-DEFINED enum"})
+    assert notes["region"].startswith("codes by country — WE: France")
+
+
+def test_an_all_null_column_gets_none_to_clear_its_stored_note() -> None:
+    notes = value_notes(_SALES, {"region": "text", "retired": "text"})
+    assert notes["retired"] is None
+
+
+def test_array_values_are_skipped_without_costing_other_notes() -> None:
+    rows = [dict(row, tags=["a", "b"]) for row in _SALES]
+    notes = value_notes(rows, {"country": "text", "region": "text", "tags": "text[]"})
+    assert notes["region"].startswith("codes by country — WE: France")
+    assert notes["tags"] is None
