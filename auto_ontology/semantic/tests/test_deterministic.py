@@ -273,3 +273,82 @@ def test_a_re_ask_prompt_of_none_skips_the_second_call() -> None:
 
     assert out == {"a": "A"}
     assert invoke.call_count == 1
+
+
+def test_every_description_batch_of_a_wide_table_sees_the_whole_table() -> None:
+    """A 15-column batch alone does not say ``amt_2`` sits in ``invoice_lines``
+    beside ``currency``; each batch is given the table and all column names."""
+    columns = [
+        {"id": f"id{i}", "name": f"amt_{i}", "data_type": "numeric"}
+        for i in range(1, 31)
+    ] + [{"id": "id_cur", "name": "currency", "data_type": "text"}]
+    prompts: list[str] = []
+
+    def describe(system: str, prompt: str, requested: dict, **_: object) -> dict:
+        prompts.append(prompt)
+        return {}
+
+    with patch(f"{_MODULE}.describe_columns", side_effect=describe):
+        fill_missing_column_descriptions(
+            "t1",
+            columns,
+            table={"name": "invoice_lines", "description": "One row per line."},
+        )
+
+    assert len(prompts) == 3
+    for prompt in prompts:
+        assert "Table: invoice_lines" in prompt
+        assert "Table description: One row per line." in prompt
+        assert "All columns of the table: amt_1," in prompt
+        assert (
+            prompt.split("All columns of the table: ")[1]
+            .split("\n")[0]
+            .endswith("currency")
+        )
+
+
+def test_a_one_batch_description_still_lists_the_columns_it_does_not_describe() -> None:
+    """15 non-FK columns fit one batch, but the table's FK must still be named."""
+    described = [{"id": f"id{i}", "name": f"amt_{i}"} for i in range(1, 16)]
+    whole = [*described, {"id": "fk", "name": "customer_id"}]
+    prompts: list[str] = []
+
+    def describe(system: str, prompt: str, requested: dict, **_: object) -> dict:
+        prompts.append(prompt)
+        return {}
+
+    with patch(f"{_MODULE}.describe_columns", side_effect=describe):
+        fill_missing_column_descriptions(
+            "t1", described, table={"name": "invoice_lines"}, all_columns=whole
+        )
+
+    assert len(prompts) == 1
+    assert "customer_id" in prompts[0]
+
+
+def test_a_foreign_key_column_is_described_with_its_reference() -> None:
+    """bill_to_id and ship_to_id both point at customers.id; only a description
+    naming each one's role tells them apart."""
+    columns = [
+        {"id": "b", "name": "bill_to_id", "data_type": "integer"},
+        {"id": "s", "name": "ship_to_id", "data_type": "integer"},
+        {"id": "n", "name": "note", "data_type": "text"},
+    ]
+    prompts: list[tuple[str, str]] = []
+
+    def describe(system: str, prompt: str, requested: dict, **_: object) -> dict:
+        prompts.append((system, prompt))
+        return {}
+
+    with patch(f"{_MODULE}.describe_columns", side_effect=describe):
+        fill_missing_column_descriptions(
+            "t1",
+            columns,
+            references={"bill_to_id": "customers.id", "ship_to_id": "customers.id"},
+        )
+
+    system, prompt = prompts[0]
+    assert "role the reference" in system
+    assert "  - bill_to_id (integer) — references customers.id\n" in prompt
+    assert "  - ship_to_id (integer) — references customers.id\n" in prompt
+    assert prompt.endswith("  - note (text)")
