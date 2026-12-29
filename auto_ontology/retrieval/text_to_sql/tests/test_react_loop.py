@@ -1217,8 +1217,13 @@ def may_memory(
 @pytest.mark.usefixtures("citations_on")
 @pytest.mark.parametrize("last_attempt", [False, True])
 def test_a_retry_cannot_cite_a_later_turn_even_if_already_read(
-    may_memory: ToolContext, last_attempt: bool
+    may_memory: ToolContext, last_attempt: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # A recheck during submission must see the same fixture as the search.
+    monkeypatch.setattr(
+        "auto_ontology.retrieval.text_to_sql.react.conversation.turn_anchors",
+        loop.turn_anchors,
+    )
     # Both turns were read before the search set a date limit.
     may_memory.received.update(Reference(TURNS, "1", str(i)) for i in (0, 1))
     loop._retrieve(may_memory, "reservations", None, "conversation", "2024-05-19")
