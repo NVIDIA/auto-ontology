@@ -5,7 +5,7 @@
 
 import { type FC, type ReactNode, useMemo } from 'react';
 import { parseCarouselSpec, parseChartSpec, parseKpiSpec } from './parse';
-import { degenerateKpis, normalizeChart } from './normalize';
+import { degenerateKpis } from './normalize';
 import { ResultChart } from './ResultChart';
 import { ResultChartCarousel } from './ResultChartCarousel';
 import { ChartKpiCard } from './ChartKpi';
@@ -26,8 +26,7 @@ export const ChartBlock: FC<{ raw: string; fallback?: ReactNode }> = ({ raw, fal
 			const kpis = degenerateKpis(spec);
 			if (kpis)
 				return <ChartKpiCard title={spec.title} subtitle={spec.subtitle} kpis={kpis} />;
-			const { spec: normalized, truncation } = normalizeChart(spec);
-			return <ResultChart spec={normalized} truncation={truncation} />;
+			return <ResultChart spec={spec} />;
 		}
 
 		const kpiOnly = parseKpiSpec(raw);

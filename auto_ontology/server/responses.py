@@ -28,6 +28,11 @@ from auto_ontology.server.models import (
     ColumnAttributeExplorationDetails,
     ColumnExplorationDetails,
     ConversationUpload,
+    SlackAvailableChannel,
+    SlackChannelSync,
+    SlackConnection,
+    SlackConnectionCreated,
+    SlackConnectionTest,
     CustomAnalysis,
     DataExplorationGraph,
     DatabaseSummary,
@@ -79,7 +84,13 @@ __all__ = [
     "ConnectionListResponse",
     "ConnectionResponse",
     "ConnectionTestResponse",
-    "ConversationUploadListResponse",
+    "ConversationUploadPageResponse",
+    "SlackAvailableChannelListResponse",
+    "SlackChannelSyncListResponse",
+    "SlackChannelSyncResponse",
+    "SlackConnectionCreatedResponse",
+    "SlackConnectionListResponse",
+    "SlackConnectionTestResponse",
     "ConversationUploadResponse",
     "CustomAnalysisPageResponse",
     "CustomAnalysisResponse",
@@ -322,8 +333,30 @@ RulePageResponse = PagedListResponse[Rule]
 
 # Conversation uploads
 ConversationUploadResponse = DataResponse[ConversationUpload]
-ConversationUploadListResponse = ListResponse[ConversationUpload]
 DeletedConversationUploadResponse = DataResponse[DeletedConversationUpload]
+
+# Slack
+SlackConnectionListResponse = ListResponse[SlackConnection]
+SlackConnectionCreatedResponse = DataResponse[SlackConnectionCreated]
+SlackConnectionTestResponse = DataResponse[SlackConnectionTest]
+SlackChannelSyncResponse = DataResponse[SlackChannelSync]
+SlackChannelSyncListResponse = ListResponse[SlackChannelSync]
+SlackAvailableChannelListResponse = ListResponse[SlackAvailableChannel]
+
+
+class ConversationUploadPageResponse(PagedListResponse[ConversationUpload]):
+    """A page of uploaded files, and what the page needs about all of them.
+
+    ``file_types`` and ``states`` are the values present among every uploaded
+    file whatever the filters, for the filters to offer; ``processing`` counts
+    the files still on their way somewhere, for the page to know whether to
+    look again.
+    """
+
+    file_types: list[str]
+    states: list[str]
+    processing: int
+
 
 # Catalog
 DatabaseListResponse = ListResponse[DatabaseSummary]

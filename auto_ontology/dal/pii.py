@@ -6,6 +6,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any
 
 from sqlalchemy import ColumnElement, Select, Text, exists, literal, not_, or_, select
@@ -79,6 +81,26 @@ def pii_tagged_column_ids(column_ids: list[str]) -> set[str]:
         )
         tagged.update(str(row["column_id"]) for row in rows)
     return tagged
+
+
+@contextmanager
+def writing_values_of(column_id: str) -> Iterator[bool]:
+    """A transaction for writing one column's values; yields whether it may.
+
+    ``False`` when the column is tagged ``PII`` or gone. Its row is locked until
+    the block commits, and inserting a tag target needs a share lock on that row
+    for its foreign key. So a tag is either committed and seen here, or waits
+    until the values are visible to the clean-up that follows it.
+    """
+    with write_transaction():
+        locked = store().query_read(
+            select(s.catalog_column.c.id)
+            .where(s.catalog_column.c.id == column_id)
+            .with_for_update()
+        )
+        # A statement of its own: only one that starts after the lock was
+        # granted sees a tag whose transaction the lock waited for.
+        yield bool(locked) and not pii_tagged_column_ids([column_id])
 
 
 def _pii_column_scope(

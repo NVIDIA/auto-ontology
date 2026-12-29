@@ -19,7 +19,6 @@ order:
 1. Browser session cookie
 2. Auto-Ontology API token (`x-api-key`, or `Authorization: Bearer`)
 3. OAuth bearer issued by Auto-Ontology to an MCP client
-4. SSO ID token forwarded by a trusted caller
 
 ## SSO
 

@@ -2307,14 +2307,135 @@
     },
     "/api/conversation-uploads": {
       "get": {
-        "description": "conversationUploadsApi.list — every uploaded conversation and its status\n(admin only). The uploaders come back resolved to names: the File Management\npage is the only reader, and it shows who uploaded each file. The identity\ngoes down because an app chat's memory is listed only to its owner.",
+        "description": "conversationUploadsApi.list — one page of the uploaded files and their status\n(admin only), searched, filtered and ordered by the backend; the query string\ngoes down as it came. The uploaders come back resolved to names: the File\nManagement page is the only reader, and it shows who uploaded each file. App\nchats' memory is not listed.",
         "operationId": "get_api_conversation_uploads",
+        "parameters": [
+          {
+            "description": "Case-insensitive substring filter on the file name.",
+            "in": "query",
+            "name": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Case-insensitive substring filter on the file name.",
+              "title": "Query"
+            }
+          },
+          {
+            "description": "Comma-separated file types, as the extension in upper case (``CSV``), or ``none`` for a name without one: only files of any of them.",
+            "in": "query",
+            "name": "file_types",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Comma-separated file types, as the extension in upper case (``CSV``), or ``none`` for a name without one: only files of any of them.",
+              "title": "File Types"
+            }
+          },
+          {
+            "description": "Comma-separated states, of ``ingesting``, ``ingest_stalled``, ``ingested``, ``building``, ``ready``, ``build_failed``, ``ingest_failed``, ``deleting``, ``delete_failed``: only files in any of them.",
+            "in": "query",
+            "name": "states",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Comma-separated states, of ``ingesting``, ``ingest_stalled``, ``ingested``, ``building``, ``ready``, ``build_failed``, ``ingest_failed``, ``deleting``, ``delete_failed``: only files in any of them.",
+              "title": "States"
+            }
+          },
+          {
+            "description": "What to order the files by. ``name`` leaves the extension out, ``status`` follows the order a file moves through its states, and ``uploaded_by`` orders by the uploader's account name. Ties fall back to the newest upload.",
+            "in": "query",
+            "name": "sort_by",
+            "required": false,
+            "schema": {
+              "default": "uploaded_at",
+              "description": "What to order the files by. ``name`` leaves the extension out, ``status`` follows the order a file moves through its states, and ``uploaded_by`` orders by the uploader's account name. Ties fall back to the newest upload.",
+              "enum": [
+                "name",
+                "type",
+                "status",
+                "size",
+                "uploaded_by",
+                "uploaded_at"
+              ],
+              "title": "Sort By",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Reverse the order.",
+            "in": "query",
+            "name": "descending",
+            "required": false,
+            "schema": {
+              "default": true,
+              "description": "Reverse the order.",
+              "title": "Descending",
+              "type": "boolean"
+            }
+          },
+          {
+            "description": "Rows to skip before the page starts.",
+            "in": "query",
+            "name": "skip",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "description": "Rows to skip before the page starts.",
+              "minimum": 0,
+              "title": "Skip",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Page size, at most 100. Omit to return every matching row in one response.",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maximum": 100,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Page size, at most 100. Omit to return every matching row in one response.",
+              "title": "Limit"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ListResponse_ConversationUpload_"
+                  "$ref": "#/components/schemas/ConversationUploadPageResponse"
                 }
               }
             },
@@ -2325,6 +2446,16 @@
           },
           "403": {
             "description": "The caller lacks the required permission"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
           }
         },
         "summary": "List Conversation Uploads",
@@ -6301,7 +6432,7 @@
     },
     "/api/rules/{rule_id}": {
       "delete": {
-        "description": "rulesApi.delete — remove a rule, and with it the tags it applied unless\n`?keep_tags=true` says to leave them (admin only). `tag: ['manage']` rather\nthan the `catalog: ['edit']` that guards applying a single tag: this un-tags\nevery object the rule matched in one request, and can remove a tag from the\nvocabulary outright when the rule was the whole of what used it — a change to\nthe vocabulary rather than an edit of any one object.\n\nNo identity forwarded: nothing survives the delete to record an actor on.",
+        "description": "rulesApi.delete — remove a rule, and with it the tags it applied unless\n`?keep_tags=true` says to leave them (admin only). `tag: ['manage']` rather\nthan the `catalog: ['edit']` that guards applying a single tag: this un-tags\nevery object the rule matched in one request, and can remove a tag from the\nvocabulary outright when the rule was the whole of what used it — a change to\nthe vocabulary rather than an edit of any one object.\n\nThe identity goes down so the backend can check the caller is an admin.",
         "operationId": "delete_api_rules_rule_id_",
         "parameters": [
           {
@@ -6708,6 +6839,607 @@
         "x-auto-ontology-source": "frontend/app/api/semantic-compilation/status/route.ts",
         "x-auto-ontology-permissions": {
           "chat": ["use"]
+        },
+        "x-auto-ontology-proxied": true
+      }
+    },
+    "/api/slack/channels": {
+      "get": {
+        "description": "slackApi.channels / choose (admin only). The identity goes down: the caller owns\nwhat the channel teaches.",
+        "operationId": "get_api_slack_channels",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListResponse_SlackChannelSync_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "description": "No authenticated caller could be resolved"
+          },
+          "403": {
+            "description": "The caller lacks the required permission"
+          }
+        },
+        "summary": "slackApi.channels / choose (admin only).",
+        "tags": ["slack"],
+        "security": [
+          {
+            "ApiToken": []
+          }
+        ],
+        "x-auto-ontology-source": "frontend/app/api/slack/channels/route.ts",
+        "x-auto-ontology-permissions": {
+          "slackConnection": ["read"]
+        },
+        "x-auto-ontology-proxied": true
+      },
+      "post": {
+        "description": "Learn from a channel, into the shared Slack memory.\n\nChat recalls what it teaches for the channel's members alone: the app\nusers whose verified email is a member's in Slack. Choosing a channel\nagain keeps what it has synced.",
+        "operationId": "post_api_slack_channels",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChooseSlackChannel"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DataResponse_SlackChannelSync_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "description": "No user named"
+          },
+          "403": {
+            "description": "The caller lacks the required permission"
+          },
+          "404": {
+            "description": "No such connection or channel"
+          },
+          "422": {
+            "description": "The bot is not in the channel, or a database connection is called slack"
+          },
+          "502": {
+            "description": "Slack rejected the stored token, failed or was unreachable"
+          }
+        },
+        "summary": "Choose Slack Channel",
+        "tags": ["slack"],
+        "security": [
+          {
+            "ApiToken": []
+          }
+        ],
+        "x-auto-ontology-source": "frontend/app/api/slack/channels/route.ts",
+        "x-auto-ontology-permissions": {
+          "slackConnection": ["manage"]
+        },
+        "x-auto-ontology-proxied": true
+      }
+    },
+    "/api/slack/channels/{channel_sync_id}": {
+      "delete": {
+        "description": "Stop learning from a channel and forget what it taught.",
+        "operationId": "delete_api_slack_channels_channel_sync_id_",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "channel_sync_id",
+            "required": true,
+            "schema": {
+              "title": "Channel Sync Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Delete Slack Channel Api Slack Channels  Channel Sync Id  Delete",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "description": "No authenticated caller could be resolved"
+          },
+          "403": {
+            "description": "The caller lacks the required permission"
+          },
+          "404": {
+            "description": "No such connection or channel"
+          },
+          "409": {
+            "description": "The channel's memory is being ingested, built or deleted"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "502": {
+            "description": "Its vectors could not be cleared; the channel is kept"
+          }
+        },
+        "summary": "Delete Slack Channel",
+        "tags": ["slack"],
+        "security": [
+          {
+            "ApiToken": []
+          }
+        ],
+        "x-auto-ontology-source": "frontend/app/api/slack/channels/[channel_sync_id]/route.ts",
+        "x-auto-ontology-permissions": {
+          "slackConnection": ["manage"]
+        },
+        "x-auto-ontology-proxied": true
+      },
+      "patch": {
+        "description": "slackApi.setEnabled / remove (admin only).",
+        "operationId": "patch_api_slack_channels_channel_sync_id_",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "channel_sync_id",
+            "required": true,
+            "schema": {
+              "title": "Channel Sync Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateSlackChannel"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DataResponse_SlackChannelSync_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "description": "No authenticated caller could be resolved"
+          },
+          "403": {
+            "description": "The caller lacks the required permission"
+          },
+          "404": {
+            "description": "No such connection or channel"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Update Slack Channel",
+        "tags": ["slack"],
+        "security": [
+          {
+            "ApiToken": []
+          }
+        ],
+        "x-auto-ontology-source": "frontend/app/api/slack/channels/[channel_sync_id]/route.ts",
+        "x-auto-ontology-permissions": {
+          "slackConnection": ["manage"]
+        },
+        "x-auto-ontology-proxied": true
+      }
+    },
+    "/api/slack/connections": {
+      "get": {
+        "description": "slackApi.connections / connect (admin only). The identity goes down: the backend\nrecords who connected the workspace.",
+        "operationId": "get_api_slack_connections",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListResponse_SlackConnection_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "description": "No authenticated caller could be resolved"
+          },
+          "403": {
+            "description": "The caller lacks the required permission"
+          }
+        },
+        "summary": "slackApi.connections / connect (admin only).",
+        "tags": ["slack"],
+        "security": [
+          {
+            "ApiToken": []
+          }
+        ],
+        "x-auto-ontology-source": "frontend/app/api/slack/connections/route.ts",
+        "x-auto-ontology-permissions": {
+          "slackConnection": ["read"]
+        },
+        "x-auto-ontology-proxied": true
+      },
+      "post": {
+        "description": "Connect a configured Slack workspace with its bot token.\n\nThe token is checked with Slack, which says which workspace it is for; it\nmust be the one configured. It is set only here, never from the\nenvironment, and never returned. It is kept\nin Vault; without Vault it is kept unencrypted on the connection, which\n``token_in_database`` reports so the caller can warn.",
+        "operationId": "post_api_slack_connections",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateSlackConnection"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DataResponse_SlackConnectionCreated_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "description": "No user named"
+          },
+          "403": {
+            "description": "The caller lacks the required permission"
+          },
+          "409": {
+            "description": "The workspace is already connected"
+          },
+          "422": {
+            "description": "The workspace is malformed, the token is not a bot token, or the token belongs to another workspace"
+          },
+          "502": {
+            "description": "Slack rejected the token, failed or was unreachable"
+          }
+        },
+        "summary": "Create Slack Connection",
+        "tags": ["slack"],
+        "security": [
+          {
+            "ApiToken": []
+          }
+        ],
+        "x-auto-ontology-source": "frontend/app/api/slack/connections/route.ts",
+        "x-auto-ontology-permissions": {
+          "slackConnection": ["manage"]
+        },
+        "x-auto-ontology-proxied": true
+      }
+    },
+    "/api/slack/connections/{connection_id}": {
+      "delete": {
+        "description": "slackApi.disconnect (admin only).",
+        "operationId": "delete_api_slack_connections_connection_id_",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "connection_id",
+            "required": true,
+            "schema": {
+              "title": "Connection Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Delete Slack Connection Api Slack Connections  Connection Id  Delete",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "description": "No authenticated caller could be resolved"
+          },
+          "403": {
+            "description": "The caller lacks the required permission"
+          },
+          "404": {
+            "description": "No such connection or channel"
+          },
+          "409": {
+            "description": "A channel's memory is being ingested, built or deleted"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "502": {
+            "description": "A channel's vectors could not be cleared; kept"
+          }
+        },
+        "summary": "Delete Slack Connection",
+        "tags": ["slack"],
+        "security": [
+          {
+            "ApiToken": []
+          }
+        ],
+        "x-auto-ontology-source": "frontend/app/api/slack/connections/[connection_id]/route.ts",
+        "x-auto-ontology-permissions": {
+          "slackConnection": ["manage"]
+        },
+        "x-auto-ontology-proxied": true
+      }
+    },
+    "/api/slack/connections/{connection_id}/channels": {
+      "get": {
+        "description": "slackApi.available (admin only).",
+        "operationId": "get_api_slack_connections_connection_id_channels",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "connection_id",
+            "required": true,
+            "schema": {
+              "title": "Connection Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListResponse_SlackAvailableChannel_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "description": "No authenticated caller could be resolved"
+          },
+          "403": {
+            "description": "The caller lacks the required permission"
+          },
+          "404": {
+            "description": "No such connection or channel"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "502": {
+            "description": "Slack rejected the stored token, failed or was unreachable"
+          }
+        },
+        "summary": "List Available Slack Channels",
+        "tags": ["slack"],
+        "security": [
+          {
+            "ApiToken": []
+          }
+        ],
+        "x-auto-ontology-source": "frontend/app/api/slack/connections/[connection_id]/channels/route.ts",
+        "x-auto-ontology-permissions": {
+          "slackConnection": ["read"]
+        },
+        "x-auto-ontology-proxied": true
+      }
+    },
+    "/api/slack/connections/{connection_id}/test": {
+      "post": {
+        "description": "slackApi.test (admin only).",
+        "operationId": "post_api_slack_connections_connection_id_test",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "connection_id",
+            "required": true,
+            "schema": {
+              "title": "Connection Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DataResponse_SlackConnectionTest_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "description": "No authenticated caller could be resolved"
+          },
+          "403": {
+            "description": "The caller lacks the required permission"
+          },
+          "404": {
+            "description": "No such connection or channel"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "502": {
+            "description": "Slack rejected the stored token, failed or was unreachable"
+          }
+        },
+        "summary": "Test Slack Connection",
+        "tags": ["slack"],
+        "security": [
+          {
+            "ApiToken": []
+          }
+        ],
+        "x-auto-ontology-source": "frontend/app/api/slack/connections/[connection_id]/test/route.ts",
+        "x-auto-ontology-permissions": {
+          "slackConnection": ["manage"]
+        },
+        "x-auto-ontology-proxied": true
+      }
+    },
+    "/api/slack/sync": {
+      "post": {
+        "description": "slackApi.syncNow (admin only).",
+        "operationId": "post_api_slack_sync",
+        "parameters": [
+          {
+            "description": "Only this channel sync's id; default every one.",
+            "in": "query",
+            "name": "channel",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only this channel sync's id; default every one.",
+              "title": "Channel"
+            }
+          },
+          {
+            "description": "Read history from this UTC date (YYYY-MM-DD). A first sync reads from it instead of the default 30 days; a channel synced before reads from it only when it is earlier than where a pass would start.",
+            "in": "query",
+            "name": "since",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Read history from this UTC date (YYYY-MM-DD). A first sync reads from it instead of the default 30 days; a channel synced before reads from it only when it is earlier than where a pass would start.",
+              "title": "Since"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Sync Slack Api Slack Sync Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "description": "No authenticated caller could be resolved"
+          },
+          "403": {
+            "description": "The caller lacks the required permission"
+          },
+          "409": {
+            "description": "Learning from Slack channels is turned off"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "502": {
+            "description": "The ingestion service could not be reached"
+          }
+        },
+        "summary": "Sync Slack",
+        "tags": ["slack"],
+        "security": [
+          {
+            "ApiToken": []
+          }
+        ],
+        "x-auto-ontology-source": "frontend/app/api/slack/sync/route.ts",
+        "x-auto-ontology-permissions": {
+          "slackConnection": ["manage"]
         },
         "x-auto-ontology-proxied": true
       }
@@ -7614,7 +8346,7 @@
     },
     "/api/tags/{tag_id}": {
       "delete": {
-        "description": "tagsApi.delete — remove a tag (admin only). Nothing survives the delete to\nrecord an author on, so no identity is forwarded.",
+        "description": "tagsApi.delete — remove a tag (admin only). The identity goes down so the\nbackend can check the caller is an admin.",
         "operationId": "delete_api_tags_tag_id_",
         "parameters": [
           {
@@ -8971,14 +9703,23 @@
             }
           },
           {
-            "description": "Admin user id performing the request",
+            "deprecated": true,
+            "description": "Ignored; the caller is authenticated",
             "in": "query",
             "name": "admin_uid",
-            "required": true,
+            "required": false,
             "schema": {
-              "description": "Admin user id performing the request",
-              "title": "Admin Uid",
-              "type": "string"
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "deprecated": true,
+              "description": "Ignored; the caller is authenticated",
+              "title": "Admin Uid"
             }
           }
         ],
@@ -9101,6 +9842,21 @@
         },
         "required": ["cancelled"],
         "title": "ChatCancelResponse",
+        "type": "object"
+      },
+      "ChooseSlackChannel": {
+        "properties": {
+          "channel_id": {
+            "title": "Channel Id",
+            "type": "string"
+          },
+          "connection_id": {
+            "title": "Connection Id",
+            "type": "string"
+          }
+        },
+        "required": ["connection_id", "channel_id"],
+        "title": "ChooseSlackChannel",
         "type": "object"
       },
       "ColumnAttribute": {
@@ -10074,6 +10830,55 @@
         "title": "ConversationUploadConflict",
         "type": "object"
       },
+      "ConversationUploadPageResponse": {
+        "additionalProperties": true,
+        "description": "A page of uploaded files, and what the page needs about all of them.\n\n``file_types`` and ``states`` are the values present among every uploaded\nfile whatever the filters, for the filters to offer; ``processing`` counts\nthe files still on their way somewhere, for the page to know whether to\nlook again.",
+        "properties": {
+          "count": {
+            "title": "Count",
+            "type": "integer"
+          },
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/ConversationUpload"
+            },
+            "title": "Data",
+            "type": "array"
+          },
+          "file_types": {
+            "items": {
+              "type": "string"
+            },
+            "title": "File Types",
+            "type": "array"
+          },
+          "processing": {
+            "title": "Processing",
+            "type": "integer"
+          },
+          "states": {
+            "items": {
+              "type": "string"
+            },
+            "title": "States",
+            "type": "array"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "data",
+          "count",
+          "total",
+          "file_types",
+          "states",
+          "processing"
+        ],
+        "title": "ConversationUploadPageResponse",
+        "type": "object"
+      },
       "CountFilter": {
         "description": "A numeric comparison against a count.\n\n``value_to`` is the upper bound of ``between`` and is required for it;\nthe other operators ignore it.",
         "properties": {
@@ -10100,6 +10905,23 @@
         },
         "required": ["op", "value"],
         "title": "CountFilter",
+        "type": "object"
+      },
+      "CreateSlackConnection": {
+        "properties": {
+          "token": {
+            "description": "The bot token (xoxb-...) of the Slack app installed there.",
+            "title": "Token",
+            "type": "string"
+          },
+          "workspace": {
+            "description": "The workspace to connect: its address (your-workspace.slack.com) or team id (T...).",
+            "title": "Workspace",
+            "type": "string"
+          }
+        },
+        "required": ["workspace", "token"],
+        "title": "CreateSlackConnection",
         "type": "object"
       },
       "CustomAnalysis": {
@@ -10708,6 +11530,39 @@
         },
         "required": ["data"],
         "title": "DataResponse[SemanticExplorationGraph]",
+        "type": "object"
+      },
+      "DataResponse_SlackChannelSync_": {
+        "additionalProperties": true,
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/SlackChannelSync"
+          }
+        },
+        "required": ["data"],
+        "title": "DataResponse[SlackChannelSync]",
+        "type": "object"
+      },
+      "DataResponse_SlackConnectionCreated_": {
+        "additionalProperties": true,
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/SlackConnectionCreated"
+          }
+        },
+        "required": ["data"],
+        "title": "DataResponse[SlackConnectionCreated]",
+        "type": "object"
+      },
+      "DataResponse_SlackConnectionTest_": {
+        "additionalProperties": true,
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/SlackConnectionTest"
+          }
+        },
+        "required": ["data"],
+        "title": "DataResponse[SlackConnectionTest]",
         "type": "object"
       },
       "DataResponse_SqlAttribute_": {
@@ -11880,25 +12735,6 @@
         "title": "IdRef",
         "type": "object"
       },
-      "ListResponse_ConversationUpload_": {
-        "additionalProperties": true,
-        "properties": {
-          "count": {
-            "title": "Count",
-            "type": "integer"
-          },
-          "data": {
-            "items": {
-              "$ref": "#/components/schemas/ConversationUpload"
-            },
-            "title": "Data",
-            "type": "array"
-          }
-        },
-        "required": ["data", "count"],
-        "title": "ListResponse[ConversationUpload]",
-        "type": "object"
-      },
       "ListResponse_DatabaseSummary_": {
         "additionalProperties": true,
         "properties": {
@@ -12011,6 +12847,63 @@
         },
         "required": ["data", "count"],
         "title": "ListResponse[PublicConnection]",
+        "type": "object"
+      },
+      "ListResponse_SlackAvailableChannel_": {
+        "additionalProperties": true,
+        "properties": {
+          "count": {
+            "title": "Count",
+            "type": "integer"
+          },
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/SlackAvailableChannel"
+            },
+            "title": "Data",
+            "type": "array"
+          }
+        },
+        "required": ["data", "count"],
+        "title": "ListResponse[SlackAvailableChannel]",
+        "type": "object"
+      },
+      "ListResponse_SlackChannelSync_": {
+        "additionalProperties": true,
+        "properties": {
+          "count": {
+            "title": "Count",
+            "type": "integer"
+          },
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/SlackChannelSync"
+            },
+            "title": "Data",
+            "type": "array"
+          }
+        },
+        "required": ["data", "count"],
+        "title": "ListResponse[SlackChannelSync]",
+        "type": "object"
+      },
+      "ListResponse_SlackConnection_": {
+        "additionalProperties": true,
+        "properties": {
+          "count": {
+            "title": "Count",
+            "type": "integer"
+          },
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/SlackConnection"
+            },
+            "title": "Data",
+            "type": "array"
+          }
+        },
+        "required": ["data", "count"],
+        "title": "ListResponse[SlackConnection]",
         "type": "object"
       },
       "ListResponse_str_": {
@@ -13091,6 +13984,243 @@
           "last_failure_at"
         ],
         "title": "SemanticStatusResponse",
+        "type": "object"
+      },
+      "SlackAvailableChannel": {
+        "additionalProperties": true,
+        "description": "A channel the bot is in, with its sync row when it is chosen.",
+        "properties": {
+          "channel_id": {
+            "title": "Channel Id",
+            "type": "string"
+          },
+          "channel_name": {
+            "title": "Channel Name",
+            "type": "string"
+          },
+          "is_private": {
+            "title": "Is Private",
+            "type": "boolean"
+          },
+          "sync": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SlackChannelSync"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": ["channel_id", "channel_name", "is_private"],
+        "title": "SlackAvailableChannel",
+        "type": "object"
+      },
+      "SlackChannelSync": {
+        "additionalProperties": true,
+        "description": "A channel chosen for sync, and how its last sync went.\n\n``status`` is ``idle``, ``syncing``, ``ok``, ``failed`` or ``needs_invite``\n(the bot is not in the channel). ``created_by`` is who chose the channel;\nchat recalls what it taught for the channel's members alone.",
+        "properties": {
+          "channel_id": {
+            "title": "Channel Id",
+            "type": "string"
+          },
+          "channel_name": {
+            "title": "Channel Name",
+            "type": "string"
+          },
+          "connection_id": {
+            "title": "Connection Id",
+            "type": "string"
+          },
+          "connection_name": {
+            "title": "Connection Name",
+            "type": "string"
+          },
+          "created_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created By"
+          },
+          "database_name": {
+            "title": "Database Name",
+            "type": "string"
+          },
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "is_private": {
+            "title": "Is Private",
+            "type": "boolean"
+          },
+          "last_run_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Run At"
+          },
+          "last_success_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Success At"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "threads": {
+            "default": 0,
+            "title": "Threads",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "connection_id",
+          "connection_name",
+          "channel_id",
+          "channel_name",
+          "is_private",
+          "database_name",
+          "enabled",
+          "status"
+        ],
+        "title": "SlackChannelSync",
+        "type": "object"
+      },
+      "SlackConnection": {
+        "additionalProperties": true,
+        "description": "A Slack workspace the app can read with a bot token.\n\nThe token is never returned. ``token_in_database`` is true when it is kept\nunencrypted on the connection because Vault is not configured: a warning\nfor whoever manages it. ``channels`` is how many channels are chosen for\nsync.",
+        "properties": {
+          "bot_user_id": {
+            "title": "Bot User Id",
+            "type": "string"
+          },
+          "channels": {
+            "default": 0,
+            "title": "Channels",
+            "type": "integer"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "created_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created By"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "team_id": {
+            "title": "Team Id",
+            "type": "string"
+          },
+          "team_name": {
+            "title": "Team Name",
+            "type": "string"
+          },
+          "token_in_database": {
+            "default": false,
+            "title": "Token In Database",
+            "type": "boolean"
+          },
+          "workspace_url": {
+            "title": "Workspace Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "team_id",
+          "team_name",
+          "bot_user_id",
+          "workspace_url",
+          "created_at"
+        ],
+        "title": "SlackConnection",
+        "type": "object"
+      },
+      "SlackConnectionCreated": {
+        "additionalProperties": true,
+        "description": "A connection just made.",
+        "properties": {
+          "connection": {
+            "$ref": "#/components/schemas/SlackConnection"
+          }
+        },
+        "required": ["connection"],
+        "title": "SlackConnectionCreated",
+        "type": "object"
+      },
+      "SlackConnectionTest": {
+        "additionalProperties": true,
+        "description": "What Slack says the stored token belongs to.",
+        "properties": {
+          "bot_user_id": {
+            "title": "Bot User Id",
+            "type": "string"
+          },
+          "team_id": {
+            "title": "Team Id",
+            "type": "string"
+          },
+          "team_name": {
+            "title": "Team Name",
+            "type": "string"
+          }
+        },
+        "required": ["team_id", "team_name", "bot_user_id"],
+        "title": "SlackConnectionTest",
         "type": "object"
       },
       "SqlAttribute": {
@@ -15398,6 +16528,17 @@
         "title": "TermUpdate",
         "type": "object"
       },
+      "UpdateSlackChannel": {
+        "properties": {
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          }
+        },
+        "required": ["enabled"],
+        "title": "UpdateSlackChannel",
+        "type": "object"
+      },
       "ValidationError": {
         "properties": {
           "ctx": {
@@ -15595,8 +16736,15 @@
             "type": "string"
           },
           "created_by": {
-            "title": "Created By",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created By"
           },
           "description": {
             "anyOf": [
@@ -15640,7 +16788,7 @@
             "title": "Owner Id"
           }
         },
-        "required": ["name", "color", "items", "created_by"],
+        "required": ["name", "color", "items"],
         "title": "ZoneCreate",
         "type": "object"
       },

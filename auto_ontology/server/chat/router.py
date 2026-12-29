@@ -87,7 +87,10 @@ from fastapi.responses import StreamingResponse
 from auto_ontology.dal import datasources as datasources_dal
 from auto_ontology.dal.terms import semantic_layer_calculated
 from auto_ontology.infra.feature_flags import is_flag_enabled
-from auto_ontology.retrieval.text_to_sql.visualization import analyze_and_visualize
+from auto_ontology.retrieval.text_to_sql.visualization import (
+    Visualization,
+    analyze_and_visualize,
+)
 from auto_ontology.server.chat.helpers import (
     NODE_LABELS,
     ChatRequest,
@@ -347,13 +350,15 @@ def _build_charts_event(slot: _Slot, answer: dict[str, Any]) -> dict[str, Any] |
     if not sql_response_from_db:
         return None
 
-    charts: list[dict[str, Any]] | None = None
+    # A result shown as a table gets its short title from the same model call that
+    # chose the table, so it never waits for a call of its own.
+    visualization = Visualization()
     llm = _non_reasoning_llm or _reasoning_llm
     if llm is not None:
         try:
             is_visualization_enabled = is_flag_enabled("visualization_enabled")
             if is_visualization_enabled:
-                charts = analyze_and_visualize(
+                visualization = analyze_and_visualize(
                     llm=llm,
                     question=slot.question,
                     sql=str(answer.get("sql_code") or ""),
@@ -365,7 +370,9 @@ def _build_charts_event(slot: _Slot, answer: dict[str, Any]) -> dict[str, Any] |
     if slot.cancelled.is_set():
         return None
 
-    built = build_result_message(sql_response_from_db, charts)
+    built = build_result_message(
+        sql_response_from_db, visualization.charts, visualization.table_title
+    )
     if built is None:
         return None
     content, sql_response = built
@@ -487,10 +494,10 @@ def _pump(slot: _Slot) -> None:
 def _subject_token(http_request: Request) -> str | None:
     """Return the caller's SSO JWT when a connection authenticates as the user.
 
-    The frontend forwards the browser user's SSO token (or a service caller's
-    own bearer token) as ``Authorization: Bearer``. Fail closed: when any
-    connection has "Authenticate as signed-in user" enabled, a request without a
-    token is rejected rather than allowed to run under that connection's PAT.
+    The frontend forwards the browser user's SSO token as
+    ``Authorization: Bearer``. Fail closed: when any connection has
+    "Authenticate as signed-in user" enabled, a request without a token is
+    rejected rather than allowed to run under that connection's PAT.
     """
     from auto_ontology.connectors.databricks_oauth import (
         any_connection_uses_sso_federation,
@@ -507,7 +514,7 @@ def _subject_token(http_request: Request) -> str | None:
             status_code=401,
             detail=(
                 "A connection is configured to authenticate as the signed-in "
-                "user, but the request carried no SSO bearer token."
+                "user, but the request carried no SSO token."
             ),
         )
     return token

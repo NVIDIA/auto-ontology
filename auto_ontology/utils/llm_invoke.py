@@ -45,7 +45,22 @@ class StrictLLMOutputModel(BaseModel):
 
 
 RETRY_MAX_ATTEMPTS = 3
-LLM_INVOKE_TIMEOUT_S = int(os.environ.get("LLM_INVOKE_TIMEOUT_S", "120"))
+
+
+def _timeout_from_env() -> int:
+    raw = os.environ.get("LLM_INVOKE_TIMEOUT_S", "120")
+    try:
+        value = int(raw)
+    except ValueError:
+        raise ValueError(
+            f"LLM_INVOKE_TIMEOUT_S must be a whole number of seconds, got {raw!r}"
+        ) from None
+    if value <= 0:
+        raise ValueError(f"LLM_INVOKE_TIMEOUT_S must be positive, got {raw!r}")
+    return value
+
+
+LLM_INVOKE_TIMEOUT_S = _timeout_from_env()
 
 # Concurrent LLM requests are unbounded here by default. A process-wide cap used
 # to live at this call site, defaulting to 6, to stop semantic compilation's
@@ -89,11 +104,15 @@ _INFLIGHT: threading.BoundedSemaphore | None = _ENV_INFLIGHT
 def _refresh_inflight() -> None:
     """Recompute the bound in force. Caller must hold ``_ACTIVE_LOCK``."""
     global _INFLIGHT
-    # The most restrictive active block wins. Only one semaphore is ever
+    # The most restrictive bound wins, and LLM_MAX_INFLIGHT is one of them: a
+    # block may tighten the process-wide bound but never loosen it, or a
+    # deployment that set LLM_MAX_INFLIGHT=1 to stay under a rate limit would
+    # get the compilation default instead. Only one semaphore is ever
     # acquired, so nested blocks cannot deadlock against each other.
-    _INFLIGHT = (
-        min(_ACTIVE, key=lambda entry: entry[0])[1] if _ACTIVE else _ENV_INFLIGHT
-    )
+    bounds = list(_ACTIVE)
+    if _ENV_INFLIGHT is not None:
+        bounds.append((LLM_MAX_INFLIGHT, _ENV_INFLIGHT))
+    _INFLIGHT = min(bounds, key=lambda entry: entry[0])[1] if bounds else None
 
 
 @contextlib.contextmanager
@@ -107,7 +126,8 @@ def limit_inflight(max_inflight: int) -> Iterator[None]:
     The bound is process-wide, because the fan-out it exists to limit spans
     worker threads the caller does not own. While several blocks overlap the
     most restrictive one applies, in any nesting or interleaving; once the last
-    one exits the process returns to ``LLM_MAX_INFLIGHT``.
+    one exits the process returns to ``LLM_MAX_INFLIGHT``. A block never
+    loosens ``LLM_MAX_INFLIGHT``: when that is set and lower, it still applies.
 
     A value of 0 or less registers nothing and leaves any other block's bound
     alone -- "I need no bound" must not mean "remove someone else's".

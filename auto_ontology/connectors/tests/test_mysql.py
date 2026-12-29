@@ -292,3 +292,29 @@ class Connection:
 
     def close(self) -> None:
         self.closed = True
+
+
+@pytest.mark.parametrize("read_only", [True, False])
+def test_read_only_sets_the_session_before_the_statement(
+    monkeypatch: MonkeyPatch, read_only: bool
+) -> None:
+    from unittest.mock import MagicMock
+
+    cursor = MagicMock()
+    cursor.description = None
+    connection = MagicMock()
+    connection.cursor.return_value = cursor
+    monkeypatch.setattr(
+        "auto_ontology.connectors.mysql.mysql.connector.connect",
+        lambda **_kwargs: connection,
+    )
+    database = MySQLDatabase(_connection_string())
+    cursor.reset_mock()
+
+    database.execute("SELECT 1", read_only=read_only)
+
+    statements = [call.args[0] for call in cursor.execute.call_args_list]
+    if read_only:
+        assert statements == ["SET SESSION TRANSACTION READ ONLY", "SELECT 1"]
+    else:
+        assert statements == ["SELECT 1"]

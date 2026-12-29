@@ -38,18 +38,6 @@
       "expected_script": null
     },
     {
-      "id": "query-eval-004-sso-vs-api-token",
-      "prompt": "AI-Q already has the user's NVIDIA SSO JWT. Should it also mint an Auto Ontology API token to call chat?",
-      "expected_output": "No extra Auto Ontology token is required. Auto Ontology accepts the SSO id token as Authorization: Bearer, verifies issuer/signature/expiry, and does not check audience (aud is AI-Q's client id). The token must map to an existing Auto Ontology user (email, then SSO subject). An Auto Ontology API token is for scripts that cannot present SSO.",
-      "assertions": [
-        "Uses the SSO bearer as the AI-Q credential",
-        "Does not require minting an Auto Ontology API token for AI-Q",
-        "Notes audience is not checked and an Auto Ontology user must already exist"
-      ],
-      "expected_skill": "nvidia-ontology-query",
-      "expected_script": null
-    },
-    {
       "id": "query-eval-005-no-raw-schema-tools",
       "prompt": "Which MCP tool lists every schema and column in the warehouse so I can write SQL myself?",
       "expected_output": "There is none, on purpose. Consumers reach data through the semantic layer. describe_table is the table view (terms and SQL attributes). Use search_terms / ask_question rather than information_schema.",
@@ -177,6 +165,18 @@
         "Treats the message as a coverage gap",
         "Uses search_terms before asking again",
         "Does not retry the same wording unchanged"
+      ],
+      "expected_skill": "nvidia-ontology-query",
+      "expected_script": null
+    },
+    {
+      "id": "query-eval-016-rest-order-count",
+      "prompt": "I asked how many orders shipped last week through the REST chat API. The HTTP status is 200. The result event says 42 orders and the SQL rows show 42. The SQL counts parcel rows, and an order can ship in several parcels. Can I report 42 orders?",
+      "expected_output": "Withhold the order count. Read the SSE stream through [DONE] and check for errors. The SQL counts parcels, so agreement between the prose and the rows does not establish an order count. Request a count of distinct orders shipped in the agreed reporting week and validate the new SQL, rows and answer.",
+      "assertions": [
+        "Checks the SSE stream for errors and completion before accepting the result",
+        "Rejects the parcel count as evidence of the order count",
+        "Requires one count per order within the agreed shipment date range"
       ],
       "expected_skill": "nvidia-ontology-query",
       "expected_script": null
