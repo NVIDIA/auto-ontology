@@ -22,11 +22,23 @@ from urllib.parse import quote
 import numpy as np
 import pandas as pd
 import pytest
+from botocore import exceptions as botocore_exceptions
 from botocore.exceptions import (
     ClientError,
     ConnectionClosedError,
     ConnectTimeoutError,
+    CredentialRetrievalError,
+    MetadataRetrievalError,
+    NoCredentialsError,
+    PartialCredentialsError,
+    ProfileNotFound,
     ReadTimeoutError,
+    RefreshWithMFAUnsupportedError,
+    SSOError,
+    SSOTokenLoadError,
+    TokenRetrievalError,
+    UnauthorizedSSOTokenError,
+    UnknownServiceError,
 )
 
 from auto_ontology.connectors import athena
@@ -1523,6 +1535,110 @@ def test_rejected_credentials_are_not_mistaken_for_bad_sql(
     logged = "".join(traceback.format_exception(caught.value))
     assert "SECRET-FROM-AWS" not in logged
     assert fake.stopped == stopped
+
+
+@pytest.mark.parametrize(
+    ("error", "problem"),
+    [
+        (NoCredentialsError(), "no AWS credentials were found"),
+        (
+            PartialCredentialsError(provider="env", cred_var="AWS_SECRET_ACCESS_KEY"),
+            "incomplete .*AWS_SECRET_ACCESS_KEY",
+        ),
+    ],
+    ids=lambda value: type(value).__name__,
+)
+def test_missing_credentials_are_not_mistaken_for_bad_sql(
+    error: Exception, problem: str
+) -> None:
+    database = AthenaDatabase(URL)
+    fake = _wire(database)
+
+    def unsigned(**_: Any) -> Any:
+        raise error
+
+    fake.start_query_execution = unsigned  # type: ignore[method-assign]
+
+    with pytest.raises(
+        RuntimeError, match=f"^Could not connect to Athena: .*{problem}"
+    ) as caught:
+        database.get_schemas()
+
+    assert is_infrastructure_error(caught.value)
+    assert caught.value.__cause__ is error
+
+
+def _login_errors() -> list[tuple[Exception, str]]:
+    """The ``aws login`` errors, which the oldest botocore allowed does not have."""
+    problems = {
+        "LoginRefreshRequired": "sign in again",
+        # Signing in again does not add a permission.
+        "LoginInsufficientPermissions": "lacks the signin:CreateOAuth2Token permission",
+        "LoginError": "session could not be used",
+        "LoginTokenLoadError": "session could not be used",
+        "LoginAuthorizationCodeError": "session could not be used",
+    }
+    return [
+        (getattr(botocore_exceptions, name)(error_msg="SECRET-X"), problem)
+        for name, problem in problems.items()
+        if hasattr(botocore_exceptions, name)
+    ]
+
+
+@pytest.mark.parametrize(
+    ("error", "problem"),
+    [
+        (
+            CredentialRetrievalError(provider="custom-process", error_msg="SECRET-X"),
+            "could not be retrieved",
+        ),
+        (MetadataRetrievalError(error_msg="SECRET-X"), "could not be retrieved"),
+        (TokenRetrievalError(provider="sso", error_msg="SECRET-X"), "sign in again"),
+        (SSOTokenLoadError(error_msg="SECRET-X"), "sign in again"),
+        (UnauthorizedSSOTokenError(), "sign in again"),
+        # The rest do not say why, so neither does the message.
+        (SSOError(), "session could not be used"),
+        *_login_errors(),
+        (RefreshWithMFAUnsupportedError(), "MFA"),
+        (ProfileNotFound(profile="SECRET-X"), "profile"),
+    ],
+    ids=lambda value: type(value).__name__,
+)
+def test_credentials_that_cannot_be_obtained_are_not_mistaken_for_bad_sql(
+    error: Exception, problem: str
+) -> None:
+    database = AthenaDatabase(URL)
+    fake = _wire(database)
+
+    def unsigned(**_: Any) -> Any:
+        raise error
+
+    fake.start_query_execution = unsigned  # type: ignore[method-assign]
+
+    with pytest.raises(RuntimeError, match="^Could not connect to Athena") as caught:
+        database.get_schemas()
+
+    assert is_infrastructure_error(caught.value)
+    assert problem in str(caught.value)
+    assert type(error).__name__ in str(caught.value)
+    # The text can be what a credential process or an endpoint printed.
+    assert "SECRET-X" not in "".join(traceback.format_exception(caught.value))
+
+
+def test_a_botocore_error_that_is_not_about_credentials_is_raised_unchanged() -> None:
+    database = AthenaDatabase(URL)
+    fake = _wire(database)
+    error = UnknownServiceError(service_name="athena", known_service_names="")
+
+    def fail(**_: Any) -> Any:
+        raise error
+
+    fake.start_query_execution = fail  # type: ignore[method-assign]
+
+    with pytest.raises(UnknownServiceError) as caught:
+        database.execute("SELECT 1")
+
+    assert caught.value is error
 
 
 @pytest.mark.parametrize(

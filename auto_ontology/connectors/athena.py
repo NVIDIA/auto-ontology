@@ -150,6 +150,33 @@ _CREDENTIAL_ERRORS = {
     "SignatureDoesNotMatch": _SIGNATURE_REJECTED,
 }
 
+# botocore's errors for having no usable credentials to send. Matched by name,
+# because older botocore releases lack ``LoginError``. An error with no entry of
+# its own takes that of its nearest base class.
+_CREDENTIALS_NOT_RETRIEVED = "the AWS credentials could not be retrieved"
+_SIGN_IN_EXPIRED = "the AWS sign-in session is missing or has expired; sign in again"
+_SIGN_IN_UNUSABLE = "the AWS sign-in session could not be used"
+_NO_CREDENTIALS_ERRORS = {
+    "NoCredentialsError": "no AWS credentials were found",
+    "PartialCredentialsError": "the AWS credentials are incomplete",
+    "CredentialRetrievalError": _CREDENTIALS_NOT_RETRIEVED,
+    "MetadataRetrievalError": _CREDENTIALS_NOT_RETRIEVED,
+    "TokenRetrievalError": _SIGN_IN_EXPIRED,
+    "SSOTokenLoadError": _SIGN_IN_EXPIRED,
+    "UnauthorizedSSOTokenError": _SIGN_IN_EXPIRED,
+    "SSOError": _SIGN_IN_UNUSABLE,
+    "LoginRefreshRequired": _SIGN_IN_EXPIRED,
+    "LoginInsufficientPermissions": (
+        "the AWS sign-in session cannot be renewed; its identity probably lacks "
+        "the signin:CreateOAuth2Token permission"
+    ),
+    "LoginError": _SIGN_IN_UNUSABLE,
+    "RefreshWithMFAUnsupportedError": (
+        "the AWS credentials have expired and need an MFA code to renew"
+    ),
+    "ProfileNotFound": "the AWS profile was not found",
+}
+
 # Whatever may come before a statement's first keyword: whitespace, comments
 # and opening parentheses.
 _STATEMENT_PREAMBLE = re.compile(r"(?:\s+|--[^\n]*|/\*.*?\*/|\()*", re.DOTALL)
@@ -689,12 +716,16 @@ def _naming_connection_errors() -> Iterator[None]:
 
     ``auto_ontology.connectors.db_errors`` classifies errors by message text,
     and botocore's messages for these do not match it. Without this, profiling
-    keeps sampling an endpoint that is down or that rejects the credentials.
+    keeps sampling an endpoint that is down or that rejects the credentials, or
+    with no credentials to send.
     """
     from botocore.exceptions import (
+        BotoCoreError,
         ClientError,
         ConnectionClosedError,
         ConnectTimeoutError,
+        NoCredentialsError,
+        PartialCredentialsError,
         ReadTimeoutError,
     )
 
@@ -711,6 +742,21 @@ def _naming_connection_errors() -> Iterator[None]:
         # signed request, session token included. ``from None`` keeps it out of
         # a logged traceback too.
         raise RuntimeError(f"Could not connect to Athena: {problem} [{code}]") from None
+    except BotoCoreError as error:
+        names = [kind.__name__ for kind in type(error).__mro__]
+        problem = next(
+            (_NO_CREDENTIALS_ERRORS[n] for n in names if n in _NO_CREDENTIALS_ERRORS),
+            None,
+        )
+        if problem is None:
+            raise
+        message = f"Could not connect to Athena: {problem}"
+        if isinstance(error, (NoCredentialsError, PartialCredentialsError)):
+            # These name a provider and a setting, never a value.
+            raise RuntimeError(f"{message} [{error}]") from error
+        # The others can repeat what a credential process or an endpoint
+        # returned, so only the kind of error is kept.
+        raise RuntimeError(f"{message} [{names[0]}]") from None
 
 
 class AthenaDatabase(SQLDatabase):
