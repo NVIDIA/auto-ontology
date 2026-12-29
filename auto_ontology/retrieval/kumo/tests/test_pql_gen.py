@@ -401,7 +401,7 @@ def test_no_prediction_or_retry_starts_after_the_deadline(
         raise RuntimeError("503 Service Unavailable")
 
     monkeypatch.setattr(deadline, "remaining", lambda: 1.0)
-    with pytest.raises(RuntimeError, match="503"):
+    with pytest.raises(deadline.DeadlineExceeded):
         pql_gen._predict_with_retry(rate_limited, retries=3)
     assert asked == ["predict"]
 
@@ -412,3 +412,24 @@ def test_no_prediction_or_retry_starts_after_the_deadline(
             KumoModel(None, None).predict("PREDICT x FOR EACH y.z")
     finally:
         deadline.start(None)
+
+
+def test_out_of_memory_near_the_deadline_still_tries_a_smaller_context(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Stepping down needs no wait, so a retry that does not fit must not end the run."""
+    asked: list[list[int] | None] = []
+
+    def out_of_memory(num_neighbors: list[int] | None) -> str:
+        asked.append(num_neighbors)
+        if num_neighbors is None:
+            # The SDK reports a CUDA failure as a temporary one as well.
+            raise RuntimeError(
+                "The NIM is temporarily unavailable (server said: CUDA out of memory)"
+            )
+        return "ok"
+
+    monkeypatch.setattr(deadline, "remaining", lambda: 1.0)
+
+    assert _predict_resilient(out_of_memory) == "ok"
+    assert asked == [None, [24, 24]]

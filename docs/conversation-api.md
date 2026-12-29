@@ -113,15 +113,16 @@ At the deadline:
   built-in connectors support it. With one that does not, the run still stops, but
   the database may keep working on the query.
 - **A model call in progress is disconnected.** The provider may still finish it
-  and bill for it.
+  and bill for it. The call that writes a chart or a table title is the exception:
+  it is left to finish, and its result is dropped.
 
 After a timeout, the conversation takes the next question at once. That question
 may first wait for a new worker process to start, which counts against its own
 deadline.
 
 The `error` event usually arrives within a second after the deadline. It can also
-arrive early, when a failed model call needs a retry that would not fit in the
-time left.
+arrive early, when a failed model call or prediction needs a retry that would not
+fit in the time left.
 
 An answer that is ready in time is always delivered. If no time is left to draw
 its chart, the `charts` event carries the plain table instead.

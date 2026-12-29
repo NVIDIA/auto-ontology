@@ -1024,7 +1024,7 @@ def run_prediction(
             anchor_time=anchor_time,
             context_anchor_time=context_anchor_time,
         )
-    except Exception as error:
+    except (Exception, deadline.DeadlineExceeded) as error:
         record.error = redact_error(f"{type(error).__name__}: {error}")
         raise
     finally:

@@ -749,6 +749,10 @@ def _predict_with_retry(
     intermittent-capacity one is retried as-is rather than discarding a valid query. ``retryable`` selects
     which errors to retry (default: transient + capacity); callers that want to react to capacity errors
     differently (e.g. explain, which steps down hops) pass a narrower predicate.
+
+    Raises :class:`~auto_ontology.infra.deadline.DeadlineExceeded` instead of starting a wait that would
+    outlast the question's deadline. A capacity error is re-raised even then: the caller answers it with a
+    smaller neighbourhood, which needs no wait.
     """
     last_exc: Exception | None = None
     for i in range(retries + 1):
@@ -756,9 +760,15 @@ def _predict_with_retry(
             return call()
         except Exception as exc:  # noqa: BLE001 - classified by message; re-raised below
             last_exc = exc
-            wait = backoff * (i + 1)
-            if i == retries or not retryable(str(exc)) or not deadline.fits(wait):
+            if i == retries or not retryable(str(exc)):
                 raise
+            wait = backoff * (i + 1)
+            if not deadline.fits(wait):
+                if _is_context_capacity_error(str(exc)):
+                    raise
+                raise deadline.DeadlineExceeded(
+                    f"The prediction needs a retry that would outlast the question's deadline: {exc}"
+                ) from exc
             logger.info(
                 "Predict error (retry %d/%d, same query): %s",
                 i + 1,

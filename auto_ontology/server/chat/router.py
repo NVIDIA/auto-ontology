@@ -372,7 +372,8 @@ def _charts_before_deadline(slot: _Slot, **kwargs: Any) -> Visualization:
 
     def run() -> None:
         nonlocal visualization
-        deadline.start(left)
+        # Read again: with ``left``, a thread that starts late would get extra time.
+        deadline.start(slot.time_left())
         with contextlib.suppress(deadline.DeadlineExceeded):
             visualization = analyze_and_visualize(**kwargs)
 

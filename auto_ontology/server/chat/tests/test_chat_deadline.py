@@ -453,6 +453,28 @@ def test_a_chart_still_being_written_at_the_deadline_is_left_out(
     assert refused.wait(10), "the next model call was not refused"
 
 
+def test_a_chart_thread_that_starts_late_gets_no_extra_time(
+    clock: _Clock, persisted: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asked: list[dict[str, Any]] = []
+
+    class LateThread(threading.Thread):
+        def run(self) -> None:
+            clock.now += 8
+            super().run()
+
+    def chart(**kwargs: Any) -> Visualization:
+        deadline.check()  # What every model call does first.
+        asked.append(kwargs)
+        return Visualization()
+
+    monkeypatch.setattr(threading, "Thread", LateThread)
+    monkeypatch.setattr(router, "analyze_and_visualize", chart)
+
+    assert _charts_event(_slot(None, clock.now, 8.0)) == PLAIN_TABLE
+    assert asked == []
+
+
 @pytest.mark.parametrize(
     ("made", "content", "sql_response"),
     [
