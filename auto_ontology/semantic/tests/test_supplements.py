@@ -15,10 +15,9 @@ import pytest
 
 from auto_ontology.semantic import supplements as sup
 from auto_ontology.semantic.supplements import (
-    _AttributeRewrites,
     _Classification,
+    _Contradictions,
     _Definitions,
-    _Description,
     _Note,
     _SqlAttribute,
 )
@@ -89,8 +88,7 @@ def dal(monkeypatch: pytest.MonkeyPatch) -> dict[str, MagicMock]:
     answers: dict[type, Any] = {
         _Classification: _Classification(),
         _Definitions: _drafts,
-        _Description: _Description(description="new"),
-        _AttributeRewrites: _AttributeRewrites(),
+        _Contradictions: _Contradictions(),
     }
 
     def invoke(_llm, messages, schema):
@@ -117,15 +115,16 @@ def dal(monkeypatch: pytest.MonkeyPatch) -> dict[str, MagicMock]:
         ),
         "fetch_notes_for_tables": MagicMock(return_value={}),
         "fetch_semantic_fk_ends": MagicMock(return_value=[]),
-        "fetch_attributes_of_columns": MagicMock(return_value=[]),
-        "replace_supplement_notes": MagicMock(return_value=0),
+        "fetch_curated_attributes_of_columns": MagicMock(return_value=[]),
+        "replace_supplement_notes": MagicMock(return_value=set()),
         "mark_supplement_digested": MagicMock(return_value=True),
         "mark_supplement_failed": MagicMock(return_value=True),
-        "delete_orphan_supplement_notes": MagicMock(return_value=0),
-        "set_attribute_description": MagicMock(return_value=True),
-        "set_attribute_description_suggestion": MagicMock(),
-        "set_term_description": MagicMock(return_value=True),
-        "refresh_term_embeddings": MagicMock(),
+        "delete_orphan_supplement_notes": MagicMock(return_value=[]),
+        "fetch_term_and_column_attributes_for_embedding": MagicMock(
+            return_value=(None, [])
+        ),
+        "build_semantic_embedder": MagicMock(),
+        "write_embedded_rows": MagicMock(),
         "create_sql_attribute": MagicMock(return_value={"id": "sa1"}),
         "delete_sql_attribute_node": MagicMock(),
         "lock_uncurated_sql_attribute": MagicMock(return_value=True),
@@ -500,38 +499,59 @@ def _noted(dal: dict[str, MagicMock]) -> None:
     }
 
 
-def test_the_terms_of_a_noted_table_are_rewritten_and_reembedded(
-    dal: dict[str, MagicMock],
-) -> None:
+def test_notes_never_rewrite_a_description(dal: dict[str, MagicMock]) -> None:
     _noted(dal)
-    _answer(dal, _Description, _Description(description="Seats; High is paid."))
 
     counts = sup.digest_supplements("gfn")
 
-    assert {c.args[0] for c in dal["set_term_description"].call_args_list} == {
-        "term:zone",
-        "term:seats",
-    }
-    dal["set_term_description"].assert_any_call("term:seats", "Seats; High is paid.")
-    dal["refresh_term_embeddings"].assert_any_call(
-        "term:seats", refresh_dependent_attrs=False
-    )
-    assert counts.redescribed == 2
-    assert _recorded(dal)["redescribed"] == ["Seat Demand", "Zone"]
+    assert _schemas_asked(dal) == [_Classification]
+    (call,) = dal["replace_supplement_notes"].call_args_list
+    assert [n["text"] for n in call.args[2]] == ["High is a paid tier."]
+    assert counts.notes == 1
+    assert "redescribed" not in _recorded(dal)
 
 
-@pytest.mark.parametrize("mark", ["certified", "edited"])
-def test_a_certified_or_edited_term_description_is_left_alone(
-    dal: dict[str, MagicMock], mark: str
+def test_the_terms_of_tables_whose_notes_changed_are_reembedded(
+    dal: dict[str, MagicMock],
 ) -> None:
     _noted(dal)
-    dal["fetch_table_terms"].return_value = _terms(**{mark: True})
+    dal["replace_supplement_notes"].return_value = {"t:balance_v"}
+    dal["fetch_term_and_column_attributes_for_embedding"].side_effect = lambda tid: (
+        {"id": tid, "name": tid, "database_name": "gfn"},
+        [{"id": f"a:{tid}"}],
+    )
+    embedder = dal["build_semantic_embedder"].return_value
+    embedder.embed_term_rows.return_value = [{"text": "row"}]
 
     sup.digest_supplements("gfn")
 
-    assert [c.args[0] for c in dal["set_term_description"].call_args_list] == [
-        "term:zone"
+    assert {"t:balance_v"} in [
+        set(c.args[0]) for c in dal["fetch_table_terms"].call_args_list
     ]
+    assert {c.args[0] for c in embedder.vdb.delete_by_id.call_args_list} == {
+        "term:zone",
+        "a:term:zone",
+        "term:seats",
+        "a:term:seats",
+    }
+    assert dal["write_embedded_rows"].call_count == 2
+    dal["build_semantic_embedder"].assert_called_once_with("gfn")
+
+
+def test_a_failed_embedding_keeps_the_old_vectors(dal: dict[str, MagicMock]) -> None:
+    _noted(dal)
+    dal["replace_supplement_notes"].return_value = {"t:balance_v"}
+    dal["fetch_term_and_column_attributes_for_embedding"].return_value = (
+        {"id": "term:zone", "name": "Zone", "database_name": "gfn"},
+        [],
+    )
+    embedder = dal["build_semantic_embedder"].return_value
+    embedder.embed_term_rows.side_effect = RuntimeError("embed down")
+
+    counts = sup.digest_supplements("gfn")
+
+    embedder.vdb.delete_by_id.assert_not_called()
+    assert counts.supplements == 1
 
 
 def _described(certified: bool, edited: bool = False) -> list[dict[str, Any]]:
@@ -539,7 +559,7 @@ def _described(certified: bool, edited: bool = False) -> list[dict[str, Any]]:
         {
             "attribute_id": "a:high",
             "attribute_name": "High Seats Desired",
-            "description": "Seats wanted in tier High.",
+            "description": "Seats wanted in tier High, all free.",
             "certified": certified,
             "edited": edited,
             "column_id": "c:balance_v.High_SeatsDesired",
@@ -552,41 +572,96 @@ def _described(certified: bool, edited: bool = False) -> list[dict[str, Any]]:
     ]
 
 
-def test_a_described_attribute_of_a_noted_column_is_rewritten(
-    dal: dict[str, MagicMock],
-) -> None:
-    _noted(dal)
-    dal["fetch_table_terms"].return_value = []
-    dal["fetch_attributes_of_columns"].return_value = _described(certified=False)
-    _answer(dal, _Description, _Description(description="Paid seats in tier High."))
-
-    sup.digest_supplements("gfn")
-
-    dal["fetch_attributes_of_columns"].assert_called_once_with(
-        {"c:balance_v.High_SeatsDesired"}
-    )
-    dal["set_attribute_description"].assert_called_once_with(
-        "a:high", "Paid seats in tier High."
-    )
-    dal["set_attribute_description_suggestion"].assert_not_called()
-
-
 @pytest.mark.parametrize(
     "described",
     [_described(certified=True), _described(certified=False, edited=True)],
     ids=["certified", "edited"],
 )
-def test_a_certified_or_edited_attribute_gets_a_suggestion(
+def test_a_note_contradicting_a_curated_description_is_not_stored(
     dal: dict[str, MagicMock], described: list[dict[str, Any]]
 ) -> None:
     _noted(dal)
-    dal["fetch_table_terms"].return_value = []
-    dal["fetch_attributes_of_columns"].return_value = described
+    dal["fetch_curated_attributes_of_columns"].return_value = described
+    _answer(dal, _Contradictions, _Contradictions(notes=[1, 7]))
+
+    counts = sup.digest_supplements("gfn")
+
+    dal["fetch_curated_attributes_of_columns"].assert_called_once_with(
+        {"c:balance_v.High_SeatsDesired"}
+    )
+    (prompt,) = _prompts(dal, _Contradictions)
+    assert "1. On gfn.balance_v.High_SeatsDesired: High is a paid tier." in prompt
+    assert (
+        "- attribute High Seats Desired: Seats wanted in tier High, all free." in prompt
+    )
+    (call,) = dal["replace_supplement_notes"].call_args_list
+    assert call.args[2] == []
+    assert counts.notes == 0
+    assert _recorded(dal)["dropped"] == [
+        "note on gfn.balance_v.High_SeatsDesired: contradicts a certified or "
+        "edited description"
+    ]
+
+
+def test_a_note_agreeing_with_a_curated_description_is_stored(
+    dal: dict[str, MagicMock],
+) -> None:
+    _noted(dal)
+    dal["fetch_curated_attributes_of_columns"].return_value = _described(True)
+
+    counts = sup.digest_supplements("gfn")
+
+    assert _Contradictions in _schemas_asked(dal)
+    assert counts.notes == 1 and _recorded(dal)["dropped"] == []
+
+
+@pytest.mark.parametrize("mark", ["certified", "edited"])
+def test_a_table_note_is_checked_against_the_curated_terms_of_its_table(
+    dal: dict[str, MagicMock], mark: str
+) -> None:
+    _classified(
+        dal,
+        _Classification(
+            notes=[
+                _Note(table="gfn.balance_v", text="One row per hour."),
+                _Note(table="gfn.zones", text="Zone codes."),
+            ]
+        ),
+    )
+    dal["fetch_table_terms"].return_value = _terms(**{mark: True})
 
     sup.digest_supplements("gfn")
 
-    dal["set_attribute_description"].assert_not_called()
-    dal["set_attribute_description_suggestion"].assert_called_once_with("a:high", "new")
+    (prompt,) = _prompts(dal, _Contradictions)
+    assert "1. On gfn.balance_v: One row per hour." in prompt
+    assert "- Term Seat Demand: Seats wanted per tier." in prompt
+    assert "Term Zone" not in prompt and "Zone codes." not in prompt
+
+
+def test_a_failed_check_is_retried_without_classifying_again(
+    dal: dict[str, MagicMock],
+) -> None:
+    _noted(dal)
+    dal["fetch_curated_attributes_of_columns"].return_value = _described(True)
+    _answer(dal, _Contradictions, RuntimeError("LLM down"))
+
+    counts = sup.digest_supplements("gfn")
+
+    assert counts.supplements == 0
+    assert "checking its notes" in _failed_reason(dal)
+    dal["replace_supplement_notes"].assert_called_once_with(
+        "p1", sup._Catalog.load("gfn").tables, [], _PAID
+    )
+    state = _saved_state(dal)
+    assert state["checked"] is False and state["defined"] is False
+
+    _retry(dal, state)
+    _answer(dal, _Contradictions, _Contradictions())
+    counts = sup.digest_supplements("gfn")
+
+    assert _Classification not in _schemas_asked(dal)
+    assert _Contradictions in _schemas_asked(dal)
+    assert counts.supplements == 1 and counts.notes == 1
 
 
 def test_a_compilation_cancelled_after_the_classification_stamps_nothing(
@@ -649,38 +724,6 @@ def test_an_sql_attribute_whose_table_has_no_term_is_retried(
     assert "gfn.balance_v has no Term" in _failed_reason(dal)
 
 
-def test_a_failed_description_rewrite_is_retried(dal: dict[str, MagicMock]) -> None:
-    _noted(dal)
-    _answer(dal, _Description, RuntimeError("LLM down"))
-
-    counts = sup.digest_supplements("gfn")
-
-    assert counts.supplements == 0
-    assert "a description rewrite failed" in _failed_reason(dal)
-
-
-def test_an_empty_description_rewrite_is_retried(dal: dict[str, MagicMock]) -> None:
-    _noted(dal)
-    _answer(dal, _Description, _Description(description=" "))
-
-    sup.digest_supplements("gfn")
-
-    dal["set_term_description"].assert_not_called()
-    assert "a description rewrite failed" in _failed_reason(dal)
-
-
-def test_a_term_certified_during_the_digest_is_not_reembedded(
-    dal: dict[str, MagicMock],
-) -> None:
-    _noted(dal)
-    dal["set_term_description"].return_value = False
-
-    counts = sup.digest_supplements("gfn")
-
-    dal["refresh_term_embeddings"].assert_not_called()
-    assert counts.supplements == 1 and counts.redescribed == 0
-
-
 # --------------------------------------------------------------------------
 # a retry resumes the failed digest: no new search or model call, no second write
 # --------------------------------------------------------------------------
@@ -717,45 +760,12 @@ def test_a_retry_redoes_only_what_was_left_undone(dal: dict[str, MagicMock]) -> 
     assert [a["id"] for a in _recorded(dal)["sql_attributes"]] == ["sa1", "sa2"]
 
 
-def test_a_retry_does_not_repeat_finished_description_rewrites(
-    dal: dict[str, MagicMock],
-) -> None:
-    _noted(dal)
-    dal["fetch_attributes_of_columns"].return_value = _described(certified=False)
-
-    def rewrite(prompt: str) -> _Description:
-        if "Column:" in prompt:
-            raise RuntimeError("LLM down")
-        return _Description(description="new")
-
-    _answer(dal, _Description, rewrite)
-    sup.digest_supplements("gfn")
-    state = _saved_state(dal)
-    assert state["redo"] == ["c:balance_v.High_SeatsDesired"]
-    assert state["redescribed"] == ["Seat Demand", "Zone"]
-
-    _retry(dal, state)
-    _answer(dal, _Description, _Description(description="new"))
-    dal["set_term_description"].reset_mock()
-    sup.digest_supplements("gfn")
-
-    dal["set_term_description"].assert_not_called()
-    dal["set_attribute_description"].assert_called_with("a:high", "new")
-    assert _recorded(dal)["redescribed"] == [
-        "High Seats Desired",
-        "Seat Demand",
-        "Zone",
-    ]
-
-
 def _resumed(state: dict[str, Any]) -> dict[str, Any]:
     return {
         "notes": [],
         "dropped": [],
         "sql_attributes": [],
         "foreign_keys": [],
-        "redescribed": [],
-        "redo": [],
         **state,
     }
 
@@ -823,170 +833,6 @@ def test_a_retry_saved_before_other_tables_existed_still_resumes(
 
     (entry,) = _recorded(dal)["sql_attributes"]
     assert entry["tables"] == ["gfn.balance_v"] and entry["id"] == "sa1"
-
-
-# --------------------------------------------------------------------------
-# a note on a whole table reaches the descriptions of its columns
-# --------------------------------------------------------------------------
-
-_USD = "All amounts use USD."
-
-
-def _attribute(name: str, column: str, *, certified: bool = False) -> dict[str, Any]:
-    return {
-        "attribute_id": f"a:{name}",
-        "attribute_name": name,
-        "description": f"The {column}.",
-        "certified": certified,
-        "column_id": f"c:balance_v.{column}",
-        "column_name": column,
-        "table_id": "t:balance_v",
-        "table_name": "balance_v",
-        "term_name": "Seat Demand",
-        "term_description": None,
-    }
-
-
-def _table_noted(dal: dict[str, MagicMock], attributes: list[dict[str, Any]]) -> None:
-    _classified(dal, _Classification(notes=[_Note(table="gfn.balance_v", text=_USD)]))
-    dal["fetch_table_terms"].return_value = []
-    dal["fetch_notes_for_tables"].return_value = {
-        "t:balance_v": [{"column_id": None, "column_name": None, "text": _USD}]
-    }
-    _attributes_of(dal, attributes)
-
-
-def _attributes_of(dal: dict[str, MagicMock], attributes: list[dict[str, Any]]) -> None:
-    """Every one of *attributes* for any columns asked about; none for none, as the DAL."""
-    dal["fetch_attributes_of_columns"].side_effect = lambda ids: (
-        attributes if list(ids) else []
-    )
-
-
-def _batched(dal: dict[str, MagicMock], *rewrites: tuple[str, str]) -> None:
-    _answer(
-        dal,
-        _AttributeRewrites,
-        sup._AttributeRewrites(
-            rewrites=[
-                sup._AttributeRewrite(attribute=name, description=text)
-                for name, text in rewrites
-            ]
-        ),
-    )
-
-
-def test_a_table_note_rewrites_the_column_descriptions_it_changes(
-    dal: dict[str, MagicMock],
-) -> None:
-    _table_noted(
-        dal,
-        [
-            _attribute("Zone", "zone"),
-            _attribute("High Seats", "High_SeatsDesired", certified=True),
-            _attribute("Low Seats", "Low_SeatsDesired"),
-        ],
-    )
-    _batched(
-        dal,
-        ("Low Seats", "Seats wanted in tier Low, priced in USD."),
-        ("High Seats", "Seats wanted in tier High, priced in USD."),
-        ("Nowhere", "Ignored."),
-    )
-
-    counts = sup.digest_supplements("gfn")
-
-    (prompt,) = _prompts(dal, _AttributeRewrites)
-    assert _USD in prompt and "- Zone (zone): The zone." in prompt
-    dal["set_attribute_description"].assert_called_once_with(
-        "a:Low Seats", "Seats wanted in tier Low, priced in USD."
-    )
-    dal["set_attribute_description_suggestion"].assert_called_once_with(
-        "a:High Seats", "Seats wanted in tier High, priced in USD."
-    )
-    assert counts.redescribed == 1
-    assert _recorded(dal)["redescribed"] == ["Low Seats"]
-
-
-def test_columns_with_their_own_note_are_rewritten_once(
-    dal: dict[str, MagicMock],
-) -> None:
-    _classified(
-        dal,
-        _Classification(
-            notes=[
-                _Note(table="gfn.balance_v", text=_USD),
-                _Note(table="gfn.balance_v", column="zone", text="A zone code."),
-            ]
-        ),
-    )
-    dal["fetch_table_terms"].return_value = []
-    _attributes_of(
-        dal, [_attribute("Zone", "zone"), _attribute("Low Seats", "Low_SeatsDesired")]
-    )
-
-    sup.digest_supplements("gfn")
-
-    (batch,) = _prompts(dal, _AttributeRewrites)
-    assert "Low Seats" in batch and "- Zone" not in batch
-
-
-def test_a_retried_table_batch_takes_a_column_already_rewritten_for_its_note(
-    dal: dict[str, MagicMock],
-) -> None:
-    _classified(
-        dal,
-        _Classification(
-            notes=[
-                _Note(table="gfn.balance_v", text=_USD),
-                _Note(table="gfn.balance_v", column="zone", text="A zone code."),
-            ]
-        ),
-    )
-    dal["fetch_table_terms"].return_value = []
-    _attributes_of(
-        dal, [_attribute("Zone", "zone"), _attribute("Low Seats", "Low_SeatsDesired")]
-    )
-    _answer(dal, _AttributeRewrites, RuntimeError("LLM down"))
-    sup.digest_supplements("gfn")
-    state = _saved_state(dal)
-    assert state["redo"] == ["attributes:t:balance_v"]
-
-    _retry(dal, state)
-    _batched(dal)
-    dal["invoke_with_structured_output"].reset_mock()
-    sup.digest_supplements("gfn")
-
-    (batch,) = _prompts(dal, _AttributeRewrites)
-    assert "- Zone" in batch and "Low Seats" in batch
-
-
-def test_a_wide_table_is_rewritten_in_batches(dal: dict[str, MagicMock]) -> None:
-    _table_noted(dal, [_attribute(f"C{i}", f"c{i}") for i in range(130)])
-
-    sup.digest_supplements("gfn")
-
-    columns = [p.split("Columns:\n")[1] for p in _prompts(dal, _AttributeRewrites)]
-    assert [len(block.splitlines()) for block in columns] == [60, 60, 10]
-
-
-def test_a_failed_table_batch_is_retried_without_the_term(
-    dal: dict[str, MagicMock],
-) -> None:
-    _table_noted(dal, [_attribute("Low Seats", "Low_SeatsDesired")])
-    dal["fetch_table_terms"].return_value = _terms()
-    _answer(dal, _AttributeRewrites, RuntimeError("LLM down"))
-    sup.digest_supplements("gfn")
-    state = _saved_state(dal)
-    assert state["redo"] == ["attributes:t:balance_v"]
-
-    _retry(dal, state)
-    _batched(dal, ("Low Seats", "Seats wanted in tier Low, in USD."))
-    dal["set_term_description"].reset_mock()
-    sup.digest_supplements("gfn")
-
-    dal["set_term_description"].assert_not_called()
-    assert _recorded(dal)["redescribed"] == ["Low Seats", "Seat Demand", "Zone"]
 
 
 # --------------------------------------------------------------------------
@@ -1140,7 +986,7 @@ def test_a_new_text_removes_what_the_old_one_wrote_before_writing(
 
 
 def test_a_retry_keeps_what_the_same_text_wrote(dal: dict[str, MagicMock]) -> None:
-    _retry(dal, {"notes": [], "dropped": [], "sql_attributes": [], "redo": []})
+    _retry(dal, {"notes": [], "dropped": [], "sql_attributes": []})
 
     sup.digest_supplements("gfn")
 
@@ -1219,10 +1065,32 @@ def test_an_edited_supplement_loses_its_old_notes_before_the_stages(
     dal["fetch_orphan_supplement_sql_attributes"].assert_called_once()
 
 
+@pytest.mark.parametrize("removal", ["deleted", "edited"])
+def test_the_terms_of_tables_that_lost_notes_are_reembedded(
+    dal: dict[str, MagicMock], removal: str
+) -> None:
+    if removal == "deleted":
+        dal["fetch_undigested_supplements"].return_value = []
+        dal["delete_orphan_supplement_notes"].return_value = ["t:zones", "t:zones"]
+    else:
+        dal["replace_supplement_notes"].return_value = {"t:zones"}
+    dal["fetch_term_and_column_attributes_for_embedding"].return_value = (
+        {"id": "term:zone", "name": "Zone", "database_name": "gfn"},
+        [],
+    )
+    embedder = dal["build_semantic_embedder"].return_value
+    embedder.embed_term_rows.return_value = [{"text": "row"}]
+
+    sup.remove_stale_supplements("gfn")
+
+    assert set(dal["fetch_table_terms"].call_args.args[0]) == {"t:zones"}
+    assert dal["write_embedded_rows"].called
+
+
 def test_a_supplement_classified_in_its_current_text_keeps_its_notes(
     dal: dict[str, MagicMock],
 ) -> None:
-    _retry(dal, {"notes": [], "dropped": [], "sql_attributes": [], "redo": []})
+    _retry(dal, {"notes": [], "dropped": [], "sql_attributes": []})
 
     sup.remove_stale_supplements("gfn")
 
@@ -1355,10 +1223,9 @@ def test_the_second_phase_reads_every_note_on_the_tables_involved(
     assert {"t:balance_v"} <= dal["fetch_notes_for_tables"].call_args.args[0]
 
 
-def test_the_second_phase_runs_after_the_descriptions_are_rewritten(
+def test_the_second_phase_runs_after_the_notes_are_stored(
     dal: dict[str, MagicMock],
 ) -> None:
-    _noted(dal)
     _classified(
         dal,
         _Classification(
@@ -1366,13 +1233,21 @@ def test_the_second_phase_runs_after_the_descriptions_are_rewritten(
             sql_attributes=[_paid_tiers()],
         ),
     )
+    order: list[str] = []
+    dal["replace_supplement_notes"].side_effect = lambda *a: (
+        order.append("notes") or set()
+    )
+    model = dal["invoke_with_structured_output"].side_effect
+
+    def asked(llm, messages, schema):
+        order.append(schema.__name__)
+        return model(llm, messages, schema)
+
+    dal["invoke_with_structured_output"].side_effect = asked
 
     sup.digest_supplements("gfn")
 
-    asked = _schemas_asked(dal)
-    assert asked.index(_Definitions) > max(
-        i for i, schema in enumerate(asked) if schema is _Description
-    )
+    assert order == ["_Classification", "notes", "_Definitions"]
     assert dal["information"].call_count == 2
 
 

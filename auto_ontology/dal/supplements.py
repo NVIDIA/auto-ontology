@@ -215,21 +215,21 @@ def _live_prompt_ids(prompt_ids: Iterable[str]) -> set[str]:
     return {row["id"] for row in rows}
 
 
-def delete_orphan_supplement_notes() -> int:
-    """Delete the notes of Supplements that were deleted; returns how many."""
+def delete_orphan_supplement_notes() -> list[str]:
+    """Delete the notes of Supplements that were deleted; returns their table ids, one per note."""
     prompt_ids = {
         row["prompt_id"]
         for row in store().query_read(select(s.supplement_note.c.prompt_id).distinct())
     }
     gone = prompt_ids - _live_prompt_ids(prompt_ids)
     if not gone:
-        return 0
+        return []
     rows = store().query_write(
         delete(s.supplement_note)
         .where(s.supplement_note.c.prompt_id.in_(gone))
-        .returning(s.supplement_note.c.id)
+        .returning(s.supplement_note.c.table_id)
     )
-    return len(rows)
+    return [row["table_id"] for row in rows]
 
 
 def link_supplement_sql_attribute(
@@ -427,7 +427,7 @@ def replace_supplement_notes(
     table_ids: Iterable[str],
     notes: list[dict[str, Any]],
     content: str | None = None,
-) -> int:
+) -> set[str]:
     """Replace a Supplement's notes on *table_ids* with *notes*.
 
     *table_ids* are the tables of the database being compiled, so a digest
@@ -435,10 +435,11 @@ def replace_supplement_notes(
     carries ``table_id``, ``column_id`` (``None`` for a table note) and
     ``text``. With *content*, the notes are replaced only while the
     Supplement's text is still *content*, checked under a lock on it, so a
-    digest of an older text never overwrites a newer one's. Returns the
-    number of notes written.
+    digest of an older text never overwrites a newer one's. Returns the ids
+    of the tables whose notes were deleted or written.
     """
     ids = list(table_ids)
+    touched: set[str] = set()
     with write_transaction():
         if content is not None and not store().query_write(
             select(_PROMPTS.c.id)
@@ -452,14 +453,19 @@ def replace_supplement_notes(
                 "notes are left to the next one",
                 prompt_id,
             )
-            return 0
+            return touched
         if ids:
-            store().query_write(
-                delete(s.supplement_note).where(
-                    s.supplement_note.c.prompt_id == prompt_id,
-                    s.supplement_note.c.table_id.in_(ids),
+            touched = {
+                row["table_id"]
+                for row in store().query_write(
+                    delete(s.supplement_note)
+                    .where(
+                        s.supplement_note.c.prompt_id == prompt_id,
+                        s.supplement_note.c.table_id.in_(ids),
+                    )
+                    .returning(s.supplement_note.c.table_id)
                 )
-            )
+            }
         if notes:
             store().query_write(
                 insert(s.supplement_note).values(
@@ -474,7 +480,7 @@ def replace_supplement_notes(
                     ]
                 )
             )
-    return len(notes)
+    return touched | {note["table_id"] for note in notes}
 
 
 def fetch_notes_for_tables(table_ids: Iterable[str]) -> dict[str, list[dict[str, Any]]]:
@@ -522,15 +528,79 @@ def fetch_notes_for_tables(table_ids: Iterable[str]) -> dict[str, list[dict[str,
     return dict(notes)
 
 
-def fetch_attributes_of_columns(column_ids: Iterable[str]) -> list[dict[str, Any]]:
-    """The described semantic ColumnAttributes of *column_ids*.
+def fetch_notes_for_terms(term_ids: Iterable[str]) -> dict[str, list[dict[str, Any]]]:
+    """The table notes on the tables of *term_ids*, by Term id.
+
+    Each note carries ``column_id`` and ``column_name`` (both ``None``) and
+    ``text``. A Term on several tables has the notes of each.
+    """
+    ids = [str(term_id) for term_id in term_ids if term_id]
+    if not ids:
+        return {}
+    rows = store().query_read(
+        select(
+            s.table__term.c.term_id,
+            s.supplement_note.c.text,
+        )
+        .join(
+            s.table__term,
+            s.table__term.c.table_id == s.supplement_note.c.table_id,
+        )
+        .where(
+            s.table__term.c.term_id.in_(ids),
+            s.supplement_note.c.column_id.is_(None),
+        )
+        .order_by(s.table__term.c.term_id, s.supplement_note.c.id)
+    )
+    notes: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for row in rows:
+        notes[row["term_id"]].append(
+            {"column_id": None, "column_name": None, "text": row["text"]}
+        )
+    return dict(notes)
+
+
+def fetch_notes_for_columns(
+    column_ids: Iterable[str],
+) -> dict[str, list[dict[str, Any]]]:
+    """The notes on *column_ids*, by column id, shaped as in :func:`fetch_notes_for_tables`."""
+    ids = [str(column_id) for column_id in column_ids if column_id]
+    if not ids:
+        return {}
+    rows = store().query_read(
+        select(
+            s.supplement_note.c.column_id,
+            s.catalog_column.c.name.label("column_name"),
+            s.supplement_note.c.text,
+        )
+        .join(
+            s.catalog_column,
+            s.catalog_column.c.id == s.supplement_note.c.column_id,
+        )
+        .where(s.supplement_note.c.column_id.in_(ids))
+        .order_by(s.supplement_note.c.column_id, s.supplement_note.c.id)
+    )
+    notes: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for row in rows:
+        notes[row["column_id"]].append(
+            {
+                "column_id": row["column_id"],
+                "column_name": row["column_name"],
+                "text": row["text"],
+            }
+        )
+    return dict(notes)
+
+
+def fetch_curated_attributes_of_columns(
+    column_ids: Iterable[str],
+) -> list[dict[str, Any]]:
+    """The described semantic ColumnAttributes of *column_ids* a person certified or edited.
 
     Rows carry ``attribute_id``, ``attribute_name``, ``description``,
     ``certified``, ``edited`` (a person saved the attribute), ``column_id``,
     ``column_name``, ``table_id``, ``table_name``, ``term_name`` and
-    ``term_description``. An attribute with
-    no description yet is left out: the attribute-description stage writes
-    one, and reads the notes itself.
+    ``term_description``.
     """
     ids = list(column_ids)
     if not ids:
@@ -569,51 +639,10 @@ def fetch_attributes_of_columns(column_ids: Iterable[str]) -> list[dict[str, Any
             s.catalog_column.c.id.in_(ids),
             s.column_attribute.c.source == SEMANTIC_SOURCE,
             func.trim(func.coalesce(s.column_attribute.c.description, "")) != "",
+            or_(
+                s.column_attribute.c.certified.is_(True),
+                s.column_attribute.c.modified.is_not(None),
+            ),
         )
         .order_by(s.catalog_table.c.name, s.catalog_column.c.ordinal_position)
-    )
-
-
-def set_term_description(term_id: str, description: str) -> bool:
-    """Rewrite a Term's description unless it is certified or a person edited it.
-
-    ``False`` when not written.
-    """
-    rows = store().query_write(
-        update(s.term)
-        .where(
-            s.term.c.id == term_id,
-            s.term.c.description_certified.is_(False),
-            s.term.c.modified.is_(None),
-        )
-        .values(description=description)
-        .returning(s.term.c.id)
-    )
-    return bool(rows)
-
-
-def set_attribute_description(attribute_id: str, description: str) -> bool:
-    """Rewrite an attribute's description unless it is certified or a person edited it.
-
-    ``False`` when not written.
-    """
-    rows = store().query_write(
-        update(s.column_attribute)
-        .where(
-            s.column_attribute.c.id == attribute_id,
-            s.column_attribute.c.certified.is_(False),
-            s.column_attribute.c.modified.is_(None),
-        )
-        .values(description=description)
-        .returning(s.column_attribute.c.id)
-    )
-    return bool(rows)
-
-
-def set_attribute_description_suggestion(attribute_id: str, suggestion: str) -> None:
-    """Offer a rewritten description for a person to accept."""
-    store().query_write(
-        update(s.column_attribute)
-        .where(s.column_attribute.c.id == attribute_id)
-        .values(description_suggestion=suggestion)
     )

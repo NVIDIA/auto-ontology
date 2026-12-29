@@ -62,7 +62,11 @@ def ctx(monkeypatch: pytest.MonkeyPatch) -> ToolContext:
                     "description": "What was paid.",
                     "table_id": "tab-orders",
                     "source_column": "amount",
-                    "primary_column": {"column_name": "amount", "table_name": "orders"},
+                    "primary_column": {
+                        "id": "col-amount",
+                        "column_name": "amount",
+                        "table_name": "orders",
+                    },
                 }
             ]
             if term_id == "t1"
@@ -94,6 +98,7 @@ def ctx(monkeypatch: pytest.MonkeyPatch) -> ToolContext:
                 "table_name": "customers",
                 "database_name": "shop",
                 "col_name": "status",
+                "col_id": "col-status",
             },
             # What the real lookup returns for an attribute whose column is in
             # another database: names filled in, ``database_name`` empty.
@@ -110,6 +115,8 @@ def ctx(monkeypatch: pytest.MonkeyPatch) -> ToolContext:
     )
     for search in ("_uncovered_physical_hits", "_name_hits"):
         setattr(search, lambda *_: [])
+    setattr("fetch_notes_for_terms", lambda ids: {})
+    setattr("fetch_notes_for_columns", lambda ids: {})
     return ToolContext(connectors=[], database_name="shop")
 
 
@@ -155,6 +162,62 @@ def test_an_attribute_is_shown_with_its_column(
     assert information(ctx, "status") == (
         "ATTRIBUTE Customer Status (of Customer) — column shop.customers.status: "
         "Active or not."
+    )
+
+
+def _noted(monkeypatch: pytest.MonkeyPatch) -> None:
+    notes = {
+        "t1": [{"column_id": None, "column_name": None, "text": "One per checkout."}],
+        "col-amount": [
+            {"column_id": "col-amount", "column_name": "amount", "text": "In USD."}
+        ],
+        "col-status": [
+            {
+                "column_id": "col-status",
+                "column_name": "status",
+                "text": "Churned is inactive.",
+            }
+        ],
+    }
+
+    def of(ids) -> dict:
+        return {i: notes[i] for i in ids if i in notes}
+
+    monkeypatch.setattr(info_module, "fetch_notes_for_terms", of)
+    monkeypatch.setattr(info_module, "fetch_notes_for_columns", of)
+
+
+def test_a_term_and_its_attributes_show_their_supplement_notes(
+    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _found(monkeypatch, [{"id": "t1", "label": "Term"}])
+    _noted(monkeypatch)
+
+    lines = information(ctx, "order").splitlines()
+
+    assert lines[:3] == [
+        "TERM Order — A purchase. (also: Sale)",
+        "  Definitions from the data owner (take precedence):",
+        "  - One per checkout.",
+    ]
+    i = lines.index("    Order Amount (shop.orders.amount) — What was paid.")
+    assert lines[i + 1 : i + 3] == [
+        "      Definitions from the data owner (take precedence):",
+        "      - amount: In USD.",
+    ]
+
+
+def test_an_attribute_shows_its_supplement_notes(
+    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _found(monkeypatch, [{"id": "a1", "label": "ColumnAttribute"}])
+    _noted(monkeypatch)
+
+    assert information(ctx, "status") == (
+        "ATTRIBUTE Customer Status (of Customer) — column shop.customers.status: "
+        "Active or not.\n"
+        "  Definitions from the data owner (take precedence):\n"
+        "  - status: Churned is inactive."
     )
 
 

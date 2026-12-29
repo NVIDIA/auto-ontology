@@ -187,6 +187,7 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
     )
     monkeypatch.setattr(tool, "fetch_term_table_pairs", term_tables)
     monkeypatch.setattr(siblings, "fetch_table_column_names", lambda _db: [])
+    monkeypatch.setattr(tool, "fetch_notes_for_tables", lambda ids: {})
     return seen
 
 
@@ -384,6 +385,39 @@ def test_the_dialect_is_the_connector_of_the_tables_database() -> None:
     assert tool._dialect(ctx, "b") == "postgres"
     assert tool._dialect(ctx, "gone") == ""
     assert tool._dialect(ToolContext(connectors=[]), "a") == ""
+
+
+def test_retrieve_shows_the_supplement_notes_beside_the_descriptions(
+    calls: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        tool,
+        "fetch_notes_for_tables",
+        lambda ids: {
+            "t-orders": [
+                {
+                    "column_id": None,
+                    "column_name": None,
+                    "text": "One row per checkout.",
+                },
+                {"column_id": "c-amount", "column_name": "amount", "text": "In USD."},
+            ]
+        },
+    )
+
+    lines = tool.retrieve(_ctx(), "how is revenue calculated").splitlines()
+
+    i = next(n for n, line in enumerate(lines) if line.startswith("TABLE sales.orders"))
+    assert lines[i + 1 : i + 3] == [
+        "  Definitions from the data owner (take precedence):",
+        "  - One row per checkout.",
+    ]
+    j = next(n for n, line in enumerate(lines) if line.startswith("  amount REAL"))
+    assert lines[j + 1 : j + 3] == [
+        "    Definitions from the data owner (take precedence):",
+        "    - amount: In USD.",
+    ]
+    assert "supplement_notes" not in ORDERS
 
 
 def test_only_the_first_few_stored_values_of_a_column_are_shown() -> None:

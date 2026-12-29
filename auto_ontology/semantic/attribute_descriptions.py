@@ -8,8 +8,7 @@ The table pass writes attributes without a description: what an attribute
 means depends on what it is linked to, and the links — semantic FKs, term
 families — are only known after every table was visited. This last stage
 writes one sentence per undescribed attribute from its Term, table and column,
-its type, samples and format, the FKs at either end of it, its family, and
-what Supplements say the table or column means.
+its type, samples and format, the FKs at either end of it, and its family.
 
 The Column keeps its own short description, and the attribute's embedding is
 built from that, so nothing is re-embedded here.
@@ -27,11 +26,9 @@ from auto_ontology.dal.attributes import (
     fetch_semantic_fk_ends,
     store_attribute_descriptions,
 )
-from auto_ontology.dal.supplements import fetch_notes_for_tables
 from auto_ontology.semantic.cancellation import is_cancelled
 from auto_ontology.semantic.date_format import is_date_type
 from auto_ontology.semantic.deterministic import describe_columns
-from auto_ontology.semantic.supplement_notes import notes_block
 from auto_ontology.utils.sample_values import (
     parse_sample_values,
     stringify_sample_values,
@@ -58,8 +55,6 @@ the columns it references or that reference it, and the table family.
 
 Rules:
 - Write a new sentence; never copy the column, table or Term description.
-- When definitions from the data owner are given, they win over everything \
-else: state what they say about the column.
 - State a reference as a business relationship ("identifies the customer who \
 placed the order"), not as a table and column name.
 - When a value format is given, state it.
@@ -77,7 +72,6 @@ def describe_column_attributes(database_name: str) -> int:
         logger.info("describe_column_attributes: every attribute is described")
         return 0
 
-    notes = fetch_notes_for_tables({row["table_id"] for row in rows})
     references: dict[str, list[str]] = defaultdict(list)
     referrers: dict[str, list[str]] = defaultdict(list)
     for end in fetch_semantic_fk_ends(database_name):
@@ -101,9 +95,7 @@ def describe_column_attributes(database_name: str) -> int:
         if is_cancelled():
             return 0
         try:
-            return _describe_batch(
-                batch, references, referrers, notes.get(batch[0]["table_id"], [])
-            )
+            return _describe_batch(batch, references, referrers)
         except Exception:
             logger.exception(
                 "describe_column_attributes: failed for table %s",
@@ -122,10 +114,9 @@ def _describe_batch(
     batch: list[dict[str, Any]],
     references: dict[str, list[str]],
     referrers: dict[str, list[str]],
-    notes: list[dict[str, Any]] | None = None,
 ) -> int:
     return sum(
-        _describe_round(rows, references, referrers, notes)
+        _describe_round(rows, references, referrers)
         for rows in _rounds(batch, referrers)
     )
 
@@ -158,7 +149,6 @@ def _describe_round(
     batch: list[dict[str, Any]],
     references: dict[str, list[str]],
     referrers: dict[str, list[str]],
-    notes: list[dict[str, Any]] | None = None,
 ) -> int:
     """Describe the columns of one round; attributes on a column share the text."""
     by_column: dict[str, list[dict[str, Any]]] = {}
@@ -172,12 +162,11 @@ def _describe_round(
             [rows[0] for name, rows in by_column.items() if name in names],
             references,
             referrers,
-            notes,
         )
 
     generated = describe_columns(
         _SYSTEM,
-        _prompt([rows[0] for rows in by_column.values()], references, referrers, notes),
+        _prompt([rows[0] for rows in by_column.values()], references, referrers),
         {
             name: rows[0].get("data_type") or "unknown"
             for name, rows in by_column.items()
@@ -197,10 +186,7 @@ def _prompt(
     batch: list[dict[str, Any]],
     references: dict[str, list[str]],
     referrers: dict[str, list[str]],
-    notes: list[dict[str, Any]] | None = None,
 ) -> str:
-    """The batch's prompt; *notes* are the table's Supplement notes, of which
-    the table-level ones and those on the batch's columns are shown."""
     first = batch[0]
     term_description = _text(first.get("term_description"))
     table_description = _text(first.get("table_description"))
@@ -224,11 +210,7 @@ def _prompt(
                 (term_description, table_description),
             )
         )
-    columns = {row["column_id"] for row in batch}
-    shown = [
-        n for n in notes or [] if not n.get("column_id") or n["column_id"] in columns
-    ]
-    return "\n".join(lines) + notes_block(shown)
+    return "\n".join(lines)
 
 
 def _column_line(

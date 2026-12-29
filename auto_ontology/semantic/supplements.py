@@ -13,16 +13,17 @@ digest turns the ones not yet digested into what the layer stores:
   needs — joined when it needs several — and linked to a Term of the table
   whose rows it measures;
 - **notes** — what the statement says a table or column means. They are
-  stored as ``supplement_note`` rows; the digest rewrites the descriptions
-  they change, and every later prompt that writes a Term or ColumnAttribute
-  description reads them, so a table compiled again states them too.
+  stored as ``supplement_note`` rows and never rewrite a description: they
+  are shown beside it wherever it is embedded or shown to the SQL agent
+  (:func:`auto_ontology.semantic.supplement_notes.with_notes`). A note that
+  contradicts a description a person certified or edited is not stored.
 
 :func:`digest_supplements` runs once the rest of the compile is done, so
 every table has its Terms, descriptions and embeddings. It finds what a
 Supplement is about the way the SQL agent would, through the information
 view of ``retrieve``, and works in two phases. The first classifies each
-Supplement, stores its notes and rewrites the descriptions they change. The
-second writes each Supplement's SQL attributes over what the catalog shows
+Supplement, checks its notes against the curated descriptions, stores them
+and re-embeds the Terms of the tables they are on. The second writes each Supplement's SQL attributes over what the catalog shows
 after that, with every Supplement's notes on the tables involved, so one
 Supplement's definitions (which tiers are paid, a table's grain) reach the
 queries another one defines. Then each Supplement is recorded as digested
@@ -32,11 +33,12 @@ Each database digests a Supplement once per text, so one naming tables of
 two databases is digested by the compile of each. The digest of a new text
 first removes the SQL attributes the old one wrote in that database, before
 it searches the catalog, and the next digest removes those of a deleted
-Supplement; one a person certified or edited is kept. A Supplement whose digest
-left something undone — an SQL attribute whose table has no Term, a
-description rewrite that failed — is recorded as failed instead, with its classification and what it
-finished, and the next compile resumes from there: it asks the model nothing
-and redoes only what was left undone.
+Supplement; one a person certified or edited is kept. Deleting a Supplement
+deletes its notes at the next compile. A Supplement whose digest left
+something undone — an SQL attribute whose table has no Term, a contradiction
+check that failed — is recorded as failed instead, with its classification
+and what it finished, and the next compile resumes from there: it asks the
+model nothing but what was left undone.
 """
 
 from __future__ import annotations
@@ -45,7 +47,7 @@ import dataclasses
 import json
 import logging
 import re
-from collections import Counter
+from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
@@ -62,7 +64,7 @@ from auto_ontology.dal.sql_attributes import delete_sql_attribute_node
 from auto_ontology.dal.supplements import (
     delete_orphan_supplement_notes,
     fetch_attribute_terms,
-    fetch_attributes_of_columns,
+    fetch_curated_attributes_of_columns,
     fetch_notes_for_tables,
     fetch_orphan_supplement_sql_attributes,
     fetch_supplement_catalog,
@@ -74,15 +76,14 @@ from auto_ontology.dal.supplements import (
     mark_supplement_digested,
     mark_supplement_failed,
     replace_supplement_notes,
-    set_attribute_description,
-    set_attribute_description_suggestion,
-    set_term_description,
     unlink_curated_supplement_sql_attributes,
 )
+from auto_ontology.dal.terms import fetch_term_and_column_attributes_for_embedding
 from auto_ontology.retrieval.text_to_sql.react.context import ToolContext
 from auto_ontology.retrieval.text_to_sql.react.information import information
 from auto_ontology.semantic.cancellation import is_cancelled
 from auto_ontology.semantic.constants import SQL_ATTR_SOURCE_SUPPLEMENT
+from auto_ontology.semantic.embed import SemanticEmbedder, build_semantic_embedder
 from auto_ontology.semantic.supplement_notes import note_line
 from auto_ontology.server.sql_attributes.service import (
     SqlAttributeExpressionConflict,
@@ -90,13 +91,13 @@ from auto_ontology.server.sql_attributes.service import (
     SqlAttributeSqlError,
     create_sql_attribute,
 )
-from auto_ontology.server.terms.service import refresh_term_embeddings
 from auto_ontology.utils.sql_equivalence import SQL_ERRORS
 from auto_ontology.utils.llm_invoke import (
     get_llm_client,
     invoke_with_structured_output,
 )
 from auto_ontology.vdb import get_semantic_vdb
+from auto_ontology.vdb.records import write_embedded_rows
 
 logger = logging.getLogger(__name__)
 
@@ -176,28 +177,15 @@ Term it belongs to exactly as listed under its table (empty when none fits). \
 A statement that only says what to check or how to read a table defines no \
 query: return an empty list then, as you should whenever in doubt."""
 
-_TERM_SYSTEM = """\
-You rewrite the description of a Term (a business concept) in a semantic \
-layer so that it states the data owner's definitions. Keep what the current \
-description says unless a definition contradicts it, and add what the \
-definitions say about the Term's table and the columns it is defined by. At \
-most three sentences; nothing beyond the description and the definitions."""
-
-_ATTRIBUTE_SYSTEM = """\
-You rewrite the description of a column in a semantic layer so that it \
-states the data owner's definitions of it. Keep what the current description \
-says unless a definition contradicts it. One sentence of at most 30 words; \
-nothing beyond the description and the definitions."""
-
-_TABLE_ATTRIBUTES_SYSTEM = """\
-You are given the data owner's definitions for a whole table in a semantic \
-layer, and the current description of each of its columns. Return a new \
-description only for each column whose description a definition changes \
-(for example a unit, a currency, or what a value stands for); leave the \
-others out, and return an empty list when no definition applies to any \
-column. Keep what a current description says unless a definition \
-contradicts it. One sentence of at most 30 words each; nothing beyond the \
-description and the definitions."""
+_CONTRADICTION_SYSTEM = """\
+You check definitions a data owner wrote against descriptions a person \
+certified or wrote in a semantic layer. Each definition is numbered and \
+listed with the descriptions of what it is about. Return the numbers of \
+the definitions that contradict one of their descriptions: that say the \
+opposite, or give the same thing another meaning, unit or value. A \
+definition that adds to a description, narrows it, or speaks of what the \
+description does not mention does not contradict it. Return an empty list \
+when none does."""
 
 
 class _SqlAttribute(BaseModel):
@@ -223,21 +211,15 @@ class _Classification(BaseModel):
     notes: list[_Note] = Field(default_factory=list)
 
 
-class _Description(BaseModel):
-    description: str
-
-
 class _Definitions(BaseModel):
     sql_attributes: list[_SqlAttribute] = Field(default_factory=list)
 
 
-class _AttributeRewrite(BaseModel):
-    attribute: str = Field(description="The attribute's name, exactly as listed")
-    description: str
-
-
-class _AttributeRewrites(BaseModel):
-    rewrites: list[_AttributeRewrite] = Field(default_factory=list)
+class _Contradictions(BaseModel):
+    notes: list[int] = Field(
+        default_factory=list,
+        description="The numbers of the definitions that contradict a description",
+    )
 
 
 @dataclass
@@ -406,9 +388,9 @@ class _Pending:
     """One classified Supplement, waiting to be written.
 
     A Supplement resumed from a failed digest carries what that digest
-    finished: the entry of each item it wrote or refused (``None`` for one
-    to redo), the descriptions it rewrote, and in ``redo`` the table and
-    column ids whose rewrite is still to do. A fresh one does everything.
+    finished: whether its notes were checked against the curated descriptions
+    and its SQL attributes defined, and the entry of each item it wrote or
+    refused (``None`` for one to redo). A fresh one does everything.
     """
 
     prompt_id: str
@@ -418,36 +400,11 @@ class _Pending:
     notes: list[dict[str, Any]]
     dropped: list[str]
     sql_done: list[dict[str, Any] | None] = field(default_factory=list)
-    redescribed_before: list[str] = field(default_factory=list)
-    redo: set[str] | None = None
+    checked: bool = False
+    defined: bool = False
 
     def __post_init__(self) -> None:
         self.sql_done += [None] * (len(self.sql_attributes) - len(self.sql_done))
-
-    def note_keys(self) -> set[str]:
-        """What its notes make rewrite, each by its key.
-
-        A table id stands for the table's Terms, a column id for that column's
-        attributes, and :func:`_attributes_key` of a table with a note on the
-        whole table for the attributes of its other columns.
-        """
-        keys = {
-            key
-            for n in self.notes
-            for key in (n["table_id"], n.get("column_id"))
-            if key
-        }
-        return keys | {
-            _attributes_key(n["table_id"]) for n in self.notes if not n.get("column_id")
-        }
-
-    def rewrite_keys(self) -> set[str]:
-        """The table and column ids whose descriptions are still to rewrite."""
-        return self.note_keys() if self.redo is None else self.redo & self.note_keys()
-
-
-def _attributes_key(table_id: str) -> str:
-    return f"attributes:{table_id}"
 
 
 @dataclass
@@ -455,7 +412,6 @@ class SupplementDigestCounts:
     supplements: int = 0
     notes: int = 0
     sql_attributes: int = 0
-    redescribed: int = 0
 
 
 def remove_stale_supplements(database_name: str) -> None:
@@ -475,8 +431,10 @@ def remove_stale_supplements(database_name: str) -> None:
     if not stale:
         return
     tables = {row["table_id"] for row in fetch_supplement_catalog(database_name)}
+    touched: set[str] = set()
     for prompt_id in stale:
-        replace_supplement_notes(prompt_id, tables, [])
+        touched |= replace_supplement_notes(prompt_id, tables, [])
+    _reembed_tables(touched)
     logger.info(
         "Supplements: cleared the notes of %d edited Supplement(s) in %r until "
         "their digest",
@@ -498,7 +456,10 @@ def remove_deleted_supplements() -> None:
             released,
         )
     if removed := delete_orphan_supplement_notes():
-        logger.info("Supplements: removed %d note(s) of deleted Supplements", removed)
+        logger.info(
+            "Supplements: removed %d note(s) of deleted Supplements", len(removed)
+        )
+        _reembed_tables(removed)
     orphans = fetch_orphan_supplement_sql_attributes()
     if removed := len(orphans) - len(_delete_sql_attributes(orphans)):
         logger.info(
@@ -530,10 +491,10 @@ def digest_supplements(database_name: str) -> SupplementDigestCounts:
         state = (supplement.get("previous") or {}).get("pending")
         try:
             if state is not None:
-                return _resume(supplement, state, catalog)
+                pending = _resume(supplement, state, catalog)
             # Before the searches: they would show the old text's SQL
             # attributes as definitions, which the new drafts must not repeat.
-            if failed := _delete_sql_attributes(
+            elif failed := _delete_sql_attributes(
                 fetch_supplement_sql_attributes(supplement["id"], database_name)
             ):
                 mark_supplement_failed(
@@ -544,7 +505,8 @@ def digest_supplements(database_name: str) -> SupplementDigestCounts:
                     + ", ".join(failed),
                 )
                 return None
-            return _classify(supplement, catalog, database_name)
+            else:
+                pending = _classify(supplement, catalog, database_name)
         except Exception as exc:
             logger.exception("Supplements: classifying %s failed", supplement["id"])
             mark_supplement_failed(
@@ -554,23 +516,46 @@ def digest_supplements(database_name: str) -> SupplementDigestCounts:
                 f"classification failed: {exc}",
             )
             return None
-
-    pendings = [p for p in _map(classify, supplements) if p is not None]
-    for pending in pendings:
-        replace_supplement_notes(
-            pending.prompt_id, catalog.tables, pending.notes, pending.content
-        )
-    if not pendings or is_cancelled():
-        return counts
-    redescribed, not_redescribed = _redescribe(pendings, catalog)
-
-    def define(pending: _Pending) -> _Pending | None:
-        if pending.redo is not None or is_cancelled():
-            return pending
-        if not pending.sql_attributes and len(_touched(pending, catalog)) < 2:
+        if pending.checked:
             return pending
         try:
-            return _define(pending, catalog, database_name)
+            return _drop_contradictions(pending, catalog)
+        except Exception as exc:
+            logger.exception(
+                "Supplements: checking the notes of %s failed", pending.prompt_id
+            )
+            # The notes of an earlier text must not stay shown meanwhile.
+            replace_supplement_notes(
+                pending.prompt_id, catalog.tables, [], pending.content
+            )
+            mark_supplement_failed(
+                pending.prompt_id,
+                database_name,
+                pending.content,
+                f"checking its notes against the curated descriptions failed: {exc}",
+                _pending_state(pending, pending.sql_done),
+            )
+            return None
+
+    pendings = [p for p in _map(classify, supplements) if p is not None]
+    touched: set[str] = set()
+    for pending in pendings:
+        touched |= replace_supplement_notes(
+            pending.prompt_id, catalog.tables, pending.notes, pending.content
+        )
+    _reembed_tables(touched)
+    if not pendings or is_cancelled():
+        return counts
+
+    def define(pending: _Pending) -> _Pending | None:
+        if pending.defined or is_cancelled():
+            return pending
+        if not pending.sql_attributes and len(_touched(pending, catalog)) < 2:
+            return dataclasses.replace(pending, defined=True)
+        try:
+            return dataclasses.replace(
+                _define(pending, catalog, database_name), defined=True
+            )
         except Exception as exc:
             logger.exception("Supplements: defining %s failed", pending.prompt_id)
             mark_supplement_failed(
@@ -614,18 +599,14 @@ def digest_supplements(database_name: str) -> SupplementDigestCounts:
             if entry.get("id"):
                 written.add(query)
             sql_entries.append(entry)
-        names = set(pending.redescribed_before) | {
-            name for key in pending.note_keys() for name in redescribed.get(key, [])
-        }
-        rewrites_left = pending.rewrite_keys() & not_redescribed
-        undone = _undone(sql_entries, rewrites_left)
+        undone = _undone(sql_entries)
         if undone:
             mark_supplement_failed(
                 pending.prompt_id,
                 database_name,
                 pending.content,
                 "left undone, retried next compile: " + "; ".join(undone),
-                _pending_state(pending, sql_entries, names, rewrites_left),
+                _pending_state(pending, sql_entries),
             )
             continue
         result: dict[str, Any] = {
@@ -640,7 +621,6 @@ def digest_supplements(database_name: str) -> SupplementDigestCounts:
                 if n["table_id"] in catalog.tables
             ],
             "sql_attributes": sql_entries,
-            "redescribed": sorted(names),
             "dropped": pending.dropped,
         }
         if not mark_supplement_digested(
@@ -654,14 +634,11 @@ def digest_supplements(database_name: str) -> SupplementDigestCounts:
             for entry, done in zip(sql_entries, pending.sql_done)
             if done is None and entry.get("id")
         )
-    counts.redescribed = len({name for names in redescribed.values() for name in names})
     logger.info(
-        "Supplements digested: %d — %d note(s), %d SqlAttribute(s), "
-        "%d description(s) rewritten",
+        "Supplements digested: %d — %d note(s), %d SqlAttribute(s)",
         counts.supplements,
         counts.notes,
         counts.sql_attributes,
-        counts.redescribed,
     )
     return counts
 
@@ -743,28 +720,22 @@ def _query_key(expression: str) -> str:
     return tree.sql(normalize=True)
 
 
-def _undone(sql_entries: list[dict[str, Any]], rewrites_left: set[str]) -> list[str]:
+def _undone(sql_entries: list[dict[str, Any]]) -> list[str]:
     """What the digest could not do yet and a later compile may."""
-    undone = [
+    return [
         f"SQL attribute {a['name']!r}: {a['error']}"
         for a in sql_entries
         if a.get("retry")
     ]
-    if rewrites_left:
-        undone.append("a description rewrite failed")
-    return undone
 
 
 def _pending_state(
-    pending: _Pending,
-    sql_entries: list[dict[str, Any]],
-    redescribed: set[str],
-    rewrites_left: set[str],
+    pending: _Pending, sql_entries: list[dict[str, Any] | None]
 ) -> dict[str, Any]:
     """What a retry of *pending* resumes from; see :func:`_resume`."""
 
-    def finished(entry: dict[str, Any]) -> dict[str, Any] | None:
-        return None if entry.get("retry") else entry
+    def finished(entry: dict[str, Any] | None) -> dict[str, Any] | None:
+        return None if entry is None or entry.get("retry") else entry
 
     return {
         "notes": pending.notes,
@@ -773,8 +744,8 @@ def _pending_state(
             {"item": attr.model_dump(), "entry": finished(entry)}
             for attr, entry in zip(pending.sql_attributes, sql_entries)
         ],
-        "redescribed": sorted(redescribed),
-        "redo": sorted(rewrites_left),
+        "checked": pending.checked,
+        "defined": pending.defined,
     }
 
 
@@ -806,8 +777,8 @@ def _resume(
         notes,
         dropped,
         sql_done=[s.get("entry") for s in sql],
-        redescribed_before=list(state.get("redescribed", [])),
-        redo=set(state.get("redo", [])),
+        checked=state.get("checked", True),
+        defined=state.get("defined", True),
     )
 
 
@@ -1023,6 +994,108 @@ def _resolve_sql(
     return kept, dropped
 
 
+def _curated_descriptions(pending: _Pending, catalog: _Catalog) -> list[list[str]]:
+    """For each note, the descriptions a person certified or edited of what it is on.
+
+    A table note is on the table's Terms, a column note on the column's
+    attributes.
+    """
+    attributes: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for attr in fetch_curated_attributes_of_columns(
+        {n["column_id"] for n in pending.notes if n.get("column_id")}
+    ):
+        attributes[attr["column_id"]].append(attr)
+    described = []
+    for note in pending.notes:
+        if note.get("column_id"):
+            described.append(
+                [
+                    f"attribute {a['attribute_name']}: {a['description']}"
+                    for a in attributes.get(note["column_id"], [])
+                ]
+            )
+        else:
+            described.append(
+                [
+                    f"Term {term['term_name']}: {term['term_description']}"
+                    for term in catalog.tables[note["table_id"]].terms
+                    if (term.get("description_certified") or term.get("edited"))
+                    and (term.get("term_description") or "").strip()
+                ]
+            )
+    return described
+
+
+def _note_place(note: dict[str, Any], catalog: _Catalog) -> str:
+    table = catalog.tables[note["table_id"]].qualified
+    return f"{table}.{note['column_name']}" if note.get("column_name") else table
+
+
+def _drop_contradictions(pending: _Pending, catalog: _Catalog) -> _Pending:
+    """*pending* without the notes that contradict a description a person certified or edited.
+
+    One model call for all the notes, none when no note is on anything curated.
+    """
+    described = _curated_descriptions(pending, catalog)
+    asked = [i for i, descriptions in enumerate(described, 1) if descriptions]
+    contradicting: set[int] = set()
+    if asked:
+        result = _ask(
+            _CONTRADICTION_SYSTEM,
+            {
+                "Definitions": "\n\n".join(
+                    f"{i}. On {_note_place(pending.notes[i - 1], catalog)}: "
+                    f"{pending.notes[i - 1]['text']}\n"
+                    + "\n".join(f"   - {d}" for d in described[i - 1])
+                    for i in asked
+                )
+            },
+            _Contradictions,
+        )
+        contradicting = set(result.notes) & set(asked)
+    notes, dropped = [], list(pending.dropped)
+    for i, note in enumerate(pending.notes, 1):
+        if i in contradicting:
+            dropped.append(
+                f"note on {_note_place(note, catalog)}: contradicts a certified "
+                "or edited description"
+            )
+        else:
+            notes.append(note)
+    return dataclasses.replace(pending, notes=notes, dropped=dropped, checked=True)
+
+
+def _reembed_tables(table_ids: Iterable[str]) -> None:
+    """Re-embed the Terms of *table_ids* with their attributes: their text shows the tables' notes.
+
+    Best effort, as every re-embed after an edit: a failure is logged.
+    """
+    term_ids = sorted({row["term_id"] for row in fetch_table_terms(set(table_ids))})
+    embedders: dict[str, SemanticEmbedder | None] = {}
+    for term_id in term_ids:
+        try:
+            term, attrs = fetch_term_and_column_attributes_for_embedding(term_id)
+            if term is None:
+                continue
+            database = term.get("database_name") or ""
+            if database not in embedders:
+                embedders[database] = build_semantic_embedder(database)
+            if (embedder := embedders[database]) is None:
+                continue
+            rows = embedder.embed_term_rows(term, attrs)
+            if not rows:
+                continue
+            for row_id in {term_id, *(a["id"] for a in attrs if a.get("id"))}:
+                embedder.vdb.delete_by_id(row_id)
+            write_embedded_rows(embedder.vdb, rows)
+        except Exception:
+            logger.exception("Supplements: re-embedding Term %s failed", term_id)
+    if term_ids:
+        logger.info(
+            "Supplements: re-embedded %d Term(s) whose notes changed", len(term_ids)
+        )
+
+
 def _term_for(
     attr: _SqlAttribute, table: _Table, attribute_terms: dict[str, str]
 ) -> dict[str, Any] | None:
@@ -1090,203 +1163,3 @@ def _write_sql_attribute(
         return entry
     entry["id"] = created["id"]
     return entry
-
-
-def _redescribe(
-    pendings: list[_Pending], catalog: _Catalog
-) -> tuple[dict[str, list[str]], set[str]]:
-    """Rewrite the descriptions the compile wrote without the notes.
-
-    Those are the Terms of noted tables, the
-    described attributes of noted columns, and — for a note on a whole table —
-    the described attributes of the table's other columns, rewritten in
-    batches of :data:`_MAX_PROMPT_COLUMNS` where the note changes them. A
-    certified or person-edited attribute gets a suggestion instead; such a
-    Term is left alone. Returns the names rewritten, by the key (see
-    :meth:`_Pending.note_keys`) of what caused it, and the keys whose rewrite
-    failed or was cancelled. A Supplement resumed from a failed digest only
-    redoes what failed.
-    """
-    keys = set().union(*(p.rewrite_keys() for p in pendings))
-    if not keys:
-        return {}, set()
-    all_noted_columns = {
-        n["column_id"] for p in pendings for n in p.notes if n.get("column_id")
-    }
-    noted_tables = keys & catalog.tables.keys()
-    noted_columns = keys & all_noted_columns
-    whole_tables = [t for t in catalog.tables if _attributes_key(t) in keys]
-    notes = fetch_notes_for_tables({n["table_id"] for p in pendings for n in p.notes})
-    jobs: list[tuple[str, str, Any]] = [
-        ("term", table_id, term)
-        for table_id in noted_tables
-        for term in catalog.tables[table_id].terms
-    ]
-    jobs += [
-        ("attribute", attr["column_id"], attr)
-        for attr in fetch_attributes_of_columns(noted_columns)
-    ]
-    for table_id in whole_tables:
-        others = [
-            attr
-            for attr in fetch_attributes_of_columns(
-                c.id for c in catalog.tables[table_id].columns.values()
-            )
-            if attr["column_id"] not in noted_columns
-        ]
-        jobs += [
-            (
-                "attributes",
-                _attributes_key(table_id),
-                others[i : i + _MAX_PROMPT_COLUMNS],
-            )
-            for i in range(0, len(others), _MAX_PROMPT_COLUMNS)
-        ]
-    if not jobs:
-        return {}, set()
-
-    def run(job: tuple[str, str, Any]) -> tuple[str, list[str], bool]:
-        """The job's key, the names rewritten, and whether it finished."""
-        kind, key, item = job
-        if is_cancelled():
-            return key, [], False
-        try:
-            if kind == "term":
-                name = _redescribe_term(item, catalog.tables[key], notes.get(key, []))
-                names = [name] if name else []
-            elif kind == "attribute":
-                name = _redescribe_attribute(item, notes.get(item["table_id"], []))
-                names = [name] if name else []
-            else:
-                table = catalog.tables[item[0]["table_id"]]
-                names = _redescribe_table_attributes(
-                    item, table, notes.get(table.id, [])
-                )
-        except Exception:
-            logger.exception("Supplements: rewriting a %s description failed", kind)
-            return key, [], False
-        return key, names, True
-
-    rewritten: dict[str, list[str]] = {}
-    failed: set[str] = set()
-    with ThreadPoolExecutor(max_workers=min(_MAX_WORKERS, len(jobs))) as pool:
-        for key, names, finished in pool.map(run, jobs):
-            if not finished:
-                failed.add(key)
-            elif names:
-                rewritten.setdefault(key, []).extend(names)
-    return rewritten, failed
-
-
-class _NoRewrite(RuntimeError):
-    """The model returned no description."""
-
-
-def _redescribe_term(
-    term: dict[str, Any], table: _Table, notes: list[dict[str, Any]]
-) -> str | None:
-    if term.get("description_certified") or term.get("edited"):
-        logger.info(
-            "Supplements: Term %r has a certified or edited description; not rewritten",
-            term["term_name"],
-        )
-        return None
-    text = _rewrite(
-        _TERM_SYSTEM,
-        f"Term: {term['term_name']}\nTable: {table.qualified}\n"
-        f"Current description: {term.get('term_description') or '(none)'}\n"
-        "Definitions from the data owner:\n" + "\n".join(note_line(n) for n in notes),
-    )
-    if not set_term_description(term["term_id"], text):
-        logger.info(
-            "Supplements: Term %r was certified or edited meanwhile; not rewritten",
-            term["term_name"],
-        )
-        return None
-    refresh_term_embeddings(term["term_id"], refresh_dependent_attrs=False)
-    return term["term_name"]
-
-
-def _redescribe_attribute(
-    attr: dict[str, Any], notes: list[dict[str, Any]]
-) -> str | None:
-    own = [
-        n
-        for n in notes
-        if not n.get("column_id") or n["column_id"] == attr["column_id"]
-    ]
-    text = _rewrite(
-        _ATTRIBUTE_SYSTEM,
-        f"Column: {attr['table_name']}.{attr['column_name']}"
-        + (f" (Term {attr['term_name']})" if attr.get("term_name") else "")
-        + f"\nCurrent description: {attr['description']}\n"
-        "Definitions from the data owner:\n" + "\n".join(note_line(n) for n in own),
-    )
-    if (
-        attr.get("certified")
-        or attr.get("edited")
-        or not set_attribute_description(attr["attribute_id"], text)
-    ):
-        set_attribute_description_suggestion(attr["attribute_id"], text)
-        return None
-    return attr["attribute_name"]
-
-
-def _redescribe_table_attributes(
-    attrs: list[dict[str, Any]], table: _Table, notes: list[dict[str, Any]]
-) -> list[str]:
-    """Rewrite the descriptions of *attrs* that the notes on the whole *table* change.
-
-    One model call for all of them; returns the names rewritten. A certified
-    or person-edited attribute gets a suggestion instead.
-    """
-    table_notes = [n for n in notes if not n.get("column_id")]
-    by_name = {attr["attribute_name"]: attr for attr in attrs}
-    result = invoke_with_structured_output(
-        get_llm_client(temperature=0.0, max_tokens=4096),
-        [
-            SystemMessage(content=_TABLE_ATTRIBUTES_SYSTEM),
-            HumanMessage(
-                content=f"Table: {table.qualified}\n"
-                "Definitions from the data owner:\n"
-                + "\n".join(note_line(n) for n in table_notes)
-                + "\n\nColumns:\n"
-                + "\n".join(
-                    f"- {attr['attribute_name']} ({attr['column_name']}): "
-                    f"{attr['description']}"
-                    for attr in attrs
-                )
-            ),
-        ],
-        _AttributeRewrites,
-    )
-    if result is None:
-        raise _NoRewrite
-    names = []
-    for rewrite in result.rewrites:
-        attr = by_name.get(rewrite.attribute.strip())
-        text = rewrite.description.strip()
-        if attr is None or not text or text == attr["description"]:
-            continue
-        if (
-            attr.get("certified")
-            or attr.get("edited")
-            or not set_attribute_description(attr["attribute_id"], text)
-        ):
-            set_attribute_description_suggestion(attr["attribute_id"], text)
-            continue
-        names.append(attr["attribute_name"])
-    return names
-
-
-def _rewrite(system: str, prompt: str) -> str:
-    """The rewritten description; raises :class:`_NoRewrite` when the model gave none."""
-    result = invoke_with_structured_output(
-        get_llm_client(temperature=0.0, max_tokens=1024),
-        [SystemMessage(content=system), HumanMessage(content=prompt)],
-        _Description,
-    )
-    text = (result.description if result else "").strip()
-    if not text:
-        raise _NoRewrite
-    return text

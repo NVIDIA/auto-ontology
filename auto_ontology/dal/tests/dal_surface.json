@@ -375,10 +375,12 @@
   },
   "supplements": {
     "clear_supplement_digests": "(database_name: 'str | None' = None) -> 'int'",
-    "delete_orphan_supplement_notes": "() -> 'int'",
+    "delete_orphan_supplement_notes": "() -> 'list[str]'",
     "fetch_attribute_terms": "(attribute_ids: 'Iterable[str]') -> 'dict[str, str]'",
-    "fetch_attributes_of_columns": "(column_ids: 'Iterable[str]') -> 'list[dict[str, Any]]'",
+    "fetch_curated_attributes_of_columns": "(column_ids: 'Iterable[str]') -> 'list[dict[str, Any]]'",
+    "fetch_notes_for_columns": "(column_ids: 'Iterable[str]') -> 'dict[str, list[dict[str, Any]]]'",
     "fetch_notes_for_tables": "(table_ids: 'Iterable[str]') -> 'dict[str, list[dict[str, Any]]]'",
+    "fetch_notes_for_terms": "(term_ids: 'Iterable[str]') -> 'dict[str, list[dict[str, Any]]]'",
     "fetch_orphan_supplement_sql_attributes": "() -> 'list[str]'",
     "fetch_supplement_catalog": "(database_name: 'str') -> 'list[dict[str, Any]]'",
     "fetch_supplement_sql_attributes": "(prompt_id: 'str', database_name: 'str') -> 'list[str]'",
@@ -388,10 +390,7 @@
     "lock_uncurated_sql_attribute": "(attribute_id: 'str') -> 'bool'",
     "mark_supplement_digested": "(prompt_id: 'str', database_name: 'str', content: 'str', result: 'dict[str, Any]') -> 'bool'",
     "mark_supplement_failed": "(prompt_id: 'str', database_name: 'str', content: 'str', error: 'str', pending: 'dict[str, Any] | None' = None) -> 'bool'",
-    "replace_supplement_notes": "(prompt_id: 'str', table_ids: 'Iterable[str]', notes: 'list[dict[str, Any]]', content: 'str | None' = None) -> 'int'",
-    "set_attribute_description": "(attribute_id: 'str', description: 'str') -> 'bool'",
-    "set_attribute_description_suggestion": "(attribute_id: 'str', suggestion: 'str') -> 'None'",
-    "set_term_description": "(term_id: 'str', description: 'str') -> 'bool'",
+    "replace_supplement_notes": "(prompt_id: 'str', table_ids: 'Iterable[str]', notes: 'list[dict[str, Any]]', content: 'str | None' = None) -> 'set[str]'",
     "unlink_curated_supplement_sql_attributes": "() -> 'int'"
   },
   "tags": {

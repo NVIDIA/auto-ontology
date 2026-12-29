@@ -1581,7 +1581,8 @@ def fetch_table_context(table_id: str) -> dict[str, Any]:
     """``{columns, fks, notes}`` for one table — what the SQL generator is handed.
 
     ``notes`` are the definitions Supplements give for the table and its
-    columns (see :func:`auto_ontology.dal.supplements.fetch_notes_for_tables`).
+    columns (see :func:`auto_ontology.dal.supplements.fetch_notes_for_tables`),
+    which the Term extractor chooses Terms by.
 
     ``description`` falls back through the column's attributes;
     ``own_description`` is the column's alone.

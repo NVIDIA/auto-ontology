@@ -270,6 +270,51 @@ def test_notes_are_replaced_per_supplement_and_read_table_first(world, prompts) 
     assert d.fetch_table_context(table)["notes"] == notes
 
 
+def test_replacing_notes_returns_the_tables_whose_notes_changed(world, prompts) -> None:
+    zones, balance = world.tables["zones"], world.tables["balance_v"]
+    pid = _prompt("x")
+    sup.replace_supplement_notes(
+        pid, [zones], [{"table_id": zones, "column_id": None, "text": "old"}]
+    )
+
+    touched = sup.replace_supplement_notes(
+        pid,
+        [zones, balance],
+        [{"table_id": balance, "column_id": None, "text": "new"}],
+    )
+
+    assert touched == {zones, balance}
+    assert sup.replace_supplement_notes(pid, [zones, balance], []) == {balance}
+
+
+def test_notes_are_read_by_term_and_by_column(world, prompts) -> None:
+    table = world.tables["balance_v"]
+    column = world.columns["balance_v.High_SeatsDesired"]
+    term = world.term("balance_v", "Seats")
+    other = world.term("zones", "Zone")
+    sup.replace_supplement_notes(
+        _prompt("x"),
+        [table],
+        [
+            {"table_id": table, "column_id": None, "text": "One row per zone."},
+            {"table_id": table, "column_id": column, "text": "High is paid."},
+        ],
+    )
+
+    assert sup.fetch_notes_for_terms([term, other]) == {
+        term: [{"column_id": None, "column_name": None, "text": "One row per zone."}]
+    }
+    assert sup.fetch_notes_for_columns([column, world.columns["balance_v.zone"]]) == {
+        column: [
+            {
+                "column_id": column,
+                "column_name": "High_SeatsDesired",
+                "text": "High is paid.",
+            }
+        ]
+    }
+
+
 def test_notes_go_with_their_table(world, prompts) -> None:
     table = world.tables["zones"]
     sup.replace_supplement_notes(
@@ -293,7 +338,7 @@ def test_notes_of_a_deleted_supplement_are_purged(world, prompts) -> None:
         {"id": deleted},
     )
 
-    assert sup.delete_orphan_supplement_notes() == 1
+    assert sup.delete_orphan_supplement_notes() == [table]
     assert [n["text"] for n in sup.fetch_notes_for_tables([table])[table]] == [kept]
 
 
@@ -308,7 +353,7 @@ def test_notes_of_a_blanked_supplement_are_purged(world, prompts) -> None:
         {"id": pid},
     )
 
-    assert sup.delete_orphan_supplement_notes() == 1
+    assert sup.delete_orphan_supplement_notes() == [table]
 
 
 def test_notes_of_an_older_text_do_not_replace_the_newer(world, prompts) -> None:
@@ -328,7 +373,7 @@ def test_notes_of_an_older_text_do_not_replace_the_newer(world, prompts) -> None
         "old text",
     )
 
-    assert written == 0
+    assert written == set()
     assert [n["text"] for n in sup.fetch_notes_for_tables([table])[table]] == ["new"]
 
 
@@ -441,72 +486,34 @@ def test_a_curated_sql_attribute_is_released_from_its_supplement(
 # --------------------------------------------------------------------------
 
 
-def test_only_described_attributes_of_the_columns_are_returned(world) -> None:
-    described = world.attribute("balance_v.High_SeatsDesired", description="Seats.")
-    world.attribute("balance_v.zone")
-
-    rows = sup.fetch_attributes_of_columns(world.columns.values())
-
-    assert [r["attribute_id"] for r in rows] == [described]
-
-
-def test_a_certified_term_description_is_not_overwritten(world) -> None:
-    term = world.term("balance_v", "Seats")
-    certified = world.term("balance_v", "Zone")
+def test_only_curated_described_attributes_of_the_columns_are_returned(world) -> None:
+    world.column("balance_v", "Low_SeatsDesired", 3)
+    world.column("balance_v", "region", 4)
+    world.attribute("balance_v.High_SeatsDesired", description="Seats.")
+    certified = world.attribute(
+        "balance_v.Low_SeatsDesired", description="Paid.", certified=True
+    )
+    edited = world.attribute("balance_v.zone", description="Zone.")
+    world.attribute("balance_v.region", certified=True)
     store().query_write(
-        s.term.update()
-        .where(s.term.c.id == certified)
-        .values(description_certified=True)
+        s.column_attribute.update()
+        .where(s.column_attribute.c.id == edited)
+        .values(modified=func.now())
     )
 
-    assert sup.set_term_description(term, "Rewritten.") is True
-    assert sup.set_term_description(certified, "Rewritten.") is False
+    rows = sup.fetch_curated_attributes_of_columns(world.columns.values())
 
-    rows = store().query_read(s.term.select().where(s.term.c.id.in_([term, certified])))
-    assert {r["id"]: r["description"] for r in rows} == {
-        term: "Rewritten.",
-        certified: "d",
+    assert {r["attribute_id"]: (r["certified"], r["edited"]) for r in rows} == {
+        certified: (True, False),
+        edited: (False, True),
     }
 
 
-def test_a_certified_description_is_not_overwritten(world) -> None:
-    attr = world.attribute("balance_v.zone", description="Zone.", certified=True)
-
-    assert sup.set_attribute_description(attr, "Rewritten.") is False
-    sup.set_attribute_description_suggestion(attr, "Rewritten.")
-
-    (row,) = store().query_read(
-        s.column_attribute.select().where(s.column_attribute.c.id == attr)
-    )
-    assert row["description"] == "Zone."
-    assert row["description_suggestion"] == "Rewritten."
-
-
-def test_an_edited_term_description_is_not_overwritten(world) -> None:
+def test_an_edited_term_is_marked_edited(world) -> None:
     edited = world.term("balance_v", "Zone")
     store().query_write(
         s.term.update().where(s.term.c.id == edited).values(modified=func.now())
     )
 
-    assert sup.set_term_description(edited, "Rewritten.") is False
-    (row,) = store().query_read(s.term.select().where(s.term.c.id == edited))
-    assert row["description"] == "d"
     (term,) = sup.fetch_table_terms([world.tables["balance_v"]])
     assert term["edited"] is True
-
-
-def test_an_edited_attribute_description_is_not_overwritten(world) -> None:
-    attr = world.attribute("balance_v.zone", description="Zone.")
-    store().query_write(
-        s.column_attribute.update()
-        .where(s.column_attribute.c.id == attr)
-        .values(modified=func.now())
-    )
-
-    assert sup.set_attribute_description(attr, "Rewritten.") is False
-    (row,) = store().query_read(
-        s.column_attribute.select().where(s.column_attribute.c.id == attr)
-    )
-    assert row["description"] == "Zone."
-    (read,) = sup.fetch_attributes_of_columns([world.columns["balance_v.zone"]])
-    assert read["edited"] is True

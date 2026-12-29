@@ -28,6 +28,7 @@ from auto_ontology.dal.datasources import (
     fetch_tables_for_schema,
 )
 from auto_ontology.dal.sql_attributes import fetch_sql_attributes_by_term_id
+from auto_ontology.dal.supplements import fetch_notes_for_columns, fetch_notes_for_terms
 from auto_ontology.dal.terms import (
     fetch_all_terms,
     fetch_column_attributes_by_term_id,
@@ -45,6 +46,7 @@ from auto_ontology.retrieval.text_to_sql.react.catalog import (
     sample_values_complete,
 )
 from auto_ontology.semantic.constants import LABEL_COLUMN_ATTRIBUTE, LABEL_TERM
+from auto_ontology.semantic.supplement_notes import with_notes
 
 logger = logging.getLogger(__name__)
 
@@ -166,16 +168,19 @@ def _database_terms(ctx: ToolContext) -> dict[str, dict[str, Any]]:
     return {tid: t for tid, t in terms.items() if tid in in_database}
 
 
-def _term_line(term: dict[str, Any]) -> str:
+def _term_line(term: dict[str, Any], notes: list[dict[str, Any]] | None = None) -> str:
+    """The term's line; *notes*, the Supplement notes on its tables, follow it."""
     line = f"TERM {term.get('name') or ''}"
     if term.get("description"):
         line += f" — {_describe(term['description'])}"
     if synonyms := [s for s in term.get("synonyms") or [] if s]:
         line += f" (also: {', '.join(synonyms)})"
-    return line
+    return with_notes(line, notes or [], "  ")
 
 
-def _term_block(ctx: ToolContext, term: dict[str, Any]) -> str:
+def _term_block(
+    ctx: ToolContext, term: dict[str, Any], notes: list[dict[str, Any]] | None = None
+) -> str:
     """One term with the tables that store it, its attributes and definitions."""
     term_id = str(term["id"])
     table_ids = [
@@ -188,7 +193,7 @@ def _term_block(ctx: ToolContext, term: dict[str, Any]) -> str:
         str(t["id"]): f"{t['schema_name']}.{t['name']}"
         for t in fetch_tables_by_ids(list(dict.fromkeys(table_ids)))
     }
-    lines = [_term_line(term)]
+    lines = [_term_line(term, notes)]
     if tables:
         lines.append("  Stored in: " + ", ".join(sorted(tables.values())))
     attributes = [
@@ -206,13 +211,18 @@ def _term_block(ctx: ToolContext, term: dict[str, Any]) -> str:
             and (a.get("primary_column") or {}).get("id")
         ]
     )
+    column_notes = fetch_notes_for_columns(
+        str((a.get("primary_column") or {}).get("id")) for a in attributes
+    )
     for a in attributes:
         column = a.get("primary_column") or {}
         where = tables.get(str(a.get("table_id")), column.get("table_name") or "")
         text = f"    {a.get('name')} ({where}.{column.get('column_name') or a.get('source_column')})"
         if a.get("description"):
             text += f" — {_describe(a['description'])}"
-        lines.append(text)
+        lines.append(
+            with_notes(text, column_notes.get(str(column.get("id")), []), "      ")
+        )
         lines.extend(_json_key_lines(json_columns.get(str(column.get("id"))), "      "))
     definitions = fetch_sql_attributes_by_term_id(term_id)
     if definitions:
@@ -228,7 +238,9 @@ def _term_block(ctx: ToolContext, term: dict[str, Any]) -> str:
 
 
 def _attribute_line(
-    context: dict[str, Any], column: dict[str, Any] | None = None
+    context: dict[str, Any],
+    column: dict[str, Any] | None = None,
+    notes: list[dict[str, Any]] | None = None,
 ) -> str:
     where = ".".join(
         p
@@ -245,7 +257,9 @@ def _attribute_line(
     line += f" — column {where}"
     if context.get("attr_description"):
         line += f": {_describe(context['attr_description'])}"
-    return "\n".join([line, *_json_key_lines(column, "  ")])
+    return "\n".join(
+        [with_notes(line, notes or [], "  "), *_json_key_lines(column, "  ")]
+    )
 
 
 def _column_line(ctx: ToolContext, hit: dict[str, Any]) -> str | None:
@@ -360,6 +374,14 @@ def render_hits(ctx: ToolContext, query: str, hits: list[dict[str, Any]]) -> str
             if c.get("col_id") and jsonb_render.is_json_type(c.get("datatype"))
         ]
     )
+    term_notes = fetch_notes_for_terms(
+        str(h["id"])
+        for h in hits
+        if h.get("label") == LABEL_TERM and str(h["id"]) in terms
+    )
+    column_notes = fetch_notes_for_columns(
+        str(c["col_id"]) for c in attributes.values() if c.get("col_id")
+    )
     table_ids = [str(h["id"]) for h in hits if h.get("label") == Labels.TABLE]
     tables = {
         str(t["id"]): t
@@ -375,15 +397,17 @@ def render_hits(ctx: ToolContext, query: str, hits: list[dict[str, Any]]) -> str
         if label == LABEL_TERM and hit_id in terms:
             if len(full_terms) < _FULL_TERMS:
                 full_terms.add(str(terms[hit_id].get("name")))
-                blocks.append(_term_block(ctx, terms[hit_id]))
+                blocks.append(_term_block(ctx, terms[hit_id], term_notes.get(hit_id)))
             else:
-                blocks.append(_term_line(terms[hit_id]))
+                blocks.append(_term_line(terms[hit_id], term_notes.get(hit_id)))
         elif label == LABEL_COLUMN_ATTRIBUTE and hit_id in attributes:
             if attributes[hit_id].get("term_name") not in full_terms:
                 context = attributes[hit_id]
                 blocks.append(
                     _attribute_line(
-                        context, json_columns.get(str(context.get("col_id")))
+                        context,
+                        json_columns.get(str(context.get("col_id"))),
+                        column_notes.get(str(context.get("col_id"))),
                     )
                 )
         elif label == Labels.TABLE and hit_id in tables:
