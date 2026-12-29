@@ -39,7 +39,11 @@ documented"); never state a guess as fact.
 - Units: state one only when the name, description or notes give it; never \
 infer a unit from the values.
 - When the notes say a value likely marks a missing value, say so (\
-"-1 when not recorded")."""
+"'N/A' when not recorded").
+- When the notes call a number a special code, say it is a special value; \
+name its meaning only when the column name or description supports it \
+("-1 when not recorded" for an age, "9999 likely means unlimited" for a \
+limit), otherwise just "-1 is a special value"."""
 
 #: A code column holds at most this many distinct values in the sample.
 _MAX_CODES = 25
@@ -47,6 +51,8 @@ _MAX_CODES = 25
 _MAX_CODE_LEN = 6
 #: Share of a partner's values that must sit under a single code.
 _MIN_PURITY = 0.95
+#: A partner value must be seen this many times on average to show purity.
+_MIN_ROWS_PER_PARTNER_VALUE = 3
 #: Partner values shown per code, and codes shown.
 _SHOWN_PER_CODE = 4
 _SHOWN_CODES = 12
@@ -56,6 +62,8 @@ _MAX_PARTNER_LEN = 40
 _MIN_MARKER_SHARE = 0.02
 _MIN_MARKER_ROWS = 3
 _MAX_NOTES_CHARS = 400
+#: A description batch shows each column's notes clipped to this.
+_PROMPT_NOTES_CHARS = 200
 
 _NUMERIC_MARKERS = (-1, -9, -99, -999, -9999, 999, 9999, 99999, 999999, 9999999)
 _TEXT_MARKERS = frozenset(
@@ -104,27 +112,54 @@ _UNIT_BY_SUFFIX = {
     "ghz": "GHz",
 }
 
-_TEXT_TYPES = ("char", "text", "string", "varchar", "clob", "nvarchar", "enum")
-_NUMERIC_TYPES = (
-    "int",
-    "numeric",
-    "decimal",
-    "number",
-    "float",
-    "double",
-    "real",
-    "money",
+#: Substrings of a free or categorical text type, shared with profiling.
+TEXT_TYPES = ("char", "text", "string", "clob", "enum")
+_NUMERIC_TYPE_WORDS = frozenset(
+    {
+        "int",
+        "integer",
+        "smallint",
+        "bigint",
+        "tinyint",
+        "mediumint",
+        "numeric",
+        "decimal",
+        "number",
+        "float",
+        "double",
+        "real",
+        "money",
+    }
 )
 
 
-def _is_text(data_type: str | None) -> bool:
+def prompt_note(notes: str) -> str:
+    """*notes* clipped for a description prompt: the first codes are evidence enough."""
+    if len(notes) <= _PROMPT_NOTES_CHARS:
+        return notes
+    return notes[: _PROMPT_NOTES_CHARS - 1].rstrip() + "…"
+
+
+def _is_array(lowered: str) -> bool:
+    return "[]" in lowered or lowered.startswith("_") or "array" in lowered
+
+
+def is_text_type(data_type: str | None) -> bool:
+    """Whether a declared type is free or categorical text, arrays excluded."""
     lowered = (data_type or "").lower()
-    return any(t in lowered for t in _TEXT_TYPES)
+    return not _is_array(lowered) and any(t in lowered for t in TEXT_TYPES)
+
+
+def _is_text(data_type: str | None) -> bool:
+    return is_text_type(data_type)
 
 
 def _is_numeric(data_type: str | None) -> bool:
+    """Whether a declared type is a plain number: ``point`` and ``integer[]`` are not."""
     lowered = (data_type or "").lower()
-    return any(t in lowered for t in _NUMERIC_TYPES) and "interval" not in lowered
+    if _is_array(lowered):
+        return False
+    return bool(_NUMERIC_TYPE_WORDS & set(re.findall(r"[a-z]+", lowered)))
 
 
 def _name_tokens(name: str) -> list[str]:
@@ -158,22 +193,32 @@ def missing_markers(values: list[Any], data_type: str | None) -> list[str]:
         return count >= _MIN_MARKER_ROWS and count / total >= _MIN_MARKER_SHARE
 
     if _is_numeric(data_type):
-        numbers = [v for v in values if isinstance(v, (int, float))]
-        for marker in _NUMERIC_MARKERS:
-            count = sum(1 for v in numbers if v == marker)
-            others = [v for v in numbers if v != marker]
-            if not frequent(count) or not others:
-                continue
+        numbers = [
+            v for v in values if isinstance(v, (int, float)) and not isinstance(v, bool)
+        ]
+        found = {
+            marker: count
+            for marker in _NUMERIC_MARKERS
+            if frequent(count := sum(1 for v in numbers if v == marker))
+        }
+        # The range of the real values, so -1 and -9999 do not hide each other.
+        others = [v for v in numbers if v not in found]
+        if not others:
+            return notes
+        for marker, count in found.items():
             low, high = min(others), max(others)
             outside = (marker < 0 and low >= 0) or (marker > 0 and high * 10 <= marker)
             if outside:
                 notes.append(
                     f"{marker} ({_share(count, total)}) lies outside the other "
-                    f"values ({_number(low)} to {_number(high)}): likely marks a "
-                    "missing value"
+                    f"values ({_number(low)} to {_number(high)}): likely a "
+                    'special code (such as "not recorded"), not a measurement'
                 )
         return notes
 
+    # Among a handful of codes, a word such as 'NA' (North America) or 'none'
+    # (of none/mild/severe) is a category, not a gap.
+    codes = _looks_like_codes(values)
     for value, count in counts.most_common():
         if not isinstance(value, str) or not frequent(count):
             continue
@@ -183,7 +228,9 @@ def missing_markers(values: list[Any], data_type: str | None) -> list[str]:
                 f"'{value}' ({_share(count, total)}) is likely a placeholder date "
                 "(not set, or no end), not a real one"
             )
-        elif not text or text.lower() in _TEXT_MARKERS:
+        elif not text or (
+            text.lower() in _TEXT_MARKERS and not (codes and text.isalnum())
+        ):
             notes.append(
                 f"'{value}' ({_share(count, total)}) likely marks a missing value"
             )
@@ -235,6 +282,13 @@ def code_evidence(
         if len(distinct) < code_count:
             continue
         if len(distinct) > code_count and len(distinct) >= 0.95 * len(pairs):
+            continue
+        # A value seen once is trivially pure, so a mostly-unique partner
+        # explains nothing. A lookup with one value per code is the exception.
+        if (
+            len(distinct) > code_count
+            and len(pairs) / len(distinct) < _MIN_ROWS_PER_PARTNER_VALUE
+        ):
             continue
         if sum(len(p) for p in partner_values) / len(pairs) > _MAX_PARTNER_LEN:
             continue

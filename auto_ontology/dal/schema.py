@@ -311,8 +311,9 @@ catalog_column = Table(
     Column("sample_values_complete", Boolean, nullable=True),
     # What the sampled values say about their meaning, as one short text
     # (`auto_ontology.semantic.value_notes`): the column that explains a code
-    # ("codes by country — WE: France, Germany"), a frequent -1 or 'N/A' that
-    # likely marks a missing value, a unit the name ends in. Evidence for the
+    # ("codes by country — WE: France, Germany"), a frequent 'N/A' that likely
+    # marks a missing value or -1 that is likely a special code, a unit the
+    # name ends in. Evidence for the
     # description prompts and text-to-SQL, never a meaning itself. NULL means
     # nothing found, or a column not profiled since this existed.
     Column("value_notes", Text, nullable=True),

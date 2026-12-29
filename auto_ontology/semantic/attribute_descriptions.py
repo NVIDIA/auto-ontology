@@ -29,7 +29,7 @@ from auto_ontology.dal.attributes import (
 from auto_ontology.semantic.cancellation import is_cancelled
 from auto_ontology.semantic.date_format import is_date_type
 from auto_ontology.semantic.deterministic import describe_columns
-from auto_ontology.semantic.value_notes import EVIDENCE_RULES
+from auto_ontology.semantic.value_notes import EVIDENCE_RULES, prompt_note
 from auto_ontology.utils.sample_values import (
     parse_sample_values,
     stringify_sample_values,
@@ -237,7 +237,7 @@ def _column_line(
     if row.get("format"):
         facts.append(f"format: {row['format']}")
     if row.get("value_notes"):
-        facts.append(f"notes: {row['value_notes']}")
+        facts.append(f"notes: {prompt_note(row['value_notes'])}")
     if references:
         facts.append(f"references: {', '.join(sorted(references))}")
     if referrers:

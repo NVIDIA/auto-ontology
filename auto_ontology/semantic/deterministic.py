@@ -18,7 +18,7 @@ from langchain_core.messages import HumanMessage, SystemMessage
 from auto_ontology.dal.datasources import store_column_descriptions
 from auto_ontology.semantic.date_format import is_date_type
 from auto_ontology.semantic.models import ColumnAttributeSpec, ColumnDescriptionResult
-from auto_ontology.semantic.value_notes import EVIDENCE_RULES
+from auto_ontology.semantic.value_notes import EVIDENCE_RULES, prompt_note
 from auto_ontology.utils.catalog_reembed import refresh_catalog_embeddings
 from auto_ontology.utils.llm_invoke import (
     get_llm_client,
@@ -142,7 +142,7 @@ def _describe_column_batch(
             if samples := _get_column_samples(col, columns_profiling_samples):
                 line += f" — samples: {', '.join(samples)}"
             if notes := (columns_profiling_samples.get(name) or {}).get("value_notes"):
-                line += f" — notes: {notes}"
+                line += f" — notes: {prompt_note(notes)}"
             lines.append(line)
         return context + "Columns:\n" + "\n".join(lines)
 

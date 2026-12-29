@@ -69,7 +69,7 @@ from auto_ontology.semantic.fk_suggester import (
 )
 from auto_ontology.semantic.models import ColumnAttributeSpec, ProcessTableResult
 from auto_ontology.semantic.sql_attribute_extractor import extract_sql_attributes
-from auto_ontology.semantic.value_notes import value_notes
+from auto_ontology.semantic.value_notes import TEXT_TYPES, value_notes
 from auto_ontology.semantic.term_extractor import (
     apply_display_names_to_specs,
     extract_term,
@@ -145,7 +145,7 @@ _NOT_DISTINCT_COUNTABLE_TYPES = (
     "bytea",
 )
 # Declared data-type substrings treated as free/categorical text.
-_TEXT_SAMPLE_TYPES = ("char", "text", "string", "clob", "enum")
+_TEXT_SAMPLE_TYPES = TEXT_TYPES
 # JSONB nested-key names that mark a sibling value as unit-qualified (e.g.
 # {"value": 45000, "unit": "annual"}). When a container has one of these,
 # every other key in that container is annotated with the unit key's path so
@@ -1489,6 +1489,11 @@ def calculate_columns_profiling(
         logger.info("[%s] profiling reads: %s", table["name"], cost.summary())
 
 
+def _is_missing(value: Any) -> bool:
+    """None, NaN or NaT, as ``dropna`` drops them; arrays are values."""
+    return value is None or (pd.api.types.is_scalar(value) and bool(pd.isna(value)))
+
+
 def _value_notes(
     df: Any,
     catalog_name_by_label: dict[str, str],
@@ -1510,9 +1515,7 @@ def _value_notes(
             {
                 labels[label]: _json_ready_sample(value)
                 for label, value in record.items()
-                if label in labels
-                and value is not None
-                and not (isinstance(value, float) and value != value)
+                if label in labels and not _is_missing(value)
             }
             for record in df[list(labels)].to_dict("records")
         ]

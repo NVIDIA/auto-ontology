@@ -20,7 +20,7 @@ _SALES = [
     {"country": "France", "region": "WE", "amount": 70},
     {"country": "Poland", "region": "CEE", "amount": 80},
     {"country": "Czechia", "region": "CEE", "amount": 40},
-]
+] * 3
 
 
 def test_a_code_is_explained_by_the_column_whose_values_sit_under_it() -> None:
@@ -66,8 +66,8 @@ def test_a_one_row_per_code_lookup_is_explained_by_its_name_column() -> None:
 def test_a_frequent_minus_one_among_non_negative_values_is_a_marker() -> None:
     values = [-1] * 5 + list(range(20, 60))
     assert missing_markers(values, "integer") == [
-        "-1 (11% of rows) lies outside the other values (20 to 59): likely "
-        "marks a missing value"
+        "-1 (11% of rows) lies outside the other values (20 to 59): likely a "
+        'special code (such as "not recorded"), not a measurement'
     ]
 
 
@@ -134,8 +134,8 @@ def test_profiling_reads_notes_from_its_sample_frame() -> None:
         {
             "COUNTRY": [r["country"] for r in _SALES] + [None],
             "REGION": [r["region"] for r in _SALES] + ["WE"],
-            "PAYLOAD": [{"a": 1}] * 7,
-            "AGE": [-1.0, -1.0, -1.0, 30.0, 41.0, 52.0, float("nan")],
+            "PAYLOAD": [{"a": 1}] * 19,
+            "AGE": [-1.0] * 9 + [30.0 + i for i in range(9)] + [float("nan")],
         }
     )
     notes = _value_notes(
@@ -176,3 +176,55 @@ def test_array_values_are_skipped_without_costing_other_notes() -> None:
     notes = value_notes(rows, {"country": "text", "region": "text", "tags": "text[]"})
     assert notes["region"].startswith("codes by country — WE: France")
     assert notes["tags"] is None
+
+
+def test_a_mostly_unique_partner_explains_no_random_code() -> None:
+    """Review repro: random A/I status next to a ~90%-distinct city."""
+    import random
+
+    rng = random.Random(0)
+    rows = [
+        {"status": rng.choice("AI"), "city": f"city{rng.randrange(9000)}"}
+        for _ in range(1000)
+    ]
+    assert code_evidence(rows, "status", ["city"]) is None
+
+
+def test_a_real_code_is_not_reported_as_a_missing_value() -> None:
+    regions = ["NA"] * 40 + ["EU"] * 35 + ["APAC"] * 25
+    assert missing_markers(regions, "text") == []
+    severity = ["none"] * 30 + ["mild"] * 40 + ["severe"] * 30
+    assert missing_markers(severity, "text") == []
+    assert missing_markers(["N/A"] * 40 + ["EU"] * 60, "text") == [
+        "'N/A' (40% of rows) likely marks a missing value"
+    ]
+
+
+def test_two_markers_do_not_hide_each_other() -> None:
+    values = [-1] * 10 + [-9999] * 10 + list(range(20, 100))
+    notes = missing_markers(values, "integer")
+    assert [note.split(" ")[0] for note in notes] == ["-1", "-9999"]
+
+
+def test_only_plain_numeric_types_carry_a_unit() -> None:
+    assert unit_from_name("location_km", "point") is None
+    assert unit_from_name("sizes_mb", "integer[]") is None
+    assert unit_from_name("disk_mb", "int4") == "MB"
+    assert unit_from_name("price_usd", "double precision") == "USD"
+
+
+def test_profiling_drops_nat_like_dropna() -> None:
+    import pandas as pd
+
+    from auto_ontology.semantic.visit_enter import _value_notes
+
+    frame = pd.DataFrame(
+        {
+            "ENDS": [pd.Timestamp("9999-12-31")] * 3
+            + [pd.Timestamp(f"2026-01-0{i}") for i in range(1, 7)]
+            + [pd.NaT] * 91
+        }
+    )
+    notes = _value_notes(frame, {"ENDS": "ends"}, {"ends": "timestamp"}, {})
+    assert notes["ends"].startswith("'9999-12-31")
+    assert "(33% of rows)" in notes["ends"]
