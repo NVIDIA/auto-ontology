@@ -162,9 +162,9 @@ _SEMANTIC_MISSING_MSG = (
 # a navigate-away → come-back-and-ask flow always finds the slot free.
 _DISCONNECT_POLL_S = 0.1
 
-# How long a statement on the conversation store may take once the deadline has
-# passed. It takes milliseconds unless the database is stuck.
-_LATE_STATEMENT_S = 1.0
+# How long saving a turn may take once the deadline has passed. It takes
+# milliseconds unless the database is stuck.
+_LATE_SAVE_S = 1.0
 
 # How often `_stream_slot` re-checks `slot.buffer` for new events when it
 # has caught up to the live tail. Also the SSE heartbeat cadence.
@@ -274,7 +274,7 @@ class _Slot:
         longer than the question has left, or for a moment once that is gone.
         """
         left = self.time_left()
-        return None if left is None else max(left, _LATE_STATEMENT_S)
+        return None if left is None else max(left, _LATE_SAVE_S)
 
 
 # Keyed by authenticated user + conversation_id (or a per-request unique key

@@ -162,7 +162,24 @@ def test_a_locked_table_fails_the_call_instead_of_holding_it_up(
     call = getattr(conversation_dal, function)
 
     with lock_tables():
-        with pytest.raises(psycopg.errors.QueryCanceled):
+        with pytest.raises(psycopg.errors.TransactionTimeout):
             call(**arguments, timeout_s=0.05)
 
     call(**arguments, timeout_s=5)
+
+
+def test_the_limit_is_for_all_statements_together() -> None:
+    with pytest.raises(psycopg.errors.TransactionTimeout):
+        with conversation_dal._transaction(0.2) as conn:
+            for _ in range(50):
+                conn.execute("SELECT pg_sleep(0.05)")
+
+
+def test_an_older_postgres_limits_each_statement(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(psycopg.ConnectionInfo, "server_version", 160000)
+
+    with pytest.raises(psycopg.errors.QueryCanceled):
+        with conversation_dal._transaction(0.05) as conn:
+            conn.execute("SELECT pg_sleep(5)")

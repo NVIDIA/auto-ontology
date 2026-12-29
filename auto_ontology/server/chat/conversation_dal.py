@@ -4,8 +4,8 @@
 
 """Postgres persistence and bounded history loading for chat conversations.
 
-Every function that opens a connection takes ``timeout_s``, the longest any one
-of its statements may run, waiting for a lock included. A question with a
+Every function that opens a connection takes ``timeout_s``, the longest its
+statements may take together, waiting for locks included. A question with a
 deadline passes it, so that a stuck database fails the call instead of holding
 the question up. ``None`` waits for as long as it takes.
 """
@@ -58,10 +58,16 @@ class PreparedConversation:
 def _transaction(timeout_s: float | None) -> Iterator[psycopg.Connection]:
     with psycopg.connect(get_postgres_connection_string(), connect_timeout=3) as conn:
         if timeout_s is not None:
+            # An older Postgres can only limit each statement by itself.
+            limit = (
+                "transaction_timeout"
+                if conn.info.server_version >= 170000
+                else "statement_timeout"
+            )
             conn.execute(
-                "SELECT set_config('statement_timeout', %s, true)",
+                "SELECT set_config(%s, %s, true)",
                 # Not 0, which Postgres takes for no limit.
-                (f"{max(1, math.ceil(timeout_s * 1000))}ms",),
+                (limit, f"{max(1, math.ceil(timeout_s * 1000))}ms"),
             )
         yield conn
 
