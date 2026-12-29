@@ -146,7 +146,7 @@ def test_identical_descriptions_are_not_repeated(dal) -> None:
     assert prompt.endswith("  - note (integer)")
 
 
-def test_value_notes_reach_the_prompt_clipped(dal) -> None:
+def test_value_notes_reach_the_prompt_clipped(dal: dict[str, MagicMock]) -> None:
     dal["rows"].return_value = [
         _row(
             "sales",

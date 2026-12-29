@@ -216,9 +216,11 @@ def missing_markers(values: list[Any], data_type: str | None) -> list[str]:
                 )
         return notes
 
-    # Among a handful of codes, a word such as 'NA' (North America) or 'none'
-    # (of none/mild/severe) is a category, not a gap.
-    codes = _looks_like_codes(values)
+    # Among a handful of categories, a word such as 'NA' (North America) or
+    # 'none' (of none/low/critical) is a category, not a gap; how long the
+    # other categories are does not matter.
+    distinct = set(values)
+    codes = len(distinct) <= _MAX_CODES and all(isinstance(v, str) for v in distinct)
     for value, count in counts.most_common():
         if not isinstance(value, str) or not frequent(count):
             continue
@@ -368,11 +370,12 @@ def _column_note(
     parts: list[str] = []
     if unit := unit_from_name(name, data_type):
         parts.append(f"unit from the name: {unit}")
+    # Markers before the code list: clipping should cut codes, never a marker.
+    parts.extend(missing_markers(values, data_type))
     if _is_text(data_type) and name not in unique:
         evidence = code_evidence(rows, name, [c for c in text_columns if c != name])
         if evidence:
             parts.append(evidence)
-    parts.extend(missing_markers(values, data_type))
     text = "; ".join(parts)
     if len(text) > _MAX_NOTES_CHARS:
         text = text[: _MAX_NOTES_CHARS - 1].rstrip() + "…"

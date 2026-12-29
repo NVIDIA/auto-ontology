@@ -195,9 +195,24 @@ def test_a_real_code_is_not_reported_as_a_missing_value() -> None:
     assert missing_markers(regions, "text") == []
     severity = ["none"] * 30 + ["mild"] * 40 + ["severe"] * 30
     assert missing_markers(severity, "text") == []
+    scale = ["none"] * 20 + ["low"] * 30 + ["medium"] * 30 + ["critical"] * 20
+    assert missing_markers(scale, "text") == []
     assert missing_markers(["N/A"] * 40 + ["EU"] * 60, "text") == [
         "'N/A' (40% of rows) likely marks a missing value"
     ]
+
+
+def test_a_marker_survives_a_long_code_list() -> None:
+    """Clipping cuts the code list, never the marker before it."""
+    countries = [f"Country{i:03d}" for i in range(120)]
+    rows = [
+        {"country": country, "region": f"R{i % 20}"}
+        for i, country in enumerate(countries)
+        for _ in range(3)
+    ] + [{"country": "Nowhere", "region": "-"}] * 60
+    notes = value_notes(rows, {"country": "text", "region": "text"})
+    assert notes["region"].startswith("'-' (14% of rows) likely marks a missing value")
+    assert "codes by country" in notes["region"]
 
 
 def test_two_markers_do_not_hide_each_other() -> None:
