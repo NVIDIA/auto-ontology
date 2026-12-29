@@ -33,6 +33,7 @@ Install = Callable[[Callable[[httpx.Request], httpx.Response]], None]
 @pytest.fixture
 def reader(monkeypatch: pytest.MonkeyPatch) -> Install:
     monkeypatch.setenv("PARSE_ENDPOINT", "https://ai.api.nvidia.com/v1/x/parse")
+    monkeypatch.setenv("PARSE_MODEL", "nvidia/nemotron-3.5-parse")
     monkeypatch.setenv("PARSE_API_KEY", "nvapi-test")
     monkeypatch.setenv("PARSE_MAX_CONCURRENCY", "1")
     monkeypatch.setattr(nemotron_parse, "_BACKOFF_SECONDS", 0.001)
