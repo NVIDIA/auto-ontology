@@ -153,6 +153,32 @@ def test_test_connection_accepts_a_schema_that_exists() -> None:
     assert connector.closed
 
 
+def test_test_connection_enumerates_postgres_schemas() -> None:
+    connector = _StubConnector(["analytics", "public"])
+    postgres_connection = {
+        "type": "postgresql",
+        "host": "localhost",
+        "port": "5432",
+        "user": "postgres",
+        "password": "secret",
+        "database": "pagila",
+    }
+
+    with (
+        patch.object(service, "_database_already_connected", return_value=False),
+        patch.object(
+            service, "create_connector", return_value=connector
+        ) as create_connector,
+    ):
+        schemas = service.test_connection(postgres_connection)
+
+    create_connector.assert_called_once_with(
+        "postgresql://postgres:secret@localhost:5432/pagila"
+    )
+    assert schemas == ["analytics", "public"]
+    assert connector.closed
+
+
 def test_test_connection_rejects_a_schema_that_does_not_exist() -> None:
     """The UI skips schema selection once a schema is named, so a typo has to fail
     here — otherwise it surfaces later as an ingest that silently finds nothing."""
@@ -711,6 +737,22 @@ def test_create_connection_drops_the_schema_shorthand() -> None:
     stored = json.loads(insert_connection.call_args.kwargs["connection"])
     assert "schema" not in stored
     assert stored["schemas"] == ["sales"]
+
+
+@pytest.mark.parametrize("name", ["slack", "slack-nvidia"])
+def test_create_connection_refuses_a_name_slack_uses(name: str) -> None:
+    """``slack-<workspace>`` is a Slack token's Vault secret, and ``slack`` its memory."""
+    with (
+        patch.object(service, "_database_already_connected", return_value=False),
+        patch.object(service, "insert_connection") as insert_connection,
+        patch.object(service, "write_secret") as write_secret,
+        patch.object(service, "trigger_ingest"),
+        pytest.raises(ValueError, match="reserved for Slack"),
+    ):
+        service.create_connection(connection={**_fabric_connection(), "database": name})
+
+    insert_connection.assert_not_called()
+    write_secret.assert_not_called()
 
 
 def test_create_connection_refuses_a_fabric_record_missing_a_required_field() -> None:

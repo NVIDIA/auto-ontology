@@ -264,7 +264,8 @@ class MySQLDatabase(SQLDatabase):
                 COLUMN_NAME AS column_name,
                 REFERENCED_TABLE_SCHEMA AS referenced_schema,
                 REFERENCED_TABLE_NAME AS referenced_table,
-                REFERENCED_COLUMN_NAME AS referenced_column
+                REFERENCED_COLUMN_NAME AS referenced_column,
+                CONSTRAINT_NAME AS constraint_name
             FROM information_schema.key_column_usage
             WHERE TABLE_SCHEMA = DATABASE()
               AND REFERENCED_TABLE_NAME IS NOT NULL

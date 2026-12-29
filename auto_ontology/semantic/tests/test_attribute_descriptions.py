@@ -103,7 +103,7 @@ def test_every_fact_reaches_the_prompt(dal) -> None:
         "referenced by: orders.customer_id"
     ) in prompt
     assert "  - joined (text) — samples: 240101; format: YYMMDD" in prompt
-    assert dal["describe"].call_args.args[2] == ["id", "joined"]
+    assert dal["describe"].call_args.args[2] == {"id": "integer", "joined": "text"}
     dal["store"].assert_called_once_with(
         {
             "attr:customers.id": "Identifies the customer.",
@@ -146,6 +146,39 @@ def test_identical_descriptions_are_not_repeated(dal) -> None:
     assert prompt.endswith("  - note (integer)")
 
 
+@pytest.mark.parametrize("complete", [True, False, None])
+def test_short_categories_reach_the_prompt_only_in_full_when_verified(
+    complete: bool | None,
+) -> None:
+    values = ["a", "b", "c", "d", "e", "f", "rare"]
+    row = _row(
+        "items",
+        "color",
+        data_type="text",
+        sample_values=values,
+        sample_values_complete=complete,
+    )
+    prompt = stage._prompt([row], {}, {})
+    assert "samples: a, b, c, d, e" in prompt
+    assert (", f, rare" in prompt) is (complete is True)
+
+
+@pytest.mark.parametrize(
+    "values",
+    [
+        [str(i) for i in range(26)],
+        [str(i) * 25 for i in range(6)],  # separators put this over budget
+        ["a", "b", "c", "d", "e", "x" * 31],
+        [1, 2, 3, 4, 5, 6],
+    ],
+)
+def test_complete_profiles_keep_existing_sample_limits_when_not_short_text(
+    values: list[str] | list[int],
+) -> None:
+    row = _row("items", "value", sample_values=values, sample_values_complete=True)
+    assert stage._samples(row) == [str(value) for value in values[:5]]
+
+
 def test_date_columns_show_their_format_not_their_samples(dal) -> None:
     dal["rows"].return_value = [
         _row(
@@ -166,8 +199,10 @@ def test_date_columns_show_their_format_not_their_samples(dal) -> None:
 def test_each_table_is_its_own_prompt_and_one_failure_spares_the_rest(dal) -> None:
     dal["rows"].return_value = [_row("customers", "id"), _row("orders", "total")]
 
-    def describe(_system: str, _prompt: str, names: list[str]) -> dict[str, str]:
-        if names == ["id"]:
+    def describe(
+        _system: str, _prompt: str, names: dict[str, str], **_: object
+    ) -> dict[str, str]:
+        if list(names) == ["id"]:
             raise RuntimeError("LLM down")
         return {"total": "What the order cost."}
 
@@ -182,3 +217,71 @@ def test_cancellation_stops_describing(dal) -> None:
     with patch(f"{_MODULE}.is_cancelled", return_value=True):
         assert stage.describe_column_attributes("shop") == 0
     dal["describe"].assert_not_called()
+
+
+def test_attributes_sharing_a_column_all_get_its_description(
+    dal: dict[str, MagicMock],
+) -> None:
+    first = _row("orders", "id")
+    second = {**_row("orders", "id"), "attribute_id": "attr:orders.id.2"}
+    dal["rows"].return_value = [first, second]
+    dal["describe"].return_value = {"id": "the identifier"}
+
+    assert stage.describe_column_attributes("shop") == 2
+    assert dal["store"].call_args.args[0] == {
+        "attr:orders.id": "the identifier",
+        "attr:orders.id.2": "the identifier",
+    }
+
+
+def test_attributes_with_different_referrers_are_asked_about_separately(
+    dal: dict[str, MagicMock],
+) -> None:
+    first = _row("orders", "id")
+    second = {**_row("orders", "id"), "attribute_id": "attr:orders.id.2"}
+    dal["rows"].return_value = [first, second]
+    dal["ends"].return_value = [
+        {
+            "source_column_id": "col:lines.order_id",
+            "source_table_name": "lines",
+            "source_column_name": "order_id",
+            "target_attribute_id": "attr:orders.id.2",
+            "target_table_name": "orders",
+            "target_column_name": "id",
+        }
+    ]
+    dal["describe"].side_effect = [{"id": "plain id"}, {"id": "id lines point at"}]
+
+    assert stage.describe_column_attributes("shop") == 2
+    prompts = [c.args[1] for c in dal["describe"].call_args_list]
+    assert "referenced by" not in prompts[0]
+    assert "referenced by: lines.order_id" in prompts[1]
+    stored: dict[str, str] = {}
+    for call in dal["store"].call_args_list:
+        stored.update(call.args[0])
+    assert stored == {
+        "attr:orders.id": "plain id",
+        "attr:orders.id.2": "id lines point at",
+    }
+
+
+def test_a_shared_column_is_one_line_in_the_prompt(dal: dict[str, MagicMock]) -> None:
+    first = _row("orders", "id")
+    second = {**_row("orders", "id"), "attribute_id": "attr:orders.id.2"}
+    dal["rows"].return_value = [first, second]
+    dal["describe"].return_value = {"id": "the identifier"}
+
+    assert stage.describe_column_attributes("shop") == 2
+    assert dal["describe"].call_count == 1
+    assert _prompt(dal).count("  - id (integer)") == 1
+
+
+def test_a_cancelled_job_skips_the_re_ask(dal: dict[str, MagicMock]) -> None:
+    dal["rows"].return_value = [_row("orders", "id")]
+    dal["describe"].return_value = {}
+
+    stage.describe_column_attributes("shop")
+    reask = dal["describe"].call_args.kwargs["reask_prompt"]
+    assert reask({"id"}) is not None
+    with patch(f"{_MODULE}.is_cancelled", return_value=True):
+        assert reask({"id"}) is None
