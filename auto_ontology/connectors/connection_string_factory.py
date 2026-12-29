@@ -127,10 +127,13 @@ def build_connection_string(connection: Mapping[str, Any]) -> str:
             raise ValueError("Redshift port must be a number")
         if not 0 < int(port) < 65536:
             raise ValueError("Redshift port must be between 1 and 65535")
-        if any(char in "/?#@" or char.isspace() for char in host):
+        # '%' too: libpq percent-decodes the host of a URI, so "%2Ftmp" would
+        # connect to a Unix socket (where sslmode does not apply) and "a%2Cb"
+        # to two hosts.
+        if any(char in "/?#@%" or char.isspace() for char in host):
             raise ValueError(
                 "Redshift host must be a host name or IP address, "
-                "with no '/', '?', '#', '@' or spaces"
+                "with no '/', '?', '#', '@', '%' or spaces"
             )
         if ":" in host or host.startswith("["):
             # An IPv6 address, bare or in brackets: checked here, so a
@@ -154,7 +157,9 @@ def build_connection_string(connection: Mapping[str, Any]) -> str:
         # Always explicit, so the stored URL says how the server is checked.
         # verify-full checks the certificate and host name against the system
         # CA store, which holds the Amazon roots Redshift certificates chain
-        # to. verify-ca is not offered: libpq accepts sslrootcert=system only
+        # to. psycopg's binary wheel bundles its own OpenSSL, whose default
+        # store is empty, so the image points it at the OS bundle with
+        # SSL_CERT_FILE (see the Dockerfile). verify-ca is not offered: libpq accepts sslrootcert=system only
         # with verify-full, and a bundled CA file is more than a form field.
         ssl_mode = (
             str(connection.get("ssl_mode") or "").strip().lower()

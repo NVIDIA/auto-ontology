@@ -212,7 +212,11 @@ the password would travel unencrypted. Set
 against the system CA store, or pick the SSL mode in the connection form
 (Require or Verify full; libpq accepts `sslrootcert=system` only with
 `verify-full`). `verify-full` needs the cluster endpoint as the host: a private
-IP or VPC endpoint fails the host-name check. The connector is the Postgres one
+IP or VPC endpoint fails the host-name check. psycopg's binary package brings its
+own OpenSSL with an empty default CA store; the container image sets
+`SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt` for it, and outside the image
+`SSL_CERT_FILE` must point at a CA bundle (for example the OS one) or every
+`verify-full` connection fails with "certificate verify failed". The connector is the Postgres one
 with Redshift's differences:
 
 - SQL is generated and checked as the `redshift` dialect, and the agent gets

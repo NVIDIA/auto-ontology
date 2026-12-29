@@ -28,7 +28,8 @@ this class changes is what Redshift does differently:
   user's request", the same words as a cancel by an administrator or a WLM
   rule, so it only counts as the timeout once the cap has run out.
 * **Query history** is in ``sys_query_history``; ``pg_stat_activity`` has no
-  ``state_change`` there.
+  ``state_change`` there. Its ``query_text`` has newlines escaped as ``\\n``,
+  and its ``end_time`` is UTC.
 * **Descriptions** (``COMMENT ON``) are joined from ``pg_description`` rather
   than read with ``col_description`` per row, which is several times slower on
   a large cluster.
@@ -38,14 +39,19 @@ from __future__ import annotations
 
 import logging
 import re
+from datetime import datetime, timedelta, timezone
 from urllib.parse import parse_qsl, urlsplit, urlunsplit
 
 import pandas as pd
 import psycopg
+from psycopg.conninfo import conninfo_to_dict
 
 from auto_ontology.catalog.constants import TableTypes
 from auto_ontology.connectors.base import _OWN_CAP_FRACTION
-from auto_ontology.connectors.postgres import PostgresDatabase
+from auto_ontology.connectors.postgres import (
+    PostgresDatabase,
+    _parse_schemas_from_url,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -73,6 +79,17 @@ _SCHEMES = ("redshift", "redshift+psycopg")
 # same, so the message alone does not say which; see _is_statement_timeout.
 _CANCEL_MESSAGE = re.compile(r"\bquery\s+(?:\(\d+\)\s+)?cancell?ed\b", re.IGNORECASE)
 
+# sys_query_history stores query_text with control characters escaped: a
+# newline as the two characters "\n", a carriage return as "\r" and a
+# backslash as "\\" (checked on a cluster; tabs are kept as they are).
+_HISTORY_ESCAPE = re.compile(r"\\([\\nr])")
+_HISTORY_UNESCAPED = {"\\": "\\", "n": "\n", "r": "\r"}
+
+
+def _unescape_history_text(text: str) -> str:
+    """``query_text`` from ``sys_query_history`` as the SQL that was run."""
+    return _HISTORY_ESCAPE.sub(lambda m: _HISTORY_UNESCAPED[m.group(1)], text)
+
 
 # TLS modes the connection form offers. libpq's own default, ``prefer``, falls
 # back to plaintext and never checks the certificate, so a Redshift URL that
@@ -93,8 +110,8 @@ def to_libpq_url(connection_string: str) -> str:
 
     Adds ``client_encoding=UTF8`` and ``sslmode=require`` unless the URL sets
     them; anything else in the query string (``sslrootcert``, ``sslmode``,
-    ...) is passed through unchanged. An ``sslmode`` that allows plaintext
-    (``disable``, ``allow``, ``prefer``) is refused.
+    ...) is passed through unchanged. The URL is refused unless the
+    ``sslmode`` libpq will use encrypts, and is the one the URL asked for.
     """
     parts = urlsplit(connection_string)
     scheme = parts.scheme.lower()
@@ -109,19 +126,44 @@ def to_libpq_url(connection_string: str) -> str:
     # Names are only read here, to see what is already set.
     pairs = parse_qsl(parts.query, keep_blank_values=True)
     names = {name for name, _ in pairs}
-    for name, value in pairs:
-        if name == "sslmode" and value.strip().lower() not in _ENCRYPTED_SSL_MODES:
-            raise ValueError(
-                f"Redshift sslmode must be one of {sorted(_ENCRYPTED_SSL_MODES)} "
-                f"(got {value!r}): the others can send the password unencrypted"
-            )
     added = []
     if "client_encoding" not in names:
         added.append("client_encoding=UTF8")
     if "sslmode" not in names:
         added.append(f"sslmode={DEFAULT_SSL_MODE}")
     query = "&".join(part for part in (parts.query, *added) if part)
-    return urlunsplit(parts._replace(scheme="postgresql", query=query))
+    url = urlunsplit(parts._replace(scheme="postgresql", query=query))
+    _check_effective_ssl_mode(url, pairs)
+    return url
+
+
+def _check_effective_ssl_mode(url: str, pairs: list[tuple[str, str]]) -> None:
+    """Refuse *url* unless the ``sslmode`` libpq resolves from it is safe.
+
+    The raw ``sslmode`` parameter is not enough: libpq also maps the
+    deprecated ``requiressl`` and ``ssl`` onto ``sslmode``, and the later one
+    wins. ``sslmode=require&requiressl=0`` connects with ``prefer``, and
+    ``sslmode=verify-full&ssl=true`` with ``require``, which no longer checks
+    the certificate. So the value libpq itself parses out is checked: it must
+    encrypt, and it must be the last ``sslmode`` the URL names.
+    """
+    # libpq rejects the ingestion-only ``schemas`` parameter; the Postgres
+    # connector strips it before connecting, so it is stripped here too.
+    _, libpq_url = _parse_schemas_from_url(url)
+    effective = (conninfo_to_dict(libpq_url).get("sslmode") or "").strip().lower()
+    if effective not in _ENCRYPTED_SSL_MODES:
+        raise ValueError(
+            f"Redshift sslmode must be one of {sorted(_ENCRYPTED_SSL_MODES)} "
+            f"(the URL resolves to {effective!r}): the others can send the "
+            "password unencrypted"
+        )
+    asked = [value.strip().lower() for name, value in pairs if name == "sslmode"]
+    if asked and asked[-1] != effective:
+        raise ValueError(
+            f"Redshift URL asks for sslmode={asked[-1]!r}, but another "
+            f"parameter (requiressl or ssl) turns it into {effective!r}; "
+            "remove it"
+        )
 
 
 class RedshiftDatabase(PostgresDatabase):
@@ -482,7 +524,9 @@ class RedshiftDatabase(PostgresDatabase):
         Only statements run in the connected database: the rows carry no
         database of their own once read, and a join run elsewhere would be
         parsed against this database's schemas. ``query_text`` there is cut at
-        4,000 characters, which is enough for the join hints extracted from it.
+        4,000 characters, which is enough for the join hints extracted from it,
+        and has its newlines escaped, which are restored here so the statement
+        parses. ``end_time`` is UTC whatever the session's time zone.
         At most :data:`QUERY_HISTORY_LIMIT` rows, newest first. Catalog lookups
         are left out.
 
@@ -492,8 +536,11 @@ class RedshiftDatabase(PostgresDatabase):
         statement timeout) is raised, so it is not mistaken for an empty
         history.
         """
+        since = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(
+            hours=int(hours)
+        )
         try:
-            return self.execute(
+            frame = self.execute(
                 f"""
                 SELECT
                     end_time   AS end_time,
@@ -502,7 +549,9 @@ class RedshiftDatabase(PostgresDatabase):
                 WHERE database_name = %s
                   AND query_type = 'SELECT'
                   AND status = 'success'
-                  AND end_time >= dateadd(hour, -%s, getdate())
+                  -- end_time is UTC, but the server's current time is in
+                  -- the session's time zone, so the cutoff is computed here.
+                  AND end_time >= %s
                   -- A substring test rather than a LIKE pattern, where '_'
                   -- is a wildcard: 'svv_' would also drop a query on svvx.
                   AND STRPOS(lower(query_text), 'pg_catalog') = 0
@@ -511,7 +560,7 @@ class RedshiftDatabase(PostgresDatabase):
                 ORDER BY end_time DESC
                 LIMIT {QUERY_HISTORY_LIMIT}
                 """,
-                [self.database_name, int(hours)],
+                [self.database_name, since],
             )
         except (
             psycopg.errors.InsufficientPrivilege,
@@ -522,3 +571,5 @@ class RedshiftDatabase(PostgresDatabase):
                 type(exc).__name__,
             )
             return pd.DataFrame(columns=["end_time", "query_text"])
+        frame["query_text"] = frame["query_text"].map(_unescape_history_text)
+        return frame

@@ -11,7 +11,8 @@ both engines (the key queries) is covered against real Postgres in
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
+from datetime import datetime, timedelta, timezone
 from contextlib import contextmanager
 from typing import Any
 from urllib.parse import parse_qs, urlparse
@@ -19,12 +20,17 @@ from urllib.parse import parse_qs, urlparse
 import pandas as pd
 import psycopg
 import pytest
+from psycopg.conninfo import conninfo_to_dict
 
 from auto_ontology.catalog.constants import TableTypes
 from auto_ontology.catalog.extract import create_dataframe
+from auto_ontology.catalog.parsers.sqlglot_extractor import (
+    SQLSyntaxError,
+    extract_tables_and_columns,
+)
 from auto_ontology.connectors.base import StatementTimeout
 from auto_ontology.connectors.connection_string_factory import build_connection_string
-from auto_ontology.connectors.postgres import PostgresDatabase
+from auto_ontology.connectors.postgres import PostgresDatabase, _parse_schemas_from_url
 from auto_ontology.connectors.redshift import (
     QUERY_HISTORY_LIMIT,
     RedshiftDatabase,
@@ -112,6 +118,46 @@ def test_redshift_refuses_an_ssl_mode_that_allows_plaintext(mode: str) -> None:
     # A URL pasted or set in CONNECTION_STRINGS skips the form's choices.
     with pytest.raises(ValueError, match="sslmode"):
         to_libpq_url(f"redshift://u:p@h:5439/dev?sslmode={mode}")
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        # libpq maps the deprecated requiressl and ssl onto sslmode, and the
+        # later one wins: each of these would connect with a weaker mode than
+        # the URL's sslmode says (checked with psycopg's conninfo_to_dict).
+        "sslmode=require&requiressl=0",  # prefer: can fall back to plaintext
+        "sslmode=verify-full&requiressl=",  # prefer
+        "sslmode=verify-full&ssl=true",  # require: certificate not checked
+        "sslmode=verify-full&requiressl=1",  # require
+    ],
+)
+def test_redshift_refuses_a_url_whose_effective_ssl_mode_is_weaker(
+    query: str,
+) -> None:
+    with pytest.raises(ValueError, match="sslmode"):
+        to_libpq_url(f"redshift://u:p@h:5439/dev?{query}")
+
+
+@pytest.mark.parametrize(
+    ("query", "effective"),
+    [
+        ("requiressl=1", "require"),
+        ("ssl=true", "require"),
+        ("requiressl=0&sslmode=require", "require"),
+        # The sslmode=require appended after it wins.
+        ("requiressl=0", "require"),
+        ("sslmode=require&ssl=true", "require"),
+        ("schemas=a,b&sslmode=verify-full", "verify-full"),
+    ],
+)
+def test_redshift_accepts_a_url_whose_effective_ssl_mode_encrypts(
+    query: str, effective: str
+) -> None:
+    url = to_libpq_url(f"redshift://u:p@h:5439/dev?{query}")
+
+    _, libpq_url = _parse_schemas_from_url(url)
+    assert conninfo_to_dict(libpq_url)["sslmode"] == effective
 
 
 @pytest.mark.parametrize("mode", ["require", "verify-ca", "verify-full"])
@@ -221,6 +267,22 @@ def test_redshift_connection_string_rejects_url_delimiters(
                 "type": "redshift",
                 "host": host,
                 "port": port,
+                "user": "u",
+                "password": "p",
+                "database": "dev",
+            }
+        )
+
+
+@pytest.mark.parametrize("host", ["%2Ftmp%2Fsock", "a%2Cevil.example", "fe80::1%eth0"])
+def test_redshift_connection_string_rejects_a_percent_encoded_host(host: str) -> None:
+    # libpq percent-decodes a URI host: "%2Ftmp" is a Unix socket, where
+    # sslmode does not apply, and "%2C" separates hosts.
+    with pytest.raises(ValueError, match="host name or IP address"):
+        build_connection_string(
+            {
+                "type": "redshift",
+                "host": host,
                 "user": "u",
                 "password": "p",
                 "database": "dev",
@@ -708,7 +770,61 @@ def test_redshift_query_history_reads_sys_query_history() -> None:
     assert f"LIMIT {QUERY_HISTORY_LIMIT}" in sql
     # Only the connected database's statements.
     assert "database_name = %s" in sql
-    assert parameters == ["dev", 6]
+    # end_time is UTC, and getdate() is in the session's time zone (a user
+    # set to Asia/Seoul would see nothing for nine hours), so the cutoff is a
+    # naive UTC timestamp computed here.
+    assert "dateadd" not in sql
+    assert "end_time >= %s" in sql
+    database_name, since = parameters
+    assert database_name == "dev"
+    assert since.tzinfo is None
+    expected = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(hours=6)
+    assert abs((since - expected).total_seconds()) < 60
+
+
+def test_redshift_query_history_restores_escaped_newlines() -> None:
+    # query_text as a cluster stored a multi-line SELECT (newlines, a CRLF, a
+    # tab, and string literals holding a backslash and a backslash-n).
+    stored = (
+        "SELECT a.code_cd,\\n       b.code_nm_en, 'a\\\\nb' AS lit,"
+        " 'c\\\\\\\\d' AS lit2,\\r\\n\t1 AS x\\n"
+        "FROM s.t a\\nJOIN s.t b\\n  ON a.code_cd = b.code_cd"
+    )
+    recorder = _Recorder(
+        pd.DataFrame(
+            [("2026-12-29 07:26:04", stored)], columns=["end_time", "query_text"]
+        )
+    )
+
+    frame = recorder.connector.get_queries()
+
+    assert frame["query_text"].iloc[0] == (
+        "SELECT a.code_cd,\n       b.code_nm_en, 'a\\nb' AS lit,"
+        " 'c\\\\d' AS lit2,\r\n\t1 AS x\n"
+        "FROM s.t a\nJOIN s.t b\n  ON a.code_cd = b.code_cd"
+    )
+
+
+def test_redshift_query_history_join_parses_once_unescaped() -> None:
+    stored = (
+        "SELECT a.id,\\n       b.name\\nFROM s.orders a\\n"
+        "JOIN s.customers b\\n  ON a.customer_id = b.id"
+    )
+    recorder = _Recorder(
+        pd.DataFrame(
+            [("2026-12-29 07:26:04", stored)], columns=["end_time", "query_text"]
+        )
+    )
+
+    text = recorder.connector.get_queries()["query_text"].iloc[0]
+
+    with pytest.raises(SQLSyntaxError):
+        extract_tables_and_columns(sql=stored, dialects=["redshift"], all_schemas={})
+    extraction = extract_tables_and_columns(
+        sql=text, dialects=["redshift"], all_schemas={}
+    )
+    assert {"s.orders", "s.customers"} <= set(extraction.tables)
+    assert len(extraction.joins) == 1
 
 
 def _history_failing_with(error: Exception) -> RedshiftDatabase:
@@ -811,7 +927,7 @@ def _with_pool(cls: type[PostgresDatabase], conn: _Connection) -> PostgresDataba
 
 
 @pytest.fixture
-def cancelled_after(monkeypatch: pytest.MonkeyPatch):
+def cancelled_after(monkeypatch: pytest.MonkeyPatch) -> Callable[[float], None]:
     """Make the statement run for *seconds* before the server cancels it."""
 
     def _set(seconds: float) -> None:
@@ -864,7 +980,7 @@ def test_postgres_statement_timeout_keeps_its_unit() -> None:
     ],
 )
 def test_redshift_cancel_at_the_cap_is_statement_timeout(
-    message: str, cancelled_after
+    message: str, cancelled_after: Callable[[float], None]
 ) -> None:
     cancelled = psycopg.errors.QueryCanceled(message)
     database = _with_pool(RedshiftDatabase, _Connection(fail_with=cancelled))
@@ -879,7 +995,7 @@ def test_redshift_cancel_at_the_cap_is_statement_timeout(
     ["Query cancelled on user's request", "Query (150) canceled on user's request"],
 )
 def test_redshift_cancel_before_the_cap_is_raised_as_it_is(
-    message: str, cancelled_after
+    message: str, cancelled_after: Callable[[float], None]
 ) -> None:
     # An administrator's CANCEL or a WLM abort reads exactly like the timeout
     # (checked on a cluster). Cancelled after 2 s of a 10 s cap, it is not the
@@ -913,7 +1029,7 @@ def test_redshift_cancel_without_our_timeout_is_not_relabelled(message: str) -> 
     ["Query cancelled on user's request", "Query (150) canceled on user's request"],
 )
 def test_postgres_does_not_treat_a_user_cancel_as_a_timeout(
-    message: str, cancelled_after
+    message: str, cancelled_after: Callable[[float], None]
 ) -> None:
     cancelled = psycopg.errors.QueryCanceled(message)
     database = _with_pool(PostgresDatabase, _Connection(fail_with=cancelled))
@@ -923,7 +1039,9 @@ def test_postgres_does_not_treat_a_user_cancel_as_a_timeout(
         database.execute("SELECT 1", timeout_s=10)
 
 
-def test_postgres_timeout_is_still_recognised_by_its_message(cancelled_after) -> None:
+def test_postgres_timeout_is_still_recognised_by_its_message(
+    cancelled_after: Callable[[float], None],
+) -> None:
     cancelled = psycopg.errors.QueryCanceled(
         "canceling statement due to statement timeout"
     )
