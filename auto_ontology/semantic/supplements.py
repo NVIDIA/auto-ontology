@@ -86,7 +86,11 @@ from auto_ontology.dal.terms import fetch_term_and_column_attributes_for_embeddi
 from auto_ontology.retrieval.text_to_sql.react.context import ToolContext
 from auto_ontology.retrieval.text_to_sql.react.information import information
 from auto_ontology.semantic.cancellation import is_cancelled
-from auto_ontology.semantic.constants import SQL_ATTR_SOURCE_SUPPLEMENT
+from auto_ontology.semantic.constants import (
+    LABEL_COLUMN_ATTRIBUTE,
+    LABEL_TERM,
+    SQL_ATTR_SOURCE_SUPPLEMENT,
+)
 from auto_ontology.semantic.embed import SemanticEmbedder, build_semantic_embedder
 from auto_ontology.semantic.supplement_notes import note_line
 from auto_ontology.server.sql_attributes.service import (
@@ -101,7 +105,7 @@ from auto_ontology.utils.llm_invoke import (
     invoke_with_structured_output,
 )
 from auto_ontology.vdb import get_semantic_vdb
-from auto_ontology.vdb.records import write_embedded_rows
+from auto_ontology.vdb.records import to_vdb_records
 
 logger = logging.getLogger(__name__)
 
@@ -553,8 +557,10 @@ def digest_supplements(database_name: str) -> SupplementDigestCounts:
                 "Supplements: checking the notes of %s failed", pending.prompt_id
             )
             # The notes of an earlier text must not stay shown meanwhile.
-            replace_supplement_notes(
-                pending.prompt_id, catalog.tables, [], pending.content
+            _reembed_tables(
+                replace_supplement_notes(
+                    pending.prompt_id, catalog.tables, [], pending.content
+                )
             )
             mark_supplement_failed(
                 pending.prompt_id,
@@ -1119,10 +1125,14 @@ def _drop_contradictions(pending: _Pending, catalog: _Catalog) -> _Pending:
 def _reembed_tables(table_ids: Iterable[str]) -> None:
     """Re-embed the Terms of *table_ids* with their attributes: their text shows the tables' notes.
 
-    Best effort, as every re-embed after an edit: a failure is logged.
+    The new rows are written before the old ones go, and only the old copies
+    of the rows written go, so a row that failed to embed or to write keeps
+    its old vector. Best effort, as every re-embed after an edit: a failure
+    is logged.
     """
     term_ids = sorted({row["term_id"] for row in fetch_table_terms(set(table_ids))})
     embedders: dict[str, SemanticEmbedder | None] = {}
+    stored: dict[str, dict[str, list[tuple[str, str | None, str]]]] = {}
     for term_id in term_ids:
         try:
             term, attrs = fetch_term_and_column_attributes_for_embedding(term_id)
@@ -1133,12 +1143,26 @@ def _reembed_tables(table_ids: Iterable[str]) -> None:
                 embedders[database] = build_semantic_embedder(database)
             if (embedder := embedders[database]) is None:
                 continue
+            if database not in stored:
+                stored[database] = embedder.vdb.fetch_rows_for_diff(
+                    database, [LABEL_TERM, LABEL_COLUMN_ATTRIBUTE]
+                )
             rows = embedder.embed_term_rows(term, attrs)
-            if not rows:
+            records = to_vdb_records(rows)
+            if not records:
                 continue
-            for row_id in {term_id, *(a["id"] for a in attrs if a.get("id"))}:
-                embedder.vdb.delete_by_id(row_id)
-            write_embedded_rows(embedder.vdb, rows)
+            embedder.vdb.run(records, upsert=True)
+            written = {
+                str(r["metadata"]["id"]) for r in rows if r["metadata"].get("id")
+            }
+            embedder.vdb.delete_superseded(
+                {
+                    node_id: [
+                        row_id for *_, row_id in stored[database].get(node_id, [])
+                    ]
+                    for node_id in written
+                }
+            )
         except Exception:
             logger.exception("Supplements: re-embedding Term %s failed", term_id)
     if term_ids:

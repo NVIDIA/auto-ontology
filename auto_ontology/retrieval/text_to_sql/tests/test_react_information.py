@@ -2,6 +2,7 @@
 # All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+from collections.abc import Iterable
 from typing import Any
 
 import pytest
@@ -117,6 +118,7 @@ def ctx(monkeypatch: pytest.MonkeyPatch) -> ToolContext:
         setattr(search, lambda *_: [])
     setattr("fetch_notes_for_terms", lambda ids: {})
     setattr("fetch_notes_for_columns", lambda ids: {})
+    setattr("fetch_notes_for_tables", lambda ids: {})
     return ToolContext(connectors=[], database_name="shop")
 
 
@@ -180,7 +182,7 @@ def _noted(monkeypatch: pytest.MonkeyPatch) -> None:
         ],
     }
 
-    def of(ids) -> dict:
+    def of(ids: Iterable[str]) -> dict:
         return {i: notes[i] for i in ids if i in notes}
 
     monkeypatch.setattr(info_module, "fetch_notes_for_terms", of)
@@ -260,6 +262,57 @@ def _column_hit(database_name: str) -> dict:
             }
         ],
     }
+
+
+def test_a_table_and_a_column_no_term_covers_show_their_notes(
+    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _found(monkeypatch, [])
+    monkeypatch.setattr(
+        info_module,
+        "_uncovered_physical_hits",
+        lambda *_: [{"id": "tab-orders", "label": "Table"}, _column_hit("shop")],
+    )
+    monkeypatch.setattr(
+        info_module,
+        "fetch_notes_for_tables",
+        lambda ids: {
+            "tab-orders": [
+                {"column_id": None, "column_name": None, "text": "One per checkout."},
+                {"column_id": "c-x", "column_name": "x", "text": "Column note."},
+            ]
+        },
+    )
+    monkeypatch.setattr(
+        info_module,
+        "fetch_notes_for_columns",
+        lambda ids: (
+            {
+                "col-customer-id": [
+                    {
+                        "column_id": "col-customer-id",
+                        "column_name": "customer_id",
+                        "text": "The buyer.",
+                    }
+                ]
+            }
+            if "col-customer-id" in list(ids)
+            else {}
+        ),
+    )
+
+    text = information(ctx, "orders")
+
+    assert (
+        "TABLE shop.orders — Each purchase.\n"
+        "  Definitions from the data owner (take precedence):\n"
+        "  - One per checkout."
+    ) in text
+    assert "Column note." not in text
+    assert (
+        "  Definitions from the data owner (take precedence):\n"
+        "  - customer_id: The buyer."
+    ) in text.split("COLUMN shop.orders.customer_id", 1)[1]
 
 
 def test_an_undescribed_foreign_key_column_is_shown_with_its_table(

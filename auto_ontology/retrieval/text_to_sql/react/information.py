@@ -28,7 +28,11 @@ from auto_ontology.dal.datasources import (
     fetch_tables_for_schema,
 )
 from auto_ontology.dal.sql_attributes import fetch_sql_attributes_by_term_id
-from auto_ontology.dal.supplements import fetch_notes_for_columns, fetch_notes_for_terms
+from auto_ontology.dal.supplements import (
+    fetch_notes_for_columns,
+    fetch_notes_for_tables,
+    fetch_notes_for_terms,
+)
 from auto_ontology.dal.terms import (
     fetch_all_terms,
     fetch_column_attributes_by_term_id,
@@ -262,7 +266,11 @@ def _attribute_line(
     )
 
 
-def _column_line(ctx: ToolContext, hit: dict[str, Any]) -> str | None:
+def _column_line(
+    ctx: ToolContext,
+    hit: dict[str, Any],
+    notes: list[dict[str, Any]] | None = None,
+) -> str | None:
     """A column no attribute stands for, with its table; ``None`` off-database."""
     table = next(
         (t for t in hit.get("relevant_tables") or [] if isinstance(t, dict)), None
@@ -299,14 +307,22 @@ def _column_line(ctx: ToolContext, hit: dict[str, Any]) -> str | None:
         )
         details.append(f"{label}: {values}")
     line += f" — {'; '.join(details)}" if details else ""
-    return "\n".join([line, *_json_key_lines({**column, "name": name}, "  ")])
+    return "\n".join(
+        [
+            with_notes(line, notes or [], "  "),
+            *_json_key_lines({**column, "name": name}, "  "),
+        ]
+    )
 
 
-def _table_line(table: dict[str, Any]) -> str:
+def _table_line(
+    table: dict[str, Any], notes: list[dict[str, Any]] | None = None
+) -> str:
+    """The table's line; *notes*, the Supplement notes on the whole table, follow it."""
     line = f"TABLE {table.get('schema_name')}.{table.get('name')}"
     if table.get("description"):
         line += f" — {_describe(table['description'])}"
-    return line
+    return with_notes(line, notes or [], "  ")
 
 
 def _list_all(ctx: ToolContext, kinds: list[str] | None) -> str:
@@ -380,13 +396,18 @@ def render_hits(ctx: ToolContext, query: str, hits: list[dict[str, Any]]) -> str
         if h.get("label") == LABEL_TERM and str(h["id"]) in terms
     )
     column_notes = fetch_notes_for_columns(
-        str(c["col_id"]) for c in attributes.values() if c.get("col_id")
+        [str(c["col_id"]) for c in attributes.values() if c.get("col_id")]
+        + [str(h["id"]) for h in hits if h.get("label") == Labels.COLUMN]
     )
     table_ids = [str(h["id"]) for h in hits if h.get("label") == Labels.TABLE]
     tables = {
         str(t["id"]): t
         for t in (fetch_tables_by_ids(table_ids) if table_ids else [])
         if not ctx.database_name or t.get("database_name") == ctx.database_name
+    }
+    table_notes = {
+        table_id: [n for n in notes if not n.get("column_id")]
+        for table_id, notes in fetch_notes_for_tables(list(tables)).items()
     }
 
     blocks: list[str] = []
@@ -411,9 +432,9 @@ def render_hits(ctx: ToolContext, query: str, hits: list[dict[str, Any]]) -> str
                     )
                 )
         elif label == Labels.TABLE and hit_id in tables:
-            blocks.append(_table_line(tables[hit_id]))
+            blocks.append(_table_line(tables[hit_id], table_notes.get(hit_id)))
         elif label == Labels.COLUMN:
-            if (line := _column_line(ctx, hit)) is not None:
+            if (line := _column_line(ctx, hit, column_notes.get(hit_id))) is not None:
                 blocks.append(line)
         elif (block := _definition_block(hit)) is not None:
             blocks.append(block)

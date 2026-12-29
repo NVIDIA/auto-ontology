@@ -387,6 +387,20 @@ def test_the_dialect_is_the_connector_of_the_tables_database() -> None:
     assert tool._dialect(ToolContext(connectors=[]), "a") == ""
 
 
+def test_column_notes_go_to_the_column_with_their_id() -> None:
+    table = {
+        "columns": [
+            {"id": "c-upper", "name": "Code"},
+            {"id": "c-lower", "name": "code"},
+        ]
+    }
+    note = {"column_id": "c-lower", "column_name": "code", "text": "Zip code."}
+
+    upper, lower = tool._with_notes(table, [note])["columns"]
+
+    assert upper["supplement_notes"] == [] and lower["supplement_notes"] == [note]
+
+
 def test_retrieve_shows_the_supplement_notes_beside_the_descriptions(
     calls: dict, monkeypatch: pytest.MonkeyPatch
 ) -> None:

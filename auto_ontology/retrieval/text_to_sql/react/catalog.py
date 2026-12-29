@@ -473,8 +473,9 @@ def _with_notes(table: dict, notes: list[dict]) -> dict:
     """*table* with its and its columns' Supplement notes, as ``supplement_notes``."""
 
     def of(column: dict) -> list[dict]:
-        name = str(column.get("name") or "").lower()
-        return [n for n in notes if str(n.get("column_name") or "").lower() == name]
+        if column.get("id"):
+            return [n for n in notes if str(n.get("column_id")) == str(column["id"])]
+        return [n for n in notes if n.get("column_name") == column.get("name")]
 
     return {
         **table,

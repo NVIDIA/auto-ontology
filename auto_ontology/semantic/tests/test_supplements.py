@@ -126,7 +126,7 @@ def dal(monkeypatch: pytest.MonkeyPatch) -> dict[str, MagicMock]:
             return_value=(None, [])
         ),
         "build_semantic_embedder": MagicMock(),
-        "write_embedded_rows": MagicMock(),
+        "to_vdb_records": MagicMock(side_effect=lambda rows: [rows] if rows else []),
         "create_sql_attribute": MagicMock(return_value={"id": "sa1"}),
         "delete_sql_attribute_node": MagicMock(),
         "lock_uncurated_sql_attribute": MagicMock(return_value=True),
@@ -584,45 +584,89 @@ def test_notes_never_rewrite_a_description(dal: dict[str, MagicMock]) -> None:
     assert "redescribed" not in _recorded(dal)
 
 
-def test_the_terms_of_tables_whose_notes_changed_are_reembedded(
-    dal: dict[str, MagicMock],
-) -> None:
-    _noted(dal)
-    dal["replace_supplement_notes"].return_value = {"t:balance_v"}
+def _row(node_id: str) -> dict[str, Any]:
+    return {"text": node_id, "metadata": {"id": node_id, "embedding": [0.1]}}
+
+
+def _embedded(dal: dict[str, MagicMock], refused: set[str] = frozenset()) -> MagicMock:
+    """An embedder that embeds each Term with its one attribute, except *refused* ids."""
     dal["fetch_term_and_column_attributes_for_embedding"].side_effect = lambda tid: (
         {"id": tid, "name": tid, "database_name": "gfn"},
         [{"id": f"a:{tid}"}],
     )
     embedder = dal["build_semantic_embedder"].return_value
-    embedder.embed_term_rows.return_value = [{"text": "row"}]
+    embedder.embed_term_rows.side_effect = lambda term, attrs: [
+        _row(i) for i in (term["id"], *(a["id"] for a in attrs)) if i not in refused
+    ]
+    embedder.vdb.fetch_rows_for_diff.return_value = {
+        node: [("old text", None, f"row:{node}")]
+        for node in ("term:zone", "a:term:zone", "term:seats", "a:term:seats")
+    }
+    return embedder
+
+
+def test_the_terms_of_tables_whose_notes_changed_are_reembedded(
+    dal: dict[str, MagicMock],
+) -> None:
+    _noted(dal)
+    dal["replace_supplement_notes"].return_value = {"t:balance_v"}
+    embedder = _embedded(dal)
+    order: list[str] = []
+    embedder.vdb.run.side_effect = lambda *a, **k: order.append("write")
+    embedder.vdb.delete_superseded.side_effect = lambda old: order.append("delete")
 
     sup.digest_supplements("gfn")
 
     assert {"t:balance_v"} in [
         set(c.args[0]) for c in dal["fetch_table_terms"].call_args_list
     ]
-    assert {c.args[0] for c in embedder.vdb.delete_by_id.call_args_list} == {
-        "term:zone",
-        "a:term:zone",
-        "term:seats",
-        "a:term:seats",
+    assert all(c.kwargs == {"upsert": True} for c in embedder.vdb.run.call_args_list)
+    assert order == ["write", "delete", "write", "delete"]
+    deleted = {}
+    for c in embedder.vdb.delete_superseded.call_args_list:
+        deleted.update(c.args[0])
+    assert deleted == {
+        "term:zone": ["row:term:zone"],
+        "a:term:zone": ["row:a:term:zone"],
+        "term:seats": ["row:term:seats"],
+        "a:term:seats": ["row:a:term:seats"],
     }
-    assert dal["write_embedded_rows"].call_count == 2
+    embedder.vdb.fetch_rows_for_diff.assert_called_once_with(
+        "gfn", ["Term", "ColumnAttribute"]
+    )
     dal["build_semantic_embedder"].assert_called_once_with("gfn")
 
 
-def test_a_failed_embedding_keeps_the_old_vectors(dal: dict[str, MagicMock]) -> None:
+def test_an_attribute_the_endpoint_refuses_keeps_its_old_vector(
+    dal: dict[str, MagicMock],
+) -> None:
     _noted(dal)
     dal["replace_supplement_notes"].return_value = {"t:balance_v"}
-    dal["fetch_term_and_column_attributes_for_embedding"].return_value = (
-        {"id": "term:zone", "name": "Zone", "database_name": "gfn"},
-        [],
-    )
-    embedder = dal["build_semantic_embedder"].return_value
-    embedder.embed_term_rows.side_effect = RuntimeError("embed down")
+    embedder = _embedded(dal, refused={"a:term:zone"})
+
+    sup.digest_supplements("gfn")
+
+    deleted = set()
+    for c in embedder.vdb.delete_superseded.call_args_list:
+        deleted |= set(c.args[0])
+    assert "a:term:zone" not in deleted and "term:zone" in deleted
+
+
+@pytest.mark.parametrize("failing", ["embed", "write"])
+def test_a_failed_reembed_keeps_the_old_vectors(
+    dal: dict[str, MagicMock], failing: str
+) -> None:
+    _noted(dal)
+    dal["replace_supplement_notes"].return_value = {"t:balance_v"}
+    embedder = _embedded(dal)
+    if failing == "embed":
+        embedder.embed_term_rows.side_effect = RuntimeError("embed down")
+    else:
+        embedder.vdb.run.side_effect = RuntimeError("write failed")
 
     counts = sup.digest_supplements("gfn")
 
+    embedder.vdb.delete_superseded.assert_not_called()
     embedder.vdb.delete_by_id.assert_not_called()
     assert counts.supplements == 1
 
@@ -717,6 +761,7 @@ def test_a_failed_check_is_retried_without_classifying_again(
     _noted(dal)
     dal["fetch_curated_attributes_of_columns"].return_value = _described(True)
     _answer(dal, _Contradictions, RuntimeError("LLM down"))
+    dal["replace_supplement_notes"].return_value = {"t:zones"}
 
     counts = sup.digest_supplements("gfn")
 
@@ -725,6 +770,10 @@ def test_a_failed_check_is_retried_without_classifying_again(
     dal["replace_supplement_notes"].assert_called_once_with(
         "p1", sup._Catalog.load("gfn").tables, [], _PAID
     )
+    assert {"t:zones"} in [
+        set(c.args[0]) for c in dal["fetch_table_terms"].call_args_list
+    ]
+    dal["replace_supplement_notes"].return_value = set()
     state = _saved_state(dal)
     assert state["checked"] is False and state["defined"] is False
 
@@ -1152,12 +1201,12 @@ def test_the_terms_of_tables_that_lost_notes_are_reembedded(
         [],
     )
     embedder = dal["build_semantic_embedder"].return_value
-    embedder.embed_term_rows.return_value = [{"text": "row"}]
+    embedder.embed_term_rows.return_value = [_row("term:zone")]
 
     sup.remove_stale_supplements("gfn")
 
     assert set(dal["fetch_table_terms"].call_args.args[0]) == {"t:zones"}
-    assert dal["write_embedded_rows"].called
+    assert embedder.vdb.run.called
 
 
 def test_a_supplement_classified_in_its_current_text_keeps_its_notes(
@@ -1312,7 +1361,7 @@ def test_the_second_phase_runs_after_the_notes_are_stored(
     )
     model = dal["invoke_with_structured_output"].side_effect
 
-    def asked(llm, messages, schema):
+    def asked(llm: Any, messages: list[Any], schema: type) -> Any:
         order.append(schema.__name__)
         return model(llm, messages, schema)
 
