@@ -9,6 +9,9 @@ from typing import Any
 import pandas as pd
 import pytest
 
+import sqlglot
+from sqlglot import exp
+
 from auto_ontology.retrieval.text_to_sql.react import catalog as tool
 from auto_ontology.retrieval.text_to_sql.react import config
 from auto_ontology.retrieval.text_to_sql.react import siblings
@@ -287,13 +290,15 @@ def test_a_join_on_padded_values_is_shown_trimmed() -> None:
         "target_column": "PID",
     }
 
-    assert tool._hop_text(hop) == "main.M_Cast.PID = main.Person.PID"
+    assert tool._hop_text(hop) == 'main."M_Cast"."PID" = main."Person"."PID"'
     assert (
         tool._hop_text({**hop, "trim": True})
-        == "TRIM(main.M_Cast.PID) = TRIM(main.Person.PID)"
+        == 'TRIM(main."M_Cast"."PID") = TRIM(main."Person"."PID")'
     )
     typed = {**hop, "source_type": "varchar(20)", "target_type": "text", "trim": True}
-    assert tool._hop_text(typed) == "TRIM(main.M_Cast.PID) = TRIM(main.Person.PID)"
+    assert (
+        tool._hop_text(typed) == 'TRIM(main."M_Cast"."PID") = TRIM(main."Person"."PID")'
+    )
 
 
 _TEXT_TO_INTEGER = {
@@ -670,9 +675,9 @@ def test_composite_key_lines_quote_names_that_need_it() -> None:
     }
 
     assert tool._composite_key_lines(table) == [
-        '  PRIMARY KEY ("Order ID", Line)',
-        '  FOREIGN KEY ("Customer ID", Region) REFERENCES Customers '
-        '("Customer ID", Region)',
+        '  PRIMARY KEY ("Order ID", "Line")',
+        '  FOREIGN KEY ("Customer ID", "Region") REFERENCES "Customers" '
+        '("Customer ID", "Region")',
     ]
     # On MySQL double quotes make a string, so the connector's quote is used.
     table.update(name="Orders", columns=[])
@@ -2294,4 +2299,145 @@ def test_a_partition_column_flagged_not_useful_is_still_shown(
         "customer_id",
         "status",
         "load_day",
+    ]
+
+
+_UUID_DB = "01a1d278-8f97-7755-8907-45833c5c34a5"
+
+
+@pytest.mark.parametrize(
+    ("schema", "table", "column", "shown", "column_shown"),
+    [
+        ("sales-data", "orders", "amount", '"sales-data".orders', "amount"),
+        (_UUID_DB, "orders", "amount", f'"{_UUID_DB}".orders', "amount"),
+        ("crm", "Customers", "customerId", 'crm."Customers"', '"customerId"'),
+        ("crm", "customers", "status", "crm.customers", "status"),
+    ],
+)
+def test_names_are_shown_the_way_postgres_needs_them_written(
+    schema: str, table: str, column: str, shown: str, column_shown: str
+) -> None:
+    block = tool._table_block(
+        {"schema_name": schema, "name": table, "columns": [{"name": column}]},
+        set(),
+        False,
+        dialect="postgres",
+    )
+
+    assert block.splitlines()[0] == f"TABLE {shown}"
+    written = block.splitlines()[1].strip()
+    assert written == column_shown
+    sql = f"SELECT {written} FROM {shown}"
+    statement = sqlglot.parse_one(sql, read="postgres")
+    assert statement.find(exp.Table).db == schema
+    assert statement.find(exp.Table).name == table
+    assert statement.find(exp.Column).name == column
+
+
+def test_join_routes_quote_their_names() -> None:
+    hop = {
+        "source_schema": "sales-data",
+        "source_table": "orders",
+        "source_column": "customerId",
+        "target_schema": "crm",
+        "target_table": "customers",
+        "target_column": "id",
+    }
+
+    assert (
+        tool._hop_text(hop, "postgres")
+        == '"sales-data".orders."customerId" = crm.customers.id'
+    )
+
+
+def test_a_join_route_is_quoted_in_its_tables_dialect(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ctx = ToolContext(
+        connectors=[SimpleNamespace(database_name="lake", dialect="spark")],
+        dialect="postgres",
+    )
+    orders = {
+        "id": "t-orders",
+        "database_name": "lake",
+        "schema_name": "sales-data",
+        "name": "orders",
+        "columns": [{"id": "c-orders", "name": "customer_id"}],
+    }
+    customers = {
+        **orders,
+        "id": "t-customers",
+        "name": "customers",
+        "columns": [{"id": "c-cust", "name": "id"}],
+    }
+    ctx.seen_tables["t-customers"] = customers
+    hop = {
+        "source_schema": "sales-data",
+        "source_table": "orders",
+        "source_column": "customer_id",
+        "target_schema": "sales-data",
+        "target_table": "customers",
+        "target_column": "id",
+    }
+    monkeypatch.setattr(tool, "find_join_path", lambda *_: [hop])
+
+    [route] = tool._join_lines(ctx, [orders], ["t-orders"])
+
+    assert route.line == (
+        "JOIN `sales-data`.orders ↔ `sales-data`.customers: "
+        "`sales-data`.orders.customer_id = `sales-data`.customers.id"
+    )
+
+
+def test_names_are_quoted_for_the_database_the_table_is_in() -> None:
+    ctx = ToolContext(
+        connectors=[
+            SimpleNamespace(database_name="shop", dialect="postgres"),
+            SimpleNamespace(database_name="lake", dialect="spark"),
+        ],
+    )
+    table = {
+        "database_name": "lake",
+        "schema_name": "sales-data",
+        "name": "orders",
+        "columns": [
+            {
+                "name": "my col",
+                "semantic_fk": "sales-data.customers.id",
+                "semantic_fk_parts": ["sales-data", "customers", "id"],
+            }
+        ],
+    }
+
+    rendered = tool._table_block(
+        table, set(), False, dialect=ctx.dialect_of(table) or ""
+    )
+    assert rendered.splitlines() == [
+        "TABLE `sales-data`.orders",
+        "  `my col` — references `sales-data`.customers.id",
+    ]
+
+
+def test_a_reference_is_quoted_part_by_part() -> None:
+    column = {
+        "name": "customer_ref",
+        "semantic_fk": "crm.customers.v2.id",
+        "semantic_fk_parts": ["crm", "customers.v2", "id"],
+    }
+
+    assert tool._column_line(column, {}, dialect="postgres") == (
+        '  customer_ref — references crm."customers.v2".id'
+    )
+
+
+def test_a_short_block_says_to_retrieve_the_name_as_searched() -> None:
+    table = {
+        "schema_name": "sales-data",
+        "name": "orders",
+        "columns": [{"name": "a"}, {"name": "b"}],
+    }
+
+    assert tool._short_table_block(table, set(), dialect="postgres").splitlines() == [
+        'TABLE "sales-data".orders (shortened to fit)',
+        "  … 2 more columns not shown; retrieve sales-data.orders to see all of them",
     ]

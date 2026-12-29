@@ -4134,7 +4134,12 @@
             "own_description_certified": false,
             "sample_values": null,
             "sample_values_complete": null,
-            "semantic_fk": "public.customer.customer_id"
+            "semantic_fk": "public.customer.customer_id",
+            "semantic_fk_parts": [
+              "customer",
+              "customer_id",
+              "public"
+            ]
           },
           {
             "data_type": "integer",
@@ -4149,7 +4154,8 @@
             "own_description_certified": false,
             "sample_values": null,
             "sample_values_complete": null,
-            "semantic_fk": null
+            "semantic_fk": null,
+            "semantic_fk_parts": null
           },
           {
             "data_type": "integer",
@@ -4164,7 +4170,8 @@
             "own_description_certified": false,
             "sample_values": null,
             "sample_values_complete": null,
-            "semantic_fk": null
+            "semantic_fk": null,
+            "semantic_fk_parts": null
           },
           {
             "data_type": "integer",
@@ -4179,7 +4186,8 @@
             "own_description_certified": false,
             "sample_values": null,
             "sample_values_complete": null,
-            "semantic_fk": null
+            "semantic_fk": null,
+            "semantic_fk_parts": null
           },
           {
             "data_type": "timestamp with time zone",
@@ -4194,7 +4202,8 @@
             "own_description_certified": false,
             "sample_values": null,
             "sample_values_complete": null,
-            "semantic_fk": null
+            "semantic_fk": null,
+            "semantic_fk_parts": null
           },
           {
             "data_type": "timestamp with time zone",
@@ -4209,7 +4218,8 @@
             "own_description_certified": false,
             "sample_values": null,
             "sample_values_complete": null,
-            "semantic_fk": null
+            "semantic_fk": null,
+            "semantic_fk_parts": null
           },
           {
             "data_type": "timestamp with time zone",
@@ -4224,7 +4234,8 @@
             "own_description_certified": false,
             "sample_values": null,
             "sample_values_complete": null,
-            "semantic_fk": null
+            "semantic_fk": null,
+            "semantic_fk_parts": null
           }
         ],
         "database_name": "pagila",
@@ -4254,7 +4265,8 @@
             "own_description_certified": false,
             "sample_values": null,
             "sample_values_complete": null,
-            "semantic_fk": null
+            "semantic_fk": null,
+            "semantic_fk_parts": null
           },
           {
             "data_type": "integer",
@@ -4269,7 +4281,8 @@
             "own_description_certified": false,
             "sample_values": null,
             "sample_values_complete": null,
-            "semantic_fk": null
+            "semantic_fk": null,
+            "semantic_fk_parts": null
           },
           {
             "data_type": "integer",
@@ -4284,7 +4297,8 @@
             "own_description_certified": false,
             "sample_values": null,
             "sample_values_complete": null,
-            "semantic_fk": null
+            "semantic_fk": null,
+            "semantic_fk_parts": null
           },
           {
             "data_type": "mpaa_rating",
@@ -4299,7 +4313,8 @@
             "own_description_certified": false,
             "sample_values": null,
             "sample_values_complete": null,
-            "semantic_fk": null
+            "semantic_fk": null,
+            "semantic_fk_parts": null
           },
           {
             "data_type": "numeric",
@@ -4314,7 +4329,8 @@
             "own_description_certified": false,
             "sample_values": null,
             "sample_values_complete": null,
-            "semantic_fk": null
+            "semantic_fk": null,
+            "semantic_fk_parts": null
           },
           {
             "data_type": "numeric",
@@ -4329,7 +4345,8 @@
             "own_description_certified": false,
             "sample_values": null,
             "sample_values_complete": null,
-            "semantic_fk": null
+            "semantic_fk": null,
+            "semantic_fk_parts": null
           },
           {
             "data_type": "smallint",
@@ -4344,7 +4361,8 @@
             "own_description_certified": false,
             "sample_values": null,
             "sample_values_complete": null,
-            "semantic_fk": null
+            "semantic_fk": null,
+            "semantic_fk_parts": null
           },
           {
             "data_type": "smallint",
@@ -4359,7 +4377,8 @@
             "own_description_certified": false,
             "sample_values": null,
             "sample_values_complete": null,
-            "semantic_fk": null
+            "semantic_fk": null,
+            "semantic_fk_parts": null
           },
           {
             "data_type": "text",
@@ -4374,7 +4393,8 @@
             "own_description_certified": false,
             "sample_values": null,
             "sample_values_complete": null,
-            "semantic_fk": null
+            "semantic_fk": null,
+            "semantic_fk_parts": null
           },
           {
             "data_type": "text",
@@ -4389,7 +4409,8 @@
             "own_description_certified": false,
             "sample_values": null,
             "sample_values_complete": null,
-            "semantic_fk": null
+            "semantic_fk": null,
+            "semantic_fk_parts": null
           },
           {
             "data_type": "text[]",
@@ -4404,7 +4425,8 @@
             "own_description_certified": false,
             "sample_values": null,
             "sample_values_complete": null,
-            "semantic_fk": null
+            "semantic_fk": null,
+            "semantic_fk_parts": null
           },
           {
             "data_type": "timestamp with time zone",
@@ -4419,7 +4441,8 @@
             "own_description_certified": false,
             "sample_values": null,
             "sample_values_complete": null,
-            "semantic_fk": null
+            "semantic_fk": null,
+            "semantic_fk_parts": null
           },
           {
             "data_type": "tsvector",
@@ -4434,7 +4457,8 @@
             "own_description_certified": false,
             "sample_values": null,
             "sample_values_complete": null,
-            "semantic_fk": null
+            "semantic_fk": null,
+            "semantic_fk_parts": null
           },
           {
             "data_type": "year",
@@ -4449,7 +4473,8 @@
             "own_description_certified": false,
             "sample_values": null,
             "sample_values_complete": null,
-            "semantic_fk": null
+            "semantic_fk": null,
+            "semantic_fk_parts": null
           }
         ],
         "database_name": "pagila",

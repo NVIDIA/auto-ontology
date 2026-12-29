@@ -100,7 +100,7 @@ def _row(table_id: str, partition_columns: Any, column_name: str = "order_id") -
         "sample_values": None,
         "is_nullable": None,
         "is_not_useful": False,
-        "semantic_fk": None,
+        "semantic_fk_parts": None,
     }
 
 

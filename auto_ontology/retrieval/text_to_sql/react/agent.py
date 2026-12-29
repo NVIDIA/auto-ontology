@@ -133,7 +133,11 @@ class ReactSQLAgent(BaseAgent):
             incompatible_reviewed_sql=incompatible_reviewed_sql,
         )
         connector = connector_for(ctx)
-        dialect = getattr(connector, "dialect", None)
+        dialects = {getattr(c, "dialect", None) for c in ctx.connectors}
+        ctx.dialect = getattr(connector, "dialect", None) or (
+            dialects.pop() if len(dialects) == 1 else None
+        )
+        dialect = ctx.dialect
         result = run_episode(
             state.get("reasoning_llm") or state["llm"],
             ctx,
