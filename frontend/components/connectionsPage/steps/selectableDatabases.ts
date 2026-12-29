@@ -34,3 +34,13 @@ export const buildSelectableDatabaseItems = (
 
 	return items;
 };
+
+// Resolve both lists for display and toggling. Keep the stored spelling on
+// untouched forms and preserve genuinely missing entries for removal.
+export const resolvePickerNames = (names: string[], matches: Record<string, string[]>) => [
+	...new Set(
+		names.flatMap((name) =>
+			Object.hasOwn(matches, name) && matches[name].length ? matches[name] : [name],
+		),
+	),
+];

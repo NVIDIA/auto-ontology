@@ -16,7 +16,7 @@ from auto_ontology.server.connections.router import _serialize_connection
 
 @pytest.fixture(autouse=True)
 def _stub_scope_lock(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(service, "hold_scope", lambda _: nullcontext())
+    monkeypatch.setattr(service, "try_hold_scope", lambda _: nullcontext())
 
 
 def _snowflake_connection(**extra: object) -> dict[str, object]:
@@ -444,7 +444,7 @@ def test_update_sql_server_checks_the_connection_after_waiting_for_replacement(
         yield
 
     with (
-        patch.object(service, "hold_scope", lock_after_replacement),
+        patch.object(service, "try_hold_scope", lock_after_replacement),
         patch.object(service, "list_connections", side_effect=lambda: [stored]),
         patch.object(service, "is_vault_configured", return_value=vault),
         patch.object(service, "write_secret") as write_secret,
@@ -1102,6 +1102,30 @@ def test_delete_connection_clears_the_stored_record() -> None:
     assert result == {"database_name": "database"}
 
 
+def test_delete_reports_unconfirmed_cleanup_on_old_ingestion_service() -> None:
+    import httpx
+
+    with (
+        patch.object(
+            service, "_stored_connection", return_value=_snowflake_connection()
+        ),
+        patch.object(service, "is_vault_configured", return_value=False),
+        patch.object(service, "clear_connection") as clear,
+        patch.object(service, "_refresh_connection_caches"),
+        patch(
+            "auto_ontology.server.ingestion.proxy.httpx.post",
+            return_value=httpx.Response(
+                404, request=httpx.Request("POST", "http://testserver")
+            ),
+        ) as post,
+    ):
+        result = service.delete_connection("database")
+    clear.assert_called_once_with(database_name="database")
+    assert result and "still disconnected" in result["cleanup_warning"]
+    post.assert_called_once()
+    assert post.call_args.args[0].endswith("/ingest/delete-disconnected")
+
+
 def test_delete_connection_removes_the_vault_secret_before_the_row() -> None:
     """`list_connections` prefers a Vault secret over the row, so clearing the
     row first would resurrect the connection if the secret delete then failed."""
@@ -1513,7 +1537,7 @@ def test_create_connection_trims_database_and_type_consistently(vault: bool) -> 
         yield
 
     with (
-        patch.object(service, "hold_scope", record_lock),
+        patch.object(service, "try_hold_scope", record_lock),
         patch.object(service, "list_connections", return_value=[]),
         patch.object(service, "is_vault_configured", return_value=vault),
         patch.object(service, "write_secret") as write_secret,
@@ -1761,7 +1785,7 @@ def test_odbc_login_precedes_the_write_lock(editing: bool) -> None:
 
     connection = _odbc_connection()
     with (
-        patch.object(service, "hold_scope", lock),
+        patch.object(service, "try_hold_scope", lock),
         patch.object(service, "_stored_connection", return_value=connection),
         patch.object(service, "_database_already_connected", return_value=False),
         patch.object(

@@ -1045,3 +1045,30 @@ def test_column_method_uses_physical_schema_not_folded_catalog_key(
             statement, "Shop", "tsql", schema_catalog=catalog
         )
         assert bool(problems) == (schema != "Sales")
+
+
+@pytest.mark.parametrize(
+    "dialect, query",
+    [
+        ("bigquery", "SELECT bqutil.fn.median(x) FROM ds.t"),
+        ("databricks", "SELECT system.ai.python_exec('1') FROM s.t"),
+        ("trino", "SELECT other.u.my_func(x) FROM s.t"),
+    ],
+)
+def test_non_tsql_catalog_scope_only_restricts_tables(dialect: str, query: str) -> None:
+    assert not tool.catalog_scope_problems(
+        parse_one(query, read=dialect), "local", dialect
+    )
+    assert tool.catalog_scope_problems(
+        parse_one("SELECT * FROM other.s.t", read=dialect), "local", dialect
+    )
+
+
+def test_unqualified_receiver_suggests_schema() -> None:
+    query = parse_one(
+        "SELECT o.payload.value('(/a)[1]', 'int') FROM orders o", read="tsql"
+    )
+    problems = tool.catalog_scope_problems(
+        query, "Shop", "tsql", schema_catalog=_receiver_catalog(case_sensitive=True)
+    )
+    assert "schema" in problems[0] and "orders" in problems[0]

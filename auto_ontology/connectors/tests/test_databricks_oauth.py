@@ -229,7 +229,7 @@ def test_set_sso_federation_updates_only_the_flag(monkeypatch: MonkeyPatch) -> N
     }
     captured: dict[str, Any] = {}
 
-    monkeypatch.setattr(service, "hold_scope", lambda _: nullcontext())
+    monkeypatch.setattr(service, "try_hold_scope", lambda _: nullcontext())
     monkeypatch.setattr(service, "list_connections", lambda: [stored])
     monkeypatch.setattr(service, "is_vault_configured", lambda: False)
     monkeypatch.setattr(
@@ -251,7 +251,7 @@ def test_set_sso_federation_updates_only_the_flag(monkeypatch: MonkeyPatch) -> N
 def test_set_sso_federation_unknown_database_raises(monkeypatch: MonkeyPatch) -> None:
     from auto_ontology.server.connections import service
 
-    monkeypatch.setattr(service, "hold_scope", lambda _: nullcontext())
+    monkeypatch.setattr(service, "try_hold_scope", lambda _: nullcontext())
     monkeypatch.setattr(service, "list_connections", lambda: [])
 
     with pytest.raises(ValueError, match="No connection found"):

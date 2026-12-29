@@ -375,3 +375,28 @@ def test_execute_chat_sql_allows_ordinary_tsql_select() -> None:
     )
     execute_chat_sql(connector, "SELECT id FROM dbo.t")
     assert calls == ["SELECT id FROM dbo.t"]
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT $. DELETE FROM dbo.orders",
+        "SELECT $. EXEC('DELETE FROM otherdb.dbo.t')",
+        "SELECT 1 SHUTDOWN",
+        "SELECT 1 checkpoint",
+        "SELECT 1 RECONFIGURE",
+    ],
+)
+def test_tsql_ambiguous_batches_are_rejected_at_both_gates(sql: str) -> None:
+    from auto_ontology.retrieval.text_to_sql.react.run_sql import check_read_query
+
+    with pytest.raises(ReadOnlyViolation):
+        assert_read_only_sql(sql, "tsql")
+    assert check_read_query(sql, "tsql").problems
+
+
+def test_tsql_quoted_names_and_literal_text_stay_readable() -> None:
+    assert_read_only_sql(
+        "SELECT '$. DELETE' AS [shutdown], [checkpoint] FROM dbo.t /* reconfigure */",
+        "tsql",
+    )

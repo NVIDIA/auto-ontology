@@ -2163,3 +2163,40 @@ def test_a_marker_phrase_echoed_from_the_sql_is_not_a_timeout() -> None:
     assert semantic_fk._timed_out(exc, sql) is False
     assert semantic_fk._timed_out(exc) is True  # without the statement it misfires
     assert semantic_fk._timed_out(ValueError("the connection is closed"), "SELECT 1")
+
+
+@pytest.mark.parametrize("pending", [("Sales",), ("",)])
+def test_compile_does_not_treat_failed_connector_as_catalog_only(
+    pending: tuple[str, ...],
+) -> None:
+    from auto_ontology.connectors.registry import ConnectorSnapshot
+    from auto_ontology.semantic import visit_enter
+
+    live = MagicMock(database_name="Live")
+    snapshot = ConnectorSnapshot((live,), pending)
+    for module in (semantic_fk, visit_enter):
+        with patch.object(module, "get_connector_snapshot", return_value=snapshot):
+            with pytest.raises(RuntimeError, match="Connector unavailable"):
+                module._resolve_connector("sales")
+            assert module._resolve_connector("live") is live
+
+
+def test_failed_connector_stops_inference_before_any_fk_is_written() -> None:
+    from auto_ontology.connectors.registry import ConnectorSnapshot
+
+    with (
+        patch.object(
+            semantic_fk, "find_unlinked_fk_columns", return_value=[{"id": "col"}]
+        ),
+        patch.object(semantic_fk, "is_flag_enabled", return_value=True),
+        patch.object(semantic_fk, "_build_retriever", return_value=MagicMock()),
+        patch.object(
+            semantic_fk,
+            "get_connector_snapshot",
+            return_value=ConnectorSnapshot((), ("Sales",)),
+        ),
+        patch.object(semantic_fk, "merge_semantic_fk") as merge,
+        pytest.raises(RuntimeError, match="Connector unavailable"),
+    ):
+        semantic_fk.resolve_semantic_fks("Sales")
+    merge.assert_not_called()

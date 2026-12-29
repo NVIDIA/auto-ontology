@@ -52,7 +52,7 @@ from auto_ontology.dal.connections import (
     insert_connection,
     list_connections,
 )
-from auto_ontology.dal.scope_lock import hold_scope
+from auto_ontology.dal.scope_lock import try_hold_scope
 
 logger = logging.getLogger(__name__)
 
@@ -560,7 +560,7 @@ def create_connection(
     _validate_required_fields(connection)
 
     _check_odbc_connects(connection)
-    with hold_scope(database_name):
+    with try_hold_scope(database_name):
         if _database_already_connected(database_name):
             raise ValueError(
                 f"A connection for database {database_name!r} already exists"
@@ -629,7 +629,7 @@ def update_connection(
 
     # Driver login can block. Only persist the validated settings if the
     # complete record (including any reused credentials) is still current.
-    with hold_scope(database_name):
+    with try_hold_scope(database_name):
         if _stored_connection(database_name) != stored:
             raise ValueError("Connection changed during validation. Reload and retry.")
         scope_changed = _ingest_scope(updated) != _ingest_scope(stored)
@@ -661,7 +661,7 @@ def set_sso_federation(*, database_name: str, enabled: bool) -> dict[str, Any]:
     it. Ingestion is unaffected — it always uses the stored access token — so
     no re-ingest is triggered.
     """
-    with hold_scope(database_name):
+    with try_hold_scope(database_name):
         connection = _stored_connection(database_name)
         if connection is None:
             raise ValueError(f"No connection found for database {database_name!r}")
@@ -700,7 +700,7 @@ def delete_connection(database_name: str) -> dict[str, str] | None:
     It is the slow half, and failing it leaves stale data rather than a
     connection that comes back from the dead.
     """
-    with hold_scope(database_name):
+    with try_hold_scope(database_name):
         if _stored_connection(database_name) is None:
             return None
 
@@ -714,6 +714,11 @@ def delete_connection(database_name: str) -> dict[str, str] | None:
 
     _refresh_connection_caches()
 
-    trigger_reset(database_name)
-
-    return {"database_name": database_name}
+    result = {"database_name": database_name}
+    if not trigger_reset(database_name):
+        result["cleanup_warning"] = (
+            f"Removed connection {database_name!r}, but cleanup could not be confirmed. "
+            "Catalog data, semantic definitions and vectors may remain. "
+            "Check the ingestion service and reset this database only if it is still disconnected."
+        )
+    return result

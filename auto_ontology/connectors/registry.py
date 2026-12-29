@@ -467,9 +467,7 @@ def _retry_connectors(
         from auto_ontology.dal.connections import list_connections
 
         try:
-            current = {
-                str(c.get("database") or "").strip(): c for c in list_connections()
-            }
+            current = {str(c.get("database") or ""): c for c in list_connections()}
         except Exception:
             logger.exception("Failed to refresh unavailable connections")
 
@@ -547,10 +545,19 @@ class ConnectorSnapshot(NamedTuple):
         matches = [c for c in self.loaded if c.database_name.strip().casefold() == key]
         return matches[0] if len(matches) == 1 else None
 
+    def resolve_for_compile(self, database: str) -> SQLDatabase | None:
+        """Keep catalog-only compilation, but never downgrade a failed connection."""
+        connector = self.resolve(database)
+        if connector is None and (self.unavailable(database) or "" in self.pending):
+            raise RuntimeError(
+                f"Connector unavailable for semantic compile: {database!r}. Retry after reconnecting."
+            )
+        return connector
+
 
 def _snapshot_locked() -> ConnectorSnapshot:
     return ConnectorSnapshot(
-        tuple(_connectors or ()), tuple(source.database for source in _pending)
+        tuple(_connectors or ()), tuple(source.database.strip() for source in _pending)
     )
 
 
@@ -620,7 +627,7 @@ def get_connector_snapshot() -> ConnectorSnapshot:
             sources: list[tuple[_Source, dict[str, Any] | None]] = []
             try:
                 sources = [
-                    (_Source(str(conn.get("database") or "").strip()), conn)
+                    (_Source(str(conn.get("database") or "")), conn)
                     for conn in list_connections()
                 ]
             except Exception:

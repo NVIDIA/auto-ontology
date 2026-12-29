@@ -39,7 +39,11 @@ from auto_ontology.retrieval.text_to_sql.agents.sql_execution import (
     _deduplicate_result_columns,
     _sanitize_sql_for_dialect,
 )
-from auto_ontology.retrieval.text_to_sql.chat_sql import execute_chat_sql
+from auto_ontology.retrieval.text_to_sql.chat_sql import (
+    ReadOnlyViolation,
+    check_read_tokens,
+    execute_chat_sql,
+)
 from auto_ontology.retrieval.text_to_sql.connector_routing import (
     databases_for_sql,
     resolve_connector_for_sql,
@@ -393,7 +397,11 @@ def check_read_query(sql: str, dialect: str | None) -> CheckResult:
     The gate for every model-written statement, wherever it is run from.
     """
     try:
+        if dialect == "tsql":
+            check_read_tokens(sql, dialect)
         statements = [s for s in sqlglot.parse(sql, read=dialect or None) if s]
+    except ReadOnlyViolation as error:
+        return CheckResult([str(error)])
     except sqlglot.errors.ParseError as error:
         return CheckResult([f"SQL does not parse: {str(error).splitlines()[0]}"])
     if len(statements) != 1:
@@ -719,6 +727,8 @@ def catalog_scope_problems(
                 f"{table.name}. This database's catalog is {catalog!r}; leave the catalog "
                 "out or use it."
             )
+    if not is_sql_server:
+        return list(dict.fromkeys(problems))[:_MAX_PROBLEMS]
     root_scope = build_scope(statement)
     scopes_by_expr = (
         {id(scope.expression): scope for scope in root_scope.traverse()}
@@ -729,7 +739,7 @@ def catalog_scope_problems(
         if not isinstance(dot.expression, exp.Func):
             continue
         parts = _dot_chain(dot)
-        if is_sql_server and len(parts) >= 4:
+        if len(parts) >= 4:
             # A chain has calls after alias.column. A server-qualified
             # function has a third identifier instead. Nested calls are
             # visited independently, including any arguments they contain.
@@ -759,13 +769,24 @@ def catalog_scope_problems(
                 func_raw,
                 scopes_by_expr,
                 schema_catalog,
-                str if is_sql_server else str.lower,
             ):
                 # Column method call on a column visible in this lexical scope
                 # (e.g. o.payload.value(...)), not a catalog.schema.function().
                 continue
             cat_name = normalize(cat_raw)
             if cat_name and cat_name != bound_name:
+                entry = _visible_sources_for_dot(dot, scopes_by_expr, str).get(cat_raw)
+                if (
+                    entry
+                    and isinstance(entry[1], exp.Table)
+                    and not entry[1].db
+                    and _is_sql_server_column_method(func_raw)
+                ):
+                    problems.append(
+                        f"Cannot verify SQL Server column method {cat_raw}.{schema_raw}.{func_raw}(). "
+                        f"Qualify table {entry[1].name!r} with its schema and retry."
+                    )
+                    continue
                 problems.append(
                     f"Not allowed: catalog {cat_raw!r} in "
                     f"{cat_raw}.{schema_raw}.{func_raw}(). This database's "

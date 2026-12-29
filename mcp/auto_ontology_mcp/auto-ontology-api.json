@@ -2003,7 +2003,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/DataResponse_PublicConnection_"
+                  "$ref": "#/components/schemas/DataResponse_DeletedConnection_"
                 }
               }
             },
@@ -10090,6 +10090,23 @@
         "additionalProperties": true,
         "description": "``schemas`` is empty for connectors that cannot enumerate schemas.",
         "properties": {
+          "schema_matches": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Schema Matches"
+          },
           "schemas": {
             "items": {
               "type": "string"
@@ -10756,6 +10773,17 @@
         "title": "DataResponse[DataExplorationGraph]",
         "type": "object"
       },
+      "DataResponse_DeletedConnection_": {
+        "additionalProperties": true,
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/DeletedConnection"
+          }
+        },
+        "required": ["data"],
+        "title": "DataResponse[DeletedConnection]",
+        "type": "object"
+      },
       "DataResponse_DeletedConversationUpload_": {
         "additionalProperties": true,
         "properties": {
@@ -11018,6 +11046,41 @@
         },
         "required": ["data"],
         "title": "DataResponse[Zone]",
+        "type": "object"
+      },
+      "DeletedConnection": {
+        "additionalProperties": true,
+        "properties": {
+          "cleanup_warning": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cleanup Warning"
+          },
+          "connection": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Connection"
+          },
+          "database_name": {
+            "title": "Database Name",
+            "type": "string"
+          }
+        },
+        "required": ["database_name"],
+        "title": "DeletedConnection",
         "type": "object"
       },
       "DeletedConversationUpload": {

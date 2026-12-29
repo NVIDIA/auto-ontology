@@ -76,9 +76,62 @@ def test_an_admin_may_delete(
     monkeypatch.setattr(
         connections_router.service,
         "delete_connection",
-        lambda name: {"database_name": name, "connection": {}},
+        lambda name: {"database_name": name, "cleanup_warning": "Cleanup pending"},
     )
     response = client.delete(
         "/connections/Sales", headers={INTERNAL_USER_HEADER: "admin-1"}
     )
     assert response.status_code == 200
+    assert response.json()["data"]["cleanup_warning"] == "Cleanup pending"
+
+
+@pytest.mark.parametrize(("method", "path", "kwargs"), _WRITES[1:])
+def test_busy_connection_change_returns_conflict(
+    client: TestClient,
+    role: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+    method: str,
+    path: str,
+    kwargs: dict,
+) -> None:
+    def busy(*args: object, **kw: object) -> None:
+        raise connections_router.ScopeBusy("Retry later")
+
+    for name in (
+        "create_connection",
+        "update_connection",
+        "set_sso_federation",
+        "delete_connection",
+    ):
+        monkeypatch.setattr(connections_router.service, name, busy)
+    response = getattr(client, method)(
+        path, headers={INTERNAL_USER_HEADER: "admin-1"}, **kwargs
+    )
+    assert response.status_code == 409
+    assert response.json()["detail"] == "Retry later"
+
+
+def test_sql_server_picker_uses_ingestion_schema_matches(
+    client: TestClient,
+    role: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        connections_router.service,
+        "test_connection",
+        lambda *a, **kw: ["sales", "Straße", "STRASSE", "HR", "hr"],
+    )
+    response = client.post(
+        "/connections/test",
+        headers={INTERNAL_USER_HEADER: "admin-1"},
+        json={
+            "connection": {
+                "type": "mssql",
+                "schemas": ["Sales", "Strasse", "HR", "missing"],
+            }
+        },
+    )
+    assert response.json()["schema_matches"] == {
+        "Sales": ["sales"],
+        "Strasse": ["STRASSE", "Straße"],
+    }

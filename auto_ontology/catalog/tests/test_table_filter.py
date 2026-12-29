@@ -609,7 +609,7 @@ def test_retry_rereads_saved_credentials_and_filters(
 
     monkeypatch.setattr(registry, "share_scope", lambda _: nullcontext())
 
-    records = [{"database": "shop", "password": "old", "schemas": ["legacy"]}]
+    records = [{"database": "shop ", "password": "old", "schemas": ["legacy"]}]
     attempts = []
 
     def create(
@@ -628,7 +628,12 @@ def test_retry_rereads_saved_credentials_and_filters(
     )
     monkeypatch.setattr(registry, "create_connector", create)
     monkeypatch.setattr(
-        "auto_ontology.dal.connections.list_connections", lambda **_: records
+        "auto_ontology.dal.connections.list_connections",
+        lambda database_name=None: [
+            row
+            for row in records
+            if database_name is None or row["database"] == database_name
+        ],
     )
     assert registry.get_connector_snapshot().unavailable("shop")
 
@@ -641,7 +646,7 @@ def test_retry_rereads_saved_credentials_and_filters(
         assert registry.get_connector_snapshot().unavailable("shop")
     records[:] = [
         {
-            "database": "shop",
+            "database": "shop ",
             "password": "new",
             "schemas": ["sales"],
             "table_deny_regex": "^tmp$",

@@ -53,7 +53,7 @@ _FK_COLUMNS = [
 ]
 
 
-def _resolve_schema_allowlist(
+def resolve_schema_allowlist(
     requested: Iterable[str], available: Iterable[str]
 ) -> frozenset[str]:
     """Map allowlist entries onto visible database schema names, original case kept.
@@ -380,7 +380,7 @@ class MSSQLDatabase(SQLDatabase):
             return None
         with self._schema_lock:
             if self._resolved_schemas is None:
-                self._resolved_schemas = _resolve_schema_allowlist(
+                self._resolved_schemas = resolve_schema_allowlist(
                     self._schema_allowlist, self._list_user_schemas()
                 )
             return sorted(self._resolved_schemas)

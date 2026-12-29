@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { describe, expect, it } from 'vitest';
-import { buildSelectableDatabaseItems } from './selectableDatabases';
+import { buildSelectableDatabaseItems, resolvePickerNames } from './selectableDatabases';
 
 describe('buildSelectableDatabaseItems', () => {
 	it('includes undiscovered saved schemas as unavailable so they stay removable', () => {
@@ -42,5 +42,29 @@ describe('buildSelectableDatabaseItems', () => {
 			{ name: 'sales', available: true },
 			{ name: 'legacy', available: false },
 		]);
+	});
+});
+
+describe('SQL Server schema picker', () => {
+	it('checks the discovered spelling without creating a second unavailable row', () => {
+		const matches = { Sales: ['sales'] };
+		const selected = resolvePickerNames(['Sales'], matches);
+		const saved = resolvePickerNames(['Sales'], matches);
+		expect(selected).toEqual(['sales']);
+		expect(buildSelectableDatabaseItems(['sales'], selected, saved)).toEqual([
+			{ name: 'sales', available: true },
+		]);
+		expect(buildSelectableDatabaseItems(['sales'], [], saved)).toEqual([
+			{ name: 'sales', available: true },
+		]);
+	});
+
+	it('keeps all folded matches and unresolved entries without duplicates', () => {
+		expect(
+			resolvePickerNames(['Sales', 'sales', 'legacy', 'constructor'], {
+				Sales: ['SALES', 'sales'],
+			}),
+		).toEqual(['SALES', 'sales', 'legacy', 'constructor']);
+		expect(resolvePickerNames(['Sales'], {})).toEqual(['Sales']);
 	});
 });

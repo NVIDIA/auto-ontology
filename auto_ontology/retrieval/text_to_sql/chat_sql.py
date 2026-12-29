@@ -126,6 +126,19 @@ def _find_write_token(sql: str, dialect: str | None) -> str | None:
     """Return the first write keyword in *sql*'s token stream, if any."""
     tokens = sqlglot.tokenize(sql, read=dialect or None)
     for previous, token, following in zip([None, *tokens], tokens, [*tokens[1:], None]):
+        if dialect == "tsql" and token.token_type == TokenType.VAR:
+            # sqlglot treats a bare money prefix as a qualifier, and these
+            # statement starters as aliases. Neither is safe to infer here.
+            if (
+                token.text == "$"
+                and following
+                and following.token_type == TokenType.DOT
+            ):
+                return "$."
+            if token.text.upper() in {"SHUTDOWN", "CHECKPOINT", "RECONFIGURE"} and (
+                previous is None or previous.token_type != TokenType.PARAMETER
+            ):
+                return token.text.upper()
         if token.token_type not in _WRITE_TOKENS:
             continue
         # ``AS update`` / ``t.update`` name something; ``INSERT(...)`` is a call.
@@ -143,6 +156,20 @@ def _find_write_token(sql: str, dialect: str | None) -> str | None:
             continue
         return token.text.upper()
     return None
+
+
+def check_read_tokens(sql: str, dialect: str | None) -> None:
+    """Reject write tokens even when the parser folds them into a SELECT."""
+    try:
+        keyword = _find_write_token(sql, dialect)
+    except SqlglotError:
+        if dialect == "tsql":
+            raise ReadOnlyViolation("Cannot verify T-SQL tokens.") from None
+        keyword = None
+    if keyword is not None:
+        raise ReadOnlyViolation(
+            f"Read-only SELECT statements only; found {keyword} keyword."
+        )
 
 
 def assert_read_only_sql(sql: str, dialect: str | None = None) -> None:
@@ -169,6 +196,8 @@ def assert_read_only_sql(sql: str, dialect: str | None = None) -> None:
     try:
         trees = [t for t in sqlglot.parse(sql, read=dialect or None) if t is not None]
     except SqlglotError:
+        if dialect == "tsql":
+            check_read_tokens(sql, dialect)
         stripped = _COMMENTS_AND_LITERALS.sub(" ", sql).strip().rstrip(";").strip()
         if (
             ";" in stripped
@@ -186,14 +215,7 @@ def assert_read_only_sql(sql: str, dialect: str | None = None) -> None:
         raise ReadOnlyViolation(
             f"Only read-only SELECT statements are allowed, got {type(tree).__name__}."
         )
-    try:
-        keyword = _find_write_token(sql, dialect)
-    except SqlglotError:
-        keyword = None
-    if keyword is not None:
-        raise ReadOnlyViolation(
-            f"Read-only SELECT statements only; found {keyword} keyword."
-        )
+    check_read_tokens(sql, dialect)
     bad = tree.find(*_WRITE_NODES)
     if bad is not None:
         raise ReadOnlyViolation(

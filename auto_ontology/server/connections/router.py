@@ -12,13 +12,17 @@ from typing import Any, TypedDict
 from fastapi import APIRouter, HTTPException, Path, Request
 from pydantic import BaseModel
 
+from auto_ontology.connectors.mssql import resolve_schema_allowlist
+from auto_ontology.connectors.registry import schema_filter
 from auto_ontology.dal.connections import list_connections as _list_connections
+from auto_ontology.dal.scope_lock import ScopeBusy
 from auto_ontology.server.owners import require_admin
 from auto_ontology.server.connections import service
 from auto_ontology.server.responses import (
     ConnectionListResponse,
     ConnectionResponse,
     ConnectionTestResponse,
+    DeletedConnectionResponse,
     EnvConnectionListResponse,
     SsoFederationResponse,
 )
@@ -86,7 +90,11 @@ def list_connections() -> dict:
     return {"data": rows, "count": len(rows)}
 
 
-@router.post("/connections/test", response_model=ConnectionTestResponse)
+@router.post(
+    "/connections/test",
+    response_model=ConnectionTestResponse,
+    response_model_exclude_none=True,
+)
 def test_connection(body: ConnectionTestBody, request: Request) -> dict:
     """Validate a connection and return its schemas (for the schema picker).
 
@@ -107,7 +115,16 @@ def test_connection(body: ConnectionTestBody, request: Request) -> dict:
             status_code=422,
             detail=f"Connection test failed: {exc}",
         ) from exc
-    return {"success": True, "schemas": schemas}
+    result: dict[str, Any] = {"success": True, "schemas": schemas}
+    if body.connection.get("type") == "mssql":
+        # Use the connector's exact-first Unicode matching for the picker too.
+        result["schema_matches"] = {
+            name: sorted(matches)
+            for name in schema_filter(body.connection) or []
+            if name not in schemas
+            and (matches := resolve_schema_allowlist([name], schemas))
+        }
+    return result
 
 
 @router.post("/connections", status_code=201, response_model=ConnectionResponse)
@@ -122,6 +139,8 @@ def create_connection(body: ConnectionBody, request: Request) -> dict:
     require_admin(request)
     try:
         row = service.create_connection(connection=body.connection)
+    except ScopeBusy as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except Exception as exc:
@@ -160,6 +179,8 @@ def update_connection(
         )
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ScopeBusy as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except Exception as exc:
@@ -194,6 +215,8 @@ def set_sso_federation(
         row = service.set_sso_federation(
             database_name=database_name, enabled=body.enabled
         )
+    except ScopeBusy as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except Exception as exc:
@@ -205,7 +228,7 @@ def set_sso_federation(
     return {"data": row}
 
 
-@router.delete("/connections/{database_name}", response_model=ConnectionResponse)
+@router.delete("/connections/{database_name}", response_model=DeletedConnectionResponse)
 def delete_connection(
     request: Request,
     database_name: str = Path(
@@ -219,11 +242,14 @@ def delete_connection(
     404 when no connection carries that ``database_name``. The connection
     record is removed synchronously, but deleting the data already ingested
     from it is handed to the ingestion service and is best-effort — a 200 means
-    the connection is gone, not that its graph is.
+    the connection is gone. A cleanup_warning indicates that the ingestion
+    service did not confirm the cleanup request.
     """
     require_admin(request)
     try:
         row = service.delete_connection(database_name)
+    except ScopeBusy as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except Exception as exc:

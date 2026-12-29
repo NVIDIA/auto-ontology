@@ -8,6 +8,7 @@ import { useCallback, useMemo, useRef, useState } from 'react';
 import { connectionsApi } from '@/api/connections';
 import { ModalWithSteps, type StepperFooterAction } from '@/common/modal';
 import { ConnectionConnectStep } from '@/components/connectionsPage/steps/ConnectionConnectStep';
+import { resolvePickerNames } from './steps/selectableDatabases';
 import { ConnectionSelectDataStep } from '@/components/connectionsPage/steps/ConnectionSelectDataStep';
 import { ConnectionTypeStep } from '@/components/connectionsPage/steps/ConnectionTypeStep';
 import {
@@ -206,6 +207,7 @@ export const ConnectionModal = ({
 
 	// `availableSchemas` is populated from the connection-test response, so
 	// there's no separate fetch.
+	const [schemaMatches, setSchemaMatches] = useState<Record<string, string[]>>({});
 	const [availableSchemas, setAvailableSchemas] = useState<string[]>([]);
 	const [selectedSchemas, setSelectedSchemas] = useState<string[]>(initialSchemas);
 
@@ -293,6 +295,14 @@ export const ConnectionModal = ({
 				if (explicitSchema) {
 					return { ...base, schemas: [explicitSchema] } as ConnectionInput;
 				}
+				// Retesting after a toggle still needs matches for the saved
+				// spellings. Only the actual selection is sent on save.
+				if (forTest && editing && connectionType === ConnectionType.MSSQL) {
+					return {
+						...base,
+						schemas: [...new Set([...initialSchemas, ...selectedSchemas])],
+					} as ConnectionInput;
+				}
 				// On SQL Server edits omission preserves the previous list. An
 				// explicit empty array clears it when the last box is unchecked.
 				if (
@@ -359,6 +369,7 @@ export const ConnectionModal = ({
 
 	const resetSchemaState = useCallback((): void => {
 		setAvailableSchemas([]);
+		setSchemaMatches({});
 		setSelectedSchemas(initialSchemas);
 	}, [initialSchemas]);
 
@@ -417,6 +428,7 @@ export const ConnectionModal = ({
 		setTestSuccessMessage('Connection successful.');
 		// The test response carries the connection's schemas — feed the picker.
 		setAvailableSchemas(res.schemas);
+		setSchemaMatches(res.schema_matches ?? {});
 		setAlert(null);
 	}, [buildConnection, connection]);
 
@@ -474,8 +486,8 @@ export const ConnectionModal = ({
 						</p>
 						<ConnectionSelectDataStep
 							availableDatabases={availableSchemas}
-							selectedDatabases={selectedSchemas}
-							savedDatabases={initialSchemas}
+							selectedDatabases={resolvePickerNames(selectedSchemas, schemaMatches)}
+							savedDatabases={resolvePickerNames(initialSchemas, schemaMatches)}
 							onSelectionChange={handleSchemaSelectionChange}
 						/>
 					</div>

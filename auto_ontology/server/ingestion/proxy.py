@@ -148,7 +148,7 @@ def trigger_semantic_reset(database_name: str | None = None) -> None:
         logger.exception("Failed to trigger semantic reset via %s", url)
 
 
-def trigger_reset(database_name: str) -> None:
+def trigger_reset(database_name: str) -> bool:
     """Queue cleanup after disconnect, without resetting a replacement."""
     # An old worker must reject this request, not ignore a new query parameter
     # and perform an unconditional reset during a rolling upgrade.
@@ -160,5 +160,7 @@ def trigger_reset(database_name: str) -> None:
             headers=gateway_headers(),
             timeout=_REQUEST_TIMEOUT,
         ).raise_for_status()
+        return True
     except Exception:
         logger.exception("Failed to trigger reset via %s", url)
+        return False
