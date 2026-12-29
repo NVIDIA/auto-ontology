@@ -14,7 +14,9 @@ value has to be found in it.
 
 from __future__ import annotations
 
+import math
 import re
+from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from auto_ontology.utils.sample_values import render_sample_value
@@ -40,7 +42,7 @@ def _is_number(value: Any) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
-def _as_number(value: Any) -> int | float | None:
+def _as_number(value: Any) -> int | float | Decimal | None:
     if _is_number(value):
         return value
     if isinstance(value, str):
@@ -49,8 +51,12 @@ def _as_number(value: Any) -> int | float | None:
         except ValueError:
             pass
         try:
-            return float(value)
-        except ValueError:
+            number = float(value)
+            # "9007199254740993.0" rounds to the adjacent BIGINT. Compare
+            # the original digits whenever the float lands on an integer,
+            # but keep "0.1" comparable to a stored float of 0.1.
+            return Decimal(value) if number.is_integer() else number
+        except (ValueError, InvalidOperation):
             return None
     return None
 
@@ -105,7 +111,10 @@ def containment(
             if isinstance(key[0], str)
             else max(key)
         )
-        fk = [v for v in fk if v in present or v <= ceiling]
+        # Decimal raises on ordering against NaN. With no usable upper
+        # bound, only values present in the sample are known matches.
+        bounded = not (isinstance(ceiling, float) and math.isnan(ceiling))
+        fk = [v for v in fk if v in present or (bounded and v <= ceiling)]
     if not fk:
         return None
     return sum(1 for v in fk if v in present) / len(fk)
