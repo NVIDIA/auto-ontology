@@ -349,6 +349,31 @@ def test_a_turn_is_saved_in_the_time_left_or_a_moment(
     assert [turn["timeout_s"] for turn in persisted] == timeouts
 
 
+def test_a_database_that_never_answers_does_not_hold_up_the_timeout(
+    clock: _Clock,
+    persisted: list[dict[str, Any]],
+    pool: _Pool,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Its own limit is no help when the connection to it has gone silent."""
+    hang_up, returned = threading.Event(), threading.Event()
+
+    def silent(**_kwargs: Any) -> None:
+        hang_up.wait(5)
+        returned.set()
+
+    monkeypatch.setattr(router, "persist_assistant_result", silent)
+    monkeypatch.setattr(router, "_LATE_SAVE_S", 0.05)
+
+    slot, worker = _pump(clock, [(9, None)])
+
+    assert not returned.is_set()
+    assert slot.buffer == [TIMED_OUT]
+    assert slot.finished.is_set()
+    assert worker.wound_down
+    hang_up.set()
+
+
 def test_a_disconnected_client_does_not_lift_the_deadline(
     clock: _Clock, persisted: list[dict[str, Any]], pool: _Pool
 ) -> None:

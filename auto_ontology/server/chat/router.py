@@ -538,7 +538,11 @@ def _pump(slot: _Slot) -> None:
             ),
             "deadline_s": slot.deadline_s,
         }
-        persist_event(event)
+        # Time is up, so this waits a moment and no longer. The limit inside the
+        # database covers neither connecting to it nor a connection gone silent.
+        saving = threading.Thread(target=persist_event, args=(event,), daemon=True)
+        saving.start()
+        saving.join(_LATE_SAVE_S)
         with slot.buffer_lock:
             slot.buffer.append(event)
 
