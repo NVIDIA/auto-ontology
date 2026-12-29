@@ -103,6 +103,8 @@ def dal(monkeypatch: pytest.MonkeyPatch) -> dict[str, MagicMock]:
         "fetch_undigested_supplements": MagicMock(
             return_value=[{"id": "p1", "content": _PAID}]
         ),
+        "fetch_digested_supplements_with_missing_tables": MagicMock(return_value=[]),
+        "clear_supplement_digest": MagicMock(return_value=True),
         "fetch_supplement_catalog": MagicMock(return_value=_catalog_rows()),
         "fetch_table_terms": MagicMock(return_value=_terms()),
         "fetch_attribute_terms": MagicMock(
@@ -329,6 +331,77 @@ def test_names_not_in_the_catalog_are_dropped(dal: dict[str, MagicMock]) -> None
         "note on gfn.nowhere",
         "note on gfn.balance_v.nope",
     ]
+
+
+def test_the_tables_not_in_the_catalog_are_recorded_as_missing(
+    dal: dict[str, MagicMock],
+) -> None:
+    _classified(
+        dal,
+        _Classification(
+            notes=[
+                _Note(table="gfn.billing", text="In USD."),
+                _Note(table="gfn.balance_v", column="nope", text="x"),
+            ],
+            sql_attributes=[
+                _paid_tiers().model_copy(
+                    update={"other_tables": ["gfn.Billing", "gfn.plans"]}
+                )
+            ],
+        ),
+    )
+
+    sup.digest_supplements("gfn")
+
+    assert _recorded(dal)["missing_tables"] == ["gfn.billing", "gfn.plans"]
+
+
+def test_nothing_missing_records_no_missing_tables(dal: dict[str, MagicMock]) -> None:
+    sup.digest_supplements("gfn")
+
+    assert "missing_tables" not in _recorded(dal)
+
+
+def test_a_supplement_is_digested_again_once_a_missing_table_exists(
+    dal: dict[str, MagicMock],
+) -> None:
+    dal["fetch_digested_supplements_with_missing_tables"].return_value = [
+        {"id": "p0", "missing_tables": ["gfn.nope", "Zones"]},
+        {"id": "p9", "missing_tables": ["gfn.nope"]},
+    ]
+    order: list[str] = []
+    dal["clear_supplement_digest"].side_effect = lambda *a: order.append("clear")
+    pulled = dal["fetch_undigested_supplements"].return_value
+    dal["fetch_undigested_supplements"].side_effect = lambda db: (
+        order.append("pull") or pulled
+    )
+
+    sup.digest_supplements("gfn")
+
+    dal["clear_supplement_digest"].assert_called_once_with("p0", "gfn")
+    assert order == ["clear", "pull"]
+
+
+def test_with_nothing_missing_the_catalog_is_not_read_for_it(
+    dal: dict[str, MagicMock],
+) -> None:
+    dal["fetch_undigested_supplements"].return_value = []
+
+    sup.digest_supplements("gfn")
+
+    dal["fetch_supplement_catalog"].assert_not_called()
+    dal["clear_supplement_digest"].assert_not_called()
+
+
+def test_a_retry_keeps_the_missing_tables(dal: dict[str, MagicMock]) -> None:
+    _retry(
+        dal,
+        {"notes": [], "dropped": [], "sql_attributes": [], "missing_tables": ["x"]},
+    )
+
+    sup.digest_supplements("gfn")
+
+    assert _recorded(dal)["missing_tables"] == ["x"]
 
 
 def test_undigested_means_undigested_by_this_database(

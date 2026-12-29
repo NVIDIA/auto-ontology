@@ -426,6 +426,26 @@ def test_a_deleted_sql_attribute_drops_its_link(prompts, sql_attributes) -> None
     assert sup.fetch_supplement_sql_attributes(pid, "gfn") == []
 
 
+def test_digests_that_named_missing_tables_are_found_and_cleared(prompts) -> None:
+    missing = _prompt(
+        "x",
+        '{"gfn": {"digested_at": "t", "result": {"missing_tables": ["gfn.b"]}},'
+        ' "other": {"digested_at": "t"}}',
+    )
+    _prompt("y", '{"gfn": {"digested_at": "t", "result": {"dropped": []}}}')
+    _prompt("z", '{"gfn": {"failed_at": "t", "result": {"missing_tables": ["a"]}}}')
+    _prompt("w", '{"other": {"digested_at": "t", "result": {"missing_tables": ["a"]}}}')
+
+    assert sup.fetch_digested_supplements_with_missing_tables("gfn") == [
+        {"id": missing, "missing_tables": ["gfn.b"]}
+    ]
+
+    assert sup.clear_supplement_digest(missing, "gfn") is True
+    assert _digests(missing) == {"other": {"digested_at": "t"}}
+    assert sup.clear_supplement_digest(missing, "gfn") is False
+    assert sup.fetch_digested_supplements_with_missing_tables("gfn") == []
+
+
 def test_a_reset_forgets_the_digests_of_its_database(prompts) -> None:
     both = _prompt("x", '{"gfn": {"digested_at": "t"}, "other": {"digested_at": "t"}}')
     untouched = _prompt("y", '{"other": {"digested_at": "t"}}')

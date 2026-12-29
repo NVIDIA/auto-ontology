@@ -30,7 +30,9 @@ queries another one defines. Then each Supplement is recorded as digested
 by this database.
 
 Each database digests a Supplement once per text, so one naming tables of
-two databases is digested by the compile of each. The digest of a new text
+two databases is digested by the compile of each. A digest records the
+tables the Supplement named that the catalog lacked; once one of them is in
+the catalog, the database digests the Supplement again. The digest of a new text
 first removes the SQL attributes the old one wrote in that database, before
 it searches the catalog, and the next digest removes those of a deleted
 Supplement; one a person certified or edited is kept. Deleting a Supplement
@@ -62,9 +64,11 @@ from auto_ontology.dal.attributes import fetch_semantic_fk_ends
 from auto_ontology.dal.session import write_transaction
 from auto_ontology.dal.sql_attributes import delete_sql_attribute_node
 from auto_ontology.dal.supplements import (
+    clear_supplement_digest,
     delete_orphan_supplement_notes,
     fetch_attribute_terms,
     fetch_curated_attributes_of_columns,
+    fetch_digested_supplements_with_missing_tables,
     fetch_notes_for_tables,
     fetch_orphan_supplement_sql_attributes,
     fetch_supplement_catalog,
@@ -402,6 +406,8 @@ class _Pending:
     sql_done: list[dict[str, Any] | None] = field(default_factory=list)
     checked: bool = False
     defined: bool = False
+    #: Tables the Supplement names that the catalog lacks, as it names them.
+    missing_tables: list[str] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         self.sql_done += [None] * (len(self.sql_attributes) - len(self.sql_done))
@@ -467,6 +473,27 @@ def remove_deleted_supplements() -> None:
         )
 
 
+def _redigest_where_tables_appeared(database_name: str) -> None:
+    """Digest again each Supplement whose digest here named a table the catalog lacked and now has.
+
+    Its record for *database_name* is cleared, so the digest takes it as a
+    new text: what it wrote here is replaced.
+    """
+    waiting = fetch_digested_supplements_with_missing_tables(database_name)
+    if not waiting:
+        return
+    catalog = _Catalog.load(database_name)
+    for row in waiting:
+        found = [name for name in row["missing_tables"] if catalog.table(name)]
+        if found and clear_supplement_digest(row["id"], database_name):
+            logger.info(
+                "Supplements: %s named %s, now in %r; digesting it again",
+                row["id"],
+                ", ".join(found),
+                database_name,
+            )
+
+
 def digest_supplements(database_name: str) -> SupplementDigestCounts:
     """Digest the Supplements *database_name* has not digested, and record each one.
 
@@ -475,6 +502,7 @@ def digest_supplements(database_name: str) -> SupplementDigestCounts:
     """
     counts = SupplementDigestCounts()
     remove_deleted_supplements()
+    _redigest_where_tables_appeared(database_name)
     supplements = fetch_undigested_supplements(database_name)
     if not supplements:
         logger.info("Supplements: none to digest")
@@ -623,6 +651,8 @@ def digest_supplements(database_name: str) -> SupplementDigestCounts:
             "sql_attributes": sql_entries,
             "dropped": pending.dropped,
         }
+        if pending.missing_tables:
+            result["missing_tables"] = pending.missing_tables
         if not mark_supplement_digested(
             pending.prompt_id, database_name, pending.content, result
         ):
@@ -746,6 +776,7 @@ def _pending_state(
         ],
         "checked": pending.checked,
         "defined": pending.defined,
+        "missing_tables": pending.missing_tables,
     }
 
 
@@ -779,6 +810,7 @@ def _resume(
         sql_done=[s.get("entry") for s in sql],
         checked=state.get("checked", True),
         defined=state.get("defined", True),
+        missing_tables=list(state.get("missing_tables", [])),
     )
 
 
@@ -885,12 +917,13 @@ def _define(pending: _Pending, catalog: _Catalog, database_name: str) -> _Pendin
         },
         _Definitions,
     )
-    kept, dropped = _resolve_sql(result.sql_attributes, catalog)
+    kept, dropped, missing = _resolve_sql(result.sql_attributes, catalog)
     return dataclasses.replace(
         pending,
         sql_attributes=kept,
         sql_done=[],
         dropped=pending.dropped + dropped,
+        missing_tables=_unique(pending.missing_tables + missing),
     )
 
 
@@ -936,6 +969,7 @@ def _resolve(
 ) -> _Pending:
     """Keep the items whose names are in *catalog*; list the others in ``dropped``."""
     dropped: list[str] = []
+    missing: list[str] = []
 
     notes: dict[tuple[str, str | None], dict[str, Any]] = {}
     for note in result.notes:
@@ -944,6 +978,8 @@ def _resolve(
         column = table.columns.get(note.column.strip('"`').lower()) if table else None
         if not text:
             continue
+        if table is None:
+            missing.append(note.table)
         if table is None or (note.column.strip() and column is None):
             dropped.append(f"note on {note.table}.{note.column}".rstrip("."))
             continue
@@ -958,7 +994,9 @@ def _resolve(
                 "text": text,
             }
 
-    sql_attributes, sql_dropped = _resolve_sql(result.sql_attributes, catalog)
+    sql_attributes, sql_dropped, sql_missing = _resolve_sql(
+        result.sql_attributes, catalog
+    )
     dropped += sql_dropped
 
     return _Pending(
@@ -967,22 +1005,35 @@ def _resolve(
         sql_attributes,
         list(notes.values()),
         dropped,
+        missing_tables=_unique(missing + sql_missing),
     )
+
+
+def _unique(names: list[str]) -> list[str]:
+    """*names* stripped, without repeats in any case, in order."""
+    seen: dict[str, str] = {}
+    for name in names:
+        if (name := name.strip()) and name.lower() not in seen:
+            seen[name.lower()] = name
+    return list(seen.values())
 
 
 def _resolve_sql(
     attrs: list[_SqlAttribute], catalog: _Catalog
-) -> tuple[list[_SqlAttribute], list[str]]:
-    """The SQL attributes worth writing, and the others as dropped.
+) -> tuple[list[_SqlAttribute], list[str], list[str]]:
+    """The SQL attributes worth writing, the others as dropped, and the tables missing.
 
-    Dropped are a query reading a table not in *catalog*, one that only
-    selects rows, and one with the name of an earlier one.
+    Dropped are a query reading a table not in *catalog* (the table is then
+    missing), one that only selects rows, and one with the name of an
+    earlier one.
     """
-    kept, dropped, names = [], [], set()
+    kept, dropped, missing, names = [], [], [], set()
     for attr in attrs:
         tables = [attr.table, *attr.other_tables]
         name = attr.name.strip().lower()
-        if not attr.expression.strip() or any(catalog.table(t) is None for t in tables):
+        absent = [t for t in tables if catalog.table(t) is None]
+        missing += absent
+        if not attr.expression.strip() or absent:
             dropped.append(f"SQL attribute {attr.name!r} on {', '.join(tables)}")
         elif _ROW_FILTER_RE.match(attr.expression):
             dropped.append(f"SQL attribute {attr.name!r}: a filter, not a value")
@@ -991,7 +1042,7 @@ def _resolve_sql(
         else:
             names.add(name)
             kept.append(attr)
-    return kept, dropped
+    return kept, dropped, missing
 
 
 def _curated_descriptions(pending: _Pending, catalog: _Catalog) -> list[list[str]]:

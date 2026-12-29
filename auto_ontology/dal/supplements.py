@@ -97,6 +97,52 @@ def fetch_undigested_supplements(database_name: str) -> list[dict[str, Any]]:
         return []
 
 
+def fetch_digested_supplements_with_missing_tables(
+    database_name: str,
+) -> list[dict[str, Any]]:
+    """The Supplements *database_name* digested whose digest named tables it lacked.
+
+    Rows carry ``id`` and ``missing_tables``, the names as the Supplement
+    gave them (``result.missing_tables`` of the digest).
+    """
+    entry = _PROMPTS.c.digests[database_name]
+    missing = entry["result"]["missing_tables"]
+    try:
+        return store().query_read(
+            select(
+                cast(_PROMPTS.c.id, Text).label("id"),
+                missing.label("missing_tables"),
+            )
+            .where(
+                func.coalesce(entry.has_key("digested_at"), false()),
+                missing.is_not(None),
+                missing != cast(literal("[]"), JSONB),
+            )
+            .order_by(_PROMPTS.c.id)
+        )
+    except ProgrammingError:
+        return []
+
+
+def clear_supplement_digest(prompt_id: str, database_name: str) -> bool:
+    """Forget that *database_name* digested the Supplement, so the next digest takes it again."""
+    entry = _PROMPTS.c.digests[database_name]
+    rows = store().query_write(
+        update(_PROMPTS)
+        .where(
+            cast(_PROMPTS.c.id, Text) == prompt_id,
+            func.coalesce(entry.has_key("digested_at"), false()),
+        )
+        .values(
+            digests=_PROMPTS.c.digests.op("-", return_type=JSONB)(
+                literal(database_name, Text)
+            )
+        )
+        .returning(_PROMPTS.c.id)
+    )
+    return bool(rows)
+
+
 def clear_supplement_digests(database_name: str | None = None) -> int:
     """Forget what *database_name* digested, or every database when ``None``.
 
