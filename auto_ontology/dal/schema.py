@@ -282,7 +282,8 @@ catalog_column = Table(
     # values, these are a contiguous bottom of the value range. Written only
     # for suspected key columns (`auto_ontology.semantic.visit_enter`), so semantic
     # FK resolution can test whether one column's values sit inside another's
-    # (`auto_ontology.semantic.fk_values`).
+    # (`auto_ontology.semantic.fk_values`). A compile that cannot read a column
+    # again keeps its list, so this can describe the data of an earlier compile.
     Column("distinct_values", Text, nullable=True),
     # How the values are *written*, not what they are: 'YYMMDD', 'YYYY-MM-DD'.
     # Generic storage notation despite only date inference filling it today
@@ -524,10 +525,13 @@ class ConversationOrigin(StrEnum):
 
     ``upload`` is a file someone uploaded. ``app`` is a chat asked in the app,
     remembered once it went quiet and forgotten when the chat is deleted.
+    ``slack`` is a channel read live from a connected workspace, kept level with
+    the channel and forgotten when it is disconnected.
     """
 
     UPLOAD = "upload"
     APP = "app"
+    SLACK = "slack"
 
 
 #: One row per transcript uploaded through the app, beside the turns it wrote.
@@ -610,6 +614,175 @@ conversation_upload = Table(
         "database_id",
         "conversation_id",
         name="uq_conversation_upload_database_conversation",
+    ),
+)
+
+#: What a Slack channel sync reports for a channel, for the check constraint on
+#: :data:`slack_channel_sync`. ``needs_invite`` is not a failure: the bot is not
+#: in the channel yet, and nothing is wrong until somebody invites it.
+SLACK_SYNC_STATUSES = ("idle", "syncing", "ok", "failed", "needs_invite")
+
+#: One connected Slack workspace.
+#:
+#: The bot token is in Vault under ``slack-<name>`` (see
+#: ``auto_ontology.conversations.slack_token``), as a database connection's
+#: password is; ``token`` below holds it only where Vault is not configured.
+#: ``team_id`` is unique
+#: because two connections to one workspace would sync the same channel twice.
+slack_connection = Table(
+    "slack_connection",
+    METADATA,
+    _id(),
+    Column("name", Text, nullable=False),
+    Column("team_id", Text, nullable=False),
+    Column("team_name", Text, nullable=False, server_default=text("''")),
+    Column("bot_user_id", Text, nullable=False, server_default=text("''")),
+    # ``https://<workspace>.slack.com/``, the host of a thread's permalink.
+    Column("workspace_url", Text, nullable=False, server_default=text("''")),
+    # A Better Auth user id, not a foreign key, as ``tag.created_by`` is not.
+    Column("created_by", Text, nullable=True),
+    Column(
+        "created_at",
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+    ),
+    # The bot token, only when Vault is not configured, as
+    # ``catalog_database.connection`` holds credentials then; with Vault it is
+    # there and this stays null. Never selected for a caller: see dal/slack.py.
+    Column("token", Text, nullable=True),
+    UniqueConstraint("name", name="uq_slack_connection_name"),
+    UniqueConstraint("team_id", name="uq_slack_connection_team"),
+)
+
+#: One channel of a connected workspace that is, or was, chosen for sync.
+#:
+#: ``database_id`` is the scope its memory is filed under, as a transcript's
+#: is: the same place a chat in that database searches. ``oldest_ts`` is the
+#: watermark, a Slack ``ts`` and only ever moved forward after a sync's threads
+#: are stored, so a sync that fails restarts from the same point. ``enabled``
+#: off keeps the row and what was synced but stops syncing.
+slack_channel_sync = Table(
+    "slack_channel_sync",
+    METADATA,
+    _id(),
+    Column(
+        "connection_id",
+        Text,
+        ForeignKey(slack_connection.c.id, ondelete="CASCADE"),
+        nullable=False,
+    ),
+    Column("channel_id", Text, nullable=False),
+    # Shown, never keyed on: a renamed channel is the same channel.
+    Column("channel_name", Text, nullable=False),
+    Column("is_private", Boolean, nullable=False, server_default=text("false")),
+    Column(
+        "database_id",
+        Text,
+        ForeignKey(catalog_database.c.id, ondelete="CASCADE"),
+        nullable=False,
+    ),
+    Column("enabled", Boolean, nullable=False, server_default=text("true")),
+    # The user who chose the channel, named as its transcript's uploader. Not
+    # who recalls it: that is the channel's members (``slack_channel_reader``).
+    # A Better Auth user id, not a foreign key, as ``tag.created_by`` is not.
+    Column("created_by", Text, nullable=True),
+    Column("oldest_ts", Text, nullable=True),
+    Column("status", Text, nullable=False, server_default=text("'idle'")),
+    Column("error", Text, nullable=True),
+    Column("threads", Integer, nullable=False, server_default=text("0")),
+    Column("last_run_at", DateTime(timezone=True), nullable=True),
+    Column("last_success_at", DateTime(timezone=True), nullable=True),
+    # Set when Slack first said it cannot find the channel, cleared when it
+    # reads again: how long it has been unreadable, for the notice before its
+    # memory is removed.
+    Column("unreadable_since", DateTime(timezone=True), nullable=True),
+    Column(
+        "created_at",
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+    ),
+    CheckConstraint(
+        "status IN ({})".format(", ".join(f"'{v}'" for v in SLACK_SYNC_STATUSES)),
+        name="status_value",
+    ),
+    UniqueConstraint(
+        "connection_id", "channel_id", name="uq_slack_channel_sync_connection_channel"
+    ),
+)
+
+#: Which Slack user an app user is in a connected workspace, by email.
+#:
+#: ``slack_user_id`` null means Slack has no account with that email: kept, so
+#: the lookup is not repeated every pass, and retried once ``checked_at`` is
+#: old. ``email`` is the address it was looked up with, so a changed address
+#: is looked up again. ``user_id`` is a Better Auth user id, not a foreign key,
+#: as ``tag.created_by`` is not.
+slack_user_link = Table(
+    "slack_user_link",
+    METADATA,
+    Column(
+        "connection_id",
+        Text,
+        ForeignKey(slack_connection.c.id, ondelete="CASCADE"),
+        primary_key=True,
+    ),
+    Column("user_id", Text, primary_key=True),
+    Column("email", Text, nullable=False),
+    Column("slack_user_id", Text, nullable=True),
+    Column("checked_at", DateTime(timezone=True), nullable=False),
+)
+
+#: The app users who may recall a channel: those whose linked Slack user is a
+#: member of it, as of the channel's last sync.
+#:
+#: Replaced whole on every sync, so somebody who left the channel stops
+#: recalling it at the next pass. A Slack transcript is read through here
+#: alone, never by its uploader (see ``conversations.store``).
+slack_channel_reader = Table(
+    "slack_channel_reader",
+    METADATA,
+    Column(
+        "channel_sync_id",
+        Text,
+        ForeignKey(slack_channel_sync.c.id, ondelete="CASCADE"),
+        primary_key=True,
+    ),
+    Column("user_id", Text, primary_key=True),
+)
+
+#: A thread as last read from Slack, already redacted.
+#:
+#: A transcript is written whole (an app chat is read again, whole, every time
+#: it grows), and a channel's history is far too large to fetch again each pass.
+#: This is what is fetched once and kept: a sync adds the threads that changed,
+#: and the transcript is built from these rows. ``messages`` is a list of
+#: ``{"ts", "author", "text", "is_reply"}`` with secrets and meeting links
+#: already replaced, so a database dump never holds what the channel's members
+#: pasted. ``latest_reply_ts`` is compared to the root's on the next read to
+#: decide whether the replies are fetched again.
+slack_thread = Table(
+    "slack_thread",
+    METADATA,
+    _id(),
+    Column(
+        "channel_sync_id",
+        Text,
+        ForeignKey(slack_channel_sync.c.id, ondelete="CASCADE"),
+        nullable=False,
+    ),
+    Column("thread_ts", Text, nullable=False),
+    Column("latest_reply_ts", Text, nullable=False),
+    Column("messages", JSONB, nullable=False),
+    Column(
+        "fetched_at",
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+    ),
+    UniqueConstraint(
+        "channel_sync_id", "thread_ts", name="uq_slack_thread_channel_thread"
     ),
 )
 
@@ -1094,6 +1267,32 @@ term__term_family = Table(
     UniqueConstraint("term_id"),
 )
 
+# A definition a Supplement gives for a table, or for one of its columns when
+# `column_id` is set. Written by the semantic compile's digest and read into
+# the prompts that describe the table's Terms and the column's attributes.
+# `prompt_id` is the Supplement's id in Prisma's ``frontend.prompts``, which
+# this schema does not own, so it carries no foreign key; a digest of the same
+# Supplement replaces its notes.
+supplement_note = Table(
+    "supplement_note",
+    METADATA,
+    _id(),
+    Column("prompt_id", Text, nullable=False),
+    Column(
+        "table_id",
+        Text,
+        ForeignKey(catalog_table.c.id, ondelete="CASCADE"),
+        nullable=False,
+    ),
+    Column(
+        "column_id",
+        Text,
+        ForeignKey(catalog_column.c.id, ondelete="CASCADE"),
+        nullable=True,
+    ),
+    Column("text", Text, nullable=False),
+)
+
 column_attribute = Table(
     "column_attribute",
     METADATA,
@@ -1261,7 +1460,9 @@ column__semantic_fk = Table(
     #                    meaning_judged (values matched by coincidence, so
     #                    the model judged names and descriptions alone) |
     #                    extension_key (the model judged the table an
-    #                    extension of the target's, and its key was demoted)
+    #                    extension of the target's, and its key was demoted) |
+    #                    supplement (a Supplement stated it, and the key holds
+    #                    the FK's values)
     #   containment      share of the FK's comparable values found in the key
     #   vector_distance  retriever distance of the chosen vector-search hit
     #   join_verified    TRUE when joining the two columns returned a row;
@@ -1277,7 +1478,7 @@ column__semantic_fk = Table(
     CheckConstraint(
         "method IS NULL OR method IN "
         "('declared', 'llm_pick', 'value_confirmed', 'value_match', "
-        "'meaning_judged', 'extension_key')",
+        "'meaning_judged', 'extension_key', 'supplement')",
         name="method_value",
     ),
 )
@@ -1303,7 +1504,8 @@ sql_attribute = Table(
     *_edited(),
     _imported_id(),
     CheckConstraint(
-        "source IS NULL OR source IN ('manual', 'sql', 'table', 'bridgeTable')",
+        "source IS NULL OR source IN "
+        "('manual', 'sql', 'table', 'bridgeTable', 'supplement')",
         name="source_value",
     ),
 )
@@ -1365,6 +1567,23 @@ sql_attribute__term = Table(
         "term_id", Text, ForeignKey(term.c.id, ondelete="CASCADE"), primary_key=True
     ),
     UniqueConstraint("attribute_id"),
+)
+
+# A SqlAttribute a Supplement's digest wrote for `database_name`. Kept apart
+# from the Supplement's `digests` record, which an edit empties and a delete
+# removes, so the digest of a new text, or of no text, can remove what the old
+# one wrote. `prompt_id` carries no foreign key, as in `supplement_note`.
+supplement_sql_attribute = Table(
+    "supplement_sql_attribute",
+    METADATA,
+    Column("prompt_id", Text, primary_key=True),
+    Column("database_name", Text, nullable=False),
+    Column(
+        "attribute_id",
+        Text,
+        ForeignKey(sql_attribute.c.id, ondelete="CASCADE"),
+        primary_key=True,
+    ),
 )
 
 # HAS_SQL: SqlAttribute -> Sql.
@@ -2010,6 +2229,14 @@ Index("ix_rule__tag_tag_id", rule__tag.c.tag_id)
 # The other side of that cascade: deleting a rule takes back every label it
 # applied, and nothing else leads with `tag_target.rule_id`.
 Index("ix_tag_target_rule_id", tag_target.c.rule_id)
+
+# A table's notes are read when its Terms are described, a Supplement's when
+# a new digest replaces them.
+Index("ix_supplement_note_table_id", supplement_note.c.table_id)
+Index("ix_supplement_note_prompt_id", supplement_note.c.prompt_id)
+Index(
+    "ix_supplement_sql_attribute_attribute_id", supplement_sql_attribute.c.attribute_id
+)
 
 # imported_id is matched alongside id during model import; non-unique.
 for _table in (

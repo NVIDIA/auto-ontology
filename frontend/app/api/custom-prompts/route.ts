@@ -5,7 +5,7 @@
 import { NextResponse } from 'next/server';
 import { getPrisma } from '@/lib/prisma';
 import { withPermission } from '@/auth/with-auth';
-import { promptSelect } from '@/lib/apiSelects';
+import { PROMPT_FIELDS } from '@/lib/customPrompts';
 
 // List every custom prompt: the instance-wide prompt overrides the agent uses.
 export const GET = withPermission({ prompt: ['read'] })(async () => {
@@ -13,7 +13,7 @@ export const GET = withPermission({ prompt: ['read'] })(async () => {
 	// The order the agent reads them in (`fetch_custom_prompts` in settings_dal.py).
 	const prompts = await prisma.prompt.findMany({
 		orderBy: [{ created_at: 'asc' }, { id: 'asc' }],
-		select: promptSelect,
+		select: PROMPT_FIELDS,
 	});
 	return NextResponse.json(prompts);
 });
@@ -26,7 +26,7 @@ export const POST = withPermission({ prompt: ['create'] })(async (req) => {
 		data: {
 			content: body.content ?? '',
 		},
-		select: promptSelect,
+		select: PROMPT_FIELDS,
 	});
 	return NextResponse.json(prompt, { status: 201 });
 });

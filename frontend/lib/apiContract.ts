@@ -23,8 +23,8 @@ import type {
 	analyticsSelect,
 	conversationSelect,
 	messageSelect,
-	promptSelect,
 } from './apiSelects';
+import type { PROMPT_FIELDS } from './customPrompts';
 import type {
 	acronymSchema,
 	conversationSchema,
@@ -60,7 +60,7 @@ const messageMatches: Exact<
 > = true;
 
 const promptMatches: Exact<
-	Serialized<Prisma.PromptGetPayload<{ select: typeof promptSelect }>>,
+	Serialized<Prisma.PromptGetPayload<{ select: typeof PROMPT_FIELDS }>>,
 	z.infer<typeof promptSchema>
 > = true;
 

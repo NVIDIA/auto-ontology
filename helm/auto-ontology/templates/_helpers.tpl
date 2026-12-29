@@ -165,7 +165,7 @@ select columns the migrate Job has not added yet, and its routes would fail.
 Runs after auto-ontology.waitForDeps, so Postgres is reachable.
 */}}
 {{- define "auto-ontology.waitForFrontendColumns" -}}
-{{- $columns := list "messages.target_db" "conversation_analytics.target_db" "prompts.created_at" -}}
+{{- $columns := list "messages.target_db" "conversation_analytics.target_db" "prompts.created_at" "prompts.digests" -}}
 {{- $pairs := list -}}
 {{- range $columns -}}
 {{- $parts := splitList "." . -}}

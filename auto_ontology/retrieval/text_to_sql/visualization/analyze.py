@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import logging
+from dataclasses import dataclass
 from typing import Any
 
 from langchain_core.language_models import BaseChatModel
@@ -28,23 +29,47 @@ from auto_ontology.utils.llm_invoke import invoke_with_structured_output
 
 logger = logging.getLogger(__name__)
 
+_MAX_TABLE_TITLE_CHARS = 80
+
+
+@dataclass(frozen=True)
+class Visualization:
+    """How an SQL result is shown: chart specs, or a table with an optional title."""
+
+    charts: list[dict[str, Any]] | None = None
+    table_title: str | None = None
+
+
+def _clean_table_title(raw: str | None) -> str | None:
+    """Collapse whitespace, drop quotes and a trailing period, and cap the length."""
+    if not raw:
+        return None
+    title = " ".join(raw.split()).strip("\"'`*# ").rstrip(".")
+    if not title:
+        return None
+    if len(title) > _MAX_TABLE_TITLE_CHARS:
+        title = title[: _MAX_TABLE_TITLE_CHARS - 1].rstrip() + "…"
+    return title
+
 
 def analyze_and_visualize(
     llm: BaseChatModel,
     question: str,
     sql: str,
     sql_response_from_db: Any,
-) -> list[dict[str, Any]] | None:
+) -> Visualization:
     """Recommend charts for an SQL result and return ResultChart JSON specs.
 
-    Returns ``None`` when visualization should be skipped (empty data, the
-    complete result is more appropriate, LLM failure, etc.). Never raises.
+    ``charts`` is ``None`` when visualization should be skipped (empty data, the
+    complete result is more appropriate, LLM failure, etc.). When the model
+    chooses the table, the same call names it in ``table_title``, so a table
+    answer costs no extra model call. Never raises.
     """
     try:
         df = parse_sql_response_to_dataframe(sql_response_from_db)
         if df is None or df.empty:
             logger.info("analyze_and_visualize: no tabular data — skip")
-            return None
+            return Visualization()
 
         # Decide before building a chart: a detail/listing question often has a
         # numeric column, but charting that one measure would silently discard
@@ -65,10 +90,10 @@ def analyze_and_visualize(
         )
         if decision is None:
             logger.info("analyze_and_visualize: render decision failed — skip")
-            return None
+            return Visualization()
         if decision.render_as != "chart":
             logger.info("analyze_and_visualize: complete result table is preferable")
-            return None
+            return Visualization(table_title=_clean_table_title(decision.table_title))
 
         viz_messages = [
             SystemMessage(content="You are a data visualization expert."),
@@ -86,7 +111,7 @@ def analyze_and_visualize(
         )
         if recommendation is None or not recommendation.plots:
             logger.info("analyze_and_visualize: no plot recommendations — skip")
-            return None
+            return Visualization()
 
         # The prompt already tells the model to use "kpi" for a single-row
         # result, but it doesn't always comply — so the exact same one-row
@@ -100,9 +125,9 @@ def analyze_and_visualize(
         specs = generate_chart_specs(df, recommendation.plots)
         if not specs:
             logger.info("analyze_and_visualize: no valid chart specs built — skip")
-            return None
+            return Visualization()
         # One primary chart only (avoid bar+line duplicates for the same data).
-        return specs[:1]
+        return Visualization(charts=specs[:1])
     except Exception as exc:  # noqa: BLE001 — soft-fail the whole viz step
         logger.error("analyze_and_visualize failed: %s", exc)
-        return None
+        return Visualization()

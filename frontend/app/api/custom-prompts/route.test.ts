@@ -9,12 +9,12 @@ const prompt = vi.hoisted(() => ({
 	findMany: vi.fn(),
 	findUnique: vi.fn(),
 	create: vi.fn(),
-	update: vi.fn(),
+	updateMany: vi.fn(),
 }));
 
 // Vitest runs without a config here, so nothing resolves the `@/` alias.
 vi.mock('@/lib/prisma', () => ({ getPrisma: () => ({ prompt }) }));
-vi.mock('@/lib/apiSelects', () => import('../../../lib/apiSelects'));
+vi.mock('@/lib/customPrompts', () => import('../../../lib/customPrompts'));
 vi.mock('@/auth/with-auth', () => ({ withPermission: () => (handler: unknown) => handler }));
 
 const url = 'http://localhost/api/custom-prompts';
@@ -52,14 +52,14 @@ describe('created_at', () => {
 	});
 
 	it('is left alone by an update, even one that sends it', async () => {
-		prompt.update.mockResolvedValue(row);
+		prompt.findUnique.mockResolvedValue({ ...row, content: 'before' });
+		prompt.updateMany.mockResolvedValue({ count: 1 });
 
 		const res = await PATCH(new Request(`${url}/a`, { method: 'PATCH', body }), ctx);
 
-		expect(prompt.update).toHaveBeenCalledWith({
-			where: { id: 'a' },
-			data: { content: 'A' },
-			select,
+		expect(prompt.updateMany).toHaveBeenCalledWith({
+			where: { id: 'a', content: 'before' },
+			data: { content: 'A', digests: {} },
 		});
 		expect(await res.json()).toEqual(row);
 	});
