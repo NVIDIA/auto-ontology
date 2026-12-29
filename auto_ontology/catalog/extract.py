@@ -87,7 +87,9 @@ def create_dataframe(connector: "SQLDatabase"):
     allow/deny regexes, see :mod:`auto_ontology.catalog.table_filter`) is applied
     here, before column-coverage validation — this is the single point every
     connector's relations pass through, so the filter behaves identically for
-    all of them.
+    all of them. Primary and foreign key rows are filtered by their source
+    table as well so constraints of excluded relations do not reach the catalog
+    write.
     """
     tables = connector.get_tables()
     columns = connector.get_columns()
@@ -95,12 +97,17 @@ def create_dataframe(connector: "SQLDatabase"):
     queries = connector.get_queries()
     pks = connector.get_pks()
     fks = connector.get_fks()
+    relation_filter = (
+        getattr(connector, "table_filter", None) or table_filter.TableFilter()
+    )
     tables, columns, views = table_filter.apply(
         tables,
         columns,
         views,
-        getattr(connector, "table_filter", None) or table_filter.TableFilter(),
+        relation_filter,
     )
+    pks = table_filter.filter_frame(pks, relation_filter)
+    fks = table_filter.filter_frame(fks, relation_filter)
     _validate_relation_column_coverage(tables, columns)
     return tables, columns, views, queries, pks, fks
 

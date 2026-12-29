@@ -19,14 +19,22 @@ from auto_ontology.catalog.table_filter import (
 )
 
 
-def _connector(tables: list[dict], columns: list[dict], **kwargs) -> SimpleNamespace:
+def _connector(
+    tables: list[dict],
+    columns: list[dict],
+    *,
+    queries: list[dict] | None = None,
+    pks: list[dict] | None = None,
+    fks: list[dict] | None = None,
+    **kwargs,
+) -> SimpleNamespace:
     return SimpleNamespace(
         get_tables=lambda: pd.DataFrame(tables),
         get_columns=lambda: pd.DataFrame(columns),
         get_views=lambda: pd.DataFrame(),
-        get_queries=lambda: pd.DataFrame(),
-        get_pks=lambda: pd.DataFrame(),
-        get_fks=lambda: pd.DataFrame(),
+        get_queries=lambda: pd.DataFrame(queries or []),
+        get_pks=lambda: pd.DataFrame(pks or []),
+        get_fks=lambda: pd.DataFrame(fks or []),
         **kwargs,
     )
 
@@ -94,6 +102,61 @@ def test_create_dataframe_applies_the_connectors_filter() -> None:
     # Columns must be filtered in lockstep, or the coverage check below would
     # see a described relation that is no longer listed.
     assert list(out_columns["table_name"]) == ["orders"]
+
+
+def test_create_dataframe_filters_constraints_by_source_table() -> None:
+    tables = [
+        {"table_schema": "public", "table_name": "orders"},
+        {"table_schema": "public", "table_name": "tmp_orders"},
+    ]
+    columns = [
+        {"table_schema": "public", "table_name": "orders", "column_name": "id"},
+        {"table_schema": "public", "table_name": "tmp_orders", "column_name": "id"},
+    ]
+    queries = [{"query_text": "SELECT 1"}]
+    pks = [
+        {
+            "table_schema": "public",
+            "table_name": "orders",
+            "column_name": "id",
+            "ordinal_position": 1,
+        },
+        {
+            "table_schema": "public",
+            "table_name": "tmp_orders",
+            "column_name": "id",
+            "ordinal_position": 1,
+        },
+    ]
+    fks = [
+        {
+            "table_schema": "public",
+            "table_name": "orders",
+            "column_name": "customer_id",
+        },
+        {
+            "table_schema": "public",
+            "table_name": "tmp_orders",
+            "column_name": "customer_id",
+        },
+    ]
+    connector = _connector(
+        tables,
+        columns,
+        queries=queries,
+        pks=pks,
+        fks=fks,
+        table_filter=TableFilter(
+            deny=from_connection({"table_deny_regex": "^tmp_"}).deny
+        ),
+    )
+
+    _, _, _, out_queries, out_pks, out_fks = create_dataframe(connector)
+
+    assert list(out_pks["table_name"]) == ["orders"]
+    assert list(out_fks["table_name"]) == ["orders"]
+    # A frame without table_name still passes through untouched.
+    assert out_queries.to_dict("records") == queries
 
 
 def test_create_dataframe_without_a_filter_is_unchanged() -> None:
