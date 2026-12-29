@@ -168,9 +168,9 @@ def test_a_locked_table_fails_the_call_instead_of_holding_it_up(
 
     with lock_tables():
         with pytest.raises(_STOPPED):
-            call(**arguments, timeout_s=0.05)
+            call(**arguments, until=time.monotonic() + 0.05)
 
-    call(**arguments, timeout_s=5)
+    call(**arguments, until=time.monotonic() + 5)
 
 
 @pytest.mark.parametrize("default", ["0", "5s"])
@@ -181,24 +181,37 @@ def test_the_limit_is_for_all_statements_together(
     monkeypatch.setenv("PGOPTIONS", f"-c transaction_timeout={default}")
 
     with pytest.raises(_STOPPED):
-        with conversation_dal._transaction(0.2) as conn:
+        with conversation_dal._transaction(time.monotonic() + 0.2) as conn:
             for _ in range(50):
                 conn.execute("SELECT pg_sleep(0.05)")
 
 
-def test_connecting_counts_towards_the_limit(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Or a turn could still be saved when nobody waits for it any more."""
-    connect = psycopg.connect
+@pytest.mark.parametrize("late", ["connect", "commit"])
+def test_nothing_is_saved_after_its_time(
+    lock_tables: Callable[[], Any], monkeypatch: pytest.MonkeyPatch, late: str
+) -> None:
+    """The limit in the database starts with the transaction, which may come late:
+    after a slow connect, or a slow answer to the commit just before it."""
+    owner = psycopg if late == "connect" else psycopg.Connection
+    on_time = getattr(owner, late)
 
-    def slow_connect(*args: Any, **kwargs: Any) -> Any:
-        time.sleep(0.4)
-        return connect(*args, **kwargs)
+    def answers_late(*args: Any, **kwargs: Any) -> Any:
+        answer = on_time(*args, **kwargs)
+        time.sleep(0.3)
+        return answer
 
-    monkeypatch.setattr(psycopg, "connect", slow_connect)
+    with monkeypatch.context() as patch:
+        patch.setattr(owner, late, answers_late)
+        with pytest.raises((TimeoutError, _STOPPED)):
+            conversation_dal.persist_assistant_result(
+                **_CONVERSATION, **_ANSWER, until=time.monotonic() + 0.2
+            )
 
-    with pytest.raises(_STOPPED):
-        with conversation_dal._transaction(0.5) as conn:
-            conn.execute("SELECT pg_sleep(0.3)")
+    with psycopg.connect(get_postgres_connection_string()) as conn:
+        roles = conn.execute(
+            f"SELECT role FROM {conversation_dal.FRONTEND_SCHEMA}.messages"
+        ).fetchall()
+    assert roles == [("user",)]
 
 
 def test_an_older_postgres_limits_each_statement(
@@ -207,5 +220,5 @@ def test_an_older_postgres_limits_each_statement(
     monkeypatch.setattr(psycopg.ConnectionInfo, "server_version", 160000)
 
     with pytest.raises(psycopg.errors.QueryCanceled):
-        with conversation_dal._transaction(0.05) as conn:
+        with conversation_dal._transaction(time.monotonic() + 0.05) as conn:
             conn.execute("SELECT pg_sleep(5)")

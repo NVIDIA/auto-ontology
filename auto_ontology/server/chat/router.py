@@ -267,14 +267,15 @@ class _Slot:
         left = self.time_left()
         return left is not None and left <= 0
 
-    def storage_timeout(self) -> float | None:
-        """``timeout_s`` for loading or saving the conversation.
+    def storage_until(self) -> float | None:
+        """``until`` for loading or saving the conversation.
 
-        The stream waits for both, so a stuck database must not hold it up for
-        longer than the question has left, or for a moment once that is gone.
+        The stream waits for both, so a stuck database must not hold it up past the
+        deadline, or for more than a moment once that has passed.
         """
-        left = self.time_left()
-        return None if left is None else max(left, _LATE_SAVE_S)
+        if self.deadline_at is None:
+            return None
+        return max(self.deadline_at, time.monotonic() + _LATE_SAVE_S)
 
 
 # Keyed by authenticated user + conversation_id (or a per-request unique key
@@ -369,20 +370,20 @@ async def _watch_disconnect(http_request: Request, slot: _Slot) -> None:
         await asyncio.sleep(_DISCONNECT_POLL_S)
 
 
-def _wait_at_most(seconds: float | None, what: str, work: Callable[[], None]) -> None:
-    """Run *work* and wait for it, but go on without it after *seconds*.
+def _wait_until(until: float | None, what: str, work: Callable[[], None]) -> None:
+    """Run *work* and wait for it, but go on without it at *until*.
 
-    What runs in this process cannot be killed the way a worker is, whether it is
-    a model call or a database that has stopped answering. So *work* gets a thread
-    of its own, which is left behind when time is up. ``None`` runs it here, for as
-    long as it takes.
+    That is a reading of ``time.monotonic()``. What runs in this process cannot be
+    killed the way a worker is, whether it is a model call or a database that has
+    stopped answering. So *work* gets a thread of its own, which is left behind when
+    time is up. ``None`` runs it here, for as long as it takes.
     """
-    if seconds is None:
+    if until is None:
         work()
         return
     thread = threading.Thread(target=work, daemon=True)
     thread.start()
-    thread.join(seconds)
+    thread.join(max(0.0, until - time.monotonic()))
     if thread.is_alive():
         logger.warning("Out of time: went on without %s", what)
 
@@ -394,8 +395,7 @@ def _charts_before_deadline(slot: _Slot, **kwargs: Any) -> Visualization:
     is up may still finish, but no other starts.
     """
     visualization = Visualization()
-    left = slot.time_left()
-    if left is not None and left <= 0:
+    if slot.out_of_time():
         return visualization
 
     def run() -> None:
@@ -410,7 +410,7 @@ def _charts_before_deadline(slot: _Slot, **kwargs: Any) -> Visualization:
         except Exception:  # noqa: BLE001 — charts are best-effort
             logger.exception("Chart generation failed")
 
-    _wait_at_most(left, "the chart", run)
+    _wait_until(slot.deadline_at, "the chart", run)
     return visualization
 
 
@@ -459,7 +459,7 @@ def _build_charts_event(slot: _Slot, answer: dict[str, Any]) -> dict[str, Any] |
     if slot.cancelled.is_set():
         return None
 
-    timeout_s = slot.storage_timeout()
+    until = slot.storage_until()
 
     def save() -> None:
         try:
@@ -468,12 +468,12 @@ def _build_charts_event(slot: _Slot, answer: dict[str, Any]) -> dict[str, Any] |
                 user_id=slot.user_id,
                 content=content,
                 sql_response=sql_response,
-                timeout_s=timeout_s,
+                until=until,
             )
         except Exception:  # noqa: BLE001 — persistence must not break SSE
             logger.exception("Failed to persist chart/result message")
 
-    _wait_at_most(timeout_s, "saving the chart or table", save)
+    _wait_until(until, "saving the chart or table", save)
     return {"type": "charts", "content": content, "sql_response": sql_response}
 
 
@@ -517,7 +517,7 @@ def _pump(slot: _Slot) -> None:
         if not response and not sql_code:
             return
 
-        timeout_s = slot.storage_timeout()
+        until = slot.storage_until()
         # Before it is done, so that one left behind is not followed by another.
         persisted = True
 
@@ -532,7 +532,7 @@ def _pump(slot: _Slot) -> None:
                         response=response,
                         sql_code=sql_code,
                         target_db=target_db,
-                        timeout_s=timeout_s,
+                        until=until,
                     )
                 else:
                     persist_analytics_result(
@@ -541,13 +541,13 @@ def _pump(slot: _Slot) -> None:
                         response=response,
                         sql_code=sql_code,
                         target_db=target_db,
-                        timeout_s=timeout_s,
+                        until=until,
                     )
             except Exception:  # noqa: BLE001 — persistence must not break SSE
                 persisted = False
                 logger.exception("Failed to persist assistant conversation turn")
 
-        _wait_at_most(timeout_s, "saving the turn", save)
+        _wait_until(until, "saving the turn", save)
 
     def time_out() -> None:
         if slot.cancelled.is_set():
@@ -795,7 +795,7 @@ async def chat_completions(
                 user_id=user_id,
                 question=request.question,
                 source=http_request.headers.get("x-auto-ontology-source") or "api",
-                timeout_s=slot.storage_timeout(),
+                until=slot.storage_until(),
             )
         except ConversationAccessError as exc:
             _release(slot)
@@ -825,7 +825,7 @@ async def chat_completions(
                 user_id=user_id,
                 question=request.question,
                 source=http_request.headers.get("x-auto-ontology-source") or "api",
-                timeout_s=slot.storage_timeout(),
+                until=slot.storage_until(),
             )
         except Exception:  # noqa: BLE001 — analytics is best-effort
             logger.exception("Failed to create stateless conversation analytics")

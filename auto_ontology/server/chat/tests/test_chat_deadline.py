@@ -318,23 +318,23 @@ def test_a_worker_lost_at_the_deadline_is_a_timeout(
 
 
 @pytest.mark.parametrize(
-    ("script", "deadline_s", "timeouts"),
+    ("script", "deadline_s", "until"),
     [
         # An answer is saved in two steps, its table being the second.
-        ([(2, RESULT)], 8.0, [6.0, 6.0]),
-        ([(7.5, RESULT)], 8.0, [1.0, 1.0]),
-        ([(9, None)], 8.0, [1.0]),
+        ([(2, RESULT)], 8.0, [1008.0, 1008.0]),
+        ([(7.5, RESULT)], 8.0, [1008.5, 1008.5]),
+        ([(9, None)], 8.0, [1010.0]),
         ([(9, RESULT)], None, [None, None]),
     ],
 )
 @pytest.mark.parametrize("stateless", [False, True])
-def test_a_turn_is_saved_in_the_time_left_or_a_moment(
+def test_a_turn_is_saved_by_the_deadline_or_within_a_moment(
     clock: _Clock,
     persisted: list[dict[str, Any]],
     pool: _Pool,
     script: list[tuple[float, Any]],
     deadline_s: float | None,
-    timeouts: list[float | None],
+    until: list[float | None],
     stateless: bool,
 ) -> None:
     """The stream waits for it, so a stuck database must not hold it up."""
@@ -342,11 +342,11 @@ def test_a_turn_is_saved_in_the_time_left_or_a_moment(
     if stateless:
         # Without a conversation there is no table to save.
         slot.conversation_id = None
-        timeouts = timeouts[:1]
+        until = until[:1]
 
     router._pump(slot)
 
-    assert [turn["timeout_s"] for turn in persisted] == timeouts
+    assert [turn["until"] for turn in persisted] == until
 
 
 @pytest.mark.parametrize(
@@ -789,10 +789,10 @@ def test_a_database_stuck_during_setup_holds_nothing_up(
 ) -> None:
     worker = _Worker(clock, [(0, RESULT)])
     pool.workers = [worker]
-    timeouts: list[float] = []
+    moments: list[float] = []
 
-    def stuck(*, timeout_s: float, **_kwargs: Any) -> None:
-        timeouts.append(timeout_s)
+    def stuck(*, until: float, **_kwargs: Any) -> None:
+        moments.append(until)
         clock.now += 3
         raise TimeoutError
 
@@ -805,7 +805,7 @@ def test_a_database_stuck_during_setup_holds_nothing_up(
     )
 
     assert response.status_code == status
-    assert timeouts == [8.0]
+    assert moments == [1008.0]
     assert [asked["deadline_s"] for asked in worker.submitted] == [5.0] * (
         status == 200
     )

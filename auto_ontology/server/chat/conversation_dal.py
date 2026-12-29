@@ -4,10 +4,11 @@
 
 """Postgres persistence and bounded history loading for chat conversations.
 
-Every function that opens a connection takes ``timeout_s``. That long after the
-call its transaction is stopped, even while it waits for a lock. A question with a
-deadline passes it, so that a stuck database fails the call instead of holding the
-question up. ``None`` waits for as long as it takes.
+Every function that opens a connection takes ``until``, a reading of
+``time.monotonic()``. After that nothing is saved any more, and a statement that is
+still running, or waiting for a lock, is stopped. A question with a deadline passes
+it, so that a stuck database fails the call instead of holding the question up.
+``None`` waits for as long as it takes.
 """
 
 from __future__ import annotations
@@ -56,13 +57,10 @@ class PreparedConversation:
 
 
 @contextmanager
-def _transaction(timeout_s: float | None) -> Iterator[psycopg.Connection]:
-    called = time.monotonic()
+def _transaction(until: float | None) -> Iterator[psycopg.Connection]:
     with psycopg.connect(get_postgres_connection_string(), connect_timeout=3) as conn:
-        if timeout_s is not None:
-            # Connecting counts too: once the time is up the caller has gone on, and a
-            # turn saved after that could end up behind the next question.
-            left = timeout_s - (time.monotonic() - called)
+        if until is not None:
+            left_ms = math.ceil((until - time.monotonic()) * 1000)
             # An older Postgres can only limit each statement by itself.
             limit = (
                 "transaction_timeout"
@@ -72,12 +70,16 @@ def _transaction(timeout_s: float | None) -> Iterator[psycopg.Connection]:
             conn.execute(
                 "SELECT set_config(%s, %s, false)",
                 # Not 0, which Postgres takes for no limit.
-                (limit, f"{max(1, math.ceil(left * 1000))}ms"),
+                (limit, f"{max(1, left_ms)}ms"),
             )
             # A transaction keeps the limit it started with, and this one may have
             # started with a default of the database. The next one gets ours.
             conn.commit()
         yield conn
+        # Postgres counts from the start of the transaction, which may have come late.
+        # The caller has gone on by now, and the turn could end up behind the next one.
+        if until is not None and time.monotonic() > until:
+            raise TimeoutError("Too late to save the conversation.")
 
 
 def _is_context_assistant(row: dict) -> bool:
@@ -131,13 +133,13 @@ def prepare_conversation(
     user_id: str,
     question: str,
     source: str,
-    timeout_s: float | None = None,
+    until: float | None = None,
 ) -> PreparedConversation:
     """Verify/create a conversation, load prior turns, then persist the user turn."""
 
     conversation_str = str(conversation_id)
     analytics_id = str(uuid.uuid4())
-    with _transaction(timeout_s) as conn:
+    with _transaction(until) as conn:
         with conn.cursor(row_factory=dict_row) as cur:
             cur.execute(
                 f"""
@@ -201,7 +203,7 @@ def persist_assistant_result(
     response: str,
     sql_code: str | None,
     target_db: str | None = None,
-    timeout_s: float | None = None,
+    until: float | None = None,
 ) -> None:
     """Persist one final assistant turn and complete its analytics row.
 
@@ -211,7 +213,7 @@ def persist_assistant_result(
     """
 
     conversation_str = str(conversation_id)
-    with _transaction(timeout_s) as conn:
+    with _transaction(until) as conn:
         with conn.cursor() as cur:
             cur.execute(
                 f"SELECT 1 FROM {FRONTEND_SCHEMA}.conversations WHERE id = %s AND user_id = %s",
@@ -247,7 +249,7 @@ def persist_result_message(
     user_id: str,
     content: str,
     sql_response: str | None,
-    timeout_s: float | None = None,
+    until: float | None = None,
 ) -> None:
     """Persist the chart/table bubble ("Message 2") for a completed turn.
 
@@ -258,7 +260,7 @@ def persist_result_message(
     """
 
     conversation_str = str(conversation_id)
-    with _transaction(timeout_s) as conn:
+    with _transaction(until) as conn:
         with conn.cursor() as cur:
             cur.execute(
                 f"SELECT 1 FROM {FRONTEND_SCHEMA}.conversations "
@@ -283,12 +285,12 @@ def persist_result_message(
 
 
 def create_stateless_analytics(
-    *, user_id: str, question: str, source: str, timeout_s: float | None = None
+    *, user_id: str, question: str, source: str, until: float | None = None
 ) -> str:
     """Create analytics for an authenticated one-shot request."""
 
     analytics_id = str(uuid.uuid4())
-    with _transaction(timeout_s) as conn:
+    with _transaction(until) as conn:
         with conn.cursor() as cur:
             cur.execute(
                 f"""
@@ -308,14 +310,14 @@ def persist_analytics_result(
     response: str,
     sql_code: str | None,
     target_db: str | None = None,
-    timeout_s: float | None = None,
+    until: float | None = None,
 ) -> None:
     """Complete an analytics row for a stateless authenticated request.
 
     *target_db* follows :func:`persist_assistant_result`.
     """
 
-    with _transaction(timeout_s) as conn:
+    with _transaction(until) as conn:
         with conn.cursor() as cur:
             cur.execute(
                 f"""
