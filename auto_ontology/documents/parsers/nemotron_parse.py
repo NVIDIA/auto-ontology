@@ -629,10 +629,13 @@ _BARE_LESS_THAN = re.compile(
     re.IGNORECASE,
 )
 # A header row, the row of dashes that makes it a table, and the rows after it.
+# Each has a bar somewhere; the ones at its two ends can be left out. Looking
+# ahead for it keeps the time linear on a line that is all bars.
 _PIPE_TABLE = re.compile(
-    r"^[ \t]*\|.*\n"
-    r"[ \t]*\|[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*$"
-    r"(?:\n[ \t]*\|.*)*",
+    r"^(?=.*(?<!\\)\|).*\n"
+    r"(?=.*\|)[ \t]*(?:\|[ \t]*)?:?-+:?[ \t]*"
+    r"(?:\|[ \t]*:?-+:?[ \t]*)*+(?:\|[ \t]*)?$"
+    r"(?:\n(?=.*(?<!\\)\|).*)*",
     re.MULTILINE,
 )
 # A bar between two cells, unless it is escaped.
@@ -735,8 +738,12 @@ def _pipe_rows(source: str) -> list[list[str]]:
     rows = []
     for line in lines:
         cells = [" ".join(cell.split()) for cell in _CELL_EDGE.split(line.strip())]
-        # What is before the first edge, and after one that closes the row.
-        rows.append(cells[1:-1] if len(cells) > 2 and not cells[-1] else cells[1:])
+        # Nothing is before an edge that opens the row, or after one that closes it.
+        if len(cells) > 1 and not cells[0]:
+            del cells[0]
+        if len(cells) > 1 and not cells[-1]:
+            del cells[-1]
+        rows.append(cells)
     width = max(map(len, rows))
     if width * len(rows) > _MAX_TABLE_CHARS:
         raise ValueError("too large")
@@ -818,6 +825,16 @@ def _rows(body: str) -> list[list[str]]:
                 size += len(row[-1]) + 1
                 if size > _MAX_TABLE_CHARS:
                     raise ValueError("too large")
+        # A row may end before the cells that are covered from above.
+        last = max((c for c, (left, _) in covered.items() if left), default=-1)
+        for column in range(len(row), last + 1):
+            left, above = covered.get(column, (0, ""))
+            row.append(above if left else "")
+            if left:
+                below[column] = (left - 1, above)
+            size += len(row[-1]) + 1
+            if size > _MAX_TABLE_CHARS:
+                raise ValueError("too large")
         covered = below
         if any(row):
             rows.append(row)

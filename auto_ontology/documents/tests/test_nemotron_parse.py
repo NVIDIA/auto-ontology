@@ -557,6 +557,25 @@ def test_merged_cells_repeat_their_text() -> None:
 
 
 @pytest.mark.parametrize(
+    ("body", "rows"),
+    [
+        (
+            "{cc}Item & Region\\\\ A & \\multirow{2}{*}{North}\\\\ B\\\\ C\\\\",
+            [["Item", "Region"], ["A", "North"], ["B", "North"], ["C", ""]],
+        ),
+        (
+            "{ccc}x & y & \\multirow{3}{*}{z}\\\\ a\\\\ b & c\\\\",
+            [["x", "y", "z"], ["a", "", "z"], ["b", "c", "z"]],
+        ),
+    ],
+)
+def test_a_merged_cell_covers_a_row_that_ends_before_it(
+    body: str, rows: list[list[str]]
+) -> None:
+    assert _grid(f"\\begin{{tabular}}{body}\\end{{tabular}}") == rows
+
+
+@pytest.mark.parametrize(
     "body",
     [
         "{cc}\n\\multicolumn{999999999}{c}{x}\\\\\n",
@@ -703,10 +722,21 @@ def test_a_markdown_table_is_found_below_its_caption() -> None:
         "|a|b|\n|-|-|\n|1|2|",
         "| a | b\n| --- | ---\n| 1 | 2",
         "|  | a   | b |\n| --- | --- | --- |\n|  | 1 | 2 |",
+        "a | b\n--- | ---\n1 | 2",
+        "a | b\n:-- | --:\n| 1 | 2 |",
+        "| a | b |\n|---|---|\n1 | 2",
     ],
 )
 def test_a_markdown_table_is_always_written_the_same_way(source: str) -> None:
     assert _only("Table", source).text == "| a | b |\n| --- | --- |\n| 1 | 2 |"
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["Terms\n---\nPay within 30 days", "a | b\n---\nc", "a \\| b\n--- | ---\nc"],
+)
+def test_a_line_over_dashes_is_not_a_table(text: str) -> None:
+    assert _only("Table", text) == Element(ElementKind.PARAGRAPH, text, Locator())
 
 
 def test_rewriting_a_markdown_table_keeps_every_cell() -> None:
