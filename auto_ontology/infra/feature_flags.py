@@ -145,9 +145,6 @@ def _read_env_flag(name: str) -> bool | None:
 PII_DETECTION_ENABLED_KEY = "pii_detection_enabled"
 
 CONVERSATION_BRIEFING_ENABLED_KEY = "conversation_briefing_enabled"
-CONVERSATION_STANDING_REQUESTS_ENABLED_KEY = "conversation_standing_requests_enabled"
-CONVERSATION_SUMMARY_COVERAGE_ENABLED_KEY = "conversation_summary_coverage_enabled"
-CONVERSATION_ANSWER_SHAPE_ENABLED_KEY = "conversation_answer_shape_enabled"
 
 # Whether the chat agent searches conversation memory, and whether graph
 # building checks its edges back against the turns they came from.
@@ -238,42 +235,6 @@ def is_conversation_briefing_enabled() -> bool:
     graph build also stops writing the notes, which saves their model calls.
     """
     return is_flag_enabled(CONVERSATION_BRIEFING_ENABLED_KEY)
-
-
-def is_conversation_standing_requests_enabled() -> bool:
-    """Whether an episode that searches conversations sees the user's requests.
-
-    Every preference the graph holds, in the system prompt, because a request
-    about how to answer shares no words with the questions it governs and a
-    search never returns it. On by its registry default for the reason the
-    briefing is: an episode that does not search conversations never sees it.
-    """
-    return is_flag_enabled(CONVERSATION_STANDING_REQUESTS_ENABLED_KEY)
-
-
-def is_conversation_summary_coverage_enabled() -> bool:
-    """Whether a summary of past conversations covers every topic it can see.
-
-    On, reading the notes without dates returns the detailed notes for the
-    whole conversation, a summary submitted soon after them is sent back once
-    to search what they show, the reading rules ask for every topic with its
-    reasons, and an answer written as text on the last turn is kept. On by
-    its registry default; a summary reads several times the context it would
-    otherwise.
-    """
-    return is_flag_enabled(CONVERSATION_SUMMARY_COVERAGE_ENABLED_KEY)
-
-
-def is_conversation_answer_shape_enabled() -> bool:
-    """Whether answers about past conversations follow the shape rules.
-
-    On, a list of a set number of things in order spans the whole
-    conversation and stops at the number asked for. On by its registry
-    default: on BEAM 100K it moved event ordering from 0.71 to 0.78-0.81
-    under Mastra's judge and from 0.78 to 0.82 under BEAM's, with no ability
-    falling beyond what a second answer run moves on its own.
-    """
-    return is_flag_enabled(CONVERSATION_ANSWER_SHAPE_ENABLED_KEY)
 
 
 def read_configuration_int(

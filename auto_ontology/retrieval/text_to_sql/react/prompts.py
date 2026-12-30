@@ -80,7 +80,7 @@ was confirmed, adopted or completed unless the transcript says so.
 - None of this changes what to do when a search finds nothing. If the \
 transcript does not hold something, say so."""
 
-#: Added to :data:`_CONVERSATION_READING` when the summary-coverage flag is on.
+#: Added to :data:`_CONVERSATION_READING` with the conversation briefing.
 _SUMMARY_COVERAGE = """\
 - When the question asks for a summary of how something went or developed, \
 use the aspects the question names as headings. Every topic the notes show \
@@ -90,12 +90,10 @@ each, say how it started, what changed and where it ended up, and give the \
 reason with each step: X, because Y; Y led to Z.
 """
 
-#: Added to :data:`_CONVERSATION_READING` when the answer-shape flag is on.
+#: Added to :data:`_CONVERSATION_READING` with the conversation briefing.
 #:
 #: Asked for N topics in order, the agent took three from the first session
-#: and ran out of room for the rest of the conversation. Rules for counts and
-#: for missing details were measured beside this one on BEAM 100K and cost
-#: abstention and instruction following what they gained.
+#: and ran out of room for the rest of the conversation.
 _ANSWER_SHAPE = """\
 - When asked for a set number of things in the order they came up, call \
 outline_conversations first. Divide the conversation from its first session to \
@@ -104,9 +102,9 @@ list covers the whole conversation. Name exactly that many items and no more, \
 not even in a closing remark.
 """
 
-#: Sent back once in place of a submission made soon after reading the session
-#: notes, with the summary-coverage flag on. Summaries that read the notes
-#: searched about twice and left out whole parts the notes showed.
+#: Sent back once in place of a prose answer made soon after reading the
+#: whole session notes. Summaries that read the notes searched about twice and
+#: left out whole parts the notes showed.
 NOTES_COVERAGE_REMINDER = """\
 Not submitted yet. You read the session notes and searched only a little \
 since. Search each main part the notes show that you have not searched yet, \

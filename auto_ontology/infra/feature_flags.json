@@ -175,30 +175,6 @@
       "category": "Conversations - retrieval",
       "default": true,
       "description": "Writes dated notes on each past conversation when its memory is built, and lets the agent list its subjects, outline and notes before searching it."
-    },
-    {
-      "key": "conversation_standing_requests_enabled",
-      "name": "Conversation Standing Requests",
-      "group": "Conversation Memory",
-      "category": "Conversations - retrieval",
-      "default": true,
-      "description": "Shows the agent every request and preference the user stated in past conversations, so one like a date format applies without being searched for."
-    },
-    {
-      "key": "conversation_summary_coverage_enabled",
-      "name": "Conversation Summary Coverage",
-      "group": "Conversation Memory",
-      "category": "Conversations - retrieval",
-      "default": true,
-      "description": "A summary of past conversations reads the detailed notes for the whole conversation, searches what they show before answering, and covers every topic they show with the reason for each step."
-    },
-    {
-      "key": "conversation_answer_shape_enabled",
-      "name": "Conversation Answer Shape",
-      "group": "Conversation Memory",
-      "category": "Conversations - retrieval",
-      "default": true,
-      "description": "A list of a set number of things in the order they came up covers the whole conversation and stops at the number asked for."
     }
   ]
 }

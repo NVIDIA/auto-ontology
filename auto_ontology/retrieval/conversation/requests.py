@@ -7,12 +7,14 @@
 "Always format dates as MM/DD/YYYY when I ask about scheduling" is extracted
 into the graph as a ``preference`` node, and a search never returns it: the
 question is about a meeting, the request is about date formats, and the two
-share no words. On BEAM 100K every instruction-following miss of this kind had
-the request sitting in the graph and absent from every observation.
+share no words, so the request sits in the graph and never reaches the
+answer.
 
-So these are not searched for. Every preference of the database goes into the
+So these are not searched for. Every preference of the memory goes into the
 system prompt, and the model applies the ones whose condition fits the
-question. The list is short -- about fifteen sentences a transcript -- and its
+question. Not from Slack transcripts: a request is said to the agent, and a
+Slack channel is people talking to each other, so what one member asks of
+another stays a fact to search for rather than an instruction to the agent. The list is short -- about fifteen sentences a transcript -- and its
 cost is paid on every question, which is the price of a request that has to
 hold whether or not anyone thinks to look for it.
 
@@ -25,10 +27,11 @@ admits no evidence the cutoff excludes.
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from sqlalchemy import any_, literal, select
+from sqlalchemy import any_, exists, literal, select
 
 from auto_ontology.conversations.store import (
     Memory,
@@ -38,6 +41,7 @@ from auto_ontology.conversations.store import (
     transcript_column,
 )
 from auto_ontology.dal import schema as s
+from auto_ontology.dal.schema import ConversationOrigin
 from auto_ontology.dal.session import store
 
 logger = logging.getLogger(__name__)
@@ -52,7 +56,14 @@ def standing_requests(database_name: Memory, *, owner: Owner) -> list[dict[str, 
     and an episode that can still search must not die because it could not
     be built.
     """
-    n, db = s.conversation_node, s.catalog_database
+    n, db, upload = s.conversation_node, s.catalog_database, s.conversation_upload
+    from_slack = exists(
+        select(upload.c.id).where(
+            upload.c.database_id == n.c.database_id,
+            upload.c.conversation_id == n.c.conversation_id,
+            upload.c.origin == ConversationOrigin.SLACK.value,
+        )
+    )
     query = in_memory(
         select(
             transcript_column(database_name, n.c.conversation_id).label(
@@ -62,7 +73,11 @@ def standing_requests(database_name: Memory, *, owner: Owner) -> list[dict[str, 
             n.c.turn_indexes,
         )
         .select_from(n.join(db, db.c.id == n.c.database_id))
-        .where(literal("preference") == any_(n.c.kinds), owned_by(owner, n)),
+        .where(
+            literal("preference") == any_(n.c.kinds),
+            owned_by(owner, n),
+            ~from_slack,
+        ),
         database_name,
     )
     try:
@@ -73,32 +88,47 @@ def standing_requests(database_name: Memory, *, owner: Owner) -> list[dict[str, 
     return sorted(rows, key=_first_said)
 
 
-def _first_said(row: Mapping[str, Any]) -> tuple[str, int]:
+def _first_said(row: Mapping[str, Any]) -> tuple[list[str | int], int]:
+    """Transcript, then the turn it was first said in.
+
+    The transcript's name compares its numbers as numbers, so ``session_2``
+    comes before ``session_10``.
+    """
     turns = row.get("turn_indexes") or []
-    return str(row.get("conversation_id") or ""), min(turns) if turns else -1
+    name = str(row.get("conversation_id") or "")
+    parts: list[str | int] = [
+        int(part) if part.isdigit() else part for part in re.split(r"(\d+)", name)
+    ]
+    return [(0, p) if isinstance(p, int) else (1, p) for p in parts], (
+        min(turns) if turns else -1
+    )
 
 
 def format_standing_requests(
     rows: Sequence[Mapping[str, Any]], heading: str, limit: int
 ) -> str:
-    """*rows* under *heading*, one line each, in at most *limit* characters.
+    """*rows*, in the order said, under *heading*, one line each, in at most *limit* characters.
 
-    Cut at a whole line rather than mid-sentence: half a request is a
+    Over the limit the oldest go: a later request often replaces an earlier
+    one. Cut at a whole line rather than mid-sentence: half a request is a
     different request.
     """
     lines: list[str] = []
     size = len(heading)
-    for row in rows:
+    several = len({row.get("conversation_id") for row in rows}) > 1
+    for row in reversed(rows):
         text = " ".join(str(row.get("description") or "").split())
         if not text:
             continue
         turns = row.get("turn_indexes") or []
-        line = f"- {text} (turn {min(turns)})" if turns else f"- {text}"
+        said = [f"conversation {row.get('conversation_id')}"] if several else []
+        said += [f"turn {min(turns)}"] if turns else []
+        line = f"- {text} ({', '.join(said)})" if said else f"- {text}"
         if size + len(line) + 1 > limit:
             break
         lines.append(line)
         size += len(line) + 1
-    return f"{heading}\n" + "\n".join(lines) if lines else ""
+    return f"{heading}\n" + "\n".join(reversed(lines)) if lines else ""
 
 
 def standing_requests_section(
