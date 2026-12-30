@@ -10,6 +10,7 @@ import { ConnectionType } from '../../enums/connection';
 // default, and a pasted URL is its host for the connectors that take one.
 const DEFAULT_PORTS: Partial<Record<ConnectionType, string>> = {
 	[ConnectionType.POSTGRESQL]: '5432',
+	[ConnectionType.REDSHIFT]: '5439',
 	[ConnectionType.MYSQL]: '3306',
 	[ConnectionType.ORACLE]: '1521',
 	[ConnectionType.HEAVYDB]: '6274',
@@ -63,6 +64,7 @@ export const effectiveSetting = (
 			return DEFAULT_PORTS[type] ?? '';
 		}
 		if (key === 'protocol' && type === ConnectionType.HEAVYDB) return 'binary';
+		if (key === 'ssl_mode' && type === ConnectionType.REDSHIFT) return 'require';
 		return '';
 	}
 	if (key === 'host') {

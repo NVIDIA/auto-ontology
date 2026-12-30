@@ -341,6 +341,17 @@ def _clickhouse_connection(**changes: object) -> dict[str, object]:
     }
 
 
+def _redshift_connection(**changes: object) -> dict[str, object]:
+    return {
+        "type": "redshift",
+        "host": "cluster.example.us-east-1.redshift.amazonaws.com",
+        "user": "svc",
+        "password": "secret",
+        "database": "dev",
+        **changes,
+    }
+
+
 def _postgres_connection(**changes: object) -> dict[str, object]:
     return {
         "type": "postgresql",
@@ -447,6 +458,11 @@ def _presto_connection(**changes: object) -> dict[str, object]:
             _clickhouse_connection(host="ch.example.com:9440"),
             _clickhouse_connection(host="ch.example.com:9440"),
         ),
+        # Redshift's form fills in its default port and SSL mode.
+        (
+            _redshift_connection(),
+            _redshift_connection(port="5439", ssl_mode="require"),
+        ),
     ],
 )
 def test_stored_secret_is_reused_when_only_defaults_or_scope_differ(
@@ -486,6 +502,11 @@ def test_stored_secret_is_reused_when_only_defaults_or_scope_differ(
         (_postgres_connection(port="5432"), {"port": "5433"}),
         ({**_fabric_connection(), "token_auth": "true"}, {"token_auth": "false"}),
         (_fabric_connection(), {"include_query_history": "true"}),
+        (_redshift_connection(), {"port": "5440"}),
+        (_redshift_connection(), {"ssl_mode": "verify-full"}),
+        # Redshift's SSL default is not Postgres's: a Postgres row that gains
+        # "require" has changed (its own default is "prefer").
+        (_postgres_connection(), {"ssl_mode": "require"}),
         (_databricks_connection(), {"host": "https://other.databricks.com/"}),
         (
             {

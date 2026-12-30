@@ -38,15 +38,16 @@ Where the credentials live depends on whether Vault is configured:
 A comma- or newline-separated list of connection URLs supplied at deploy time
 (`.env` for Docker Compose, `--set connectionStrings=...` for Helm). It carries
 no table filters. Some connectors honor a schema scope in the URL during
-ingestion: PostgreSQL with `?schemas=schema1,schema2`, and Snowflake, Trino,
-BigQuery and Athena with `?schema=...`. `GET /api/connections/source` reports
-whether it is set.
+ingestion: PostgreSQL and Redshift with `?schemas=schema1,schema2`, and
+Snowflake, Trino, BigQuery and Athena with `?schema=...`.
+`GET /api/connections/source` reports whether it is set.
 
 The URL scheme selects the connector:
 
 | Engine        | Scheme                      | Add in the UI |
 | ------------- | --------------------------- | :-----------: |
 | PostgreSQL    | `postgresql://`, `postgres://` | yes        |
+| Amazon Redshift | `redshift://`             | yes           |
 | MySQL         | `mysql://`                  | yes           |
 | Oracle        | `oracle://`                 | yes           |
 | Databricks    | `databricks://`             | yes           |
@@ -336,6 +337,50 @@ that ingestion or remove SQL and embeddings already stored.
 Query Insights requires Contributor or higher. Under Viewer, ingestion logs
 one warning and continues without history. Authentication and connection
 failures still fail ingestion.
+
+### Amazon Redshift
+
+`redshift://user:password@host:5439/database`, for a provisioned cluster or a
+Serverless workgroup endpoint. Other query parameters go to libpq unchanged,
+except `schemas=schema1,schema2`, the ingestion allowlist. Without `sslmode` the
+connection uses `sslmode=require` (encrypted, certificate not checked). An
+`sslmode` that allows plaintext (`disable`, `allow`, `prefer`) is refused, since
+the password would travel unencrypted. Set
+`?sslmode=verify-full&sslrootcert=system` to check the certificate and host name
+against the system CA store, or pick the SSL mode in the connection form
+(Require or Verify full; libpq accepts `sslrootcert=system` only with
+`verify-full`). `verify-full` needs the cluster endpoint as the host: a private
+IP or VPC endpoint fails the host-name check. psycopg's binary package brings its
+own OpenSSL with an empty default CA store; the container image sets
+`SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt` for it, and outside the image
+`SSL_CERT_FILE` must point at a CA bundle (for example the OS one) or every
+`verify-full` connection fails with "certificate verify failed". The connector is the Postgres one
+with Redshift's differences:
+
+- SQL is generated and checked as the `redshift` dialect, and the agent gets
+  Redshift-specific rules (no `FILTER`, `DISTINCT ON` or `STRING_AGG`; integer
+  `AVG` and division truncate).
+- Late-binding views (`WITH NO SCHEMA BINDING`) have no columns in
+  `pg_attribute`; their columns are read from `svv_columns`. A view whose
+  source is gone or unreadable is left out of the catalog.
+- Query history comes from `sys_query_history`: successful `SELECT` statements
+  run in the connected database in the last 24 hours, newest first, at most
+  10,000. The user sees only its
+  own queries unless it has the `sys:monitor` role or is a superuser.
+- Primary and foreign keys are read as declared. Redshift does not enforce
+  them, so they are only as accurate as the DDL.
+- A statement cancelled by the query timeout reports "Query cancelled on user's
+  request", the same words as a cancel by an administrator or a WLM query
+  monitoring rule. It counts as the timeout only once the timeout has run out;
+  an earlier cancel is reported as it is.
+
+Connect with a user that has `USAGE` on the schemas and `SELECT` on the tables
+to catalogue. In the UI, select schemas after testing the connection; leave the
+selection empty to ingest every schema. External (Spectrum) schemas are not
+catalogued, and the schema list leaves them out.
+
+A Redshift connection previously added as `postgresql://` keeps working
+through the Postgres connector, without the differences above.
 
 ### Oracle
 

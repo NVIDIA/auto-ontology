@@ -30,6 +30,7 @@ from auto_ontology.connectors.odbc import ODBCDatabase
 from auto_ontology.connectors.oracle import OracleDatabase
 from auto_ontology.connectors.postgres import PostgresDatabase
 from auto_ontology.connectors.presto import PrestoDatabase
+from auto_ontology.connectors.redshift import RedshiftDatabase
 from auto_ontology.connectors.snowflake import SnowflakeDatabase
 from auto_ontology.connectors.sqlite import SQLiteDatabase
 from auto_ontology.connectors.trino import TrinoDatabase
@@ -52,6 +53,7 @@ logger = logging.getLogger(__name__)
 CONNECTOR_REGISTRY: dict[str, type[SQLDatabase]] = {
     "postgres": PostgresDatabase,
     "postgresql": PostgresDatabase,
+    "redshift": RedshiftDatabase,
     "mysql": MySQLDatabase,
     "oracle": OracleDatabase,
     "databricks": DatabricksDatabase,
@@ -284,8 +286,8 @@ def create_connector(
 
     *schemas* is an optional ingestion allowlist. It is only honoured by
     connectors that support schema filtering (currently Databricks, Snowflake,
-    Kyuubi, Trino, PrestoDB, BigQuery, Athena, PostgreSQL, Fabric, Oracle, and
-    ODBC); for others it is ignored so their behaviour is unchanged.
+    Kyuubi, Trino, PrestoDB, BigQuery, Athena, PostgreSQL, Redshift, Fabric, Oracle,
+    and ODBC); for others it is ignored so their behaviour is unchanged.
 
     *table_filter* is the connection's regex allow/deny pair. Unlike *schemas*
     it applies to every connector, because it is enforced centrally in
@@ -321,6 +323,7 @@ def create_connector(
             BigQueryDatabase,
             AthenaDatabase,
             PostgresDatabase,
+            RedshiftDatabase,
             FabricDatabase,
             OracleDatabase,
             ODBCDatabase,
@@ -447,8 +450,8 @@ def get_connectors() -> list[SQLDatabase]:
 
         # Each spec is (connection_string, schema_allowlist, table_filter). The
         # schema filter is honoured only during ingestion introspection
-        # (Databricks, Snowflake, Kyuubi, Trino, BigQuery, Athena, PostgreSQL, Fabric,
-        # Oracle, and ODBC); it is inert for retrieval, which executes SQL rather
+        # (Databricks, Snowflake, Kyuubi, Trino, BigQuery, Athena, PostgreSQL, Redshift,
+        # Fabric, Oracle, and ODBC); it is inert for retrieval, which executes SQL rather
         # than introspecting. The table filter is likewise ingestion-only, but
         # applies to every connector.
         specs: list[tuple[str, list[str] | None, TableFilter]] = []
