@@ -9,13 +9,15 @@ from __future__ import annotations
 import logging
 import os
 import re
+import unicodedata
 from typing import Any, Mapping
-from urllib.parse import unquote_plus, urlparse
+from urllib.parse import unquote, unquote_plus, urlparse
 
 from auto_ontology.catalog.table_filter import TableFilter, from_connection
 from auto_ontology.connectors.base import SQLDatabase
 
 from auto_ontology.connectors.connection_string_factory import build_connection_string
+from auto_ontology.connectors.athena import AthenaDatabase
 from auto_ontology.connectors.bigquery import BigQueryDatabase
 from auto_ontology.connectors.clickhouse import ClickHouseDatabase
 from auto_ontology.connectors.databricks import DatabricksDatabase
@@ -65,6 +67,7 @@ CONNECTOR_REGISTRY: dict[str, type[SQLDatabase]] = {
     "trino": TrinoDatabase,
     "presto": PrestoDatabase,
     "bigquery": BigQueryDatabase,
+    "athena": AthenaDatabase,
     "odbc": ODBCDatabase,
 }
 
@@ -97,12 +100,42 @@ _SECRET_QUERY_NAME = re.compile(
 )
 
 
+# ``urlparse`` drops literal tabs and line breaks from a URL, and any control
+# character or space in front of it, before it parses the rest.
+_DROPPED_BY_URLPARSE = str.maketrans("", "", "\t\r\n")
+_STRIPPED_BY_URLPARSE = "".join(map(chr, range(0x21)))
+
+
+# Far more layers of percent-encoding than a real value has.
+_MAX_DECODE_PASSES = 5
+
+
+def _may_hold_userinfo(value: str) -> bool:
+    """Tell whether a query value may be a URL with a user name and password.
+
+    An ``endpoint_url`` can be one. The value is decoded until it stops
+    changing, so encoding it twice (``%2540``) does not hide the ``@``. One still
+    changing after ``_MAX_DECODE_PASSES`` is assumed to hide something: each pass
+    may strip only two characters, so going on could take quadratic time. A
+    missing ``//`` does not clear a value: ``user:password@host`` is as secret
+    without it.
+    """
+    for _ in range(_MAX_DECODE_PASSES):
+        decoded = unquote(value)
+        if decoded == value:
+            value = unicodedata.normalize("NFKC", value)
+            return "@" in value and ":" in value
+        value = decoded
+    return True
+
+
 def _redact_query(query: str) -> str:
     """Mask the secret values of a query string, matching each name as decoded.
 
     Connectors read names with ``parse_qs``, which percent-decodes them, so
     ``%63redentials=KEY`` is the ``credentials`` parameter and must be masked
-    like it. The name is kept as written; only its value is replaced.
+    like it. The name is kept as written; only its value is replaced. A value
+    that may itself be a URL with credentials is masked whole, whatever its name.
     """
     pairs = []
     for pair in query.split("&"):
@@ -111,10 +144,39 @@ def _redact_query(query: str) -> str:
         if separator and value:
             if decoded == "truststore_data":
                 pair = f"{name}=<keystore>"
-            elif _SECRET_QUERY_NAME.search(decoded):
+            elif _SECRET_QUERY_NAME.search(decoded) or _may_hold_userinfo(value):
                 pair = f"{name}=***"
         pairs.append(pair)
     return "&".join(pairs)
+
+
+# Connectors whose URL is a file path. A ``:`` in one is usually part of the path
+# (``sqlite::memory:``, ``sqlite:C:/data/x.db``), not the start of a password.
+_FILE_PATH_SCHEMES = frozenset(
+    name
+    for name, connector_class in CONNECTOR_REGISTRY.items()
+    if connector_class in (DuckDBDatabase, SQLiteDatabase)
+)
+
+_URL_SCHEME = re.compile(r"[a-zA-Z][a-zA-Z0-9+.-]*://")
+
+# ``[userinfo@]host[:port]``, with several comma-separated hosts allowed.
+_HOST = r"(?:\[[^\]]*\]|[^:@\[\],]*)(?::[0-9]+)?"
+_AUTHORITY = re.compile(rf"(?:.*@)?{_HOST}(?:,{_HOST})*")
+
+
+def _rejected_with_userinfo(url: str) -> bool:
+    """Tell whether ``urlparse`` rejects *url* and it may hold user info.
+
+    It rejects look-alikes such as a full-width ``：``, which NFKC turns into the
+    real character. With one of those the user name cannot be told apart either.
+    """
+    try:
+        urlparse(url)
+    except ValueError:
+        plain = unicodedata.normalize("NFKC", url)
+        return "@" in plain or any(plain.count(c) > url.count(c) for c in ":/")
+    return False
 
 
 def redact_connection_string(connection_string: str) -> str:
@@ -127,16 +189,49 @@ def redact_connection_string(connection_string: str) -> str:
     and runs to hundreds of kilobytes, which would otherwise be emitted verbatim
     on every connector failure. Secrets that travel in the query string rather
     than the password slot — a BigQuery service-account key, a Snowflake private
-    key and its passphrase, a Kyuubi truststore password — are masked by name.
+    key and its passphrase, a Kyuubi truststore password, an Athena session
+    token — are masked by name.
+
+    A password holding an unencoded ``/``, ``?``, ``#`` or ``@`` (``/`` is common
+    in AWS secret keys) makes it impossible to tell where it ends. So unless the
+    host part is well formed and no ``@`` follows it, everything after the first
+    ``:`` is masked, host included, or the whole URL after its scheme when the
+    host part has no ``:``. That also cuts short a valid URL with an ``@`` in its
+    path or query, which is accepted.
+
+    The result is built from the URL as ``urlparse`` reads it, so a stray tab or
+    line break cannot make this function and a connector see different URLs.
     """
+    connection_string = connection_string.translate(_DROPPED_BY_URLPARSE).lstrip(
+        _STRIPPED_BY_URLPARSE
+    )
     base, question, query = connection_string.partition("?")
-    connection_string = base + question + _redact_query(query)
-    parsed = urlparse(connection_string)
-    if not parsed.password:
-        return connection_string
-    userinfo, hostinfo = parsed.netloc.rsplit("@", 1)
-    username = userinfo.split(":", 1)[0]
-    return parsed._replace(netloc=f"{username}:***@{hostinfo}").geturl()
+    redacted = base + question + _redact_query(query)
+    name = connection_string.partition(":")[0].split("+")[0].lower()
+    is_file_path = name in _FILE_PATH_SCHEMES
+    match = _URL_SCHEME.match(connection_string)
+    if is_file_path and not match:
+        return redacted  # ``sqlite:path`` has no host part to hold a password.
+    start = match.end() if match else 0
+    scheme, rest = redacted[:start], redacted[start:]
+    # Read from the original: masking a query value may have removed an ``@``.
+    raw = connection_string[start:]
+    authority = re.split(r"[/?#]", raw, maxsplit=1)[0]
+    if _rejected_with_userinfo(connection_string):
+        return f"{scheme}***"
+    at_sign_follows = "@" in unicodedata.normalize("NFKC", raw[len(authority) :])
+    well_formed = _AUTHORITY.fullmatch(authority) and not at_sign_follows
+    if well_formed or is_file_path:
+        userinfo = authority.rpartition("@")[0]
+        username, _, password = userinfo.partition(":")
+        if not password:
+            return redacted
+        return f"{scheme}{username}:***{rest[len(userinfo) :]}"
+    username, colon, _ = authority.partition(":")
+    if colon:
+        return f"{scheme}{username}:***"
+    # With no user name to keep, all of it may be a secret: ``abc/def@host``.
+    return f"{scheme}***" if at_sign_follows else redacted
 
 
 def schema_filter(connection: Mapping[str, Any]) -> list[str] | None:
@@ -191,8 +286,8 @@ def create_connector(
 
     *schemas* is an optional ingestion allowlist. It is only honoured by
     connectors that support schema filtering (currently Databricks, Snowflake,
-    Kyuubi, Trino, PrestoDB, BigQuery, PostgreSQL, Redshift, Fabric, Oracle, and ODBC);
-    for others it is ignored so their behaviour is unchanged.
+    Kyuubi, Trino, PrestoDB, BigQuery, Athena, PostgreSQL, Redshift, Fabric, Oracle,
+    and ODBC); for others it is ignored so their behaviour is unchanged.
 
     *table_filter* is the connection's regex allow/deny pair. Unlike *schemas*
     it applies to every connector, because it is enforced centrally in
@@ -200,7 +295,14 @@ def create_connector(
     down into each driver's introspection query.
     """
     try:
-        parsed = urlparse(connection_string)
+        try:
+            parsed = urlparse(connection_string)
+        except ValueError:
+            # The original message can quote the user info, password included.
+            raise ValueError(
+                "Invalid connection string: not a valid URL. Percent-encode any "
+                "special characters in the user name and password."
+            ) from None
         scheme = parsed.scheme
 
         if not scheme:
@@ -219,6 +321,7 @@ def create_connector(
             TrinoDatabase,
             PrestoDatabase,
             BigQueryDatabase,
+            AthenaDatabase,
             PostgresDatabase,
             RedshiftDatabase,
             FabricDatabase,
@@ -311,6 +414,26 @@ def get_connectors_for_subject_token(
     return loaded
 
 
+def saved_connection_objects(saved: list[Any]) -> list[dict[str, Any]]:
+    """Return *saved* unchanged, or raise ``TypeError`` if a record is no object.
+
+    Such a record means the store is damaged, so nothing from it is used, as
+    before connections were built one at a time. Loading the rest would not be
+    safe: ``databricks_oauth.any_connection_uses_sso_federation`` can fail on the
+    same record and answer "no", and a connection meant to run as the signed-in
+    user would then run on its stored token.
+
+    The error names only the kind of value: its contents may be a credential.
+    """
+    for connection in saved:
+        if not isinstance(connection, dict):
+            raise TypeError(
+                f"a saved connection is stored as {type(connection).__name__}, "
+                "not as an object"
+            )
+    return saved
+
+
 def get_connectors() -> list[SQLDatabase]:
     """Return cached connectors for all configured connections.
 
@@ -327,21 +450,33 @@ def get_connectors() -> list[SQLDatabase]:
 
         # Each spec is (connection_string, schema_allowlist, table_filter). The
         # schema filter is honoured only during ingestion introspection
-        # (Databricks, Snowflake, Kyuubi, Trino, BigQuery, PostgreSQL, Redshift, Fabric, Oracle, and ODBC); it is
-        # inert for retrieval, which executes SQL rather than introspecting. The table filter is
-        # likewise ingestion-only, but applies to every connector.
+        # (Databricks, Snowflake, Kyuubi, Trino, BigQuery, Athena, PostgreSQL, Redshift,
+        # Fabric, Oracle, and ODBC); it is inert for retrieval, which executes SQL rather
+        # than introspecting. The table filter is likewise ingestion-only, but
+        # applies to every connector.
+        specs: list[tuple[str, list[str] | None, TableFilter]] = []
         try:
-            specs: list[tuple[str, list[str] | None, TableFilter]] = [
-                (
-                    build_connection_string(conn),
-                    schema_filter(conn),
-                    _table_filter(conn),
-                )
-                for conn in list_connections()
-            ]
+            saved = saved_connection_objects(list_connections())
         except Exception:
             logger.exception("Failed to load connection strings from the catalog")
-            specs = []
+            saved = []
+        # One at a time: a saved connection that cannot be built (a required
+        # field missing, say) is skipped, not allowed to take the others with it.
+        for conn in saved:
+            try:
+                specs.append(
+                    (
+                        build_connection_string(conn),
+                        schema_filter(conn),
+                        _table_filter(conn),
+                    )
+                )
+            except Exception:
+                logger.exception(
+                    "Skipping saved connection %r: its connection string "
+                    "cannot be built",
+                    conn.get("database"),
+                )
         if not specs:
             # CONNECTION_STRINGS carries no connection dict, so an env-configured
             # connection cannot express a table filter.

@@ -65,7 +65,11 @@ def _display_connection_string(connection_string: str) -> str:
     keys, passphrases and truststores travel, and no name-based mask can be
     trusted to catch every spelling of them.
     """
-    parsed = urlsplit(connection_string)
+    try:
+        parsed = urlsplit(connection_string)
+    except ValueError:
+        # The error text can quote the user info, password included.
+        return "***"
     if not parsed.scheme:
         return "***"
     if parsed.username:
@@ -88,9 +92,14 @@ SECRET_FIELDS = frozenset(
         "password_env",
         "private_key",
         "private_key_passphrase",
+        "session_token",
         "truststore_password",
     }
 )
+
+# Types whose ``user`` and ``password`` are an access key pair: the ID is issued
+# with its secret and authenticates with no other.
+KEY_PAIR_TYPES = frozenset({"athena"})
 
 
 def _database_already_connected(database_name: str) -> bool:
@@ -284,13 +293,34 @@ def _with_stored_secrets(
     that list does, so a connector added later fails closed. A setting the
     request clears or leaves out is a change, unless the connector's default is
     what it was stored as (see ``_changed_settings``).
+
+    A session token is the one credential that is not carried over once the
+    key pair it came with is replaced. It is issued with one pair and rejected
+    with any other, so a new pair and a blank token mean long-lived keys are
+    taking over from temporary ones: the stored token is neither reused nor
+    asked for. The same pair typed in again keeps its token. Only the types in
+    ``KEY_PAIR_TYPES`` have one; for every other type the field is ignored.
     """
     merged = dict(connection)
+    # A secret typed again as it is stored is not a new one. The edit form opens
+    # with it blank, so an operator may re-enter the pair to change something
+    # else, and its token still belongs to it.
+    incoming_secret = str(merged.get("password") or "").strip()
+    incoming_user = str(merged.get("user") or "").strip()
+    pair_replaced = bool(incoming_secret) and (
+        incoming_secret != str(stored.get("password") or "").strip()
+        or (incoming_user and incoming_user != str(stored.get("user") or "").strip())
+    )
+    # Lower-cased as ``build_connection_string`` reads it: "Athena" is stored
+    # as typed and connects all the same.
+    stored_type = str(stored.get("type") or "").strip().lower()
+    keeps_token = stored_type in KEY_PAIR_TYPES and not pair_replaced
+    reusable = SECRET_FIELDS if keeps_token else SECRET_FIELDS - {"session_token"}
     changed = _changed_destination(merged, stored)
     if changed:
         blank = sorted(
             field
-            for field in SECRET_FIELDS
+            for field in reusable
             if stored.get(field) and not str(merged.get(field) or "").strip()
         )
         if blank:
@@ -299,7 +329,7 @@ def _with_stored_secrets(
                 f"{', '.join(blank)} is not reused: enter it again"
             )
         return merged
-    for field in SECRET_FIELDS:
+    for field in reusable:
         if not str(merged.get(field) or "").strip() and stored.get(field):
             merged[field] = stored[field]
     return merged
@@ -354,8 +384,9 @@ def _ingest_scope(connection: dict[str, Any]) -> list[str]:
     pattern to prevent.
 
     A connector can add other fields through
-    :meth:`~auto_ontology.connectors.base.SQLDatabase.ingest_scope_terms`;
-    Oracle adds the connecting user when there is no allowlist.
+    :meth:`~auto_ontology.connectors.base.SQLDatabase.ingest_scope_terms`:
+    Oracle adds the connecting user when there is no allowlist, Athena the
+    region and ODBC the catalog.
 
     The allowlist is read the way the connector receives it, blank names
     dropped, so ``[" "]`` is no allowlist here either.
@@ -377,9 +408,9 @@ def _refresh_connection_caches() -> None:
 
     Each refresh is best-effort, because callers run this *after* they have
     already persisted. Letting one raise would abandon the rest of the write:
-    an update re-ingests only when the schema allowlist moved, so failing here
-    would skip that ingest with the new allowlist already stored, and the retry
-    would compare the new list against itself and skip it again — permanently.
+    an update re-ingests only when the ingest scope moved, so failing here
+    would skip that ingest with the new scope already stored, and the retry
+    would compare the new scope against itself and skip it again — permanently.
     A stale cache, by contrast, costs one refresh.
     """
     # Imported here rather than at module scope: ``databricks_oauth`` reaches
@@ -406,9 +437,8 @@ def test_connection(
     """Validate credentials for the settings UI test action.
 
     Returns the connection's schemas when the connector supports enumerating
-    them (currently Databricks and Snowflake); enumerating doubles as the
-    connectivity check. Connectors without schema enumeration just ``ping()``
-    and return ``[]``.
+    them; enumerating doubles as the connectivity check. Connectors without
+    schema enumeration just ``ping()`` and return ``[]``.
 
     When the form names a specific ``schema``, the test also confirms that schema
     exists — the UI then skips schema selection, so a typo would otherwise only
@@ -439,7 +469,13 @@ def test_connection(
             raise ValueError("A connection's database name cannot be changed")
         stored_type = str(stored.get("type") or "").strip()
         incoming_type = str(connection.get("type") or "").strip()
-        if incoming_type and stored_type and incoming_type != stored_type:
+        # Case is not a change: ``build_connection_string`` lower-cases the
+        # type, so "Postgres" and "postgres" are one driver.
+        if (
+            incoming_type
+            and stored_type
+            and incoming_type.lower() != stored_type.lower()
+        ):
             raise ValueError("A connection's type cannot be changed")
         connection = _with_stored_secrets(
             {**connection, "type": stored_type or incoming_type}, stored
@@ -481,6 +517,14 @@ def _validate_required_fields(connection: dict[str, Any]) -> None:
     conn_type = str(connection.get("type") or "").strip().lower()
     if conn_type == "fabric":
         build_connection_string(connection)
+    elif conn_type in KEY_PAIR_TYPES:
+        # Saving does not go through ``test_connection``, so a record the
+        # connector rejects would be stored and then fail every time the saved
+        # connections are loaded. The connector's own parser refuses settings
+        # the builder accepts (a region that is not one, a result location
+        # that is not ``s3://``), so it is the one asked. Constructing it
+        # makes no AWS call.
+        create_connector(build_connection_string(connection)).close()
     elif conn_type == "oracle":
         validate_oracle_schemas(schema_filter(connection))
     elif conn_type == "odbc":
@@ -551,12 +595,13 @@ def update_connection(
     keyed by the name, and its ingested graph was built by that connector — so
     pointing the record at a different database or driver is a new connection,
     not an edit. Everything else, credentials included, can change; a blank
-    credential keeps the stored one only while the server settings are unchanged
-    (see ``_with_stored_secrets``).
+    credential keeps the stored one only while the server settings are unchanged,
+    and a new key pair drops the stored session token (see
+    ``_with_stored_secrets``).
 
-    Re-ingest only when the schema allowlist moved. Rotating a token or fixing a
-    hostname leaves the ingested graph correct, and re-ingesting it would be a
-    long, surprising side effect of saving a form.
+    Re-ingest only when what is ingested changed (see ``_ingest_scope``).
+    Rotating a token or fixing a hostname leaves the ingested graph correct, and
+    re-ingesting it would be a long, surprising side effect of saving a form.
     """
     # Same shorthand the create path drops: `schema` is the single-schema form
     # of `schemas`, and storing both leaves two sources of truth.
@@ -572,7 +617,7 @@ def update_connection(
 
     stored_type = str(stored.get("type") or "").strip()
     incoming_type = str(connection.get("type") or "").strip()
-    if incoming_type and stored_type and incoming_type != stored_type:
+    if incoming_type and stored_type and incoming_type.lower() != stored_type.lower():
         raise ValueError("A connection's type cannot be changed")
 
     updated = _with_stored_secrets(
