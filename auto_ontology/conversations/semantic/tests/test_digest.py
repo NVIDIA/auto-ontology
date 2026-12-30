@@ -99,6 +99,31 @@ def test_short_session_keeps_its_qualification_beside_a_long_session(
     assert text.index("Session 1,") < text.index("Session 2,")
 
 
+@pytest.mark.parametrize("exception_first", [True, False])
+def test_leftover_room_can_restore_an_exception_in_either_session(
+    exception_first: bool,
+) -> None:
+    # One session's next line is far too long. The unused space is enough
+    # to show the other session's qualifier, even when it was listed first.
+    trial, separate = (1, 11) if exception_first else (11, 1)
+    first = f"[{trial}] Trial approved. " + "x" * 208
+    qualifier = f"[{trial + 1}] But not on the shared host. " + "y" * 75
+    other = f"[{separate}] Separate trial. " + "z" * 195
+    sessions = [
+        f"{first}\n{qualifier}\n[{trial + 2}] " + "a" * 900,
+        f"{other}\n[{separate + 1}] " + "b" * 1000,
+    ]
+    if not exception_first:
+        sessions.reverse()
+    notes = [_digest(i * 10, note, session=i) for i, note in enumerate(sessions)]
+    text = format_digests(notes, 850)
+    assert len(text) <= 850
+    assert first in text and qualifier in text and other in text
+    assert f"[{trial + 2}]" not in text and f"[{separate + 1}]" not in text
+    assert text.count("[...]") == 2
+    assert text.index(qualifier) > text.index(first)
+
+
 def test_an_oversized_single_event_is_not_a_partial_claim() -> None:
     event = "[4] Approved " + "details " * 100 + "only for testing."
     text = format_digests([_digest(0, event)], 550)
