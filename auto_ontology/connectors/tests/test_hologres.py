@@ -195,6 +195,51 @@ def test_history_respects_postgres_identifier_case() -> None:
     assert _template("SELECT * FROM DEMO.ORDERS", {("Demo", "Orders")}, "db") is None
 
 
+def test_history_window_uses_completion_time() -> None:
+    import duckdb
+    from auto_ontology.connectors.hologres_history import _RANKED
+
+    # Run the actual grouping and time predicate with synthetic log rows.
+    with duckdb.connect() as conn:
+        conn.execute("CREATE SCHEMA hologres")
+        conn.execute("""
+            CREATE VIEW hologres.hg_query_log AS
+            SELECT current_database() AS datname, 'SUCCESS' AS status,
+                   'SELECT' AS command_tag, 'test' AS application_name,
+                   ['demo.orders'] AS table_read, 'SELECT * FROM demo.orders' AS query,
+                   'fingerprint' AS digest, 1 AS calls,
+                   now() - age_minutes * INTERVAL '1 minute' AS query_start,
+                   600000 AS duration
+            FROM (VALUES (65), (75)) AS samples(age_minutes)
+        """)
+        # Both started outside the hour. Only the 55-minute-old completion counts.
+        statement = _RANKED.format(application="").replace("%s", "?")
+        rows = conn.execute(statement, [1, ["demo.orders"]]).fetchall()
+        assert len(rows) == 1
+        assert rows[0][2] == 1
+
+
+def test_history_parser_failure_does_not_log_query_text(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    with (
+        caplog.at_level("DEBUG", logger="auto_ontology.connectors.hologres_history"),
+        patch(
+            "auto_ontology.connectors.hologres_history.sqlglot.parse",
+            side_effect=ValueError("private_error"),
+        ),
+    ):
+        assert (
+            _template(
+                "SELECT private_column FROM demo.orders", {("demo", "orders")}, "db"
+            )
+            is None
+        )
+    assert "Failed to parse Hologres query sample" in caplog.text
+    assert "private_" not in caplog.text
+    assert all(record.exc_info is None for record in caplog.records)
+
+
 def test_history_ranking_and_deduplication() -> None:
     t = pd.Timestamp("2025-01-02")
     rows = pd.DataFrame(

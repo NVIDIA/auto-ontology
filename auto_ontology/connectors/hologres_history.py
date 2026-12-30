@@ -89,6 +89,7 @@ def _template(raw: str, allowed: set[tuple[str, str]], database: str) -> str | N
         return rendered
     except Exception:
         # Parser exceptions may contain the original string or a fragment.
+        logger.debug("Failed to parse Hologres query sample")
         return None
 
 
@@ -128,7 +129,8 @@ _RANKED = """
            MAX(query_start + duration * INTERVAL '1 millisecond') AS end_time
     FROM hologres.hg_query_log
     WHERE datname=current_database()
-      AND query_start >= now() - %s * INTERVAL '1 hour'
+      AND query_start + duration * INTERVAL '1 millisecond'
+          BETWEEN now() - %s * INTERVAL '1 hour' AND now()
       AND status='SUCCESS' AND command_tag='SELECT'
       AND COALESCE(application_name,'') <> 'auto-ontology-hologres'
       AND array_length(table_read,1) > 0 AND table_read <@ %s::text[]
