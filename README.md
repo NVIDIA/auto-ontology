@@ -331,6 +331,7 @@ Auto Ontology supports these data sources:
 - ClickHouse
 - Trino
 - Google BigQuery
+- Amazon Athena
 - Apache Kyuubi
 - HeavyDB
 - Microsoft Fabric (Warehouse or Lakehouse SQL endpoint; optional install)

@@ -311,6 +311,14 @@ catalog_column = Table(
     # does not exist. NULL means not known: a JSON column's keys, or a column
     # profiled before this existed.
     Column("sample_values_complete", Boolean, nullable=True),
+    # What the sampled values say about their meaning, as one short text
+    # (`auto_ontology.semantic.value_notes`): the column that explains a code
+    # ("codes by country — WE: France, Germany"), a frequent 'N/A' that likely
+    # marks a missing value or -1 that is likely a special code, a unit the
+    # name ends in. Evidence for the
+    # description prompts and text-to-SQL, never a meaning itself. NULL means
+    # nothing found, or a column not profiled since this existed.
+    Column("value_notes", Text, nullable=True),
     # A real Boolean. It used to hold the *strings* `information_schema`
     # reports, 'YES' and 'NO', which read back as truthy either way -- so
     # `bool(stored)` was True for every column and every export claimed the
