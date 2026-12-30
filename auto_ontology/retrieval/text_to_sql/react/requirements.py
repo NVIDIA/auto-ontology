@@ -23,12 +23,17 @@ The check of each against the SQL is deterministic and lenient, because a false
 alarm costs a turn: a value or a year has to appear in some literal, a relative
 window a date function, an interval or a date literal, a top-N its number,
 distinctness a DISTINCT or a GROUP BY, ordering an ORDER BY, named outputs as
-many output columns, a share a division or an average, a scale its factor, an
-"every" or "none" a construct that can express it (EXISTS, HAVING, NOT IN,
+many output columns, a share a division or an average, a scale its factor,
+an "every" or "none" a construct that can express it (EXISTS, HAVING, NOT IN,
 EXCEPT, IS NULL), and a count its number. Showing a requirement is not meeting
 it; this catches a query that cannot meet it.
 
-A query missing one is held back once, before it runs, with the requirements it
+Two aliases for one aggregate do not supply a count alongside a total.
+Explicit decimal places are checked against an executed scalar, so equivalent
+SQL expressions need no special handling. This checks excess precision, not
+the display of trailing zeroes.
+
+A query missing a requirement is held back once, with the requirements it
 misses. The model may know better — a stored code for a named value, a date
 range without the year — so the same query submitted again is accepted, and
 the episode's last answer attempt is accepted without the check.
@@ -55,6 +60,52 @@ from auto_ontology.utils.llm_invoke import (
 
 logger = logging.getLogger(__name__)
 
+# A scalar and its label should be small. Avoid copying and decoding a
+# large answer a second time for an optional diagnostic.
+_MAX_SCALAR_JSON_CHARS = 4096
+
+_DECIMAL_PLACES = re.compile(r"\b(\w+) decimal(?:s| places?)?\b")
+_FINAL_TARGET = re.compile(
+    r"(?:^|\b(?:and|or) )(?:(?:also|then|please) )*"
+    r"(?:(?:ensure|make sure)(?: that)? )?"
+    r"(?:(?:the|a|an|any|your|our|this|that|its|these|those) )?"
+    r"(?:(?:overall|computed) )?final\b"
+)
+_DISPLAY_PARTICIPLE = (
+    r"(?:shown|displayed|reported|returned|presented|printed|"
+    r"rendered|given|listed|formatted|appearing)"
+)
+_COMPUTED_PARTICIPLE = (
+    r"(?:calculated|computed|derived|obtained|aggregated|summed|"
+    r"averaged|tallied|estimated|determined|produced|generated|evaluated)"
+)
+_FINAL_IN = re.compile(r"\bin (?:the |your )?final (?:answer|output|result)\b")
+_LEADING_FRAMING = re.compile(
+    r"^(?:(?:also|then|please) )*(?:(?:ensure|make sure)(?: that)? )?"
+)
+_CLAUSE_BOUNDARY = re.compile(r"\b(?:used|included|which|whose|before)\b|\s+that\b")
+_DETERMINER_OR_ADJ = (
+    r"(?:the|a|an|your|our|this|that|its|these|those|all|each|every|any|no|"
+    r"overall|grand|net|gross|exact|raw|single|distinct|cumulative|"
+    r"monthly|daily|weekly|yearly|annual|quarterly|"
+    r"weighted|unrounded|rounded|combined|computed|running|rolling|"
+    r"aggregate|aggregated|total|average|mean|median)"
+)
+_POST_NOMINAL_PARTICIPLE = re.compile(
+    rf"\b(?!(?:{_DETERMINER_OR_ADJ}|of|for|in|on|to|into|by|with|from|at|as|per|than|without)\b)"
+    rf"\w+\s+(?!{_DISPLAY_PARTICIPLE}\b)[a-z]+(?:ing|ed)\s+"
+    r"(?:to|into|for|from|in|on|with|by|up|of|the|a|an|this|that|these|those|its|your|our)\b"
+)
+_OUTPUT_HEAD = (
+    r"(?:total|sum|average|mean|median|count|ratio|rate|share|percentage|"
+    r"value|figure|score|metric|measure|result|output|answer)"
+)
+_SOURCE_MODIFIER = re.compile(
+    r"\b(?:sources?|inputs?|individual|raw|line|intermediate)\b"
+)
+_PREPOSITION = re.compile(
+    r"\b(?:for|to|into|toward|towards|behind|from|of|in|on|with)\b"
+)
 _YEAR = re.compile(r"(?<!\d)(?:19|20)\d{2}(?!\d)")
 _NUMBER = re.compile(r"-?\d+(?:\.\d+)?")
 _DATE_TEXT = re.compile(r"\d{4}-\d{2}")
@@ -93,6 +144,7 @@ Kind = Literal[
     "distinct",
     "order",
     "columns",
+    "precision",
     "ratio",
     "scale",
     "population",
@@ -110,7 +162,8 @@ class Requirement(StrictLLMOutputModel):
         default=None,
         description=(
             "value: the value as the question writes it. time: the year or date "
-            "as YYYY, YYYY-MM or YYYY-MM-DD. top_n: N as digits. scale: "
+            "as YYYY, YYYY-MM or YYYY-MM-DD. top_n: N as digits. precision: "
+            "the requested number of decimal places as digits. scale: "
             "thousand, million or billion. population: the number in the "
             "condition as digits, if it has one. Otherwise null."
         ),
@@ -152,6 +205,9 @@ year", "since last week").
 revenue", "in descending order"). Not a top-N alone.
 - columns: the question names two or more outputs to return ("list the name, \
 email and city of ..."); items lists them.
+- precision: an explicit number of decimal places for the final numeric \
+answer ("rounded to two decimals"). Exclude intermediate steps, formatting \
+instructions and requests to leave the value unrounded.
 - ratio: the question asks for a share, proportion, percentage, rate or ratio \
 rather than a quantity.
 - scale: the question asks for the figure in thousands, millions or billions.
@@ -221,6 +277,60 @@ def _normalized(text: str) -> str:
     return " ".join((text or "").lower().split())
 
 
+def _input_precision(part: str) -> bool:
+    # "Round the inputs for the final total" targets the inputs, whereas
+    # "round the final total of the inputs" targets the total.
+    return bool(
+        re.search(
+            r"\bintermediate\b|\bbefore (?:computing|calculating|"
+            r"averaging|summing|aggregating|aggregation)\b",
+            part,
+        )
+        or re.search(
+            r"(?:^|\bround(?:ed|ing)?\b) *(?:(?:the|all|each) )?inputs?\b",
+            part,
+        )
+    )
+
+
+def _targets_final(target: str, *, strip_verb: bool = False) -> bool:
+    # "The total in the final answer" is an output; "source amounts
+    # contributing to the total in the final answer" still governs the inputs.
+    if _FINAL_TARGET.search(target):
+        return True
+    for part in re.split(r"\b(?:and|or)\b", target):
+        candidate = _LEADING_FRAMING.sub("", part.strip())
+        if strip_verb:
+            candidate = re.sub(
+                r"^(?:return|report|show|give|display|keep|leave|output|print|render)\s+",
+                "",
+                candidate,
+            ).strip()
+        if _FINAL_TARGET.search(candidate):
+            return True
+        head = _CLAUSE_BOUNDARY.split(candidate, maxsplit=1)[0].strip()
+        if not (match := _FINAL_IN.search(head)):
+            continue
+        before = head[: match.start()].strip()
+        before = re.sub(rf"(?:^|\s+)(?:{_DISPLAY_PARTICIPLE})+$", "", before).strip()
+        before = re.sub(
+            rf"\b({_OUTPUT_HEAD})\s+{_COMPUTED_PARTICIPLE}"
+            r"(?=\s+(?:from|by|of|across|over)\b)",
+            r"\1",
+            before,
+        )
+        if not before or _POST_NOMINAL_PARTICIPLE.search(before):
+            continue
+        if prep := _PREPOSITION.search(before):
+            lead = before[: prep.start()].strip()
+            if _SOURCE_MODIFIER.search(lead) or not re.search(
+                rf"\b{_OUTPUT_HEAD}$", lead
+            ):
+                continue
+        return True
+    return False
+
+
 def _grounded(requirement: Requirement, question: str) -> bool:
     """Whether the question states *requirement* as the extraction says."""
     phrase = _normalized(requirement.phrase)
@@ -240,6 +350,90 @@ def _grounded(requirement: Requirement, question: str) -> bool:
             # A year or date ("the highest revenue in 2024") is not a count.
             return _stated_numbers(_YEAR.sub(" ", _DATE.sub(" ", phrase))) <= {1}
         return number is not None and _says_number(phrase, number)
+    if kind == "precision":
+        # A quote may omit "do not round". A new verb starts a new
+        # instruction, but two objects can share the same prohibition.
+        instructions = re.split(
+            r"[.!?;,]|\bbut\b|"
+            r"\band\s+(?=(?:then )?(?:round|return|report|show|give|keep|leave|do|never)\b)",
+            _normalized(question),
+        )
+        clauses = []
+        for instruction in instructions:
+            # A negated output verb covers all its alternatives, but
+            # "do not return X unless rounded" requires the rounding.
+            # Keep that prerequisite and any earlier positive request.
+            instruction = re.sub(
+                r"\b(?:not|never|don['’]t) (?:(?:return|show|report|give|display)\b"
+                r"|(?:(?:the|an|any) )?unrounded\b)"
+                r".*?(?:$|\b(?:unless|until)\b|\bwithout (?=rounding\b))",
+                " ",
+                instruction,
+            )
+            # Split off input descriptions only after removing the entire
+            # negated output, including "if inputs are missing or ...".
+            clauses.extend(
+                re.split(
+                    r"\bwhile\b|"
+                    r"(?=\binputs?(?: \w+)? (?:is|are|was|were|have been|had been)\b)",
+                    instruction,
+                )
+            )
+        final = []
+        while clauses:
+            instruction = clauses.pop()
+            # Precision used before computing a measure belongs to its inputs.
+            # A later instruction may give the result a different precision.
+            targets = [
+                part
+                for part in re.split(r"\band\b|\bor (?=(?:the )?final\b)", instruction)
+                if not _input_precision(part)
+            ]
+            if not targets:
+                continue
+            if re.search(r"\bunrounded\b", instruction):
+                return False
+            # An explicit prohibition on the final answer takes precedence
+            # over precision quoted from another step. A prohibition on the
+            # inputs still allows an independent final rounding request.
+            if prohibition := re.search(
+                r"\b(?:without rounding|(?:not|never|cannot|\w+n['’]t) "
+                r"(?:(?P<passive>(?:(?:to )?be )?rounded)|round))(?: off)?\b",
+                instruction,
+            ):
+                prefix = instruction[: prohibition.start()]
+                suffix = instruction[prohibition.end() :]
+                obj = suffix.strip()
+                if prohibition["passive"]:
+                    # An earlier decimal request can stand on its own. Otherwise
+                    # keep coordinated subjects ("inputs and the final total").
+                    parts = prefix.split(" and ")
+                    for index, part in enumerate(parts):
+                        if index < len(parts) - 1 and _DECIMAL_PLACES.search(part):
+                            if not _input_precision(part):
+                                final.append(part)
+                        # A reference in "sales that feed the final total"
+                        # does not make the total a subject of the prohibition.
+                        elif _targets_final(part.strip()):
+                            return False
+                    # Evaluate a following predicate independently. It may
+                    # request precision or prohibit rounding another target.
+                    following = suffix.partition(" and ")[2]
+                    if following:
+                        clauses.append(following)
+                elif not obj or re.match(r"(?:to|it|them)\b", obj):
+                    # "Return the final total without rounding."
+                    if _targets_final(prefix, strip_verb=True):
+                        return False
+                elif _targets_final(obj):
+                    return False
+                continue
+            final.extend(targets)
+        places = _int(value)
+        return places is not None and any(
+            _says_number(match[1], places) and any(match[0] in c for c in final)
+            for match in _DECIMAL_PLACES.finditer(phrase)
+        )
     if kind == "scale":
         return value in _SCALES and value in phrase
     if kind == "columns":
@@ -353,12 +547,17 @@ def unmet(requirement: Requirement, statement: exp.Expression) -> str | None:
         return f'"{phrase}": the query has no ORDER BY.'
     if kind == "columns":
         outputs = _outputs(statement)
-        if outputs is None or len(outputs) >= len(requirement.items):
+        if outputs is None:
             return None
+        if len(outputs) >= len(requirement.items):
+            return _repeated_measure(requirement, outputs)
         return (
             f'"{phrase}": the question names {len(requirement.items)} outputs '
             f"({', '.join(requirement.items)}) and the query returns {len(outputs)}."
         )
+    if kind == "precision":
+        # Precision is a property of the result, checked after execution.
+        return None
     if kind == "ratio":
         if statement.find(*_RATIO_NODES) is not None or any(
             str(node.name).lower() in _RATIO_FUNCTIONS
@@ -381,6 +580,75 @@ def unmet(requirement: Requirement, statement: exp.Expression) -> str | None:
             "(NOT EXISTS, HAVING, NOT IN, EXCEPT, or LEFT JOIN ... IS NULL)"
         )
     return f'"{phrase}": {"; ".join(lines)}.' if lines else None
+
+
+def _repeated_measure(
+    requirement: Requirement, outputs: list[exp.Expression]
+) -> str | None:
+    """Check an explicit count alongside a total without inferring output order."""
+    items = [_normalized(item) for item in requirement.items]
+    counts = [item for item in items if re.search(r"\b(?:count|number of)\b", item)]
+    if not counts or not any(
+        re.search(r"\b(?:sum|total)\b", item) for item in items if item not in counts
+    ):
+        return None
+    # Don't require a particular spelling. A sum of flags can be a count,
+    # and a CTE can supply either measure. Only flag the same calculation
+    # repeated under different aliases.
+    measures = [output.unalias().unnest() for output in outputs]
+    first = measures[0]
+    if isinstance(first, (exp.Sum, exp.Count)) and all(
+        measure == first for measure in measures[1:]
+    ):
+        return (
+            f'"{requirement.phrase}": all outputs repeat the same {first.sql_name()}. '
+            "The requested total and count need separate calculations."
+        )
+    return None
+
+
+def precision_rejection(
+    ctx: ToolContext, statement: exp.Expression | None, result: list[str], resubmit: str
+) -> str | None:
+    """Check explicit decimal places only when one scalar identifies the target."""
+    if not config.requirements_check_enabled() or ctx.last_answer_attempt:
+        return None
+    requested = [r for r in ctx.requirements or [] if r.kind == "precision"]
+    if statement is None or len(requested) != 1 or not result:
+        return None
+    requirement = requested[0]
+    places = _int(requirement.value or "")
+    if places is None:
+        return None
+    try:
+        if sum(map(len, result)) > _MAX_SCALAR_JSON_CHARS:
+            return None
+        rows = json.loads("".join(result), parse_float=Decimal)
+    except (TypeError, ValueError, InvalidOperation, RecursionError):
+        return None
+    if not isinstance(rows, list) or len(rows) != 1:
+        return None
+    row = rows[0]
+    if not isinstance(row, dict) or len(row) != 1:
+        return None
+    value = next(iter(row.values()))
+    if not isinstance(value, Decimal) or not value.is_finite():
+        return None
+    # Inspect the coefficient directly. Decimal.normalize() can round under
+    # the active context or overflow for an otherwise valid JSON exponent.
+    _, digits, exponent = value.as_tuple()
+    excess = -int(exponent) - places
+    if excess <= 0 or not any(digits[-excess:]):
+        return None
+    query = statement.sql()
+    if query in ctx.requirements_checked:
+        return None
+    ctx.requirements_checked.add(query)
+    return (
+        f'Not accepted yet. The question asks for "{requirement.phrase}", '
+        f"but the result has more than {places} decimal places. "
+        f"Round the final measure or, if it already meets the request, {resubmit} again."
+    )
 
 
 def _count_missing(value: str, numbers: list[Decimal]) -> list[str]:

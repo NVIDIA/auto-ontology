@@ -40,6 +40,7 @@ from auto_ontology.retrieval.conversation.cutoff import (
 )
 from auto_ontology.retrieval.conversation.inventory import inventory_listing
 from auto_ontology.retrieval.conversation.outline import outline_listing
+from auto_ontology.retrieval.text_to_sql import chat_sql
 from auto_ontology.retrieval.text_to_sql.agents.sql_execution import (
     QueryResponse,
     _run_sql,
@@ -55,7 +56,11 @@ from auto_ontology.retrieval.text_to_sql.react import (
     prompts,
     replayable,
 )
-from auto_ontology.retrieval.text_to_sql.react.context import SubmitStatus, ToolContext
+from auto_ontology.retrieval.text_to_sql.react.context import (
+    SqlRun,
+    SubmitStatus,
+    ToolContext,
+)
 from auto_ontology.retrieval.text_to_sql.react.conversation import (
     citations,
     conversation,
@@ -73,6 +78,7 @@ from auto_ontology.retrieval.text_to_sql.react.mode import EpisodeMode, ToolName
 from auto_ontology.retrieval.text_to_sql.react.predict import Prediction, predict
 from auto_ontology.retrieval.text_to_sql.react.catalog import retrieve
 from auto_ontology.retrieval.text_to_sql.react.requirements import (
+    precision_rejection,
     requirements_rejection,
 )
 from auto_ontology.utils.llm_invoke import invoke_with_retry
@@ -147,9 +153,10 @@ def submit(
     The first 0-row result from a filtered query comes back with its filters
     checked against the stored values (:mod:`.empty_result`), and the first
     query that does not show a requirement the question states comes back
-    before it runs (:mod:`.requirements`). The first query that applies a
-    formula the supplied evidence states, where that formula conflicts with
-    the question, also comes back before it runs
+    before it runs, except that explicit precision is checked against the
+    returned scalar (:mod:`.requirements`). The first query that
+    applies a formula the supplied evidence states, where that formula
+    conflicts with the question, also comes back before it runs
     (:mod:`.evidence_conflict`). After a read that found nothing, the
     first query that returns that finding without reading a table comes back,
     and a repeat is accepted marked as a snapshot (:mod:`.replayable`).
@@ -225,7 +232,31 @@ def submit(
         and (refusal := precision.submit_refusal(ctx, check.statement))
     ):
         return refusal, None
-    db_response = held_back_result(ctx, connector, check.statement)
+    held = (
+        ctx.precision_results.get(check.statement.sql())
+        if ctx.precision_results and check.statement is not None
+        else None
+    )
+    if held is not None and held[0] is connector:
+        # A parsed query key cannot establish that the submitted text
+        # itself passes the same read-only policy as an executed query.
+        dialect = getattr(connector, "dialect", None)
+        try:
+            chat_sql.assert_read_only_sql(
+                sql, dialect if isinstance(dialect, str) else None
+            )
+        except chat_sql.ReadOnlyViolation as error:
+            return f"Not accepted. The database returned an error: {error}", None
+        result = held[1]
+        db_response = (
+            response_for_frame(result.sql, connector, result.frame)
+            if isinstance(result, SqlRun)
+            else result
+        )
+        # The retry passed the checks, but the held execution produced the rows.
+        sql = db_response.statement or sql
+    else:
+        db_response = held_back_result(ctx, connector, check.statement)
     if db_response is None:
         db_response = _last_run_response(ctx, sql, connector)
         if db_response is None:
@@ -268,6 +299,13 @@ def submit(
     elif rejection := empty_result_rejection(
         ctx, connector, check.statement, db_response, resubmit
     ):
+        return rejection, None
+    if not snapshot and (
+        rejection := precision_rejection(
+            ctx, check.statement, db_response.result, resubmit
+        )
+    ):
+        ctx.precision_results[check.statement.sql()] = (connector, db_response)
         return rejection, None
     response = (response or "").strip()
     ctx.evidence_conflicts_applied = evidence_conflict.applied_conflicts(
@@ -529,6 +567,7 @@ def _start_follow_up(ctx: ToolContext, question: str) -> None:
     ctx.question = question
     ctx.requirements = None
     ctx.requirements_checked.clear()
+    ctx.precision_results.clear()
     ctx.evidence_conflicts = None
     ctx.evidence_denominator_refused.clear()
     ctx.evidence_population_refused.clear()
