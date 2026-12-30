@@ -984,13 +984,20 @@ def run_episode(
             continue
         nudges = 0
         answered_over_budget = False
+        # All calls in one reply were authored before any of its observations.
+        questions_seen = len(ctx.answered_questions)
 
         for call in tool_calls:
             name = call.get("name") or ""
             args = call.get("args") or {}
             sql = args.get("sql")
+            stale_batch = (
+                ctx.submit_sql is not None
+                and len(ctx.answered_questions) > questions_seen
+            )
             if (
-                name in (ToolName.RUN_SQL, ToolName.SUBMIT)
+                not stale_batch
+                and name in (ToolName.RUN_SQL, ToolName.SUBMIT)
                 and isinstance(sql, str)
                 and sql.strip()
             ):
@@ -1017,7 +1024,18 @@ def run_episode(
                 calls += 1
                 follow_ups = ctx.follow_ups
                 notes_reads = ctx.whole_notes_reads
-                observation, answer = _dispatch(ctx, name, args, offered)
+                if stale_batch and answers and sql:
+                    observation, answer = (
+                        "Not submitted: this query was written before the user's reply. Reaffirm or replace it on the next turn.",
+                        None,
+                    )
+                else:
+                    observation, answer = _dispatch(ctx, name, args, offered)
+                if (
+                    ctx.submit_sql is not None
+                    and len(ctx.answered_questions) > questions_seen
+                ):
+                    draft = None
                 if ctx.follow_ups != follow_ups:
                     # The draft answered the question before; submitted for
                     # the follow-up when the budget ends, it would be wrong.

@@ -69,6 +69,38 @@ def _observations(result: loop.EpisodeResult) -> list[str]:
     return [t["content"] for t in result.trajectory if t["role"] == "tool"]
 
 
+@pytest.mark.parametrize("sibling", ["submit", "run_sql", None])
+@pytest.mark.parametrize("next_sql", [RIGHT_SQL, WRONG_SQL, None])
+def test_grade_only_sql_from_a_turn_that_saw_the_clarification(
+    ctx: ToolContext, sibling: str | None, next_sql: str | None
+) -> None:
+    grader = Grader([SubmitOutcome(SubmitStatus.PASSED, "OK")])
+    ctx.submit_sql = grader
+    ctx.max_tool_calls = 3
+    ctx.can_run_queries = lambda: ctx.sql_runs < 1
+    ctx.ask_user = lambda _: (
+        "Net of discounts." if next_sql != WRONG_SQL else "Keep gross."
+    )
+    batch = [call("ask_user", "ask", question="Gross or net?")]
+    if sibling:
+        batch.append(call(sibling, "stale", sql=WRONG_SQL))
+    replies = [_reply(call("run_sql", "preview", sql=WRONG_SQL)), _reply(*batch)]
+    replies.append(
+        _reply(call("submit", "updated", sql=next_sql))
+        if next_sql
+        else AIMessage(content="No SQL.")
+    )
+    model = ScriptedModel(replies)
+    loop.run_episode(model, ctx, "What is reportable revenue?")
+    assert grader.graded == ([next_sql] if next_sql else [])
+    if next_sql:
+        assert any(
+            isinstance(m, ToolMessage)
+            and ("Net of discounts." in m.content or "Keep gross." in m.content)
+            for m in model.seen[2]
+        )
+
+
 def test_a_wrong_submission_continues_the_same_conversation(ctx: ToolContext) -> None:
     grader = Grader(
         [
