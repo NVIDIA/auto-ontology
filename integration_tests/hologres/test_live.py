@@ -237,8 +237,10 @@ def test_history(hg_url, sandbox, catalog, caplog):
     for _ in range(3):
         sandbox.conn.execute(f"""SELECT o.id, i.id FROM {ref} o JOIN {items} i ON o.id=i.id
            WHERE pg_sleep(0.2) IS NULL OR o.label='private_value' /*private_note*/""").fetchall()
+    # Use a generated, unquoted name to exercise PostgreSQL case folding.
+    upper_items = f"{sandbox.name}.items".upper()
     sandbox.conn.execute(
-        f"SELECT id FROM {items} WHERE pg_sleep(0.2) IS NULL"
+        f"SELECT id FROM {upper_items} WHERE pg_sleep(0.2) IS NULL"
     ).fetchall()
     with create_connector(hg_url, schemas=[sandbox.name]) as db:
         assert db.include_query_history

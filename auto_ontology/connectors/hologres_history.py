@@ -11,6 +11,7 @@ import logging
 import pandas as pd
 import sqlglot
 from sqlglot import exp
+from sqlglot.optimizer.normalize_identifiers import normalize_identifiers
 from sqlglot.optimizer.scope import traverse_scope
 from sqlglot.tokens import TokenType as Token
 
@@ -49,6 +50,8 @@ def _template(raw: str, allowed: set[tuple[str, str]], database: str) -> str | N
             or tree.find(exp.DML, exp.DDL, exp.Into, exp.Lock)
         ):
             return None
+        # Fold unquoted names before resolving tables, aliases and CTEs.
+        normalize_identifiers(tree, dialect="postgres")
         seen = False
         for scope in traverse_scope(tree):
             for source in scope.sources.values():

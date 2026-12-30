@@ -172,6 +172,23 @@ def test_template_masking_and_scope():
         assert _template(raw, allowed, "db") is None
 
 
+def test_history_respects_postgres_identifier_case() -> None:
+    allowed = {("demo", "orders")}
+    assert _template("SELECT ID FROM DB.DEMO.Orders", allowed, "db") == (
+        "SELECT id FROM db.demo.orders"
+    )
+    assert _template("SELECT * FROM ORDERS", allowed, "db") == (
+        'SELECT * FROM "demo".orders'
+    )
+    assert (
+        _template("SELECT * FROM ORDERS", allowed | {("other", "orders")}, "db") is None
+    )
+    quoted = 'SELECT * FROM "Demo"."Orders"'
+    assert _template(quoted, allowed, "db") is None
+    assert _template(quoted, {("Demo", "Orders")}, "db") == quoted
+    assert _template("SELECT * FROM DEMO.ORDERS", {("Demo", "Orders")}, "db") is None
+
+
 def test_history_ranking_and_deduplication():
     t = pd.Timestamp("2025-01-02")
     rows = pd.DataFrame(
