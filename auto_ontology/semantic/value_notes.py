@@ -4,7 +4,7 @@
 
 """Evidence about what a column's values mean, read from the profiling sample.
 
-Three kinds, each only what the sampled rows show:
+Four kinds, each only what the sampled rows show:
 
 - **Code evidence.** A short code column (``region``: ``WE``, ``CEE``) next to
   a column whose every value sits under one code (``country``) is explained by
@@ -13,6 +13,9 @@ Three kinds, each only what the sampled rows show:
 - **Missing-value markers.** A frequent ``-1`` among ages that are otherwise
   never negative, ``9999`` far above the rest, ``N/A``, or ``9999-12-31``
   stand for "not recorded", and an ``AVG`` or ``MAX`` over them is wrong.
+- **Code lists.** A code column some of whose values list several codes,
+  separated by commas: an equality join on it matches only the rows holding
+  one code.
 - **Units from the name.** ``disk_mb``, ``latency_ms``, ``price_usd``. A unit
   is never inferred from the values: ``1200`` can be GB, MW or slots.
 
@@ -26,6 +29,8 @@ import logging
 import re
 from collections import Counter, defaultdict
 from typing import Any
+
+from auto_ontology.semantic.fk_values import holds_code_lists
 
 logger = logging.getLogger(__name__)
 
@@ -252,6 +257,17 @@ def _looks_like_codes(values: list[Any]) -> bool:
     )
 
 
+def code_list_note(values: list[Any], data_type: str | None) -> str | None:
+    """Warn that an equality join misses the values listing several codes."""
+    if not _is_text(data_type) or not holds_code_lists(values):
+        return None
+    listed = min((v for v in values if "," in v), key=len)
+    return (
+        f"some values list several codes separated by commas ({listed}): an "
+        "equality join on this column matches only the rows holding one code"
+    )
+
+
 def code_evidence(
     rows: list[dict[str, Any]],
     column: str,
@@ -372,6 +388,8 @@ def _column_note(
         parts.append(f"unit from the name: {unit}")
     # Markers before the code list: clipping should cut codes, never a marker.
     parts.extend(missing_markers(values, data_type))
+    if note := code_list_note(values, data_type):
+        parts.append(note)
     if _is_text(data_type) and name not in unique:
         evidence = code_evidence(rows, name, [c for c in text_columns if c != name])
         if evidence:

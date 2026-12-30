@@ -11,9 +11,11 @@ import pytest
 from auto_ontology.semantic.fk_values import (
     containment,
     contains,
+    holds_code_lists,
     is_padded,
     is_value_search_ambiguous,
     looks_like_codes,
+    split_code_lists,
 )
 
 _LIMIT = 5
@@ -27,11 +29,35 @@ _LIMIT = 5
         ["D_B&CS", "D_DSL:HQ", "D_MIT.NANO"],
         ["ACTIVE", "CLOSED", "PENDING"],
         [" D_ARCH", "D_BIO", None, "D_CHEM"],
+        ["D_ARCH", "D_ARCH,D_BIO", "D_BIO, D_CHEM"],
     ],
-    ids=["underscore", "digits", "punctuation", "capitals", "padded-and-null"],
+    ids=[
+        "underscore",
+        "digits",
+        "punctuation",
+        "capitals",
+        "padded-and-null",
+        "lists",
+    ],
 )
 def test_codes_are_recognized(values: list) -> None:
     assert looks_like_codes(values)
+
+
+def test_code_lists_are_split_into_their_codes() -> None:
+    values = ["D_BIO", "D_ARCH,D_BIO", "D_ARCH, D_CHEM"]
+
+    assert holds_code_lists(values)
+    assert split_code_lists(values) == ["D_ARCH", "D_BIO", "D_CHEM"]
+
+
+@pytest.mark.parametrize(
+    "values",
+    [["D_ARCH", "D_BIO", "D_CHEM"], ["Arch,Bio", "Bio", "Chem"]],
+    ids=["single-codes", "word-lists"],
+)
+def test_values_without_code_lists(values: list) -> None:
+    assert not holds_code_lists(values)
 
 
 @pytest.mark.parametrize(
@@ -46,6 +72,7 @@ def test_codes_are_recognized(values: list) -> None:
         [101, 102, 103],
         ["2024-01-01", "2024-01-02", "2024-01-03"],
         ["D_" + "X" * 40, "D_BIO", "D_CHEM"],
+        ["D_ARCH,", "D_BIO", "D_CHEM"],
     ],
     ids=[
         "none",
@@ -57,6 +84,7 @@ def test_codes_are_recognized(values: list) -> None:
         "numbers",
         "dates",
         "too-long",
+        "empty-list-item",
     ],
 )
 def test_non_codes_are_rejected(values: list | None) -> None:

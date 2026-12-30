@@ -8,9 +8,10 @@ Algorithm
 ---------
 1. Find every Column node that has no SEMANTIC_FK edge and no HAS_ATTRIBUTE
    edge (i.e. a FK column that the taxonomy pass skipped), and the attributed
-   text columns whose probed values are all codes: they keep their attribute, and get a SEMANTIC_FK beside it only when a
-   key's values hold theirs (step b's containment, not the LLM's pick alone
-   nor a share that only beats chance).
+   text columns whose probed values are all codes, compared code by code when
+   a value lists several separated by commas. They keep their attribute, and
+   get a SEMANTIC_FK beside it only when a key's values hold theirs (step b's
+   containment, not the LLM's pick alone nor a share that only beats chance).
 2. For each such column:
    a. **Declared FK fast path** — if a FOREIGN_KEY edge already exists in the
       graph, look up the ColumnAttribute attached to the target Column and
@@ -93,9 +94,11 @@ from auto_ontology.infra.feature_flags import is_flag_enabled
 from auto_ontology.semantic.fk_values import (
     MIN_CONTAINMENT,
     containment,
+    holds_code_lists,
     is_padded,
     is_value_search_ambiguous,
     looks_like_codes,
+    split_code_lists,
 )
 from auto_ontology.semantic.models import (
     FkHitSelection,
@@ -121,6 +124,7 @@ from auto_ontology.utils.llm_invoke import (
 )
 from auto_ontology.utils.retriever import Retriever
 from auto_ontology.utils.sample_values import (
+    dump_sample_values,
     parse_sample_values,
     stringify_sample_values,
 )
@@ -254,6 +258,9 @@ def _resolve_semantic_fks(
         )
         if not col.get("is_attributed") or _is_code_column(col)
     ]
+    for col in candidates:
+        if col.get("is_attributed"):
+            _compare_single_codes(col)
     if not candidates:
         logger.info("resolve_semantic_fks: no unlinked FK columns found")
         return 0
@@ -485,6 +492,17 @@ def _is_code_column(col: dict[str, Any]) -> bool:
     return is_string_type(col.get("data_type")) and looks_like_codes(
         parse_sample_values(col.get("distinct_values"))
     )
+
+
+def _compare_single_codes(col: dict[str, Any]) -> None:
+    """Have a column whose values list several codes compared code by code.
+
+    Its whole values are found in no key. An equality join still matches the
+    rows that hold one code, and the join check asks for no more than that.
+    """
+    values = parse_sample_values(col.get("distinct_values"))
+    if values and holds_code_lists(values):
+        col["distinct_values"] = dump_sample_values(split_code_lists(values))
 
 
 def _values_hold(trace: _Trace) -> bool:

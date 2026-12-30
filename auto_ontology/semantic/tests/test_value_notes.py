@@ -6,12 +6,47 @@
 
 from __future__ import annotations
 
+import pytest
+
 from auto_ontology.semantic.value_notes import (
     code_evidence,
+    code_list_note,
     missing_markers,
     unit_from_name,
     value_notes,
 )
+
+
+def test_code_list_note_names_the_shortest_list() -> None:
+    values = ["D_ARCH", "D_ARCH,D_BIO,D_CHEM", "D_ARCH,D_BIO"]
+
+    note = code_list_note(values, "VARCHAR(100)")
+
+    assert note is not None
+    assert "(D_ARCH,D_BIO)" in note
+    assert "equality join" in note
+
+
+@pytest.mark.parametrize(
+    ("values", "data_type"),
+    [
+        (["D_ARCH", "D_BIO", "D_CHEM"], "VARCHAR"),
+        (["Arch, Bio", "Bio", "Chem"], "VARCHAR"),
+        (["D_ARCH,D_BIO", "D_BIO", "D_CHEM"], "INTEGER"),
+    ],
+    ids=["single-codes", "word-lists", "not-text"],
+)
+def test_no_code_list_note(values: list, data_type: str) -> None:
+    assert code_list_note(values, data_type) is None
+
+
+def test_value_notes_include_the_code_list_note() -> None:
+    rows = [{"depts": v} for v in ("D_ARCH", "D_ARCH,D_BIO", "D_CHEM")]
+
+    notes = value_notes(rows, {"depts": "TEXT"})
+
+    assert "several codes" in (notes["depts"] or "")
+
 
 _SALES = [
     {"country": "France", "region": "WE", "amount": 100},

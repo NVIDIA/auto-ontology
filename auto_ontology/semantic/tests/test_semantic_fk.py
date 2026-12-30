@@ -2262,6 +2262,23 @@ def test_attributed_code_column_gets_a_fk_its_values_confirm(method: str) -> Non
     merge.assert_called_once()
 
 
+def test_attributed_code_list_column_is_compared_by_its_codes() -> None:
+    compared: list[Any] = []
+
+    def resolve(col: dict[str, Any], *args: Any, **kwargs: Any) -> str:
+        compared.extend(json.loads(col["distinct_values"]))
+        return _resolved_by("value_confirmed", 1.0)(col, *args, **kwargs)
+
+    column = _code_column(distinct_values='["D_ARCH", "D_ARCH,D_BIO", "D_CHEM"]')
+    created, _connector, _join, merge = _run_inferred_resolution(
+        join_ok=True, candidate=column, resolve=resolve
+    )
+
+    assert compared == ["D_ARCH", "D_BIO", "D_CHEM"]
+    assert created == 1
+    merge.assert_called_once()
+
+
 @pytest.mark.parametrize(
     ("method", "share"),
     [("llm_pick", None), ("value_confirmed", 0.2), ("value_confirmed", None)],

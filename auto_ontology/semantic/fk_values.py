@@ -15,6 +15,7 @@ value has to be found in it.
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 from typing import Any
 
 from auto_ontology.utils.sample_values import render_sample_value
@@ -42,6 +43,8 @@ _CODE = re.compile(
 )
 # Fewer values than this read as codes by accident.
 _MIN_CODE_VALUES = 3
+# What separates the codes of a value that lists several.
+_LIST_SEPARATOR = ","
 
 
 def _is_number(value: Any) -> bool:
@@ -149,11 +152,31 @@ def looks_like_codes(values: list[Any] | None) -> bool:
     """Whether every value is a code that may name a row of another table.
 
     Picks out the text columns worth checking as references although they
-    were not taken for foreign keys.
+    were not taken for foreign keys. A value listing several codes, separated
+    by commas, is checked code by code.
     Numbers are left out: they match some surrogate key whatever they mean.
     """
     present = [v for v in values or () if v is not None]
     if len(present) < _MIN_CODE_VALUES or not all(isinstance(v, str) for v in present):
         return False
-    texts = [v.strip(_PADDING) for v in present]
-    return all(_CODE.fullmatch(text) for text in texts)
+    return all(_CODE.fullmatch(code) for code in _codes(present))
+
+
+def holds_code_lists(values: list[Any] | None) -> bool:
+    """Whether some value lists several codes, separated by commas."""
+    return looks_like_codes(values) and any(
+        _LIST_SEPARATOR in v for v in values or () if isinstance(v, str)
+    )
+
+
+def split_code_lists(values: list[Any]) -> list[str]:
+    """Each code the values hold once, in order: a list value gives each of its."""
+    return sorted(set(_codes(v for v in values if isinstance(v, str))))
+
+
+def _codes(values: Iterable[str]) -> list[str]:
+    return [
+        code.strip(_PADDING)
+        for value in values
+        for code in value.split(_LIST_SEPARATOR)
+    ]
