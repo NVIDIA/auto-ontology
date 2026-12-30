@@ -19,6 +19,8 @@ from urllib.parse import quote
 
 DEFAULT_POSTGRES_PORT = "5432"
 DEFAULT_HOLOGRES_PORT = "80"
+DEFAULT_REDSHIFT_PORT = "5439"
+DEFAULT_REDSHIFT_SSL_MODE = "require"
 DEFAULT_MYSQL_PORT = "3306"
 DEFAULT_ORACLE_PORT = "1521"
 DEFAULT_HEAVYDB_PORT = "6274"
@@ -188,6 +190,69 @@ def build_connection_string(connection: Mapping[str, Any]) -> str:
         return (
             f"postgresql://{_enc(user)}:{_enc(password)}@{host}:{port}/{_enc(database)}"
         )
+
+    if conn_type == "redshift":
+        host = _require(connection, "host").rstrip("/")
+        user = _require(connection, "user")
+        password = _require(connection, "password")
+        database = _require(connection, "database")
+        raw_port = connection.get("port")
+        port = (
+            str("" if raw_port is None else raw_port).strip() or DEFAULT_REDSHIFT_PORT
+        )
+        # Host and port go into the URL unencoded, as for Oracle above: a '/',
+        # '?' or '#' in either could start a query string ahead of the sslmode
+        # appended below, which would then be read as part of another value.
+        # The values aren't echoed: a URL pasted into the host field carries
+        # its password.
+        if not (port.isascii() and port.isdigit()):
+            raise ValueError("Redshift port must be a number")
+        if not 0 < int(port) < 65536:
+            raise ValueError("Redshift port must be between 1 and 65535")
+        # '%' too: libpq percent-decodes the host of a URI, so "%2Ftmp" would
+        # connect to a Unix socket (where sslmode does not apply) and "a%2Cb"
+        # to two hosts.
+        if any(char in "/?#@%" or char.isspace() for char in host):
+            raise ValueError(
+                "Redshift host must be a host name or IP address, "
+                "with no '/', '?', '#', '@', '%' or spaces"
+            )
+        if ":" in host or host.startswith("["):
+            # An IPv6 address, bare or in brackets: checked here, so a
+            # malformed one ("[abc", "[::1]x") fails with this message instead
+            # of a libpq error later.
+            inner = host[1:-1] if host.startswith("[") and host.endswith("]") else host
+            try:
+                host = f"[{ipaddress.IPv6Address(inner)}]"
+            except ValueError:
+                # "cluster.example.com:5439" or "[::1]:5439": an endpoint
+                # copied with its port, which has a field of its own.
+                if re.fullmatch(r"(?:[^:\[\]]+|\[[^\]]*\]):[0-9]+", host):
+                    raise ValueError(
+                        "Redshift host must not include the port; "
+                        "enter it in the Port field"
+                    ) from None
+                raise ValueError(
+                    "Redshift host must be a host name or IP address"
+                ) from None
+        url = f"redshift://{_enc(user)}:{_enc(password)}@{host}:{port}/{_enc(database)}"
+        # Always explicit, so the stored URL says how the server is checked.
+        # verify-full checks the certificate and host name against the system
+        # CA store, which holds the Amazon roots Redshift certificates chain
+        # to. psycopg's binary wheel bundles its own OpenSSL, whose default
+        # store is empty, so the image points it at the OS bundle with
+        # SSL_CERT_FILE (see the Dockerfile). verify-ca is not offered: libpq accepts sslrootcert=system only
+        # with verify-full, and a bundled CA file is more than a form field.
+        ssl_mode = (
+            str(connection.get("ssl_mode") or "").strip().lower()
+            or DEFAULT_REDSHIFT_SSL_MODE
+        )
+        if ssl_mode not in ("require", "verify-full"):
+            raise ValueError("Redshift SSL mode must be require or verify-full")
+        url += f"?sslmode={ssl_mode}"
+        if ssl_mode == "verify-full":
+            url += "&sslrootcert=system"
+        return url
 
     if conn_type == "mysql":
         host = _require(connection, "host").rstrip("/")
@@ -527,6 +592,40 @@ def build_connection_string(connection: Mapping[str, Any]) -> str:
         url = f"bigquery://{_enc(project)}"
         if metadata_database:
             url += f"/{_enc(metadata_database)}"
+        if params:
+            url += f"?{'&'.join(params)}"
+        return url
+
+    if conn_type == "athena":
+        region = _require(connection, "region")
+        catalog = _require(connection, "database")
+        # Required here even though the connector can fall back to the AWS
+        # default credential chain: that chain is the pod's own identity, and a
+        # connection saved through the API must not be able to borrow it.
+        access_key_id = _require(connection, "user")
+        secret_access_key = _require(connection, "password")
+        params = []
+        # The two server settings are read as the edit check in the connections
+        # service compares them: only a missing value is left out, so a JSON
+        # ``0`` is the name "0" and not the default.
+        for key in ("workgroup", "output_location"):
+            raw = connection.get(key)
+            value = "" if raw is None else str(raw).strip()
+            if value:
+                params.append(f"{key}={_enc(value)}")
+        # ``session_token`` accompanies a temporary key pair; without it AWS
+        # rejects the other two.
+        for key in ("schema", "session_token"):
+            value = str(connection.get(key) or "").strip()
+            if value:
+                params.append(f"{key}={_enc(value)}")
+        include_query_history = connection.get("include_query_history")
+        if str(include_query_history).strip().lower() in ("1", "true", "yes"):
+            params.append("include_query_history=true")
+        url = (
+            f"athena://{_enc(access_key_id)}:{_enc(secret_access_key)}"
+            f"@{_enc(region)}/{_enc(catalog)}"
+        )
         if params:
             url += f"?{'&'.join(params)}"
         return url

@@ -7,6 +7,7 @@ export enum ConnectionType {
 	DATABRICKS = 'databricks',
 	POSTGRESQL = 'postgresql',
 	HOLOGRES = 'hologres',
+	REDSHIFT = 'redshift',
 	MYSQL = 'mysql',
 	ORACLE = 'oracle',
 	SNOWFLAKE = 'snowflake',
@@ -17,6 +18,7 @@ export enum ConnectionType {
 	CLICKHOUSE = 'clickhouse',
 	BIGQUERY = 'bigquery',
 	FABRIC = 'fabric',
+	ATHENA = 'athena',
 	ODBC = 'odbc',
 }
 
@@ -24,6 +26,7 @@ export const connectionDisplayName: Record<ConnectionType, string> = {
 	[ConnectionType.DATABRICKS]: 'Databricks',
 	[ConnectionType.POSTGRESQL]: 'PostgreSQL',
 	[ConnectionType.HOLOGRES]: 'Hologres',
+	[ConnectionType.REDSHIFT]: 'Amazon Redshift',
 	[ConnectionType.MYSQL]: 'MySQL',
 	[ConnectionType.ORACLE]: 'Oracle',
 	[ConnectionType.SNOWFLAKE]: 'Snowflake',
@@ -34,6 +37,7 @@ export const connectionDisplayName: Record<ConnectionType, string> = {
 	[ConnectionType.CLICKHOUSE]: 'ClickHouse',
 	[ConnectionType.BIGQUERY]: 'BigQuery',
 	[ConnectionType.FABRIC]: 'Microsoft Fabric',
+	[ConnectionType.ATHENA]: 'Amazon Athena',
 	[ConnectionType.ODBC]: 'ODBC',
 };
 
@@ -58,6 +62,7 @@ export type ConnectionFieldKey =
 	| 'truststore_password'
 	| 'ssl_ca_file'
 	| 'ssl_server_cert_dn'
+	| 'ssl_mode'
 	| 'schema'
 	| 'http_scheme'
 	| 'sso_federation'
@@ -76,6 +81,10 @@ export type ConnectionFieldKey =
 	| 'token_auth'
 	| 'include_query_history'
 	| 'include_foreign_tables'
+	| 'region'
+	| 'workgroup'
+	| 'output_location'
+	| 'session_token'
 	| 'table_allow_regex'
 	| 'table_deny_regex';
 
@@ -217,6 +226,28 @@ export const CONNECTION_FIELDS: Record<ConnectionType, ConnectionField[]> = {
 		{ key: 'user', label: 'User', placeholder: 'postgres' },
 		{ key: 'password', label: 'Password', secret: true },
 		{ key: 'database', label: 'Database', placeholder: 'my_database' },
+	],
+	[ConnectionType.REDSHIFT]: [
+		{
+			key: 'host',
+			label: 'Host',
+			placeholder: '<cluster>.<id>.<region>.redshift.amazonaws.com',
+			hint: 'The cluster or Serverless workgroup endpoint, without the port.',
+		},
+		{ key: 'port', label: 'Port', placeholder: '5439', optional: true },
+		{ key: 'user', label: 'User' },
+		{ key: 'password', label: 'Password', secret: true },
+		{ key: 'database', label: 'Database', placeholder: 'dev' },
+		{
+			key: 'ssl_mode',
+			label: 'SSL Mode',
+			defaultValue: 'require',
+			options: [
+				{ value: 'require', label: 'Require (encrypted)' },
+				{ value: 'verify-full', label: 'Verify full (CA and host name)' },
+			],
+			hint: 'Verify full needs the cluster endpoint as Host; a private IP or VPC endpoint fails host-name checks.',
+		},
 	],
 	[ConnectionType.MYSQL]: [
 		{ key: 'host', label: 'Host', placeholder: 'localhost' },
@@ -492,6 +523,61 @@ export const CONNECTION_FIELDS: Record<ConnectionType, ConnectionField[]> = {
 			label: 'Schema',
 			placeholder: 'Leave Empty to Choose from a List',
 			hint: 'Ingest only this schema. Leave empty to pick schemas from a list instead.',
+			optional: true,
+		},
+	],
+	[ConnectionType.ATHENA]: [
+		{
+			key: 'region',
+			label: 'AWS Region',
+			placeholder: 'us-east-1',
+		},
+		{
+			key: 'database',
+			label: 'Data Catalog',
+			defaultValue: 'AwsDataCatalog',
+			hint: 'The Athena data catalog to read. It is also the name of this connection, so two connections cannot share one.',
+		},
+		{
+			key: 'user',
+			label: 'Access Key ID',
+			placeholder: 'AKIA…',
+			hint: 'An IAM access key allowed to run Athena queries and read the Glue Data Catalog and the data in S3. A saved connection never uses the server’s own AWS identity.',
+		},
+		{ key: 'password', label: 'Secret Access Key', secret: true },
+		{
+			key: 'session_token',
+			label: 'Session Token',
+			secret: true,
+			optional: true,
+			hint: 'Only for temporary credentials, whose access key ID starts with ASIA. Entering a new secret access key without a token clears the stored one.',
+		},
+		{
+			key: 'workgroup',
+			label: 'Workgroup',
+			placeholder: 'primary',
+			optional: true,
+			hint: 'Runs the queries. Athena bills by bytes scanned, so use a dedicated workgroup with a per-query data usage limit.',
+		},
+		{
+			key: 'output_location',
+			label: 'Query Result Location',
+			placeholder: 's3://my-bucket/athena/',
+			optional: true,
+			hint: 'Leave empty when the workgroup sets its own location or uses Athena-managed query results.',
+		},
+		{
+			key: 'include_query_history',
+			label: 'Ingest Query History',
+			optional: true,
+			boolean: true,
+			hint: 'Off by default. A workgroup’s history can include other users’ SQL and sensitive literal values, which are stored in the catalog and used in embeddings. Schema and table filters do not reliably restrict this history.',
+		},
+		{
+			key: 'schema',
+			label: 'Schema',
+			placeholder: 'Leave Empty to Choose from a List',
+			hint: 'Ingest only this Glue database. Leave empty to pick databases from a list instead.',
 			optional: true,
 		},
 	],

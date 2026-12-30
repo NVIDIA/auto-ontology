@@ -49,6 +49,19 @@ export type HologresConnectionParams = {
 	include_foreign_tables?: boolean;
 };
 
+export type RedshiftConnectionParams = {
+	type: ConnectionType.REDSHIFT;
+	host: string;
+	port: string;
+	user: string;
+	password: string;
+	database: string;
+	/** require (default) or verify-full. */
+	ssl_mode?: 'require' | 'verify-full';
+	/** Optional ingestion allowlist: only these schemas are ingested. Empty/absent = all. */
+	schemas?: string[];
+};
+
 export type MySqlConnectionParams = {
 	type: ConnectionType.MYSQL;
 	host: string;
@@ -122,6 +135,30 @@ export type BigQueryConnectionParams = {
 	location?: string;
 };
 
+export type AthenaConnectionParams = {
+	type: ConnectionType.ATHENA;
+	/** The Athena data catalog. It is also the connection's identity. */
+	database: string;
+	/** AWS region, such as us-east-1. */
+	region: string;
+	/** Access key ID. */
+	user: string;
+	/** Secret access key. */
+	password: string;
+	/** Session token, for a temporary key pair only. */
+	session_token?: string;
+	/** Workgroup that runs the queries; `primary` when absent. */
+	workgroup?: string;
+	/** `s3://` location for query results, when the workgroup does not set one. */
+	output_location?: string;
+	/** Ingest the workgroup's query history. Off when absent. */
+	include_query_history?: boolean;
+	/** Optional ingestion allowlist. Empty/absent = every Glue database in the catalog. */
+	schemas?: string[];
+	/** Single Glue database entered on the form; sent as `schemas`, never persisted itself. */
+	schema?: string;
+};
+
 export type OdbcConnectionParams = {
 	type: ConnectionType.ODBC;
 	/** Unique connection identity; becomes the connector's database name. */
@@ -163,11 +200,13 @@ export type ConnectionParams = (
 	| DatabricksConnectionParams
 	| PostgresConnectionParams
 	| HologresConnectionParams
+	| RedshiftConnectionParams
 	| MySqlConnectionParams
 	| OracleConnectionParams
 	| SnowflakeConnectionParams
 	| HeavyDBConnectionParams
 	| BigQueryConnectionParams
+	| AthenaConnectionParams
 	| OdbcConnectionParams
 ) &
 	TableFilterParams;

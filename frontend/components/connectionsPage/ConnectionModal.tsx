@@ -33,12 +33,14 @@ const SCHEMA_SELECTION_TYPES: ReadonlySet<ConnectionType> = new Set([
 	ConnectionType.DATABRICKS,
 	ConnectionType.HOLOGRES,
 	ConnectionType.POSTGRESQL,
+	ConnectionType.REDSHIFT,
 	ConnectionType.SNOWFLAKE,
 	ConnectionType.KYUUBI,
 	ConnectionType.TRINO,
 	ConnectionType.PRESTO,
 	ConnectionType.FABRIC,
 	ConnectionType.ORACLE,
+	ConnectionType.ATHENA,
 	ConnectionType.ODBC,
 ]);
 
