@@ -9,6 +9,7 @@ from __future__ import annotations
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from httpx import Response
 
 from auto_ontology.server import owners
 from auto_ontology.server.connections import router as connections_router
@@ -22,6 +23,7 @@ _WRITES = [
     ("put", "/connections/Sales", {"json": _BODY}),
     ("patch", "/connections/Sales/sso-federation", {"json": {"enabled": True}}),
     ("delete", "/connections/Sales", {}),
+    ("post", "/connections/Sales/detach", {}),
 ]
 
 
@@ -45,6 +47,7 @@ def client(monkeypatch: pytest.MonkeyPatch) -> TestClient:
         "update_connection",
         "set_sso_federation",
         "delete_connection",
+        "detach_connection",
     ):
         monkeypatch.setattr(connections_router.service, name, reached)
     app = FastAPI()
@@ -82,3 +85,45 @@ def test_an_admin_may_delete(
         "/connections/Sales", headers={INTERNAL_USER_HEADER: "admin-1"}
     )
     assert response.status_code == 200
+
+
+def _detach(client: TestClient) -> Response:
+    return client.post(
+        "/connections/Sales/detach", headers={INTERNAL_USER_HEADER: "admin-1"}
+    )
+
+
+def test_an_admin_may_detach(
+    client: TestClient, role: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        connections_router.service,
+        "detach_connection",
+        lambda name: {"database_name": name},
+    )
+    response = _detach(client)
+    assert response.status_code == 200
+    assert response.json()["data"]["database_name"] == "Sales"
+
+
+def test_detaching_an_unknown_connection_is_404(
+    client: TestClient, role: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        connections_router.service, "detach_connection", lambda _name: None
+    )
+    response = _detach(client)
+    assert response.status_code == 404
+    assert response.json()["detail"] == "Connection not found"
+
+
+def test_a_failed_detach_is_not_a_success(
+    client: TestClient, role: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def vault_down(_name: str) -> None:
+        raise ConnectionError("vault down")
+
+    monkeypatch.setattr(connections_router.service, "detach_connection", vault_down)
+    response = _detach(client)
+    assert response.status_code == 422
+    assert "vault down" in response.json()["detail"]

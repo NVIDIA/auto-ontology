@@ -55,6 +55,24 @@ def list_connections() -> list[dict[str, Any]]:
     return connections
 
 
+def connection_rows() -> dict[str, bool]:
+    """Every catalog database's name, and whether its row holds a connection.
+
+    The name is what the row and its Vault secret are written and removed by.
+    The ``database`` inside the connection, which :func:`list_connections`
+    returns, can differ from it. Vault is not asked, so ``False`` does not mean
+    that there is no connection.
+    """
+    return {
+        str(row["name"]): bool(row["connection"])
+        for row in store().query_read(
+            select(s.catalog_database.c.name, s.catalog_database.c.connection).order_by(
+                s.catalog_database.c.name
+            )
+        )
+    }
+
+
 def insert_connection(
     *,
     connection: str,
