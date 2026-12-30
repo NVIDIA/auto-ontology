@@ -528,9 +528,11 @@ def interactive_rules(
 
 GROUNDING_RULES = """\
 GROUNDING
-retrieve opens with a GROUNDING block: what each phrase of the question \
-resolved to in this database, each marked with what backs it. It is a starting \
-point, not an answer:
+retrieve opens with a GROUNDING block: what the question maps to in this \
+database, each line marked with what backs it. It is a starting point, not an \
+answer, and it may not cover the whole question: where a table, column or \
+stored value the question needs is missing from it, find it with retrieve or \
+run_sql.
 - A line marked given is the question's evidence and outranks the other \
 GROUNDING lines, never the question: where the question asks for one thing and \
 the evidence describes another, answer the question. Where the Tables line \

@@ -187,14 +187,14 @@ def grounding_probe_enabled() -> bool:
 
 
 def grounding_merge_evidence_enabled() -> bool:
-    """Whether an episode with evidence is grounded on the evidence instead.
+    """Whether grounding is built from the first ``retrieve`` search's result.
 
-    On by default under :func:`grounding_enabled`: where the question comes
-    with evidence, one model call merges the evidence's tables, join keys,
-    mappings, values and domain knowledge with what the first ``retrieve``
-    search found, and the question's phrases are neither read nor searched.
-    ``TEXT_TO_SQL_REACT_GROUNDING_MERGE_EVIDENCE=false`` grounds the question's
-    phrases as without evidence.
+    On by default under :func:`grounding_enabled`: one model call merges what
+    the first ``retrieve`` search found with the evidence's tables, join keys,
+    mappings, values and domain knowledge, or, without evidence, keeps what of
+    it the question needs. Only a phrase the call says nothing found covers is
+    searched on its own. ``TEXT_TO_SQL_REACT_GROUNDING_MERGE_EVIDENCE=false``
+    resolves the question's phrases against the catalog instead.
     """
     return _bool_env("TEXT_TO_SQL_REACT_GROUNDING_MERGE_EVIDENCE", True)
 

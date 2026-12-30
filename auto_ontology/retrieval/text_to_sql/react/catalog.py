@@ -1450,6 +1450,33 @@ def _filter_columns(table: dict, evidence: str) -> list[dict]:
     ]
 
 
+#: Shorter stored values match too many questions by chance ("1", "Y").
+_MIN_QUESTION_VALUE_CHARS = 3
+
+
+def _named_values(column: dict, question: str) -> list[str]:
+    """The stored sample values of *column* the question names, as whole words."""
+    values = column.get("sample_values")
+    if isinstance(values, str):
+        values = [values]
+    lowered = question.lower()
+    return [
+        str(v)
+        for v in values or []
+        if len(str(v).strip()) >= _MIN_QUESTION_VALUE_CHARS
+        and re.search(rf"(?<!\w){re.escape(str(v).strip().lower())}(?!\w)", lowered)
+    ]
+
+
+def _question_value_columns(table: dict, question: str) -> list[dict]:
+    """The text columns of *table* holding a value the question names."""
+    return [
+        c
+        for c in table.get("columns") or []
+        if is_string_type(str(c.get("data_type") or "")) and _named_values(c, question)
+    ]
+
+
 def _evidence_table_ids(ctx: ToolContext) -> list[str]:
     """The tables the evidence's ``Tables:`` line names, found by exact name."""
     line = _EVIDENCE_TABLES_RE.search(ctx.evidence or "")
@@ -1473,17 +1500,28 @@ def _evidence_table_ids(ctx: ToolContext) -> list[str]:
 
 def _found_grounding(ctx: ToolContext, found: _Found | None) -> grounding.Grounding:
     """*found* as GROUNDING lines: its tables, join routes, definitions, and the
-    stored values of the columns the evidence filters on."""
+    stored values of the columns the evidence filters on — or, without
+    evidence, of the columns holding a value the question names, that value
+    first."""
     dialect = _dialect(ctx, ctx.database_name)
     if found is None:
         return grounding.Grounding(dialect=dialect)
+    evidence = (ctx.evidence or "").strip()
     resolutions: list[grounding.Resolution] = []
     for table in found.tables:
         name = grounding.qualified(table)
-        for column in _filter_columns(table, ctx.evidence or ""):
+        columns = (
+            _filter_columns(table, evidence)
+            if evidence
+            else _question_value_columns(table, ctx.question or "")
+        )
+        for column in columns:
             values = column.get("sample_values")
             if isinstance(values, str):
                 values = [values]
+            if not evidence and values:
+                named = _named_values(column, ctx.question or "")
+                values = named + [str(v) for v in values if str(v) not in named]
             notes = grounding.notes_text(column)
             if not values and not notes:
                 continue
@@ -1535,14 +1573,15 @@ def _found_grounding(ctx: ToolContext, found: _Found | None) -> grounding.Ground
 def _ground(ctx: ToolContext, found: _Found | None = None) -> grounding.Grounding:
     """What the question maps to in this database; once per episode.
 
-    Where the question comes with evidence, the evidence is merged with what
-    this ``retrieve`` search *found* (:func:`grounding.merge_evidence`), and
-    the question's phrases are neither read nor searched: the per-phrase
-    catalog searches are most of the episode's time, and the evidence already
-    names the tables, keys and columns they would look for. Without evidence,
-    the phrases are resolved against the catalog.
+    Built from what this ``retrieve`` search *found*: merged with the evidence
+    where the question comes with some, and narrowed to what the question needs
+    where it does not (:func:`grounding.merge_evidence`). The question's phrases
+    are not extracted and searched one by one by default: those searches were
+    most of the episode's time. Only a phrase the merge finds nothing for is
+    searched, and its lines join the block. With the merge off, every phrase
+    is resolved against the catalog.
     """
-    if config.grounding_merge_evidence_enabled() and (ctx.evidence or "").strip():
+    if config.grounding_merge_evidence_enabled():
         searched = _found_grounding(ctx, found)
         merged = grounding.merge_evidence(
             ctx.prediction_llm, ctx.question, ctx.evidence, searched
@@ -1550,13 +1589,22 @@ def _ground(ctx: ToolContext, found: _Found | None = None) -> grounding.Groundin
         # Unmerged, the search's lines only repeat the tables shown below.
         if merged is searched:
             return grounding.Grounding(dialect=searched.dialect)
+        if merged.lookups:
+            extra = _ground_phrases(ctx, merged.lookups)
+            merged.resolutions += extra.resolutions
+            merged.tables += [t for t in extra.tables if t not in merged.tables]
+            pairs = {pair for pair, _, _ in merged.join_keys}
+            merged.join_keys += [k for k in extra.join_keys if k[0] not in pairs]
         return merged
     return _ground_phrases(ctx)
 
 
-def _ground_phrases(ctx: ToolContext) -> grounding.Grounding:
-    """What the question's own phrases resolve to in the catalog."""
-    phrases = grounding.extract_phrases(ctx.prediction_llm, ctx.question)
+def _ground_phrases(
+    ctx: ToolContext, phrases: list[grounding.QuestionPhrase] | None = None
+) -> grounding.Grounding:
+    """What the question's own phrases, or just *phrases*, resolve to in the catalog."""
+    if phrases is None:
+        phrases = grounding.extract_phrases(ctx.prediction_llm, ctx.question)
     if not phrases:
         return grounding.Grounding(dialect=_dialect(ctx, ctx.database_name))
     searched = [(p, *_phrase_hits(ctx, p.phrase)) for p in phrases]

@@ -142,6 +142,8 @@ def extractor(monkeypatch: pytest.MonkeyPatch) -> Extractor:
 def catalog(monkeypatch: pytest.MonkeyPatch) -> dict[str, list]:
     """Stub every data-access call ``retrieve`` makes, recording the joins asked."""
     monkeypatch.setenv("TEXT_TO_SQL_REACT_GROUNDING", "true")
+    # The phrase path; the tests of the search-result path turn it back on.
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_GROUNDING_MERGE_EVIDENCE", "false")
     monkeypatch.setenv("TEXT_TO_SQL_REACT_SIBLINGS", "false")
     seen: dict[str, list] = {"join": [], "tables": []}
 
@@ -594,6 +596,7 @@ MERGED = MergedGrounding(
 
 
 def _merger(monkeypatch: pytest.MonkeyPatch, merged: MergedGrounding | None) -> Merger:
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_GROUNDING_MERGE_EVIDENCE", "true")
     found = Merger(merged)
     monkeypatch.setattr(grounding, "invoke_with_structured_output", found)
     return found
@@ -722,11 +725,64 @@ def test_a_failed_merge_leaves_no_block_and_searches_nothing(
     assert merger.calls == 0
 
 
-def test_no_merge_without_evidence_or_with_the_flag_off(
+def test_without_evidence_the_search_result_is_narrowed_and_nothing_more_searched(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    merger = _merger(monkeypatch, MergedGrounding(keep=["T1", "P1"]))
+    searched: list[str] = []
+    monkeypatch.setattr(
+        tool,
+        "_phrase_hits",
+        lambda _ctx, phrase: searched.append(phrase) or ([], set()),
+    )
+
+    block = _block(tool.retrieve(_ctx(), "RESEARCH CENTER"))
+
+    system, user = merger.merges[0]
+    assert "Leave given empty" in system.content
+    assert "EVIDENCE" not in user.content
+    assert block.split("\n")[1:] == [
+        "Tables: SPACE_USAGE",
+        "Values:",
+        "  \"SPACE_USAGE\": SPACE_USAGE.SPACE_USAGE (values: 'RESEARCH CENTER', "
+        "'OFFICE', 'CLASSROOM') [sample values, complete]",
+    ]
+    assert merger.calls == 0
+    assert searched == []
+
+
+def test_only_a_phrase_the_merge_finds_nothing_for_is_searched(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    merger = _merger(
+        monkeypatch,
+        MergedGrounding(
+            keep=["T1"],
+            lookup=[
+                QuestionPhrase(phrase="square footage", role="attribute"),
+                QuestionPhrase(phrase="floor area", role="attribute"),
+            ],
+        ),
+    )
+    searched: list[str] = []
+    phrase_hits = tool._phrase_hits
+    monkeypatch.setattr(
+        tool,
+        "_phrase_hits",
+        lambda ctx, phrase: searched.append(phrase) or phrase_hits(ctx, phrase),
+    )
+
+    block = _block(tool.retrieve(_ctx(), "RESEARCH CENTER"))
+
+    assert searched == ["square footage"]
+    assert merger.calls == 0
+    assert "SPACE_DETAIL.ROOM_SQUARE_FOOTAGE" in block
+
+
+def test_with_the_flag_off_the_phrases_are_resolved_even_with_evidence(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     merger = _merger(monkeypatch, MERGED)
-    tool.retrieve(_ctx(), "rooms")
     monkeypatch.setenv("TEXT_TO_SQL_REACT_GROUNDING_MERGE_EVIDENCE", "false")
 
     block = _block(tool.retrieve(_ctx(evidence=EVIDENCE), "rooms"))
