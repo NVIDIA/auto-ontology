@@ -22,7 +22,7 @@ ASKED = {"role": "user", "content": "How long are invoices kept?"}
         [{"role": " Human ", "content": ""}],
     ],
 )
-def test_a_transcript_is_recognised(payload) -> None:
+def test_a_transcript_is_recognised(payload: object) -> None:
     assert is_transcript(payload)
 
 
@@ -42,12 +42,12 @@ def test_a_transcript_is_recognised(payload) -> None:
         [{"name": "Ada", "role": "user"}],
     ],
 )
-def test_other_json_is_not(payload) -> None:
+def test_other_json_is_not(payload: object) -> None:
     assert not is_transcript(payload)
 
 
 @pytest.mark.parametrize("role", ["system", "admin", None, ["user"]])
-def test_the_shape_alone_is_not_enough(role) -> None:
+def test_the_shape_alone_is_not_enough(role: object) -> None:
     payload = [{"role": role, "content": "x"}]
     assert has_transcript_shape(payload)
     assert not is_transcript(payload)
@@ -80,7 +80,7 @@ def test_the_shape_alone_is_not_enough(role) -> None:
         [{"chat_messages": [{"sender": "human", "text": "hi"}]}],
     ],
 )
-def test_a_chat_in_another_shape_is_noticed(payload) -> None:
+def test_a_chat_in_another_shape_is_noticed(payload: object) -> None:
     assert not is_transcript(payload)
     assert resembles_transcript(payload)
 
@@ -104,5 +104,5 @@ def test_a_chat_in_another_shape_is_noticed(payload) -> None:
         {"paths": {"/chat": {"example": {"messages": [ASKED]}}}},
     ],
 )
-def test_a_document_is_not_taken_for_a_chat(payload) -> None:
+def test_a_document_is_not_taken_for_a_chat(payload: object) -> None:
     assert not resembles_transcript(payload)

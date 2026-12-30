@@ -348,7 +348,10 @@ Admins upload files under **Settings → File Management** or with
 `POST /api/documents`. Auto Ontology accepts docx, pptx, pdf, html, txt, md, and
 json. A file that holds a chat transcript as JSON becomes a conversation; any
 other file becomes a document. A chat in a JSON shape Auto Ontology cannot read is
-refused, so that it is not shared by mistake. Documents are searchable with
+refused, so that it is not shared by mistake. A file only counts as a chat if a
+speaker has a known role: user, human, customer, assistant, ai, bot, model, or
+agent. A chat with only other role names, or saved as plain text, becomes a
+shared document. Documents are searchable with
 `GET /api/documents/search`, and each result names its page, slide, section, or
 JSON path. The chat agent does not answer from documents yet.
 
