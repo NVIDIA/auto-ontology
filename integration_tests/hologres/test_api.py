@@ -22,6 +22,8 @@ from auto_ontology.dal.schema import catalog_database
 from auto_ontology.dal.session import get_engine
 from auto_ontology.server.connections import service
 from auto_ontology.server.connections.router import router
+from auto_ontology.server.identity import INTERNAL_USER_HEADER
+from auto_ontology.server.users import postgres_dal
 
 
 def test_connection_api(sandbox, catalog, monkeypatch):
@@ -53,6 +55,10 @@ def test_connection_api(sandbox, catalog, monkeypatch):
     monkeypatch.setattr(service, "trigger_ingest", ingest)
     monkeypatch.setattr(service, "trigger_reset", lambda _: None)
     monkeypatch.setattr(service, "_refresh_connection_caches", lambda: None)
+    # The in-process client has no gateway or frontend user store. Keep the
+    # router's admin check and give only this test caller the admin role.
+    admin_id = "hologres-test-admin"
+    monkeypatch.setattr(postgres_dal, "get_user_role", {admin_id: "admin"}.get)
     app = FastAPI()
     app.include_router(router)
     payload = dict(
@@ -69,7 +75,7 @@ def test_connection_api(sandbox, catalog, monkeypatch):
     )
     path = "/connections/" + database
     try:
-        with TestClient(app) as client:
+        with TestClient(app, headers={INTERNAL_USER_HEADER: admin_id}) as client:
             result = client.post("/connections/test", json={"connection": payload})
             assert result.status_code == 200 and result.json()["schemas"] == [
                 sandbox.name
