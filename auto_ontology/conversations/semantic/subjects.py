@@ -42,6 +42,7 @@ when two are.
 from __future__ import annotations
 
 import logging
+import os
 import re
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
@@ -160,6 +161,61 @@ def _is_thing(node: NodeDraft) -> bool:
 
 def _first_turn(node: NodeDraft) -> int:
     return min(node.turn_indexes) if node.turn_indexes else 10**9
+
+
+THING_CAP_ENV = "CONVERSATION_SUBJECT_THING_CAP"
+
+#: Turns either side of a batch within which a thing counts as nearby.
+NEAR_TURNS = 50
+
+
+def _thing_cap() -> int:
+    """Most things offered to one subject call, or zero to offer them all.
+
+    Off unless asked for, like the extractor's known-node cap: every call is
+    shown the whole list, which on a 10M transcript is thousands of things
+    re-sent in each of some 900 calls, and is what most of the cost is.
+    """
+    try:
+        return max(int(os.environ.get(THING_CAP_ENV, "").strip() or 0), 0)
+    except ValueError:
+        return 0
+
+
+def offered_things(
+    things: Sequence[NodeDraft],
+    indexes: Sequence[int],
+    text: str,
+    members: Sequence[NodeDraft],
+) -> list[NodeDraft]:
+    """The things one call is shown: all of them, unless the cap is set and hit.
+
+    Under the cap a statement's subject is almost always one named in its own
+    turns, so those come first: named in the turns or the statements, then
+    people (a REQUEST is about its asker, who may not be named), then things
+    said within ``NEAR_TURNS`` of the batch, then the most recently said.
+    Kept in the original order, so the labels read as they always have.
+    """
+    cap = _thing_cap()
+    if not cap or len(things) <= cap:
+        return list(things)
+    first, last = indexes[0], indexes[-1]
+    seen = "\n".join(
+        [text, *(f"{node.name} {node.evidence or ''}" for node in members)]
+    ).casefold()
+
+    def rank(node: NodeDraft) -> tuple[bool, bool, bool, int]:
+        named = node.name.casefold() in seen
+        person = node.type.strip().casefold() == "person"
+        near = any(
+            first - NEAR_TURNS <= turn <= last + NEAR_TURNS
+            for turn in node.turn_indexes
+        )
+        latest = max((t for t in node.turn_indexes if t <= last), default=-1)
+        return (not named, not person, not near, -latest)
+
+    kept = {id(node) for node in sorted(things, key=rank)[:cap]}
+    return [node for node in things if id(node) in kept]
 
 
 def _render_things(things: Sequence[NodeDraft]) -> str:
@@ -403,11 +459,13 @@ def assign_subjects(graph: GraphDraft, turns: Sequence[dict[str, Any]]) -> int:
     node_by_name = {node.name: node for node in graph.nodes}
     written = 0
     for indexes, members in batches:
+        text = fence_turns(indexes, turn_text)
+        offered = offered_things(things, indexes, text, members)
         prompt = _TEMPLATE.format(
-            things=_render_things(things),
+            things=_render_things(offered),
             first=indexes[0],
             last=indexes[-1],
-            text=fence_turns(indexes, turn_text),
+            text=text,
             statements=_render_statements(members),
         )
         try:
@@ -429,7 +487,7 @@ def assign_subjects(graph: GraphDraft, turns: Sequence[dict[str, Any]]) -> int:
             continue
 
         for statement_name, thing_name in _accept(
-            answer.choices, things, members
+            answer.choices, offered, members
         ).items():
             # Normalised, as every other ``EdgeDraft`` endpoint is: the write
             # resolves an edge's ends through a map keyed by normalised name,

@@ -38,12 +38,16 @@ lost.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 import os
 import re
+import time
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import date
+from pathlib import Path
 from typing import Literal
 
 from langchain_core.messages import HumanMessage, SystemMessage
@@ -714,6 +718,10 @@ def _format_known(drafts: Iterable[NodeDraft]) -> str:
 # ---------------------------------------------------------------------------
 
 
+_WINDOW_RETRIES = 10
+_WINDOW_RETRY_SECONDS = 120
+
+
 def _extract_window(
     window: Window, known: Iterable[NodeDraft]
 ) -> GraphExtractionResult | None:
@@ -849,14 +857,71 @@ def _node_key(item: NodeItem, kinds: list[str]) -> tuple[str, str, str]:
     return (name, normalise_name(item.key), value)
 
 
-def extract_graph(windows: list[Window]) -> GraphDraft:
+def _window_digest(window: Window) -> str:
+    return hashlib.sha256(f"{_SYSTEM}\n{window.labelled_text}".encode()).hexdigest()
+
+
+def _saved_results(
+    checkpoint: Path | None, windows: list[Window]
+) -> list[GraphExtractionResult]:
+    """The results *checkpoint* holds for the leading windows, in order.
+
+    Only the run of entries that still match their window -- same text, same
+    prompt -- is kept, and the file is cut back to it, so a changed transcript
+    or prompt is read again from the first window that differs. Replaying the
+    kept results rebuilds exactly the nodes the next window was going to see.
+    """
+    if checkpoint is None or not checkpoint.exists():
+        return []
+    kept: list[str] = []
+    results: list[GraphExtractionResult] = []
+    for line, window in zip(
+        checkpoint.read_text(encoding="utf-8").splitlines(), windows
+    ):
+        try:
+            entry = json.loads(line)
+            if entry.get("digest") != _window_digest(window):
+                break
+            results.append(GraphExtractionResult.model_validate(entry["result"]))
+        except (ValueError, KeyError):
+            break
+        kept.append(line)
+    checkpoint.write_text("".join(f"{line}\n" for line in kept), encoding="utf-8")
+    if results:
+        logger.info(
+            "Resuming from %s: %d of %d window(s) already read.",
+            checkpoint,
+            len(results),
+            len(windows),
+        )
+    return results
+
+
+def _save_result(
+    checkpoint: Path | None, window: Window, result: GraphExtractionResult
+) -> None:
+    if checkpoint is None:
+        return
+    entry = {"digest": _window_digest(window), "result": result.model_dump()}
+    with checkpoint.open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps(entry) + "\n")
+
+
+def extract_graph(
+    windows: list[Window], *, checkpoint: Path | None = None
+) -> GraphDraft:
     """Read every window and return the transcript's nodes and knowledge edges.
 
     Windows are read in order and sequentially, not in parallel: each one is
     shown the nodes the earlier ones found so it can reuse a name, and that is
     what keeps one node from becoming four. Parallelising the calls would cost
     more in duplicate nodes than it saves in wall time.
+
+    With *checkpoint*, each window's result is appended to that file as it is
+    read, and a later call resumes after the last one saved: a 10M transcript
+    is some 5,000 windows, and one failed call otherwise loses all of them.
     """
+    saved = _saved_results(checkpoint, windows)
     nodes: dict[tuple[str, str, str], NodeDraft] = {}
     #: Normalised name -> identity, so an edge naming a node by name finds the
     #: row even when that row is keyed by property and value.
@@ -867,7 +932,25 @@ def extract_graph(windows: list[Window]) -> GraphDraft:
     dropped_descriptions = 0
 
     for position, window in enumerate(windows, 1):
-        result = _extract_window(window, nodes.values())
+        if position <= len(saved):
+            result = saved[position - 1]
+        else:
+            result = _extract_window(window, nodes.values())
+            # The gateway refuses whole minutes at a time when the model is at
+            # capacity; waiting out a window costs less than rebuilding.
+            for _ in range(_WINDOW_RETRIES):
+                if result is not None:
+                    break
+                logger.warning(
+                    "Window %d of %d failed; retrying in %ds.",
+                    position,
+                    len(windows),
+                    _WINDOW_RETRY_SECONDS,
+                )
+                time.sleep(_WINDOW_RETRY_SECONDS)
+                result = _extract_window(window, nodes.values())
+            if result is not None:
+                _save_result(checkpoint, window, result)
         if result is None:
             # Raised rather than skipped: the caller caches this draft and
             # replaces the stored graph with it, so a skipped window would

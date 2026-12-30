@@ -10,6 +10,8 @@ graph for one missing that window's turns.
 
 from __future__ import annotations
 
+from itertools import chain, repeat
+
 import pytest
 
 from auto_ontology.conversations.semantic import extract, pipeline
@@ -30,10 +32,29 @@ def _turns(count: int) -> list[dict]:
     ]
 
 
+@pytest.fixture(autouse=True)
+def no_retry_wait(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(extract, "_WINDOW_RETRY_SECONDS", 0)
+
+
 @pytest.fixture
 def second_window_fails(monkeypatch: pytest.MonkeyPatch) -> None:
-    calls = iter([GraphExtractionResult(), None])
+    calls = chain([GraphExtractionResult()], repeat(None))
     monkeypatch.setattr(extract, "_extract_window", lambda *_: next(calls))
+
+
+def test_a_window_that_fails_then_succeeds_is_kept(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    hub = GraphExtractionResult(
+        nodes=[NodeItem(name="Hub", type="Place", kinds=["object"], source_turns=[0])]
+    )
+    calls = iter([None, None, hub])
+    monkeypatch.setattr(extract, "_extract_window", lambda *_: next(calls))
+
+    graph = extract_graph(build_windows(_turns(1), max_chars=500))
+
+    assert [draft.name for draft in graph.nodes] == ["Hub"]
 
 
 def test_a_failed_window_raises_and_names_its_turns(
@@ -61,6 +82,52 @@ def test_a_failed_window_is_not_written(
         )
 
     assert written == []
+
+
+def test_a_rerun_with_a_checkpoint_reads_only_the_windows_not_saved(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    windows = build_windows(_turns(3), max_chars=500)
+    first = GraphExtractionResult(
+        nodes=[NodeItem(name="Hub", type="Place", kinds=["object"], source_turns=[0])]
+    )
+    checkpoint = tmp_path / "beam-1.jsonl"
+    calls = chain([first], repeat(None))
+    monkeypatch.setattr(extract, "_extract_window", lambda *_: next(calls))
+    with pytest.raises(RuntimeError, match="window 2 of 3"):
+        extract_graph(windows, checkpoint=checkpoint)
+
+    seen: list[list[str]] = []
+
+    def read(window, known):
+        seen.append([draft.name for draft in known])
+        return GraphExtractionResult()
+
+    monkeypatch.setattr(extract, "_extract_window", read)
+    graph = extract_graph(windows, checkpoint=checkpoint)
+
+    assert seen == [["Hub"], ["Hub"]]
+    assert [draft.name for draft in graph.nodes] == ["Hub"]
+    assert len(checkpoint.read_text().splitlines()) == 3
+
+
+def test_a_checkpoint_for_other_text_is_read_again(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    checkpoint = tmp_path / "beam-1.jsonl"
+    monkeypatch.setattr(extract, "_extract_window", lambda *_: GraphExtractionResult())
+    extract_graph(build_windows(_turns(2), max_chars=500), checkpoint=checkpoint)
+
+    changed = [dict(turn, question="r" * 400) for turn in _turns(2)]
+    calls: list[int] = []
+    monkeypatch.setattr(
+        extract,
+        "_extract_window",
+        lambda *_: calls.append(1) or GraphExtractionResult(),
+    )
+    extract_graph(build_windows(changed, max_chars=500), checkpoint=checkpoint)
+
+    assert len(calls) == 2
 
 
 def test_an_edge_survives_when_a_later_same_name_node_is_grounded(

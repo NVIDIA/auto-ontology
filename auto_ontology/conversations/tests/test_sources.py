@@ -66,6 +66,25 @@ def test_chat_matches_turns_from_sessions_exactly(tmp_path: Path) -> None:
     assert through_source == turns_from_sessions(_SESSIONS)
 
 
+def test_a_chat_nested_by_plan_reads_each_batch_as_a_session(tmp_path: Path) -> None:
+    def batch(number: int, session: list) -> dict:
+        pairs = [session[i : i + 2] for i in range(0, len(session), 2)]
+        return {"batch_number": number, "time_anchor": None, "turns": pairs}
+
+    first = [{"role": "user", "content": "a?"}, {"role": "assistant", "content": "A."}]
+    nested = [
+        {"plan-1": [batch(1, _SESSIONS[0][:2]), batch(2, _SESSIONS[1])], "plan-2": []},
+        {"plan-1": [], "plan-2": [batch(1, first)]},
+    ]
+    _write(tmp_path, "1", nested)
+
+    through_source = create_source("chat", tmp_path).get_turns("1")
+
+    assert through_source == turns_from_sessions(
+        [_SESSIONS[0][:2], _SESSIONS[1], first]
+    )
+
+
 def test_read_returns_a_conversation_with_every_turn(tmp_path: Path) -> None:
     _write(tmp_path, "1", _SESSIONS)
 

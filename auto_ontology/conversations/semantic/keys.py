@@ -323,6 +323,31 @@ def _accept(
     return rewrite
 
 
+#: Rendered characters of subjects per call. A 1M transcript fits in one; a
+#: 10M one carries thousands of subjects, which one call cannot hold.
+BATCH_CHARS = 60_000
+
+
+def _batches(
+    candidates: dict[str, list[dict[str, Any]]],
+) -> list[dict[str, list[dict[str, Any]]]]:
+    """*candidates* split by subject into calls of at most ``BATCH_CHARS``.
+
+    Never inside a subject: a group is only accepted on a subject that carries
+    all its keys, so a subject split across two calls could not be grouped.
+    """
+    batches: list[dict[str, list[dict[str, Any]]]] = [{}]
+    size = 0
+    for subject in sorted(candidates):
+        rendered = len(_render({subject: candidates[subject]}))
+        if batches[-1] and size + rendered > BATCH_CHARS:
+            batches.append({})
+            size = 0
+        batches[-1][subject] = candidates[subject]
+        size += rendered
+    return batches
+
+
 def reconcile_keys(statements: Sequence[dict[str, Any]]) -> int:
     """Rewrite ``attribute_key`` in place so one property has one key. Returns how many.
 
@@ -344,26 +369,26 @@ def reconcile_keys(statements: Sequence[dict[str, Any]]) -> int:
         invoke_with_structured_output,
     )
 
-    try:
-        answer = invoke_with_structured_output(
-            get_llm_client(temperature=0.0, max_tokens=2048),
-            [
-                SystemMessage(content=_SYSTEM),
-                HumanMessage(content=_TEMPLATE.format(subjects=_render(candidates))),
-            ],
-            KeyGroups,
-        )
-    except Exception:
-        logger.exception(
-            "Could not reconcile the property keys of %d statement(s) -- a "
-            "measurement named two ways stays two unrelated readings.",
-            len(rows),
-        )
-        return 0
-    if answer is None:
-        return 0
-
-    rewrite = _accept(answer.groups, candidates)
+    rewrite: dict[tuple[str, str], str] = {}
+    for batch in _batches(candidates):
+        try:
+            answer = invoke_with_structured_output(
+                get_llm_client(temperature=0.0, max_tokens=2048),
+                [
+                    SystemMessage(content=_SYSTEM),
+                    HumanMessage(content=_TEMPLATE.format(subjects=_render(batch))),
+                ],
+                KeyGroups,
+            )
+        except Exception:
+            logger.exception(
+                "Could not reconcile the property keys of %d subject(s) -- a "
+                "measurement named two ways stays two unrelated readings.",
+                len(batch),
+            )
+            continue
+        if answer is not None:
+            rewrite.update(_accept(answer.groups, batch))
     if not rewrite:
         return 0
 

@@ -30,11 +30,14 @@ model.
 from __future__ import annotations
 
 import logging
+import os
+import re
 import time
 from collections import Counter
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from auto_ontology.conversations.semantic import store as semantic_store
@@ -286,7 +289,8 @@ def populate_conversation_graph(
 
     ledger = _Ledger(conversation_id)
     texts = _turn_texts(windows)
-    graph = extract_graph(windows)
+    checkpoint = _extract_checkpoint(database_name, conversation_id)
+    graph = extract_graph(windows, checkpoint=checkpoint)
     ledger.note("extract", graph, found=f"{len(windows)} window(s)")
 
     if check_against_turns:
@@ -378,6 +382,26 @@ def populate_conversation_graph(
         seconds=elapsed,
         index_failed=index_failed,
     )
+
+
+#: Directory for per-window extraction results; unset, nothing is saved.
+EXTRACT_CHECKPOINT_DIR_ENV = "CONVERSATION_EXTRACT_CHECKPOINT_DIR"
+
+
+def _extract_checkpoint(database_name: str, conversation_id: str) -> Path | None:
+    """Where this build saves each window it reads, so a rerun resumes.
+
+    Kept after the graph is written, so a build that fails on a later
+    transcript does not read this one again. Opt-in, because a saved window
+    is reused on the next build of the same transcript with the same prompt.
+    """
+    directory = os.environ.get(EXTRACT_CHECKPOINT_DIR_ENV, "").strip()
+    if not directory:
+        return None
+    path = Path(directory)
+    path.mkdir(parents=True, exist_ok=True)
+    safe = re.sub(r"[^A-Za-z0-9_.-]", "_", f"{database_name}-{conversation_id}")
+    return path / f"{safe}.jsonl"
 
 
 def _write_notes(

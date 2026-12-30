@@ -64,6 +64,7 @@ from auto_ontology.conversations.semantic.subjects import (
     _is_thing,
     _labels,
     _render_statements,
+    offered_things,
 )
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -495,12 +496,60 @@ def _regroup(
     nothing downstream to inspect. What makes it findable at all is that the
     readings still share a key.
     """
-    from auto_ontology.conversations.semantic.extract import normalise_name
-
     subjects = _subjects_of(graph, statements)
     candidates = _regroup_candidates(statements, subjects)
     if not candidates:
         return 0
+
+    thing_by_name = {node.name: node for node in things}
+    thing_by_name.update(dict(zip(_labels("n", things), things)))
+    moved = 0
+    for batch in _regroup_batches(candidates, subjects, turn_text):
+        moved += _regroup_batch(graph, batch, subjects, thing_by_name, turn_text)
+    if moved:
+        logger.info(
+            "Regrouped %d subject edge(s) over %d key(s) recorded against more "
+            "than one thing.",
+            moved,
+            len(candidates),
+        )
+    return moved
+
+
+#: Characters of candidates and cited turns per regrouping call. A 1M
+#: transcript fits in one; a 10M one cites thousands of turns.
+REGROUP_BATCH_CHARS = 120_000
+
+
+def _regroup_batches(
+    candidates: dict[str, list[NodeDraft]],
+    subjects: dict[str, list[str]],
+    turn_text: dict[int, str],
+) -> list[dict[str, list[NodeDraft]]]:
+    """*candidates* split by key into calls of at most ``REGROUP_BATCH_CHARS``."""
+    batches: list[dict[str, list[NodeDraft]]] = [{}]
+    size = 0
+    for key, nodes in candidates.items():
+        cited = {_first_turn(node) for node in nodes}
+        added = len(_render_candidates({key: nodes}, subjects)) + sum(
+            len(turn_text.get(i, "")) for i in cited
+        )
+        if batches[-1] and size + added > REGROUP_BATCH_CHARS:
+            batches.append({})
+            size = 0
+        batches[-1][key] = nodes
+        size += added
+    return batches
+
+
+def _regroup_batch(
+    graph: GraphDraft,
+    candidates: dict[str, list[NodeDraft]],
+    subjects: dict[str, list[str]],
+    thing_by_name: dict[str, NodeDraft],
+    turn_text: dict[int, str],
+) -> int:
+    from auto_ontology.conversations.semantic.extract import normalise_name
 
     indexes = sorted(turn_text)
     cited = sorted(
@@ -520,8 +569,6 @@ def _regroup(
     if step is None:
         return 0
 
-    thing_by_name = {node.name: node for node in things}
-    thing_by_name.update(dict(zip(_labels("n", things), things)))
     moved = 0
     for answer in step.regroupings:
         nodes = candidates.get(answer.key.strip())
@@ -543,13 +590,6 @@ def _regroup(
             ):
                 edge.target = wanted
                 moved += 1
-    if moved:
-        logger.info(
-            "Regrouped %d subject edge(s) over %d key(s) recorded against more "
-            "than one thing.",
-            moved,
-            len(candidates),
-        )
     return moved
 
 
@@ -604,11 +644,13 @@ def assign_subjects_agentic(graph: GraphDraft, turns: Sequence[dict[str, Any]]) 
     node_by_name = {node.name: node for node in graph.nodes}
     written = 0
     for indexes, members in batches:
+        text = fence_turns(indexes, turn_text)
+        offered = offered_things(things, indexes, text, members)
         prompt = _TEMPLATE.format(
-            things=_render_things(things),
+            things=_render_things(offered),
             first=indexes[0],
             last=indexes[-1],
-            text=fence_turns(indexes, turn_text),
+            text=text,
             statements=_render_statements(members),
         )
         step = _converse(
@@ -618,7 +660,7 @@ def assign_subjects_agentic(graph: GraphDraft, turns: Sequence[dict[str, Any]]) 
         )
         choices: list[SubjectChoice] = list(step.choices) if step else []
 
-        for statement_name, thing_name in _accept(choices, things, members).items():
+        for statement_name, thing_name in _accept(choices, offered, members).items():
             graph.edges.append(
                 EdgeDraft(
                     source=normalise_name(statement_name),

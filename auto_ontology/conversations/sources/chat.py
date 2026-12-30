@@ -63,7 +63,7 @@ class ChatSource(ConversationSource):
                 f"conversation {conversation_id!r} has no 'chat' key: "
                 f"{self._path(conversation_id)} is not a chat transcript"
             )
-        return turns_from_sessions(sessions)
+        return turns_from_sessions(_sessions(sessions))
 
     def _path(self, conversation_id: str) -> Path:
         """Where *conversation_id* lives, if it names a file in the export.
@@ -87,3 +87,29 @@ class ChatSource(ConversationSource):
 
     def _payload(self, conversation_id: str) -> dict[str, Any]:
         return json.loads(self._path(conversation_id).read_text(encoding="utf-8"))
+
+
+def _sessions(chat: list[Any]) -> list[list[Any]]:
+    """*chat* as a list of sessions, each a list of messages.
+
+    A chat is usually that already. BEAM's 10M chats are nested deeper: a
+    list of groups keyed ``plan-<n>``, each plan a list of batches, each
+    batch holding ``turns``, a list of message lists. A batch is one sitting
+    there, as a session is elsewhere, so it becomes one session. Every group
+    carries every plan key with only its own filled, the rest empty.
+    """
+    if not chat or not all(isinstance(group, dict) for group in chat):
+        return chat
+    sessions: list[list[Any]] = []
+    for group in chat:
+        for name in sorted(group, key=_plan_number):
+            for batch in group[name] or []:
+                sessions.append(
+                    [message for turn in batch.get("turns") or [] for message in turn]
+                )
+    return sessions
+
+
+def _plan_number(name: str) -> int:
+    digits = name.rpartition("-")[2]
+    return int(digits) if digits.isdigit() else 0

@@ -55,6 +55,7 @@ dependencies = [
     # nemo-retriever.
     "langchain-nvidia-ai-endpoints>=1.4.3",
     "langchain-core>=1.6.1",
+    "tiktoken>=0.14.0",
     # `c` adds sqlglotc: mypyc-compiled tokenizer, parser and generator, ~1.8x
     # faster on query-history ingest. It pins sqlglot to its own version.
     "sqlglot[c]>=30.17.0",

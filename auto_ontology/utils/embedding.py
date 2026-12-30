@@ -34,6 +34,7 @@ import httpx
 from openai import APIStatusError, Omit, OpenAI
 
 from auto_ontology.utils.model_config import resolve
+from auto_ontology.vdb.postgres import _embed_dimensions
 from auto_ontology.vdb.records import write_embedded_rows
 
 if TYPE_CHECKING:
@@ -52,6 +53,17 @@ InputType = Literal["passage", "query"]
 # the inference-api nvfp4 deployment drops it: the hosted
 # ``nvidia/nemotron-3.5-embed-1b`` on build.nvidia.com honours ``input_type``.
 _TEXT_PREFIXED_MODELS = ("nemotron-3.5-embed-1b-nvfp4",)
+
+# Model ids (matched as substrings) that accept ``dimensions`` to shorten their
+# output. They are asked for the vector tables' width, ``EMBED_DIMENSIONS``,
+# since a longer vector fails the write.
+_SHORTENED_MODELS = ("text-embedding-3-",)
+
+# The same models reject an input over 8192 tokens and ignore ``truncate``.
+# A longer text is split into even pieces below the limit and embedded as the
+# length-weighted mean of its pieces, so all of it counts toward its vector.
+# The margin covers re-encoding a decoded piece to a few more tokens.
+_MAX_PIECE_TOKENS = 8000
 
 # Per-request retries inside the client, for 408/409/429/5xx and dropped
 # connections. They back off for seconds; the chunk-level retry below is the
@@ -209,6 +221,42 @@ def _no_inline_images(text: str) -> str:
     return _INLINE_IMAGE.sub("data: ", _IMAGE_PAYLOAD.sub("[image]", text))
 
 
+def _over_long_pieces(texts: list[str]) -> dict[int, list[tuple[str, int]]]:
+    """Each text over ``_MAX_PIECE_TOKENS``, as even ``(piece, tokens)`` pieces."""
+    import tiktoken
+
+    encoding = tiktoken.get_encoding("cl100k_base")
+    split: dict[int, list[tuple[str, int]]] = {}
+    for i, text in enumerate(texts):
+        tokens = encoding.encode(text, disallowed_special=())
+        if len(tokens) <= _MAX_PIECE_TOKENS:
+            continue
+        size = math.ceil(len(tokens) / math.ceil(len(tokens) / _MAX_PIECE_TOKENS))
+        split[i] = [
+            (
+                encoding.decode(tokens[start : start + size]),
+                len(tokens[start : start + size]),
+            )
+            for start in range(0, len(tokens), size)
+        ]
+    return split
+
+
+def _weighted_mean(
+    vectors: list[list[float] | None], weights: list[int]
+) -> list[float] | None:
+    """The unit-length mean of *vectors* weighted by *weights*; ``None`` if any is missing."""
+    if any(vector is None for vector in vectors):
+        return None
+    total = sum(weights)
+    mean = [
+        sum(vector[d] * weight for vector, weight in zip(vectors, weights)) / total
+        for d in range(len(vectors[0]))
+    ]
+    norm = math.sqrt(sum(x * x for x in mean)) or 1.0
+    return [x / norm for x in mean]
+
+
 def embed_texts(
     texts: list[str],
     params: EmbedParams,
@@ -227,8 +275,21 @@ def embed_texts(
     with its own retry loop passes ``retries=0`` so the two do not multiply.
     """
     stripped = [text.strip() if isinstance(text, str) else "" for text in texts]
-    to_send = [i for i, text in enumerate(stripped) if text]
     vectors: list[list[float] | None] = [None] * len(texts)
+    if any(model in params.model_name for model in _SHORTENED_MODELS):
+        for i, pieces in _over_long_pieces(stripped).items():
+            stripped[i] = ""
+            vectors[i] = _weighted_mean(
+                embed_texts(
+                    [text for text, _ in pieces],
+                    params,
+                    input_type,
+                    timeout=timeout,
+                    retries=retries,
+                ),
+                [weight for _, weight in pieces],
+            )
+    to_send = [i for i, text in enumerate(stripped) if text]
     if not to_send:
         return vectors
 
@@ -237,12 +298,18 @@ def embed_texts(
         client = client.with_options(max_retries=retries)
     batches = list(itertools.batched(to_send, max(1, params.inference_batch_size)))
     prefix = _text_prefix(params.model_name, input_type)
+    dimensions = (
+        _embed_dimensions()
+        if any(model in params.model_name for model in _SHORTENED_MODELS)
+        else Omit()
+    )
 
     def _embed_batch(indices: tuple[int, ...]) -> None:
         response = client.embeddings.create(
             model=params.model_name,
             input=[prefix + _no_inline_images(stripped[i]) for i in indices],
             encoding_format="float",
+            dimensions=dimensions,
             extra_body={
                 "input_type": input_type,
                 "truncate": "END",

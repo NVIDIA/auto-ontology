@@ -126,6 +126,50 @@ def test_a_model_that_ignores_input_type_gets_it_as_a_text_prefix(
     assert body["input_type"] == input_type
 
 
+@pytest.mark.parametrize(("configured", "asked"), [(None, 2048), ("3072", 3072)])
+def test_an_openai_v3_model_is_asked_for_the_table_dimensions(
+    endpoint: Callable[[Handler], list[httpx.Request]],
+    monkeypatch: pytest.MonkeyPatch,
+    configured: str | None,
+    asked: int,
+) -> None:
+    if configured is None:
+        monkeypatch.delenv("EMBED_DIMENSIONS", raising=False)
+    else:
+        monkeypatch.setenv("EMBED_DIMENSIONS", configured)
+    seen = endpoint(_ok)
+
+    embed_texts(
+        ["orders"], _params(model_name="azure/openai/text-embedding-3-large"), "query"
+    )
+
+    assert json.loads(seen[0].content)["dimensions"] == asked
+
+
+def test_an_openai_v3_text_over_the_limit_is_the_mean_of_even_pieces(
+    endpoint: Callable[[Handler], list[httpx.Request]],
+) -> None:
+    import tiktoken
+
+    seen = endpoint(_ok)
+    encoding = tiktoken.get_encoding("cl100k_base")
+    long_text = " ".join(f"word{n}" for n in range(9000))
+
+    [vector] = embed_texts(
+        [long_text],
+        _params(model_name="azure/openai/text-embedding-3-large"),
+        "passage",
+    )
+
+    pieces = [text for request in seen for text in json.loads(request.content)["input"]]
+    sizes = [len(encoding.encode(piece)) for piece in pieces]
+    assert len(pieces) > 1
+    assert max(sizes) <= 8192
+    assert max(sizes) - min(sizes) <= max(sizes) // 10
+    assert vector is not None
+    assert sum(x * x for x in vector) == pytest.approx(1.0)
+
+
 def test_the_hosted_nemotron_3_5_model_gets_input_type_without_a_prefix(
     endpoint: Callable[[Handler], list[httpx.Request]],
 ) -> None:
