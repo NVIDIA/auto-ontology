@@ -21,6 +21,8 @@ and the rows without parsing prose.
 
 from __future__ import annotations
 
+from collections import Counter
+from collections.abc import Mapping
 import json
 import logging
 from typing import Any
@@ -28,7 +30,7 @@ from typing import Any
 import httpx
 from fastmcp import Context, FastMCP
 from fastmcp.exceptions import ToolError
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field
 
 from auto_ontology_mcp.config import Settings
 
@@ -43,15 +45,48 @@ _SSE_DATA_PREFIX = "data:"
 _SSE_DONE = "[DONE]"
 
 
-class ConversationCitations(BaseModel):
-    """What the answering agent saw of its submitted session references."""
+class CheckedCitations(BaseModel):
+    """Checked conversation citations reported by the answering agent.
 
-    read: list[str] = Field(description="Cited references whose content was read.")
-    noted: list[str] = Field(
-        description="Cited references supported by a retrieved note."
+    A receipt of what the answering agent saw for each conversation reference
+    it submitted, not verification of the claim itself. The four status lists
+    are disjoint and partition ``cited``.
+    """
+
+    cited: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Conversation locators submitted by the answering agent, in order."
+        ),
     )
-    unread_count: int = Field(ge=0, description="Citations shown only in a preview.")
-    unseen_count: int = Field(ge=0, description="Citations not shown in the episode.")
+    read: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Cited references whose full text (or the conversation note) reached "
+            "the answering agent."
+        ),
+    )
+    noted: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Cited turns named by a conversation note the answering agent read, "
+            "without opening the turn in full."
+        ),
+    )
+    unread: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Cited turns shown only as a preview or clipped excerpt, never read "
+            "in full."
+        ),
+    )
+    unseen: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Cited references never shown during the run, or strings that do not "
+            "match any shown reference."
+        ),
+    )
 
 
 class DataAnswer(BaseModel):
@@ -73,9 +108,82 @@ class DataAnswer(BaseModel):
         default="",
         description="What the agent did, one line per step it took.",
     )
-    conversation_citations: ConversationCitations | None = Field(
+    citations: CheckedCitations | None = Field(
         default=None,
-        description="Checked session citation receipt, when returned by the backend.",
+        description=(
+            "Checked conversation citations submitted with the answer, "
+            "distinguishing read, note-derived, previewed (unread), and unseen "
+            "references. None when no conversation locators remain."
+        ),
+    )
+
+
+# Keep in sync with retrieval/evidence/reference.py. Unknown sources are
+# allowed, so this bounds each opaque locator, not what its source ID means.
+_MAX_CITATION_CHARS = 512
+
+
+def _is_locator(item: object) -> bool:
+    if (
+        type(item) is not str
+        or len(item) > _MAX_CITATION_CHARS
+        or not item.isprintable()
+    ):
+        return False
+    if item.lower() == "note":
+        return True
+    # Like _cited_reference, split at the last #; IDs may contain spaces and #.
+    source, _, turn = item.rpartition("#")
+    return bool(source.strip()) and turn.isdecimal()
+
+
+def _locators(raw: Any) -> list[str]:
+    if not isinstance(raw, (list, tuple)):
+        return []
+    # The episode resolves a stripped locator. Normalize every bucket alike.
+    return [
+        item.strip() for item in raw if type(item) is str and _is_locator(item.strip())
+    ]
+
+
+def _parse_citations(raw: Any) -> CheckedCitations | None:
+    """Normalise checked conversation citations from a ``result`` answer payload.
+
+    Keep only conversation locators in the five citation reference buckets
+    and fail closed toward lower-trust buckets so
+    unseen or unclassified locators are never promoted to evidence.
+    """
+    if not isinstance(raw, Mapping):
+        return None
+    cited = _locators(raw.get("cited"))
+    if not cited:
+        return None
+
+    remaining = Counter(cited)
+
+    def _take(key: str) -> list[str]:
+        kept: list[str] = []
+        for item in _locators(raw.get(key)):
+            if remaining[item] > 0:
+                kept.append(item)
+                remaining[item] -= 1
+        return kept
+
+    unseen = _take("unseen")
+    unread = _take("unread")
+    noted = _take("noted")
+    read = _take("read")
+    for item in cited:
+        if remaining[item] > 0:
+            unseen.append(item)
+            remaining[item] -= 1
+
+    return CheckedCitations(
+        cited=cited,
+        read=read,
+        noted=noted,
+        unread=unread,
+        unseen=unseen,
     )
 
 
@@ -107,12 +215,6 @@ def _build_answer(payload: dict[str, Any]) -> DataAnswer:
     # only present in the failure shape `_extract_answer` falls back to, where
     # it is None — so reading it first would discard every real answer.
     rows = _parse_rows(payload.get("sql_response_from_db") or payload.get("result"))
-    citations = None
-    if (record := payload.get("conversation_citations")) is not None:
-        try:
-            citations = ConversationCitations.model_validate(record)
-        except ValidationError:
-            logger.warning("Ignoring malformed conversation citation receipt")
     return DataAnswer(
         answer=str(payload.get("response") or ""),
         sql=str(payload.get("sql_code") or ""),
@@ -120,7 +222,7 @@ def _build_answer(payload: dict[str, Any]) -> DataAnswer:
         row_count=len(rows),
         truncated=len(rows) > MAX_ROWS,
         reasoning=str(payload.get("thoughts") or ""),
-        conversation_citations=citations,
+        citations=_parse_citations(payload.get("citations")),
     )
 
 
@@ -241,7 +343,10 @@ def register(mcp: FastMCP, settings: Settings, client: httpx.AsyncClient) -> Non
                             message=f"{label}: {thought}" if thought else str(label),
                         )
                     elif kind == "result":
-                        answer = _build_answer(event.get("answer") or {})
+                        raw_answer = event.get("answer")
+                        answer = _build_answer(
+                            raw_answer if isinstance(raw_answer, dict) else {}
+                        )
                     elif kind == "error":
                         raise ToolError(
                             f"Auto Ontology agent failed: {event.get('message') or 'unknown'}"
@@ -278,4 +383,4 @@ def register(mcp: FastMCP, settings: Settings, client: httpx.AsyncClient) -> Non
         return answer
 
 
-__all__ = ["DataAnswer", "MAX_ROWS", "register"]
+__all__ = ["CheckedCitations", "DataAnswer", "MAX_ROWS", "register"]

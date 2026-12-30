@@ -373,3 +373,76 @@ def test_standby_that_fails_to_start_is_not_kept(monkeypatch: MonkeyPatch) -> No
     pool._spawn_sync()
 
     assert pool._standby is None
+
+
+def test_reused_worker_forwards_citations_without_leaking_to_next_turn(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        "auto_ontology.utils.llm_invoke.get_llm_client", lambda *a, **k: None
+    )
+    monkeypatch.setattr(
+        "auto_ontology.utils.llm_invoke.get_non_reasoning_llm_client",
+        lambda *a, **k: None,
+    )
+    monkeypatch.setattr(
+        "auto_ontology.connectors.get_connectors", lambda: ["boot-connector"]
+    )
+    monkeypatch.setattr(
+        "auto_ontology.utils.get_data_objects_retriever", lambda: "data"
+    )
+    monkeypatch.setattr(
+        "auto_ontology.utils.get_semantic_objects_retriever", lambda: "semantic"
+    )
+    monkeypatch.setattr(
+        "auto_ontology.server.chat.settings_dal.fetch_acronyms", lambda: []
+    )
+    monkeypatch.setattr(
+        "auto_ontology.server.chat.settings_dal.fetch_custom_prompts", lambda: ""
+    )
+    monkeypatch.setattr(
+        "auto_ontology.infra.feature_flags.is_flag_enabled", lambda _key: True
+    )
+
+    checked = {
+        "cited": ["c1#14"],
+        "read": ["c1#14"],
+        "noted": [],
+        "unread": [],
+        "unseen": [],
+    }
+    responses = iter(
+        [
+            [
+                {
+                    "type": "result",
+                    "answer": {"response": "First.", "citations": checked},
+                    "target_db": "shop",
+                }
+            ],
+            [
+                {
+                    "type": "result",
+                    "answer": {"response": "Second.", "sql_code": "SELECT 1"},
+                    "target_db": "shop",
+                }
+            ],
+        ]
+    )
+    monkeypatch.setattr(
+        "auto_ontology.retrieval.text_to_sql.main.stream_agent_response",
+        lambda _payload: iter(next(responses)),
+    )
+
+    in_q = _FakeQueue(
+        [
+            (worker_module._MSG_ASK, ("q1", None, None, None, [], None, "u1")),
+            (worker_module._MSG_ASK, ("q2", None, None, None, [], None, "u1")),
+        ]
+    )
+    out_q = _FakeQueue()
+    worker_module._worker_loop(in_q, out_q)
+
+    events = [val for tag, val in out_q.puts if tag == worker_module._TAG_EVENT]
+    assert events[0]["answer"]["citations"] == checked
+    assert "citations" not in events[1]["answer"]
