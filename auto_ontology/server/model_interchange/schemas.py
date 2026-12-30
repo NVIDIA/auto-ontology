@@ -167,7 +167,7 @@ class ModelSqlAttribute(BaseModel):
     id: str
     name: str = ""
     # The database whose tables the SQL reads; names are unique per database.
-    # Empty in documents exported before it existed: the Term's tables decide.
+    # Legacy documents can omit it if their SQL resolves in one candidate DB.
     database_name: str = ""
     description: str = ""
     sql: str = ""

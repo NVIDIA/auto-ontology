@@ -660,7 +660,8 @@ def test_matched_sql_owner_names_are_retained(catalog: Catalog, entity: str) -> 
         doc.semantic_layer.custom_analyses.append(
             ModelCustomAnalysis(id="one", name="Taken")
         )
-    dal._preflight_import(doc, replace=False)
+    check_sql_attributes = dal._preflight_import(doc, replace=False)
+    check_sql_attributes({}, {})
     with engine.connect() as connection:
         assert dict(
             connection.execute(select(tables[entity].c.id, tables[entity].c.name)).all()

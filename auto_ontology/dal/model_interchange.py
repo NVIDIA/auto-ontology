@@ -102,6 +102,8 @@ _YAML_KEY_TO_SOURCE: dict[str, str] = {v: k for k, v in _SOURCE_TO_YAML_KEY.item
 
 _YAML_SOURCE_KEYS = ("manual", "table", "sql", "bridge_table")
 
+_ImportSchemaCache = dict[str | None, tuple[list[str], dict[str, Any]]]
+
 
 class ModelInterchangeError(Exception):
     """Base error for model interchange operations."""
@@ -879,12 +881,16 @@ def _effective_term_name(
     return document_name
 
 
-def _preflight_import(document: AutoOntologyModelDocument, *, replace: bool) -> None:
-    """Check every imported entity before writes, including planned replacements.
+def _preflight_import(
+    document: AutoOntologyModelDocument, *, replace: bool
+) -> Callable[[dict[str, str], _ImportSchemaCache], dict[str, str | None]]:
+    """Check imported identities, deferring SQL attribute keys until their SQL can bind.
 
     Natural-name matches are diagnostic bindings only: they let us report
     descendant conflicts together, but never implicitly adopt an existing row.
     Opaque placeholders keep new parents separate from every live identity.
+    The returned check runs after catalog and Term writes, but before any
+    attribute writes and within the same rollback boundary.
     """
     conflicts: list[dict[str, Any]] = []
     seen_ids: dict[str, tuple[str, tuple[Any, ...]]] = {}
@@ -1174,21 +1180,6 @@ def _preflight_import(document: AutoOntologyModelDocument, *, replace: bool) -> 
         ("name", "source_column", "term_name", "table_id", "source"),
         deleted=deleted.get(s.column_attribute.name),
     )
-    attribute_databases = _document_sql_attribute_databases(document)
-    check(
-        s.sql_attribute,
-        [
-            (
-                attr.id,
-                {"name": attr.name, "database_name": attribute_databases[attr.id]},
-                [key, attr.name],
-            )
-            for key in _YAML_SOURCE_KEYS
-            for attr in getattr(document.semantic_layer.sql_attributes, key)
-        ],
-        ("name", "database_name"),
-        deleted=deleted.get(s.sql_attribute.name),
-    )
     check(
         s.custom_analysis,
         [
@@ -1200,6 +1191,35 @@ def _preflight_import(document: AutoOntologyModelDocument, *, replace: bool) -> 
     )
     if conflicts:
         raise ModelImportConflictError(conflicts)
+
+    def check_sql_attributes(
+        id_map: dict[str, str], schema_cache: _ImportSchemaCache
+    ) -> dict[str, str | None]:
+        attributes = [
+            (key, attr)
+            for key in _YAML_SOURCE_KEYS
+            for attr in getattr(document.semantic_layer.sql_attributes, key)
+        ]
+        databases = _resolve_sql_attribute_databases(
+            [attr for _, attr in attributes], id_map, schema_cache
+        )
+        check(
+            s.sql_attribute,
+            [
+                (
+                    attr.id,
+                    {"name": attr.name, "database_name": databases[attr.id]},
+                    [key, attr.name],
+                )
+                for key, attr in attributes
+            ],
+            ("name", "database_name"),
+        )
+        if conflicts:
+            raise ModelImportConflictError(conflicts)
+        return databases
+
+    return check_sql_attributes
 
 
 def _resolve_entities_batch(
@@ -1392,32 +1412,78 @@ def _remap_optional(id_map: dict[str, str], yaml_id: str) -> str | None:
     return id_map.get(yaml_id)
 
 
-def _document_sql_attribute_databases(
-    document: AutoOntologyModelDocument,
+def _resolve_sql_attribute_databases(
+    attributes: list[ModelSqlAttribute],
+    id_map: dict[str, str],
+    schema_cache: _ImportSchemaCache,
 ) -> dict[str, str | None]:
-    """The database each SqlAttribute of *document* belongs to, by its id.
+    """Choose the scope once, before checking and writing SQL attribute keys.
 
-    Its own ``database_name``; failing that, the first database by name that
-    its Term represents a table of in the document; ``None`` when neither says.
+    Explicit scopes and existing identities do not need inference. For new
+    legacy attributes, bind SQL against each candidate separately, so schemas
+    with the same name in different databases cannot overwrite each other.
     """
-    database_of_table: dict[str, str] = {}
-    for db in document.data_layer.databases:
-        for schema in db.schemas:
-            name = schema.database_name or schema.name or db.id
-            for table in schema.tables:
-                database_of_table[table.id] = name
-    term_databases = {
-        term.id: sorted(
-            {database_of_table[t] for t in term.represents if t in database_of_table}
-        )
-        for term in document.semantic_layer.terms
+    resolved: dict[str, str | None] = {
+        attr.id: attr.database_name for attr in attributes if attr.database_name
     }
-    return {
-        attr.id: attr.database_name
-        or next(iter(term_databases.get(attr.term_id) or []), None)
-        for key in _YAML_SOURCE_KEYS
-        for attr in getattr(document.semantic_layer.sql_attributes, key)
+    legacy_ids = sorted({attr.id for attr in attributes if not attr.database_name})
+    table = s.sql_attribute
+    batch_size = max(1, session.IN_QUERY_BATCH)
+    for start in range(0, len(legacy_ids), batch_size):
+        batch = set(legacy_ids[start : start + batch_size])
+        for row in store().query_read(
+            select(table.c.id, table.c.imported_id, table.c.database_name).where(
+                table.c.id.in_(batch) | table.c.imported_id.in_(batch)
+            )
+        ):
+            for identity in (row["id"], row["imported_id"]):
+                if identity in batch:
+                    # The writer keeps the scope even if its stored SQL no
+                    # longer binds. Preflight checks ambiguous identities.
+                    resolved[identity] = row["database_name"]
+
+    pending = [attr for attr in attributes if attr.id not in resolved]
+    terms = {
+        attr.term_id: _remap(id_map, attr.term_id, kind="sql attribute term")
+        for attr in pending
     }
+    term_databases = _term_database_names(sorted(set(terms.values())))
+    all_databases = (
+        [
+            row["name"]
+            for row in store().query_read(
+                select(s.catalog_database.c.name).order_by(s.catalog_database.c.name)
+            )
+        ]
+        if any(term_id not in term_databases for term_id in terms.values())
+        else []
+    )
+    for attr in pending:
+        candidates = term_databases.get(terms[attr.term_id], all_databases)
+        matches: list[str] = []
+        for database_name in candidates:
+            dialects, schemas = _cached_dialects_and_schemas(
+                schema_cache, database_name
+            )
+            try:
+                query = validate_sql(attr.sql, dialects, schemas)
+            except SqlParseError:
+                continue
+            if not query.unresolved_tables:
+                matches.append(database_name)
+        if not matches:
+            raise ModelImportValidationError(
+                f"SqlAttribute {attr.name!r}: SQL does not fully resolve in "
+                f"any candidate database ({', '.join(sorted(candidates)) or 'none'}). "
+                "Check the SQL and catalog, or specify database_name."
+            )
+        if len(matches) > 1:
+            raise ModelImportValidationError(
+                f"SqlAttribute {attr.name!r}: SQL resolves in multiple databases "
+                f"({', '.join(sorted(matches))}); specify database_name."
+            )
+        resolved[attr.id] = matches[0]
+    return resolved
 
 
 def _database_names_for_terms(term_ids: list[str]) -> dict[str, str]:
@@ -1536,11 +1602,11 @@ def apply_import_model(
     # changed with them, so their vectors need rebuilding too.
     renamed_terms: set[str] = set()
     term_names = {term.id: term.name for term in document.semantic_layer.terms}
-    schema_cache: dict[str | None, tuple[list[str], dict[str, Any]]] = {}
+    schema_cache: _ImportSchemaCache = {}
 
     _reject_duplicate_joins(document)
     with write_transaction():
-        _preflight_import(document, replace=replace)
+        check_sql_attributes = _preflight_import(document, replace=replace)
         live_db_ids = _import_catalog(
             document, id_map, created, skipped, embed_buffer, column_meta
         )
@@ -1559,6 +1625,7 @@ def apply_import_model(
             conflicts=conflicts,
             renamed_terms=renamed_terms,
         )
+        attribute_databases = check_sql_attributes(id_map, schema_cache)
         _import_column_attributes(
             document,
             id_map,
@@ -1599,7 +1666,14 @@ def apply_import_model(
             for term in document.semantic_layer.terms
         }
         _import_sql_attributes(
-            document, id_map, created, skipped, embed_buffer, term_names, schema_cache
+            document,
+            id_map,
+            created,
+            skipped,
+            embed_buffer,
+            term_names,
+            schema_cache,
+            attribute_databases,
         )
         _import_custom_analyses(
             document, id_map, created, skipped, embed_buffer, schema_cache
@@ -3250,26 +3324,14 @@ def _import_sql_attributes(
     skipped: dict[str, int],
     embed_buffer: ImportEmbedBuffer | None,
     term_names: dict[str, str],
-    schema_cache: dict[str | None, tuple[list[str], dict[str, Any]]],
+    schema_cache: _ImportSchemaCache,
+    attribute_databases: dict[str, str | None],
 ) -> None:
     grouped: list[tuple[str, ModelSqlAttribute]] = [
         (_YAML_KEY_TO_SOURCE[key], attr)
         for key in _YAML_SOURCE_KEYS
         for attr in getattr(document.semantic_layer.sql_attributes, key)
     ]
-    # The database scopes the name, so it is known before the rows are
-    # resolved: the document's own, else the first one the live Term is on.
-    # The resolve and the database-name lookups are batched up front; SQL
-    # parsing is inherently per-item.
-    document_databases = _document_sql_attribute_databases(document)
-    term_databases = _database_names_for_terms(
-        list({live for _, attr in grouped if (live := id_map.get(attr.term_id))})
-    )
-    attribute_databases = {
-        attr.id: document_databases.get(attr.id)
-        or term_databases.get(id_map.get(attr.term_id) or "")
-        for _, attr in grouped
-    }
     attr_results = _resolve_entities_batch(
         s.sql_attribute,
         [

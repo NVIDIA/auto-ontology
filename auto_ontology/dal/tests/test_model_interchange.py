@@ -1952,6 +1952,110 @@ def test_one_sql_attribute_name_imports_once_per_database(world: World) -> None:
     ) == sorted([world.prefix, other])
 
 
+@pytest.mark.parametrize("partial", [False, True], ids=["full", "partial"])
+def test_legacy_sql_attribute_scope_follows_sql_bindings(
+    world: World, partial: bool
+) -> None:
+    from auto_ontology.server.model_interchange.schemas import ModelSqlAttribute
+
+    other_table, _ = _other_database_column(world)
+    _link(s.table__term, table_id=other_table, term_id=world.term)
+    other = f"{world.prefix}-other"
+    other_db = store().query_read(
+        select(s.catalog_database.c.id).where(s.catalog_database.c.name == other)
+    )[0]["id"]
+    document = mi.assemble_export_document(
+        mi.fetch_export_rows(
+            [world.database] if partial else [world.database, other_db]
+        ),
+        dialect_by_db_name={world.prefix: "postgres", other: "postgres"},
+        sql_column_resolver=lambda sql, database_name: [],
+    )
+    name = f"{world.prefix}-return-count"
+    attr = ModelSqlAttribute(
+        id=name,
+        name=name,
+        sql="SELECT COUNT(order_id) FROM sales.returns",
+        term_id=world.term,
+    )
+    document.semantic_layer.sql_attributes.manual.append(attr)
+    if not partial:
+        # The second database now exists only in the incoming YAML. The
+        # preflight must bind SQL against the catalog this import builds.
+        store().query_write(
+            s.catalog_database.delete().where(s.catalog_database.c.id == other_db)
+        )
+
+    summary = mi.apply_import_model(document, replace=False)
+
+    assert summary["created"]["sql_attributes"] == 1
+    sql_attribute = s.sql_attribute
+    link = s.sql_attribute__sql
+    query = s.sql_query
+    assert store().query_read(
+        select(
+            sql_attribute.c.database_name,
+            query.c.database_name.label("sql_database_name"),
+        )
+        .select_from(sql_attribute.join(link).join(query))
+        .where(sql_attribute.c.name == name)
+    ) == [{"database_name": other, "sql_database_name": other}]
+
+    # A different identity using that name in the inferred database is a
+    # structured preflight conflict, not a late unique-constraint failure.
+    attr.id += "-duplicate"
+    with pytest.raises(mi.ModelImportConflictError) as exc:
+        mi.apply_import_model(document, replace=False)
+    assert exc.value.conflicts[0]["kind"] == "natural_name_conflict"
+    assert exc.value.conflicts[0]["entity_type"] == "sql_attribute"
+
+    # Neither database can bind all tables, even though both can bind part
+    # of the query. Partial bindings cannot determine the attribute's scope.
+    attr.name += "-cross-database"
+    attr.sql = "SELECT COUNT(*) FROM public.orders CROSS JOIN sales.returns"
+    with pytest.raises(mi.ModelImportValidationError, match="does not fully resolve"):
+        mi.apply_import_model(document, replace=False)
+
+
+def test_ambiguous_legacy_sql_attribute_requires_explicit_database(
+    world: World,
+) -> None:
+    from auto_ontology.server.model_interchange.schemas import ModelSqlAttribute
+
+    other = f"{world.prefix}-other"
+    other_db = _add(s.catalog_database, name=other)
+    other_schema = _add(s.catalog_schema, database_id=other_db, name="public")
+    other_table = _add(s.catalog_table, schema_id=other_schema, name="orders")
+    _add(s.catalog_column, table_id=other_table, name="id", data_type="integer")
+    _link(s.table__term, table_id=other_table, term_id=world.term)
+    document = _document(world)
+    name = f"{world.prefix}-order-count"
+    attr = ModelSqlAttribute(
+        id=name,
+        name=name,
+        sql="SELECT COUNT(id) FROM public.orders",
+        term_id=world.term,
+    )
+    document.semantic_layer.sql_attributes.manual.append(attr)
+
+    with pytest.raises(mi.ModelImportValidationError, match="specify database_name"):
+        mi.apply_import_model(document, replace=False)
+    stored = select(s.sql_attribute.c.database_name).where(
+        s.sql_attribute.c.name == name
+    )
+    assert not store().query_read(stored)
+
+    attr.database_name = other
+    mi.apply_import_model(document, replace=False)
+    assert store().query_read(stored) == [{"database_name": other}]
+
+    # Reimporting the known identity does not infer or change its scope.
+    attr.database_name = ""
+    summary = mi.apply_import_model(document, replace=False)
+    assert summary["skipped"]["sql_attributes"] == 1
+    assert store().query_read(stored) == [{"database_name": other}]
+
+
 def test_a_term_moved_to_another_database_is_rebuilt_there(world: World) -> None:
     """The vectors follow the representation the import commits, not the one
     the Term had when its description changed."""
