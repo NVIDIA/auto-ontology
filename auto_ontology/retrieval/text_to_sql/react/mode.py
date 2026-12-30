@@ -20,12 +20,13 @@ class ToolName(StrEnum):
     PREDICT = "predict"
     GREP = "grep"
     ASK_USER = "ask_user"
+    CLARIFY_JOIN = "clarify_join_role"
     SUBJECTS = "list_subjects"
     OUTLINE = "outline_conversations"
     NOTES = "read_session_notes"
 
 
-ANSWERING_TOOLS = frozenset({ToolName.SUBMIT, ToolName.PREDICT})
+ANSWERING_TOOLS = frozenset({ToolName.SUBMIT, ToolName.PREDICT, ToolName.CLARIFY_JOIN})
 
 
 class EpisodeMode(StrEnum):

@@ -876,6 +876,20 @@ READ_TURN_TOOL = {
     },
 }
 
+CLARIFY_JOIN_TOOL = {
+    "type": "function",
+    "function": {
+        "name": ToolName.CLARIFY_JOIN,
+        "description": "End this question by asking which of the displayed foreign keys represents the requested business role. Use this when the catalog does not distinguish the requested role; do not return a guessed list. If the user explicitly requested either role together, answer that request using SQL instead.",
+        "parameters": {
+            "type": "object",
+            "properties": {},
+            "additionalProperties": False,
+        },
+    },
+}
+
+
 ASK_USER_TOOL = {
     "type": "function",
     "function": {

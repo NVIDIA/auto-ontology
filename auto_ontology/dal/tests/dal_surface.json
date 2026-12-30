@@ -179,6 +179,9 @@
     "owner_ids_select": "() -> 'Select | CompoundSelect'",
     "update_group": "(*, group_id: 'str', updates: 'dict[str, Any]', user_ids: 'list[str] | None') -> 'dict[str, Any] | None'"
   },
+  "join_roles": {
+    "parallel_references": "(database: str, table_ids: list[str], *, named_tables: set[str] | None = None) -> list[dict[str, typing.Any]]"
+  },
   "model_interchange": {
     "ModelImportConflictError": "class(ModelInterchangeError)",
     "ModelImportValidationError": "class(ModelInterchangeError)",
