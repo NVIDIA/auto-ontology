@@ -63,6 +63,7 @@ export type ConnectionFieldKey =
 	| 'ssl_ca_file'
 	| 'ssl_server_cert_dn'
 	| 'ssl_mode'
+	| 'sslmode'
 	| 'schema'
 	| 'http_scheme'
 	| 'sso_federation'
@@ -195,6 +196,17 @@ export const CONNECTION_FIELDS: Record<ConnectionType, ConnectionField[]> = {
 	[ConnectionType.HOLOGRES]: [
 		{ key: 'host', label: 'Host', placeholder: 'Instance endpoint' },
 		{ key: 'port', label: 'Port', defaultValue: '80' },
+		{
+			key: 'sslmode',
+			label: 'SSL Mode',
+			defaultValue: 'require',
+			options: [
+				{ value: 'require', label: 'Require (encrypted)' },
+				{ value: 'verify-ca', label: 'Verify CA' },
+				{ value: 'verify-full', label: 'Verify full (CA and host name)' },
+			],
+			hint: 'Enable SSL on the instance. Verification needs the Hologres CA on the server. Verify full also checks the endpoint host name.',
+		},
 		{ key: 'user', label: 'User' },
 		{ key: 'password', label: 'Password', secret: true },
 		{ key: 'database', label: 'Database' },

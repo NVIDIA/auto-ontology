@@ -29,6 +29,7 @@ def test_connection(hg_url, sandbox, monkeypatch):
         assert sandbox.conn.autocommit
         with session._pool.connection() as conn:
             assert conn.autocommit
+            assert conn.pgconn.ssl_in_use
             assert (
                 conn.execute("SELECT hg_version()").fetchone()[0].startswith("Hologres")
             )

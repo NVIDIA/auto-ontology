@@ -19,6 +19,7 @@ from urllib.parse import quote
 
 DEFAULT_POSTGRES_PORT = "5432"
 DEFAULT_HOLOGRES_PORT = "80"
+DEFAULT_HOLOGRES_SSLMODE = "require"
 DEFAULT_REDSHIFT_PORT = "5439"
 DEFAULT_REDSHIFT_SSL_MODE = "require"
 DEFAULT_MYSQL_PORT = "3306"
@@ -29,6 +30,19 @@ DEFAULT_TRINO_PORT = "8080"
 DEFAULT_CLICKHOUSE_PORT = "8123"
 DEFAULT_FABRIC_PORT = "1433"
 DEFAULT_HEAVYDB_PROTOCOL = "binary"
+
+
+def hologres_sslmode(value: object) -> str:
+    """Require TLS even for private endpoints without a matching DNS name."""
+    if value is None:
+        return DEFAULT_HOLOGRES_SSLMODE
+    if not isinstance(value, str) or value not in (
+        "require",
+        "verify-ca",
+        "verify-full",
+    ):
+        raise ValueError("Hologres sslmode must be require, verify-ca or verify-full")
+    return value
 
 
 def _require(connection: Mapping[str, Any], key: str) -> str:
@@ -158,18 +172,7 @@ def build_connection_string(connection: Mapping[str, Any]) -> str:
             if value not in {"true", "false"}:
                 raise ValueError(f"{key} must be true or false")
             flags.append(f"{key}={value}")
-        mode = connection.get("sslmode")
-        if mode:
-            if mode not in (
-                "disable",
-                "allow",
-                "prefer",
-                "require",
-                "verify-ca",
-                "verify-full",
-            ):
-                raise ValueError("Invalid Hologres sslmode")
-            flags.append(f"sslmode={mode}")
+        flags.append("sslmode=" + hologres_sslmode(connection.get("sslmode")))
         schemas = connection.get("schemas")
         if schemas is not None and (
             not isinstance(schemas, list)

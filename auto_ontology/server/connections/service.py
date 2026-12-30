@@ -19,6 +19,7 @@ from auto_ontology.connectors.connection_string_factory import (
     DEFAULT_HEAVYDB_PORT,
     DEFAULT_HEAVYDB_PROTOCOL,
     DEFAULT_HOLOGRES_PORT,
+    DEFAULT_HOLOGRES_SSLMODE,
     DEFAULT_KYUUBI_PORT,
     DEFAULT_MYSQL_PORT,
     DEFAULT_ORACLE_PORT,
@@ -215,6 +216,8 @@ def _setting(source: Mapping[str, Any], key: str) -> str:
             return _DEFAULT_PORTS.get(conn_type, "")
         if key == "protocol" and conn_type == "heavydb":
             return DEFAULT_HEAVYDB_PROTOCOL
+        if key == "sslmode" and conn_type == "hologres":
+            return DEFAULT_HOLOGRES_SSLMODE
         # Redshift's form always sends it; a row stored without it connected
         # with this. Scoped to Redshift: Postgres's own default is "prefer".
         if key == "ssl_mode" and conn_type == "redshift":

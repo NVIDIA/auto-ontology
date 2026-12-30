@@ -12,7 +12,7 @@ import time
 import weakref
 from collections.abc import Mapping, Sequence
 from typing import Any
-from urllib.parse import parse_qs, parse_qsl, unquote, urlencode, urlsplit
+from urllib.parse import parse_qs, unquote, urlencode, urlsplit
 
 import pandas as pd
 import psycopg
@@ -20,6 +20,7 @@ import sqlglot
 from sqlglot import exp
 from psycopg_pool import ConnectionPool, PoolTimeout
 
+from auto_ontology.connectors.connection_string_factory import hologres_sslmode
 from auto_ontology.connectors.hologres_history import read_history
 from auto_ontology.catalog.constants import TableTypes
 from auto_ontology.connectors.base import SQLDatabase, StatementTimeout
@@ -54,9 +55,12 @@ def _settings(url: str) -> dict:
         or port == 0
     ):
         raise ValueError("Expected hologres://USER:PASSWORD@HOST:PORT/DATABASE")
-    options = dict(parse_qsl(parsed.query, keep_blank_values=True))
+    options = parse_qs(parsed.query, keep_blank_values=True)
     if options.keys() - {"sslmode"}:
         raise ValueError("Unsupported Hologres connection option")
+    modes = options.get("sslmode", [])
+    if len(modes) > 1:
+        raise ValueError("Specify Hologres sslmode only once")
     return dict(
         host=parsed.hostname,
         port=port or 80,
@@ -67,7 +71,7 @@ def _settings(url: str) -> dict:
         application_name="auto-ontology-hologres",
         autocommit=True,
         prepare_threshold=None,
-        **options,
+        sslmode=hologres_sslmode(modes[0] if modes else None),
     )
 
 

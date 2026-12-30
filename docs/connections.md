@@ -79,15 +79,21 @@ database needs a unique name, including when PostgreSQL is configured alongside
 Hologres. The SQL dialect is `postgres`. The connector checks `hg_version()`
 on startup and requires Hologres 4.0 or later.
 
+[Enable SSL on the Hologres instance](https://www.alibabacloud.com/help/en/hologres/security-and-compliance/ssl-encrypted-transmission)
+before connecting. **SSL Mode** (`sslmode`) defaults to `require` so private
+endpoints can use encryption even when the hostname differs from the
+certificate. The connector rejects modes that permit plaintext.
+
+Use [`verify-full`](https://www.postgresql.org/docs/current/libpq-ssl.html)
+to verify the certificate chain and endpoint hostname. Use `verify-ca` to
+verify only the certificate chain. For either mode, download the CA certificate
+from the Hologres console. Make it readable by the API and ingestion service
+accounts. In each runtime, set `PGSSLROOTCERT` to the CA file path or install
+the file at `~/.postgresql/root.crt`.
+
 For an environment connection, percent-encode the username, password and
 database separately. Repeat `schema` for each allowed schema. Omit it to
-discover accessible user schemas. For TLS, use the endpoint hostname shown
-on the server certificate. Obtain the trusted root CA certificate from your
-instance administrator and make it readable by the API and ingestion service
-accounts. In each runtime, set `PGSSLROOTCERT` to the CA file path or install
-the file at `~/.postgresql/root.crt`. With
-[`sslmode=verify-full`](https://www.postgresql.org/docs/current/libpq-ssl.html),
-libpq verifies both the certificate chain and the hostname.
+discover accessible user schemas.
 
 ```text
 hologres://USER:PASSWORD@HOST:80/DATABASE?sslmode=verify-full&schema=sales&schema=finance&include_query_history=true&include_foreign_tables=false

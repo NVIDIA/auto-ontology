@@ -38,6 +38,7 @@ export type PostgresConnectionParams = {
 
 export type HologresConnectionParams = {
 	type: ConnectionType.HOLOGRES;
+	sslmode?: 'require' | 'verify-ca' | 'verify-full';
 	host: string;
 	port: string;
 	user: string;

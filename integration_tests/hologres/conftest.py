@@ -65,6 +65,7 @@ def sandbox_factory(hg_url):
             autocommit=True,
             prepare_threshold=None,
             connect_timeout=10,
+            sslmode="require",
             application_name="ao_it_" + uuid4().hex,
         ) as conn,
         ExitStack() as cleanup,

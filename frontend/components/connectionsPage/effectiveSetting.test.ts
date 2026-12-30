@@ -7,6 +7,14 @@ import { ConnectionType } from '../../enums/connection';
 import { effectiveSetting } from './effectiveSetting';
 
 describe('Hologres credential reuse', () => {
+	it('treats missing sslmode as require and distinguishes verification changes', () => {
+		const mode = (value?: string) =>
+			effectiveSetting(ConnectionType.HOLOGRES, 'sslmode', value, 'warehouse.example.com');
+		expect(mode()).toBe('require');
+		expect(mode('')).toBe(mode('require'));
+		expect(mode('verify-full')).not.toBe(mode());
+		expect(mode('verify-ca')).not.toBe(mode('verify-full'));
+	});
 	it('treats a missing port as 80 and distinguishes an explicit override', () => {
 		const port = (value?: string) =>
 			effectiveSetting(ConnectionType.HOLOGRES, 'port', value, 'warehouse.example.com');

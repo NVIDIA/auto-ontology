@@ -6,7 +6,7 @@ SPDX-License-Identifier: Apache-2.0
 
 # Hologres integration tests
 
-Use an isolated Hologres test database (4.0 or newer) with permission to
+Use an isolated, SSL-enabled Hologres test database (4.0 or newer) with permission to
 create and remove schemas and Dynamic Tables. The account must be able to
 read its own query history and call `hg_dump_script`. Each test uses fresh
 `ao_it_` schemas, synthetic data, reverse-order cleanup and a final

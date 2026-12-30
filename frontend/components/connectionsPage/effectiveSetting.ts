@@ -65,6 +65,7 @@ export const effectiveSetting = (
 			return DEFAULT_PORTS[type] ?? '';
 		}
 		if (key === 'protocol' && type === ConnectionType.HEAVYDB) return 'binary';
+		if (key === 'sslmode' && type === ConnectionType.HOLOGRES) return 'require';
 		if (key === 'ssl_mode' && type === ConnectionType.REDSHIFT) return 'require';
 		return '';
 	}

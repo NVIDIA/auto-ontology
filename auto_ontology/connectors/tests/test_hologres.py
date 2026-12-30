@@ -45,7 +45,19 @@ def test_refuse_unverified_or_old_versions(value: str) -> None:
         _version(value)
 
 
-@pytest.mark.parametrize("sslmode", ["require", "verify-full"])
+def test_tls_is_required_by_default() -> None:
+    assert _settings(URL)["sslmode"] == "require"
+    with pytest.raises(ValueError, match="sslmode"):
+        _settings(URL + "?sslmode=disable&sslmode=require")
+
+
+@pytest.mark.parametrize("sslmode", ["disable", "allow", "prefer", "unknown"])
+def test_reject_unencrypted_hologres_urls(sslmode: str) -> None:
+    with pytest.raises(ValueError, match="sslmode"):
+        _settings(URL + "?sslmode=" + sslmode)
+
+
+@pytest.mark.parametrize("sslmode", ["require", "verify-ca", "verify-full"])
 def test_options(sslmode: str) -> None:
     settings = _settings(URL + "?sslmode=" + sslmode)
     assert settings["user"] == "user$"
@@ -327,12 +339,12 @@ def test_structured_connection_and_omitted_options() -> None:
     url = build_connection_string(fields)
     assert (
         url
-        == "hologres://BASIC%24u:p%23%2B%40@db.example:80/db%2Ffoo?include_query_history=true&include_foreign_tables=false"
+        == "hologres://BASIC%24u:p%23%2B%40@db.example:80/db%2Ffoo?include_query_history=true&include_foreign_tables=false&sslmode=require"
     )
     saved = dict(fields, include_query_history=False, include_foreign_tables=True)
     edited = _with_stored_secrets(dict(fields, password=""), saved)
     assert build_connection_string(edited).endswith(
-        "include_query_history=false&include_foreign_tables=true"
+        "include_query_history=false&include_foreign_tables=true&sslmode=require"
     )
     for invalid in (
         {"host": "x?bad"},

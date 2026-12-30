@@ -34,6 +34,21 @@ def _fabric_connection() -> dict[str, object]:
     }
 
 
+@pytest.mark.parametrize("mode", ["disable", "allow", "prefer", "unknown"])
+def test_hologres_rejects_insecure_ssl_modes(mode: str) -> None:
+    with pytest.raises(ValueError, match="sslmode"):
+        service._validate_required_fields(
+            dict(
+                type="hologres",
+                host="example.org",
+                database="sales",
+                user="reader",
+                password="secret",
+                sslmode=mode,
+            )
+        )
+
+
 def test_hologres_ingestion_edits_preserve_password_and_tls() -> None:
     stored = {
         "type": "hologres",
@@ -47,6 +62,16 @@ def test_hologres_ingestion_edits_preserve_password_and_tls() -> None:
     incoming = {**stored, "password": "", "port": "80", "include_foreign_tables": True}
     del incoming["sslmode"]
     del incoming["include_query_history"]
+    implicit = {key: value for key, value in stored.items() if key != "sslmode"}
+    assert (
+        service._with_stored_secrets({**incoming, "sslmode": "require"}, implicit)[
+            "password"
+        ]
+        == stored["password"]
+    )
+    assert service.build_connection_string(
+        {**stored, "sslmode": "verify-full"}
+    ).endswith("sslmode=verify-full")
     merged = service._with_stored_secrets(incoming, stored)
     assert merged == {**stored, "port": "80", "include_foreign_tables": True}
     assert (
