@@ -193,7 +193,8 @@ export const splitAtMarkdownTable = (input: string): { prose: string; table: str
 	let start = -1;
 	let end = -1;
 	for (let i = 0; i < lines.length; i++) {
-		if (/^\s*```/.test(lines[i])) {
+		// A block fence's info string can't hold backticks, so a one-line ```span``` isn't one.
+		if (/^\s*```[^`]*$/.test(lines[i])) {
 			inFence = !inFence;
 			continue;
 		}
