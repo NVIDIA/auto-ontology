@@ -1372,19 +1372,110 @@ def _resolve_value(
     return resolution, []
 
 
-def _ground(ctx: ToolContext) -> grounding.Grounding:
-    """Resolve the question's phrases against the catalog; once per episode.
+class _Found(NamedTuple):
+    """What one ``retrieve`` search found: its new tables, join routes and hits."""
 
-    Where the question comes with evidence, that is merged in
-    (:func:`grounding.merge_evidence`), so its hints lead and the catalog
-    lines it contradicts are dropped.
-    """
-    found = _ground_phrases(ctx)
-    if not config.grounding_merge_evidence_enabled():
-        return found
-    return grounding.merge_evidence(
-        ctx.prediction_llm, ctx.question, ctx.evidence, found
+    tables: list[dict]
+    routes: list[_JoinRoute]
+    hits: list[dict]
+
+
+#: Stored values one column line shows.
+_FOUND_VALUES = 5
+_FOUND_DEFINITION_CHARS = 300
+
+
+def _evidence_columns(table: dict, evidence: str) -> list[dict]:
+    """The columns of *table* the evidence names, as a word."""
+    words = set(re.findall(r"[a-z_][a-z0-9_]*", evidence.lower()))
+    return [
+        c
+        for c in table.get("columns") or []
+        if str(c.get("name") or "").lower() in words
+    ]
+
+
+def _found_grounding(ctx: ToolContext, found: _Found | None) -> grounding.Grounding:
+    """*found* as GROUNDING lines: its tables, join routes, definitions, and the
+    stored values of the columns the evidence names."""
+    dialect = _dialect(ctx, ctx.database_name)
+    if found is None:
+        return grounding.Grounding(dialect=dialect)
+    resolutions: list[grounding.Resolution] = []
+    for table in found.tables:
+        name = grounding.qualified(table)
+        for column in _evidence_columns(table, ctx.evidence or ""):
+            values = column.get("sample_values")
+            if isinstance(values, str):
+                values = [values]
+            notes = grounding.notes_text(column)
+            if not values and not notes:
+                continue
+            parts = []
+            if values:
+                shown = ", ".join(repr(str(v)) for v in values[:_FOUND_VALUES])
+                parts.append(f"values: {shown}")
+            if notes:
+                parts.append(grounding.clipped(notes))
+            source = grounding.sample_source(column) if values else "value notes"
+            resolutions.append(
+                grounding.Resolution(
+                    str(column.get("name")),
+                    "value",
+                    [
+                        grounding.Candidate(
+                            name,
+                            str(column.get("name")),
+                            None,
+                            source,
+                            "; ".join(parts),
+                        )
+                    ],
+                )
+            )
+    for hit in found.hits:
+        if hit.get("label") in _DEFINITION_LABELS and (block := _definition_block(hit)):
+            text = " ".join(block.split())[:_FOUND_DEFINITION_CHARS]
+            resolutions.append(
+                grounding.Resolution(
+                    str(hit.get("name") or hit.get("text") or ""), "measure", [], [text]
+                )
+            )
+    return grounding.Grounding(
+        resolutions=resolutions,
+        tables=[(t.get("schema_name"), str(t.get("name"))) for t in found.tables],
+        join_keys=[
+            (
+                route.pair,
+                " → ".join(_hop_text(h, dialect) for h in route.hops),
+                route.hops,
+            )
+            for route in found.routes
+        ],
+        dialect=dialect,
     )
+
+
+def _ground(ctx: ToolContext, found: _Found | None = None) -> grounding.Grounding:
+    """What the question maps to in this database; once per episode.
+
+    Where the question comes with evidence, the evidence is merged with what
+    this ``retrieve`` search *found* (:func:`grounding.merge_evidence`), and
+    the question's phrases are neither read nor searched: the per-phrase
+    catalog searches are most of the episode's time, and the evidence already
+    names the tables, keys and columns they would look for. Without evidence,
+    the phrases are resolved against the catalog.
+    """
+    if config.grounding_merge_evidence_enabled() and (ctx.evidence or "").strip():
+        searched = _found_grounding(ctx, found)
+        merged = grounding.merge_evidence(
+            ctx.prediction_llm, ctx.question, ctx.evidence, searched
+        )
+        # Unmerged, the search's lines only repeat the tables shown below.
+        if merged is searched:
+            return grounding.Grounding(dialect=searched.dialect)
+        return merged
+    return _ground_phrases(ctx)
 
 
 def _ground_phrases(ctx: ToolContext) -> grounding.Grounding:
@@ -1455,8 +1546,13 @@ def _ground_phrases(ctx: ToolContext) -> grounding.Grounding:
     )
 
 
-def _grounding_block(ctx: ToolContext, query: str) -> _GroundingBlock | None:
-    """The GROUNDING lines this ``retrieve`` call has not shown yet; ``None`` if none."""
+def _grounding_block(
+    ctx: ToolContext, query: str, found: _Found | None = None
+) -> _GroundingBlock | None:
+    """The GROUNDING lines this ``retrieve`` call has not shown yet; ``None`` if none.
+
+    Built on the first call, from what that call's search *found*.
+    """
     if not (
         config.grounding_enabled()
         and ctx.calculation_answers
@@ -1465,7 +1561,7 @@ def _grounding_block(ctx: ToolContext, query: str) -> _GroundingBlock | None:
         return None
     if ctx.grounding is None:
         try:
-            ctx.grounding = _ground(ctx)
+            ctx.grounding = _ground(ctx, found)
         except Exception:  # noqa: BLE001 — grounding must not cost the search its result
             logger.warning(
                 "ReAct grounding failed; retrieve goes on without it", exc_info=True
@@ -1559,19 +1655,16 @@ def retrieve(ctx: ToolContext, query: str, kinds: list[str] | None = None) -> st
         if (block := _definition_block(hit)) is not None:
             entry = (block, _tables_in_view(hit.get("sql")))
             (certified if hit.get("certified") else definitions).append(entry)
+    routes = _join_lines(ctx, new_tables, table_ids)
     # The question's grounding leads everything: it is what the rest is for.
-    ground = _grounding_block(ctx, query)
+    ground = _grounding_block(ctx, query, _Found(new_tables, routes, hits))
     named: list[tuple[str, set[tuple[str | None, str | None]]]] = (
         [(ground.rendered.full, ground.tables)] if ground else []
     )
     named += certified
     named += [(new_blocks[str(t["id"])], own(t)) for t in new_tables]
     grounded_pairs = {pair for pair, _ in ground.join_keys} if ground else set()
-    join_routes = [
-        route
-        for route in _join_lines(ctx, new_tables, table_ids)
-        if route.pair not in grounded_pairs
-    ]
+    join_routes = [route for route in routes if route.pair not in grounded_pairs]
     named += [(route.line, _hop_tables(route.hops)) for route in join_routes]
     sibling_warnings = (
         sibling_lines(

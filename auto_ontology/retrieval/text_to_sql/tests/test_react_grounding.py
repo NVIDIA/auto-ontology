@@ -573,7 +573,7 @@ class Merger(Extractor):
 
 
 MERGED = MergedGrounding(
-    keep=["t1", "P2", "P3", "X9"],
+    keep=["t1", "P1", "X9"],
     given=[
         GivenLine(section="Tables", text="SPACE_DETAIL, SPACE_USAGE"),
         GivenLine(
@@ -599,32 +599,47 @@ def _merger(monkeypatch: pytest.MonkeyPatch, merged: MergedGrounding | None) -> 
     return found
 
 
-def test_the_evidence_leads_and_only_the_lines_kept_stay(
+def test_with_evidence_the_search_result_is_merged_and_no_phrase_is_searched(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     merger = _merger(monkeypatch, MERGED)
+    searched: list[str] = []
+    monkeypatch.setattr(
+        tool,
+        "_phrase_hits",
+        lambda _ctx, phrase: searched.append(phrase) or ([], set()),
+    )
 
     block = _block(tool.retrieve(_ctx(evidence=EVIDENCE), "rooms"))
 
-    assert "Tables: SPACE_DETAIL, SPACE_USAGE\n" in block
-    assert (
-        "Join keys:\n  SPACE_DETAIL.SPACE_USAGE_KEY = SPACE_USAGE.SPACE_USAGE_KEY"
-        " [given]\nColumn mapping:"
-    ) in block
-    assert (
-        'Column mapping:\n  "Stata building": SPACE_DETAIL.BUILDING_KEY [given]\n'
-        '  "square footage": SPACE_DETAIL.ROOM_SQUARE_FOOTAGE [certified]'
-    ) in block
-    assert "\"RESEARCH CENTER\": SPACE_USAGE.SPACE_USAGE = 'RESEARCH CENTER'" in block
-    assert "TABLE.BUILDING_KEY = '32'\" [given]" in block
-    assert '"rooms"' not in block
-    assert "[value notes]" not in block
-    assert len(merger.merges) == 1
-    catalog = merger.merges[0][1].content.split("CATALOG:\n", 1)[1]
-    assert catalog.splitlines()[:3] == [
-        "T1: SPACE_DETAIL",
-        "T2: SPACE_USAGE",
-        "J1: SPACE_DETAIL.SPACE_USAGE_KEY = SPACE_USAGE.SPACE_USAGE_KEY",
+    note = "(32 is the Stata building (Ray and Maria Stata Center)) [value notes]"
+    assert merger.merges[0][1].content.endswith(
+        "CATALOG:\nT1: SPACE_DETAIL\n"
+        f'P1: "BUILDING_KEY": SPACE_DETAIL.BUILDING_KEY {note}'
+    )
+    assert block.split("\n")[1:] == [
+        "Tables: SPACE_DETAIL, SPACE_USAGE",
+        "Join keys:",
+        "  SPACE_DETAIL.SPACE_USAGE_KEY = SPACE_USAGE.SPACE_USAGE_KEY [given]",
+        "Column mapping:",
+        '  "Stata building": SPACE_DETAIL.BUILDING_KEY [given]',
+        "Values:",
+        f'  "BUILDING_KEY": SPACE_DETAIL.BUILDING_KEY {note}',
+        "Domain knowledge:",
+        '  "Stata building" is predicated by "TABLE.BUILDING_KEY = \'32\'" [given]',
+    ]
+    assert merger.calls == 0
+    assert searched == []
+
+
+def test_a_column_the_evidence_names_shows_its_stored_values() -> None:
+    ctx = _ctx(evidence='Column mapping:\n- "RESEARCH CENTER": SPACE_USAGE.SPACE_USAGE')
+
+    found = tool._found_grounding(ctx, tool._Found([USAGE], [], []))
+
+    assert [r.line() for r in found.resolutions] == [
+        "\"SPACE_USAGE\": SPACE_USAGE.SPACE_USAGE (values: 'OFFICE', "
+        "'RESEARCH CENTER', 'CLASSROOM') [sample values, complete]"
     ]
 
 
@@ -650,15 +665,15 @@ def test_a_table_the_evidence_names_bare_keeps_its_catalog_name() -> None:
     assert "Tables: SPACE_DETAIL, dw.SPACE_USAGE" in full
 
 
-def test_a_failed_merge_keeps_the_question_grounding(
+def test_a_failed_merge_leaves_no_block_and_searches_nothing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _merger(monkeypatch, None)
+    merger = _merger(monkeypatch, None)
 
-    block = _block(tool.retrieve(_ctx(evidence=EVIDENCE), "rooms"))
+    text = tool.retrieve(_ctx(evidence=EVIDENCE), "rooms")
 
-    assert '"rooms": SPACE_DETAIL [inferred]' in block
-    assert "[given]" not in block
+    assert text.startswith("TABLE SPACE_DETAIL")
+    assert merger.calls == 0
 
 
 def test_no_merge_without_evidence_or_with_the_flag_off(

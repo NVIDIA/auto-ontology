@@ -187,13 +187,14 @@ def grounding_probe_enabled() -> bool:
 
 
 def grounding_merge_evidence_enabled() -> bool:
-    """Whether grounding merges in the hints the question's evidence states.
+    """Whether an episode with evidence is grounded on the evidence instead.
 
-    On by default under :func:`grounding_enabled`: an episode with evidence
-    makes one more model call, which leads the block with the evidence's
-    hints and keeps only the catalog lines that agree with them.
-    ``TEXT_TO_SQL_REACT_GROUNDING_MERGE_EVIDENCE=false`` grounds the question
-    alone, as without evidence.
+    On by default under :func:`grounding_enabled`: where the question comes
+    with evidence, one model call merges the evidence's tables, join keys,
+    mappings, values and domain knowledge with what the first ``retrieve``
+    search found, and the question's phrases are neither read nor searched.
+    ``TEXT_TO_SQL_REACT_GROUNDING_MERGE_EVIDENCE=false`` grounds the question's
+    phrases as without evidence.
     """
     return _bool_env("TEXT_TO_SQL_REACT_GROUNDING_MERGE_EVIDENCE", True)
 
