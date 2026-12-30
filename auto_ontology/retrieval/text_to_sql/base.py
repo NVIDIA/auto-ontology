@@ -91,6 +91,10 @@ class BaseAgent(ABC):
         """
         return True
 
+    def clean_failure_path_state(self, path_state: Dict[str, Any]) -> Dict[str, Any]:
+        """Strip turn-scoped keys that must not survive a failed step."""
+        return path_state
+
     def handle_error(self, error: Exception, state: AgentState) -> Dict[str, Any]:
         """
         Handle errors during agent execution.
@@ -113,7 +117,7 @@ class BaseAgent(ABC):
             },
         )
 
-        path_state = state.get("path_state", {})
+        path_state = self.clean_failure_path_state(dict(state.get("path_state") or {}))
         path_state["error"] = {
             "type": type(error).__name__,
             "message": str(error),
@@ -204,7 +208,9 @@ def agent_wrapper(agent: BaseAgent):
         if not agent.validate_input(state):
             message = f"Input validation failed for {agent.agent_name}"
             agent.logger.warning(message)
-            path_state = state.get("path_state", {})
+            path_state = agent.clean_failure_path_state(
+                dict(state.get("path_state") or {})
+            )
             path_state["error"] = {
                 "type": "AgentInputValidationError",
                 "message": message,
