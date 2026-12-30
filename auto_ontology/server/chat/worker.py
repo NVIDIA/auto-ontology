@@ -83,7 +83,6 @@ def _worker_loop(
         from auto_ontology.retrieval.text_to_sql.follow_up import resolve_follow_up
 
         from auto_ontology.connectors import get_connectors
-        from auto_ontology.connectors.registry import connector_retry_due
         from auto_ontology.infra import feature_flags
         from auto_ontology.utils.llm_invoke import (
             get_llm_client,
@@ -101,7 +100,7 @@ def _worker_loop(
         # Eagerly build the heavyweights so they're hot before the first ask.
         data_retriever = get_data_objects_retriever()
         semantic_retriever = get_semantic_objects_retriever()
-        connectors = get_connectors()
+        get_connectors()  # Warm the shared registry without retaining a snapshot.
         try:
             follow_up_llm = get_non_reasoning_llm_client(max_tokens=4096)
         except Exception:
@@ -147,11 +146,6 @@ def _worker_loop(
             user_id,
         ) = payload
         try:
-            # Refresh an empty snapshot or one missing a source whose retry
-            # is due. A healthy worker keeps its prewarmed connectors.
-            if not connectors or connector_retry_due():
-                connectors = get_connectors()
-
             # Per-user Databricks auth trades the prewarmed connectors for ones
             # bound to the caller's exchanged token. Databricks connectors open
             # connections per operation, so rebuilding them here is cheap.
@@ -162,7 +156,9 @@ def _worker_loop(
 
                 ask_connectors = get_connectors_for_subject_token(subject_token)
             else:
-                ask_connectors = connectors
+                # A token exchange can recover shared sources. Always use the
+                # current registry here and never reuse a caller's private list.
+                ask_connectors = get_connectors()
 
             is_follow_up, processing_question = resolve_follow_up(
                 question=question,

@@ -5,6 +5,7 @@
 """Tests for the prewarmed chat worker's request loop."""
 
 from typing import Any
+from unittest.mock import Mock, patch
 
 from pytest import MonkeyPatch, raises
 
@@ -30,12 +31,13 @@ class _FakeQueue:
 
 def _run_loop(
     monkeypatch: MonkeyPatch,
-    connector_batches: list[list[str]],
+    connector_batches: list[list[str]] | None = None,
     *,
+    tokens: tuple[str | None, ...] = (None,),
     evidence: str | None = None,
     user_id: str | None = "u1",
 ) -> dict:
-    """Drive one ASK through ``_worker_loop`` and return the agent payload it built.
+    """Drive asks through ``_worker_loop`` and return the last agent payload.
 
     ``connector_batches`` is what successive ``get_connectors()`` calls return, so a
     worker that booted before the store was reachable can be simulated with ``[[], [...]]``.
@@ -53,10 +55,15 @@ def _run_loop(
         lambda *a, **k: None,
     )
 
-    remaining = list(connector_batches)
+    if connector_batches is not None:
+        remaining = list(connector_batches)
 
-    def fake_get_connectors() -> list[str]:
-        return remaining.pop(0) if remaining else []
+        def fake_get_connectors() -> list[str]:
+            return remaining.pop(0) if len(remaining) > 1 else remaining[0]
+
+        monkeypatch.setattr(
+            "auto_ontology.connectors.get_connectors", fake_get_connectors
+        )
 
     captured: dict = {}
 
@@ -64,7 +71,6 @@ def _run_loop(
         captured.update(payload)
         return iter(())
 
-    monkeypatch.setattr("auto_ontology.connectors.get_connectors", fake_get_connectors)
     monkeypatch.setattr(
         "auto_ontology.utils.get_data_objects_retriever", lambda: "data"
     )
@@ -82,7 +88,10 @@ def _run_loop(
     )
 
     in_q = _FakeQueue(
-        [(worker_module._MSG_ASK, ("q", None, None, None, [], evidence, user_id))]
+        [
+            (worker_module._MSG_ASK, ("q", None, None, token, [], evidence, user_id))
+            for token in tokens
+        ]
     )
     worker_module._worker_loop(in_q, _FakeQueue())
     return captured
@@ -102,25 +111,62 @@ def test_worker_reresolves_connectors_before_building_the_payload(
     assert payload["connectors"] == ["healed-connector"]
 
 
-def test_worker_refreshes_partial_connectors_when_retry_is_due(
+def test_worker_uses_shared_connectors_after_recovery_during_token_exchange(
     monkeypatch: MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(
-        "auto_ontology.connectors.registry.connector_retry_due", lambda: True
-    )
-    payload = _run_loop(
-        monkeypatch, connector_batches=[["other"], ["other", "recovered"]]
-    )
-    assert payload["connectors"] == ["other", "recovered"]
+    from auto_ontology.connectors import registry
+
+    monkeypatch.setattr(registry, "_connectors", None)
+    healthy = Mock(database_name="healthy")
+    recovered = Mock(database_name="recovered")
+    monkeypatch.setenv("CONNECTION_STRINGS", "hologres://host/db,sqlite:///other")
+    with (
+        patch("auto_ontology.dal.connections.list_connections", return_value=[]),
+        patch.object(
+            registry,
+            "create_connector",
+            side_effect=[ConnectionError(), healthy, recovered],
+        ) as create,
+        patch.object(registry, "monotonic", return_value=0) as clock,
+    ):
+
+        def exchange(token: str) -> list[Any]:
+            assert token == "token"
+            clock.return_value = 60
+            assert registry.get_connectors() == [recovered, healthy]
+            return [Mock(database_name="private"), recovered, healthy]
+
+        monkeypatch.setattr(registry, "get_connectors_for_subject_token", exchange)
+        try:
+            payload = _run_loop(monkeypatch, tokens=("token", None))
+            assert payload["connectors"] == [recovered, healthy]
+            assert create.call_count == 3
+        finally:
+            registry.invalidate_connectors_cache()
 
 
 def test_worker_reuses_the_boot_connectors_when_they_are_present(
     monkeypatch: MonkeyPatch,
 ) -> None:
-    """The healthy path must not re-resolve — that would query the store per question."""
-    payload = _run_loop(monkeypatch, connector_batches=[["boot-connector"]])
+    """The registry should load healthy connections only once across asks."""
+    from auto_ontology.connectors import registry
 
-    assert payload["connectors"] == ["boot-connector"]
+    monkeypatch.setattr(registry, "_connectors", None)
+    monkeypatch.setenv("CONNECTION_STRINGS", "sqlite:///other")
+    with (
+        patch(
+            "auto_ontology.dal.connections.list_connections", return_value=[]
+        ) as read,
+        patch.object(registry, "create_connector") as create,
+    ):
+        try:
+            payload = _run_loop(monkeypatch, tokens=(None, None))
+            assert payload["connectors"] == [create.return_value]
+            read.assert_called_once()
+            create.assert_called_once()
+        finally:
+            registry.invalidate_connectors_cache()
+
     assert payload["question"] == "q"
     assert payload["evidence"] == ""
 

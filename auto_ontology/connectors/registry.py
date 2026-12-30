@@ -92,6 +92,9 @@ class _ConnectorCache:
     def available(self) -> list[SQLDatabase]:
         return [connector for connector in self.slots if connector is not None]
 
+    def retry_due(self) -> bool:
+        return bool(self.pending) and monotonic() >= self.retry_at
+
     def connect_pending(self) -> None:
         seen = {connector.database_name for connector in self.available()}
         for index, (cs, schemas, table_filter) in list(self.pending.items()):
@@ -531,12 +534,6 @@ def _configured_specs() -> list[_ConnectorSpec]:
     return specs
 
 
-def connector_retry_due() -> bool:
-    """A warm worker may still have a nonempty but incomplete snapshot."""
-    cache = _connectors
-    return bool(cache and cache.pending and monotonic() >= cache.retry_at)
-
-
 def get_connectors() -> list[SQLDatabase]:
     """Return cached connectors for all configured connections.
 
@@ -549,7 +546,7 @@ def get_connectors() -> list[SQLDatabase]:
     """
     global _connectors
     cache = _connectors
-    if cache is not None and not connector_retry_due():
+    if cache is not None and not cache.retry_due():
         return cache.available()
 
     # A single caller probes unavailable sources. Concurrent callers continue
@@ -565,7 +562,7 @@ def get_connectors() -> list[SQLDatabase]:
             cache = _ConnectorCache([None] * len(specs), dict(enumerate(specs)))
             cache.connect_pending()
             _connectors = cache
-        elif connector_retry_due():
+        elif _connectors.retry_due():
             _connectors.connect_pending()
         return _connectors.available()
     finally:
