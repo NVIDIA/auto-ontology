@@ -733,3 +733,103 @@ def test_the_draft_submitted_for_the_model_is_not_refused(ctx: ToolContext) -> N
 
     assert result.reason == "submitted_draft"
     assert result.submission.sql == GROUPED_OWNER_SUM
+
+
+def test_membership_lookup_warns_without_refusing_submit(ctx: ToolContext) -> None:
+    catalog = FakeCatalog(
+        {"lines": ["item", "qty"], "members": ["item", "gid"], "groups": ["id", "name"]}
+    )
+    profiles = {
+        "lines": KeyProfile(unique=frozenset({"item"})),
+        "members": KeyProfile(pk=("item", "gid"), repeats=frozenset({"item", "gid"})),
+        "groups": KeyProfile(unique=frozenset({"id", "name"})),
+    }
+
+    def check(query: str) -> list[fanout.Fanout]:
+        return fanout.find_fanouts(
+            sqlglot.parse_one(query, read="sqlite"),
+            catalog,
+            lambda table, schema: profiles.get(table),
+        )
+
+    sql = (
+        "SELECT SUM(l.qty) FROM lines l JOIN members m ON m.item = l.item "
+        "JOIN groups g ON g.id = m.gid WHERE g.name IN ('A', 'B')"
+    )
+    exists = (
+        "SELECT SUM(l.qty) FROM lines l WHERE EXISTS "
+        "(SELECT 1 FROM members m JOIN groups g ON g.id = m.gid "
+        "WHERE m.item = l.item AND g.name IN ('A', 'B'))"
+    )
+    with sqlite3.connect(":memory:") as conn:
+        conn.executescript("""
+            CREATE TABLE lines(item INTEGER PRIMARY KEY, qty INTEGER);
+            CREATE TABLE members(item INTEGER, gid INTEGER, PRIMARY KEY(item,gid));
+            CREATE TABLE groups(id INTEGER PRIMARY KEY, name TEXT UNIQUE);
+            INSERT INTO lines VALUES (1,10),(2,5);
+            INSERT INTO members VALUES (1,1),(1,2),(2,1);
+            INSERT INTO groups VALUES (1,'A'),(2,'B');
+        """)
+        assert conn.execute(sql).fetchone() == (25,)
+        assert conn.execute(exists).fetchone() == (15,)
+    findings = check(sql)
+    assert [(f.detail, f.key) for f in findings] == [("members", "item")]
+    assert "per matching" in fanout.run_sql_hint(findings, 1000)
+    assert fanout.submit_refusal(ctx, findings, sql) is None
+    assert not ctx.fanout_refused
+    assert not check(exists)
+    assert not check(sql.replace("IN ('A', 'B')", "= 'A'"))
+    assert not check(sql + " AND g.id = l.item")
+    assert not check(sql.replace("l.qty", "m.item"))
+    profiles["members"] = KeyProfile(
+        unique=frozenset({"item"}), repeats=frozenset({"gid"})
+    )
+    assert not check(sql)  # A normal lookup chain can repeat the outward key.
+
+
+def test_missing_bridge_profile_preserves_other_refusals(
+    monkeypatch: pytest.MonkeyPatch, ctx: ToolContext, profiles: dict[str, KeyProfile]
+) -> None:
+    catalog = FakeCatalog(
+        {**TABLES, "members": ["supplier_id", "gid"], "groups": ["id"]}
+    )
+    requested = []
+
+    def lookup(table: str, _schema: str | None) -> KeyProfile | None:
+        requested.append(table)
+        if table == "members":
+            raise RuntimeError("bridge profile unavailable")
+        if table == "groups":
+            return KeyProfile(unique=frozenset({"id"}))
+        return profiles.get(table)
+
+    monkeypatch.setattr(fanout, "key_profiles", lambda *_: lookup)
+    sql = (
+        "SELECT SUM(s.rate) FROM suppliers s "
+        "JOIN members m ON m.supplier_id = s.id JOIN groups g ON g.id = m.gid "
+        "UNION ALL SELECT SUM(s.rate) FROM suppliers s JOIN asn a ON a.supplier_id = s.id"
+    )
+    statement = sqlglot.parse_one(sql, read="sqlite")
+    findings = fanout.safe_find_fanouts(statement, catalog, ctx, None)
+    assert "members" in requested
+    assert [f.detail for f in findings] == ["asn"]
+    assert fanout.submit_refusal(ctx, findings, sql)
+    assert fanout.submit_refusal(ctx, findings, sql) is None
+
+
+def test_bridge_hints_never_displace_a_single_key_finding(
+    profiles: dict[str, KeyProfile],
+) -> None:
+    (definite,) = _fanouts(GROUPED_OWNER_SUM, profiles)
+    bridges = [
+        fanout.Fanout(
+            f"SUM(l.qty{i})", ("lines",), "members", "m", "item", advisory=True
+        )
+        for i in range(5)
+    ]
+    mixed = [*bridges, definite]
+    assert fanout.run_sql_hint(mixed, 100) == fanout.run_sql_hint([definite], 100)
+    notes = fanout.run_sql_hint(mixed, 5000)
+    assert notes.startswith(fanout.run_sql_hint([definite], 5000))
+    assert bridges[0].describe() in notes
+    assert bridges[-1].describe() not in notes

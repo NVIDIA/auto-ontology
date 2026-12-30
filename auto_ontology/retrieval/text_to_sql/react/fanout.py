@@ -15,7 +15,7 @@ per match.
 It only reports what the catalog proves. "Repeats" means profiling saw a
 value twice in the column's sample (``distinct_ratio`` below 1.0) and the
 column is not a declared single-column key. Everything else leaves the query
-alone: a join column with no measured ratio, a join on more than one column,
+alone: a join column with no measured ratio, a composite join to one partner,
 a joined table that a condition provably narrows to one row per join key,
 derived tables, ``COUNT(DISTINCT ...)``, ``COUNT(*)``, window aggregates, and
 a ``GROUP BY`` that holds a unique key of the joined table. An aggregate over
@@ -30,6 +30,10 @@ value, or a scalar subquery that reads the table only through its join column
 (``a.id = (SELECT MAX(a2.id) ... WHERE a2.supplier_id = a.supplier_id)``). Any
 other condition, such as ``a.qty > 0``, ``a.status = 'OPEN'``, ``IN (1, 2)`` or
 a validity window, can keep several rows per key, so the report stands.
+
+When a measured table joins a bridge and the bridge joins a unique lookup,
+the inward key can repeat even though the bridge has two join columns. This
+shape gets a run_sql hint only: counting each membership may be intentional.
 
 A false report costs the model a turn, not the answer: ``submit`` refuses a
 given SQL text once, and accepts it unchanged the second time, for the
@@ -105,10 +109,17 @@ class Fanout:
     detail: str
     detail_alias: str
     key: str
+    advisory: bool = False
 
     def describe(self) -> str:
         read = ", ".join(self.measured)
         key = f"{self.detail_alias}.{self.key}"
+        if self.advisory:
+            return (
+                f"{self.aggregate} may count each {read} row once per matching "
+                f"{self.detail} row ({key} has repeated values). If each {read} "
+                "row should count only once, consider filtering with EXISTS."
+            )
         return (
             f"{self.aggregate} reads {read} rows, but the join to {self.detail} on "
             f"{key} repeats each of them once per matching {self.detail} row "
@@ -171,6 +182,10 @@ class _ScopeCheck:
             )
         # Join columns per source: lowercased name -> the name as written.
         self.keys: dict[str, dict[str, str]] = {a: {} for a in self.sources}
+        # (local column, other alias, other column) for each equality.
+        self.links: dict[str, set[tuple[str, str, str]]] = {
+            a: set() for a in self.sources
+        }
         self.uncertain: set[str] = set()
         self.grouped: dict[str, set[str]] = {a: set() for a in self.sources}
         self.fixed: _Fixed = {a: {} for a in self.sources}
@@ -197,6 +212,15 @@ class _ScopeCheck:
                 if alias in measured:
                     continue
                 key = self._repeating_key(alias, source, filtered[alias])
+                advisory = False
+                if not key and len(self.keys[alias]) == 2:
+                    try:
+                        key = self._bridge_key(alias, measured, filtered)
+                    except Exception:  # noqa: BLE001
+                        # An optional lookup must not discard other findings.
+                        logger.debug("fanout: bridge hint unavailable", exc_info=True)
+                        continue
+                    advisory = key is not None
                 if key:
                     found.append(
                         Fanout(
@@ -205,6 +229,7 @@ class _ScopeCheck:
                             source.name,
                             source.alias,
                             key,
+                            advisory=advisory,
                         )
                     )
         return found
@@ -276,8 +301,13 @@ class _ScopeCheck:
         if len(owners) != 1:
             self.uncertain.add(right)
             return
-        self.keys[right].setdefault(name, using)
-        self.keys[owners[0]].setdefault(name, using)
+        self._link(right, using, owners[0], using)
+
+    def _link(self, a: str, left: str, b: str, right: str) -> None:
+        self.keys[a].setdefault(left.lower(), left)
+        self.keys[b].setdefault(right.lower(), right)
+        self.links[a].add((left.lower(), b, right.lower()))
+        self.links[b].add((right.lower(), a, left.lower()))
 
     def _read_conjunct(self, conjunct: exp.Expression) -> None:
         if isinstance(conjunct, exp.EQ) and not conjunct.find(exp.Select):
@@ -285,8 +315,7 @@ class _ScopeCheck:
             if isinstance(left, exp.Column) and isinstance(right, exp.Column):
                 a, b = self._alias_of(left), self._alias_of(right)
                 if a and b and a != b and self._local(left) and self._local(right):
-                    self.keys[a].setdefault(left.name.lower(), left.name)
-                    self.keys[b].setdefault(right.name.lower(), right.name)
+                    self._link(a, left.name, b, right.name)
                     return
         self._read_fixed(conjunct, self.fixed)
 
@@ -366,11 +395,48 @@ class _ScopeCheck:
 
     # -- the finding -------------------------------------------------------
 
+    def _bridge_key(
+        self, alias: str, measured: set[str], filtered: _Fixed
+    ) -> str | None:
+        """Limit the hint to a single measured table → bridge → unique lookup."""
+        if len(self.sources) != 3 or len(measured) != 1 or self.uncertain:
+            return None
+        if len(self.links[alias]) != 2 or not all(
+            s.physical for s in self.sources.values()
+        ):
+            return None
+        inward = [key for key, other, _ in self.links[alias] if other in measured]
+        if len(inward) != 1:
+            return None
+        outward, other, lookup_key = next(
+            link for link in self.links[alias] if link[1] not in measured
+        )
+        if len(self.links[other]) != 1:  # Another join closes a cycle.
+            return None
+        lookup = self.sources[other]
+        profile = self.profile(lookup.name, lookup.schema)
+        if not profile or lookup_key not in profile.unique:
+            return None
+        # A single group or a group per output row can remove the repeat.
+        constants = {
+            k
+            for k, reads in {**self.fixed[other], **filtered[other]}.items()
+            if not reads
+        }
+        if (
+            constants | self.grouped[other]
+        ) & profile.unique or outward in self.grouped[alias]:
+            return None
+        return self._repeating_key(
+            alias, self.sources[alias], filtered[alias], inward[0]
+        )
+
     def _repeating_key(
         self,
         alias: str,
         source: _Source,
         filtered: dict[str, frozenset[str]] | None = None,
+        inward: str | None = None,
     ) -> str | None:
         """The join column through which *alias* repeats the other rows, if proven.
 
@@ -378,6 +444,8 @@ class _ScopeCheck:
         conditions of the whole SELECT.
         """
         keys = self.keys.get(alias) or {}
+        if inward is not None:
+            keys = {inward: keys[inward]}
         if not source.physical or alias in self.uncertain or len(keys) != 1:
             return None
         profile = self.profile(source.name, source.schema)
@@ -509,6 +577,7 @@ def submit_refusal(
     *resubmit* says how to send the same query again, as in ``submit``. On the
     last answer attempt there is no turn to send it again in, so it is accepted.
     """
+    fanouts = [f for f in fanouts if not f.advisory]
     if (
         not config.fanout_check_enabled()
         or not fanouts
@@ -528,7 +597,10 @@ def run_sql_hint(fanouts: list[Fanout], limit: int) -> str:
     """A note of at most *limit* chars for ``run_sql``'s result; it only warns."""
     if not config.fanout_check_enabled() or not fanouts or limit < 2:
         return ""
-    hint = (
-        f"\n\nNote: a join repeats the rows an aggregate adds up:\n- {_listed(fanouts)}"
-    )
+    # Give existing findings priority before applying either display limit.
+    fanouts = sorted(fanouts, key=lambda finding: finding.advisory)
+    title = "a join repeats the rows an aggregate adds up"
+    if fanouts[0].advisory:
+        title = "check whether the join should count multiple matches"
+    hint = f"\n\nNote: {title}:\n- {_listed(fanouts)}"
     return hint if len(hint) <= limit else hint[: limit - 1] + "…"
