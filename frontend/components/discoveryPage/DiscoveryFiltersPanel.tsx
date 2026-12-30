@@ -16,7 +16,6 @@ import { SEARCH_TYPE_TAB_LABEL, SEARCH_TYPE_TAB_ORDER } from '@/common/globalSea
 import { Icon, IconName } from '@/common/icons';
 import { Popover } from '@/common/Popover';
 import { InputsSearch } from '@/common/InputsSearch';
-import { MenuAllRow } from '@/common/MenuAllRow';
 import { DEFAULT_DISCOVERY_FILTERS } from '@/constants/discovery';
 import { UNASSIGNED_OWNER_FILTER, UNTAGGED_TAG_FILTER } from '@/constants/search';
 import { ButtonTheme, SelectButtonTheme, Size } from '@/enums/button';
@@ -33,7 +32,7 @@ import {
 	selectionSummary,
 	type MultiOption,
 } from './FilterControls';
-import { FilterMenuHeader } from './FilterMenuHeader';
+import { FilterMenuHeader } from '@/common/FilterMenuHeader';
 
 export type DiscoveryFiltersPanelProps = {
 	/** The filters being edited, which are not yet the ones a search ran with. */
@@ -76,6 +75,33 @@ export const changedDiscoveryFilterCount = (filters: DiscoveryFilters): number =
 		nullable.filter((key) => filters[key] !== null).length +
 		flags.filter((key) => filters[key] !== DEFAULT_DISCOVERY_FILTERS[key]).length
 	);
+};
+
+/**
+ * The "Filtered by: Objects; Tags" text a recent search shows for the filters
+ * it ran with, or null when none was changed.
+ *
+ * Names the panel's sections, as the design's tag does, not their values: an
+ * owner is an id here, and the list has to stay readable without the
+ * vocabularies it is looked up in. Tags are left out because the list shows
+ * them as their own `#name` chips.
+ */
+export const summarizeDiscoveryFilters = (filters: DiscoveryFilters): string | null => {
+	const sections: [string, boolean][] = [
+		['Objects', filters.objects !== null],
+		['Data', filters.data !== null],
+		['Owners', filters.owners !== null],
+		['Modified', filters.modified !== null],
+		['Documentation', filters.documentation !== null],
+		['Data Types', filters.dataTypes !== null],
+		['Columns Count', filters.columnsCount !== null],
+		['Certification', filters.certification !== null],
+		['Attributes Count', filters.attributesCount !== null],
+		['Search In Description', filters.description !== DEFAULT_DISCOVERY_FILTERS.description],
+		['Search In Tags', filters.tagNames !== DEFAULT_DISCOVERY_FILTERS.tagNames],
+	];
+	const names = sections.filter(([, changed]) => changed).map(([name]) => name);
+	return names.length > 0 ? `Filtered by: ${names.join('; ')}` : null;
 };
 
 /**
@@ -294,7 +320,7 @@ const ObjectsFilter = ({
 			// stretched to it: the field is sized to the panel's column and a
 			// list of ten object names is not.
 			align={PopoverAlign.Right}
-			panelClassName="max-h-[70vh] w-[220px] overflow-y-auto py-1.5"
+			panelClassName="max-h-[70vh] w-[220px] overflow-y-auto pb-1.5"
 			placement="auto"
 			restoreFocus
 			trigger={({ open, toggle }) => (
@@ -318,9 +344,7 @@ const ObjectsFilter = ({
 						allSelected={allSelected}
 						onBulk={() => onChange(allSelected ? [] : null)}
 					/>
-					<div className="py-1.5" role="separator">
-						<div className="h-px bg-(--color-menu-divider)" />
-					</div>
+					<div className="pt-1.5" />
 					{groups.map((group) => (
 						<div key={group.title} role="group" aria-label={group.title}>
 							<p className="py-1.5 pl-4 text-xs leading-[18px] text-secondary">
@@ -355,7 +379,7 @@ const TagOption = ({ label, checked, onToggle }: TagOptionProps) => (
 		role="menuitemcheckbox"
 		aria-checked={checked}
 		onClick={onToggle}
-		className="flex w-full cursor-pointer items-center justify-between gap-1 py-1 pr-2 pl-3 text-left text-sm leading-5 text-body transition-colors hover:bg-action-light-hover hover:text-action-text"
+		className="flex w-full cursor-pointer items-center justify-between gap-1 min-h-8 py-1 pr-2 pl-3 text-left text-sm leading-5 text-body transition-colors hover:bg-action-light-hover hover:text-action-text"
 	>
 		<span className="truncate">{label}</span>
 		{checked && <Icon name={IconName.Checked} className="h-6 w-6 shrink-0" />}
@@ -457,6 +481,11 @@ const TagsFilter = ({
 		>
 			{() => (
 				<div className="flex flex-col">
+					<FilterMenuHeader
+						allSelected={allSelected}
+						onBulk={() => onChange(allSelected ? [] : null)}
+						disabled={!ready}
+					/>
 					<InputsSearch
 						borderless
 						value={search}
@@ -464,11 +493,6 @@ const TagsFilter = ({
 						placeholder="Search tags…"
 						aria-label="Search tags"
 						className="mb-1.5 w-full"
-					/>
-					<MenuAllRow
-						label="All Tags"
-						active={allSelected}
-						onClick={() => onChange(null)}
 					/>
 					<div className="max-h-56 overflow-y-auto [scrollbar-gutter:stable]">
 						{untaggedMatches && (
@@ -535,7 +559,7 @@ const certificationOption = (value: CertificationIconFile, label: string): Multi
 	),
 });
 
-const CERTIFICATION_OPTIONS: MultiOption[] = [
+export const CERTIFICATION_OPTIONS: MultiOption[] = [
 	certificationOption('certified', 'Certified'),
 	certificationOption('partial', 'Partially Certified'),
 	certificationOption('pending', 'Pending Approval'),
@@ -721,7 +745,7 @@ export const DiscoveryFiltersPanel = ({
 							onChange={(dataTypes) => onChange({ ...filters, dataTypes })}
 							options={DATA_TYPE_OPTIONS}
 							emptyText="No data types"
-							panelClassName="w-[185px] py-1.5"
+							panelClassName="w-[185px] overflow-hidden pb-1.5"
 						/>
 					</FilterRow>
 					<FilterRow
@@ -749,7 +773,7 @@ export const DiscoveryFiltersPanel = ({
 							options={CERTIFICATION_OPTIONS}
 							allLabel="All Status"
 							emptyText="No statuses"
-							panelClassName="w-[197px] overflow-hidden !border-0 !shadow-menu py-1.5"
+							panelClassName="w-[197px] overflow-hidden !border-0 !shadow-menu pb-1.5"
 						/>
 					</FilterRow>
 					<FilterRow

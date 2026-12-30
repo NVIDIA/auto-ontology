@@ -15,6 +15,7 @@ from auto_ontology.connectors.kyuubi import KyuubiDatabase
 from auto_ontology.connectors.mysql import MySQLDatabase
 from auto_ontology.connectors.oracle import OracleDatabase
 from auto_ontology.connectors.postgres import PostgresDatabase
+from auto_ontology.connectors.presto import PrestoDatabase
 from auto_ontology.connectors.redshift import RedshiftDatabase
 from auto_ontology.connectors.registry import (
     get_connectors,
@@ -36,6 +37,7 @@ __all__ = [
     "MySQLDatabase",
     "OracleDatabase",
     "PostgresDatabase",
+    "PrestoDatabase",
     "RedshiftDatabase",
     "SnowflakeDatabase",
     "SQLiteDatabase",

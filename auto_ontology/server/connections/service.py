@@ -12,6 +12,7 @@ from collections.abc import Mapping
 from typing import Any
 from urllib.parse import urlsplit
 
+from auto_ontology.conversations import slack_token
 from auto_ontology.connectors.connection_string_factory import (
     DEFAULT_CLICKHOUSE_PORT,
     DEFAULT_FABRIC_PORT,
@@ -25,6 +26,7 @@ from auto_ontology.connectors.connection_string_factory import (
     DEFAULT_REDSHIFT_SSL_MODE,
     DEFAULT_TRINO_PORT,
     build_connection_string,
+    parse_presto_endpoint,
 )
 from auto_ontology.connectors.oracle import validate_oracle_schemas
 from auto_ontology.catalog.table_filter import FILTER_KEYS, from_connection
@@ -186,6 +188,13 @@ def _setting(source: Mapping[str, Any], key: str) -> str:
     value = source.get(key)
     text = "" if value is None else str(value).strip()
     conn_type = str(source.get("type") or "").strip().lower()
+    if key == "port" and conn_type == "presto":
+        try:
+            _, port, _ = parse_presto_endpoint(source)
+        except ValueError:
+            # An invalid stored endpoint must still be editable.
+            return text
+        return str(int(port))
     if not text:
         if key == "port":
             # A pasted endpoint carries its own port (and, for ClickHouse, its
@@ -481,6 +490,9 @@ def _validate_required_fields(connection: dict[str, Any]) -> None:
         from auto_ontology.connectors.odbc import validate_connection_string
 
         validate_connection_string(build_connection_string(connection))
+    elif conn_type == "presto":
+        # Construction checks the effective transport without opening a session.
+        create_connector(build_connection_string(connection)).close()
 
 
 def create_connection(
@@ -497,6 +509,10 @@ def create_connection(
     database_name = str(connection.get("database"))
     if not database_name:
         raise ValueError("Database name is required")
+    if slack_token.is_reserved_name(database_name):
+        raise ValueError(
+            f"{database_name!r} is reserved for Slack: name the database another way"
+        )
 
     # Raises InvalidTableFilterError (a ValueError) -> 422, rather than storing
     # a pattern that can never be honoured.
