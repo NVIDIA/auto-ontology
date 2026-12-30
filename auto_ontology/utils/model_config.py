@@ -67,6 +67,21 @@ _LEGACY_ENV: dict[str, str] = {
 }
 
 
+def provider(prefix: str) -> str:
+    """Return the configured provider for a model triplet.
+
+    ``litellm`` is the provider-neutral path. ``nvidia`` remains available for
+    deployments that depend on ChatNVIDIA's NVIDIA-specific guided-json API.
+    """
+    return (
+        os.environ.get(f"{prefix}_PROVIDER", "")
+        or os.environ.get("LLM_PROVIDER", "")
+        # Preserve existing deployments unless they opt into LiteLLM in their
+        # environment. The provider-neutral .env.example sets this to litellm.
+        or "nvidia"
+    ).strip().lower()
+
+
 def _default(field: str) -> str:
     """Shared default for *field*: ``DEFAULT_MODELS_<field>`` then the legacy name."""
     value = os.environ.get(f"DEFAULT_MODELS_{field}", "")
@@ -97,4 +112,11 @@ def resolve(prefix: str, field: str) -> str:
     triplet's API key is an ``sk-`` or ``nvapi-`` key.
     """
     key = f"{prefix}_{field}"
-    return os.environ.get(key, "") or _default(field) or _builtin_default(prefix, key)
+    value = os.environ.get(key, "") or _default(field)
+    if value:
+        return value
+    # LiteLLM resolves native provider credentials and endpoints itself. Do not
+    # silently inject NVIDIA defaults into a provider-neutral deployment.
+    if provider(prefix) == "litellm":
+        return ""
+    return _builtin_default(prefix, key)

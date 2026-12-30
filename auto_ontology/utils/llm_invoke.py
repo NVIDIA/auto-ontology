@@ -18,7 +18,7 @@ from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
 from pydantic import BaseModel, ConfigDict, ValidationError, model_validator
 
-from auto_ontology.utils.model_config import resolve
+from auto_ontology.utils.model_config import provider, resolve
 
 logger = logging.getLogger(__name__)
 
@@ -246,16 +246,34 @@ def _build_client(
     model: str,
     api_key: str,
     base_url: str,
-    temperature: float,
+    provider_name: str = "nvidia",
+    temperature: float | None,
     max_tokens: int,
 ) -> BaseChatModel:
-    """Build a chat client for the given model/endpoint.
+    """Build a chat client through the configured provider adapter.
 
-    OpenAI-family models (``openai/``, ``azure/``, ``aws/`` prefixes) go through
-    ``ChatOpenAI``, which supports structured output. Everything else uses
-    ``ChatNVIDIA``.
+    LiteLLM is the default so the model string selects the provider. This
+    supports OpenAI, Anthropic, Google, Azure, Bedrock, Vertex, NVIDIA NIM,
+    OpenRouter, local gateways, and other LiteLLM providers. The explicit
+    ``nvidia`` mode preserves the existing ChatNVIDIA behavior.
     """
-    if model.startswith(("openai/", "azure/", "aws/")):
+    if provider_name == "nvidia":
+        from langchain_nvidia_ai_endpoints import ChatNVIDIA
+
+        kwargs = dict(
+            model=model,
+            api_key=api_key,
+            base_url=base_url,
+            max_tokens=max_tokens,
+            timeout=LLM_INVOKE_TIMEOUT_S,
+        )
+        if temperature is not None:
+            kwargs["temperature"] = temperature
+        client = ChatNVIDIA(**kwargs)
+        client._client.get_session_fn = lambda: _TimeoutSession(LLM_INVOKE_TIMEOUT_S)
+        return client
+
+    if provider_name in {"openai", "openai_compatible"}:
         from langchain_openai import ChatOpenAI
 
         return ChatOpenAI(
@@ -271,26 +289,24 @@ def _build_client(
             max_retries=0,
         )
 
-    from langchain_nvidia_ai_endpoints import ChatNVIDIA
+    from langchain_litellm import ChatLiteLLM
 
-    client = ChatNVIDIA(
+    kwargs = dict(
         model=model,
-        api_key=api_key,
-        base_url=base_url,
-        temperature=temperature,
+        api_key=api_key or None,
+        api_base=base_url or None,
         max_tokens=max_tokens,
-        # ChatNVIDIA's client passes its own timeout (default 60 s) on every
-        # request, which takes precedence over _TimeoutSession's default below.
-        timeout=LLM_INVOKE_TIMEOUT_S,
+        request_timeout=LLM_INVOKE_TIMEOUT_S,
     )
-    client._client.get_session_fn = lambda: _TimeoutSession(LLM_INVOKE_TIMEOUT_S)
-    return client
+    if temperature is not None:
+        kwargs["temperature"] = temperature
+    return ChatLiteLLM(**kwargs)
 
 
 def get_llm_client(
     *,
     model: str | None = None,
-    temperature: float = 0.0,
+    temperature: float | None = None,
     max_tokens: int = 8192,
 ) -> BaseChatModel:
     """Create an LLM client for the main reasoning model.
@@ -307,6 +323,7 @@ def get_llm_client(
         model=model or _MODEL_NAME,
         api_key=_API_KEY,
         base_url=_BASE_URL,
+        provider_name=provider("REASONING"),
         temperature=temperature,
         max_tokens=max_tokens,
     )
@@ -315,7 +332,7 @@ def get_llm_client(
 def get_non_reasoning_llm_client(
     *,
     model: str | None = None,
-    temperature: float = 0.0,
+    temperature: float | None = None,
     max_tokens: int = 8192,
 ) -> BaseChatModel:
     """Create an LLM client for the non-reasoning model.
@@ -336,6 +353,7 @@ def get_non_reasoning_llm_client(
         model=model or _NON_REASONING_MODEL_NAME,
         api_key=_NON_REASONING_API_KEY,
         base_url=_NON_REASONING_BASE_URL,
+        provider_name=provider("NON_REASONING"),
         temperature=temperature,
         max_tokens=max_tokens,
     )

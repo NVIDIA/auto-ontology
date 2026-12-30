@@ -33,7 +33,7 @@ from typing import TYPE_CHECKING, Any, Callable, Iterator, Literal
 import httpx
 from openai import APIStatusError, Omit, OpenAI
 
-from auto_ontology.utils.model_config import resolve
+from auto_ontology.utils.model_config import provider, resolve
 from auto_ontology.vdb.records import write_embedded_rows
 
 if TYPE_CHECKING:
@@ -230,6 +230,30 @@ def embed_texts(
     to_send = [i for i, text in enumerate(stripped) if text]
     vectors: list[list[float] | None] = [None] * len(texts)
     if not to_send:
+        return vectors
+
+    # LiteLLM handles native provider credentials and maps the common
+    # embeddings request to OpenAI, Azure, Bedrock, Vertex, Gemini, Cohere,
+    # NVIDIA and other supported providers. Keep the existing OpenAI client
+    # path for the legacy NVIDIA/NIM-specific input_type and modality fields.
+    if provider("EMBED") not in {"nvidia", "openai_compatible"}:
+        import litellm
+
+        kwargs: dict[str, Any] = {
+            "model": params.model_name,
+            "input": [_no_inline_images(stripped[i]) for i in to_send],
+            "timeout": timeout or params.request_timeout_s,
+        }
+        if params.api_key:
+            kwargs["api_key"] = params.api_key
+        if params.embed_invoke_url:
+            kwargs["api_base"] = _base_url(params.embed_invoke_url)
+        response = litellm.embedding(**kwargs)
+        data = response.get("data", []) if isinstance(response, dict) else response.data
+        for item in data:
+            index = item.get("index") if isinstance(item, dict) else item.index
+            vector = item.get("embedding") if isinstance(item, dict) else item.embedding
+            vectors[to_send[index]] = list(vector)
         return vectors
 
     client = _client(params)
