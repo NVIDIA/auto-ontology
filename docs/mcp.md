@@ -151,7 +151,10 @@ It is a call to `POST /api/chat/completions`, the same endpoint the web UI uses,
 which runs the full text-to-SQL agent: many sequential model calls, typically
 tens of seconds. It returns the answer, the SQL, and the rows as separate fields
 rather than the markdown the UI receives, so an agent can use the SQL without
-parsing prose. When an accepted answer cites past conversations, it also returns
+parsing prose. `assumptions` holds the choices the question left open, as the
+agent stated them when it submitted the answer; it is empty when the agent
+stated none, and it is not checked against the rows. When an accepted answer
+cites past conversations, it also returns
 checked `citations` (`cited`, `read`, `noted`, `unread`, `unseen`) recording
 what the answering agent actually saw without exposing transcript text. Results
 are capped at 100 rows, with `row_count` and `truncated`

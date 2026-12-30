@@ -92,7 +92,14 @@ def test_ask_question_reports_a_structured_answer() -> None:
     ask = next(tool for tool in _tools() if tool.name == "ask_question")
 
     assert ask.outputSchema is not None
-    assert set(ask.outputSchema["properties"]) >= {"answer", "sql", "rows", "citations"}
+    assert set(ask.outputSchema["properties"]) >= {
+        "answer",
+        "sql",
+        "rows",
+        "assumptions",
+        "citations",
+    }
+    assert ask.outputSchema["properties"]["assumptions"]["type"] == "string"
     citations_schema = ask.outputSchema["properties"]["citations"]
     variants = citations_schema.get("anyOf") or [citations_schema]
     object_branch = next(

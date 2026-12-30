@@ -357,6 +357,37 @@ def test_the_database_cannot_be_pinned_by_a_caller() -> None:
         _call(_server(handler), {"question": "how many?", "target_db": "sales"})
 
 
+def test_forwards_the_assumptions_the_agent_stated() -> None:
+    answer = {
+        **_ANSWER,
+        "assumptions": "  Active means a paid plan, since trials have no end date.\n",
+    }
+    mcp = _server(_stream(_sse({"type": "result", "answer": answer})))
+
+    result = _call(mcp, {"question": "How many active customers?"})
+
+    assert (
+        result.data.assumptions
+        == "Active means a paid plan, since trials have no end date."
+    )
+    assert result.data.answer == "There are 42 active customers."
+
+
+@pytest.mark.parametrize("raw_assumptions", [None, "", "   ", ["a list"], {"a": 1}, 7])
+def test_absent_empty_or_malformed_assumptions_yield_an_empty_string(
+    raw_assumptions: Any,
+) -> None:
+    answer = dict(_ANSWER)
+    if raw_assumptions is not None:
+        answer["assumptions"] = raw_assumptions
+    mcp = _server(_stream(_sse({"type": "result", "answer": answer})))
+
+    result = _call(mcp, {"question": "How many active customers?"})
+
+    assert result.data.assumptions == ""
+    assert result.data.answer == "There are 42 active customers."
+
+
 def test_forwards_checked_conversation_citations() -> None:
     answer = {
         "response": "The agreed cap is 4,800.",

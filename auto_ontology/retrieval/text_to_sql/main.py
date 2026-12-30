@@ -39,6 +39,7 @@ _STALE_PATH_STATE_KEYS = (
     "error",
     "react_citations",
     "react_unread_refused",
+    "react_assumptions",
     "final_response",
 )
 _ACCEPTED_CITATION_DECISIONS = frozenset({"valid_sql", "information_answer"})

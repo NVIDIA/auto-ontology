@@ -33,7 +33,7 @@ from auto_ontology.retrieval.text_to_sql.react.answer_synthesis import (
 )
 from auto_ontology.retrieval.text_to_sql.react.config import answer_synthesis_enabled
 from auto_ontology.retrieval.text_to_sql.react.context import ToolContext
-from auto_ontology.retrieval.text_to_sql.react.loop import run_episode
+from auto_ontology.retrieval.text_to_sql.react.loop import Submission, run_episode
 from auto_ontology.retrieval.text_to_sql.react.mode import ToolName, episode_mode
 from auto_ontology.retrieval.text_to_sql.react.provenance import custom_analyses_used
 from auto_ontology.retrieval.text_to_sql.react.run_sql import connector_for
@@ -55,7 +55,26 @@ _SNAPSHOT = (
     "The SQL reads no table: it states what an earlier query found in the "
     "current data and does not recompute the answer when the data changes."
 )
-_STALE_TURN_KEYS = ("react_citations", "react_unread_refused", "final_response")
+_STALE_TURN_KEYS = (
+    "react_citations",
+    "react_unread_refused",
+    "react_assumptions",
+    "final_response",
+)
+
+
+def _stated_assumptions(submission: Submission) -> str:
+    """What the model wrote in ``assumptions`` at ``submit``, or ``""``.
+
+    Only the model's own words. The notes this agent adds below (a snapshot,
+    an evidence conflict) are appended to the answer itself, so repeating them
+    here would say the same thing twice to a client that shows both.
+    """
+    text = submission.assumptions
+    if not isinstance(text, str):
+        return ""
+    text = text.strip()
+    return "" if is_placeholder_string(text) else text
 
 
 def _tool_thought(call: dict[str, Any]) -> str:
@@ -224,6 +243,8 @@ class ReactSQLAgent(BaseAgent):
             checked_citations = serialize_citations(ctx.citations)
             if checked_citations is not None:
                 final_response["citations"] = checked_citations
+            if stated := _stated_assumptions(submission):
+                final_response["assumptions"] = stated
             path_state["final_response"] = final_response
             return {
                 "decision": "information_answer",
@@ -238,6 +259,11 @@ class ReactSQLAgent(BaseAgent):
             )
             path_state["target_db"] = ctx.submitted_database
         path_state["sql_code"] = submission.sql
+        # Kept apart from ``sql_generation_result.thought``, which also holds
+        # the notes added below and a stand-in sentence when there are none:
+        # the answer reports what the model itself left open.
+        if stated := _stated_assumptions(submission):
+            path_state["react_assumptions"] = stated
         analyses_used = custom_analyses_used(ctx, submission.sql, dialect)
         if answer_synthesis_enabled():
             # ``state["llm"]`` is the non-reasoning client (``text_to_sql.main``

@@ -108,6 +108,14 @@ class DataAnswer(BaseModel):
         default="",
         description="What the agent did, one line per step it took.",
     )
+    assumptions: str = Field(
+        default="",
+        description=(
+            "Choices the question left open and how the agent settled them, in "
+            "the agent's own words. Not checked against the rows. Empty when "
+            "it stated none."
+        ),
+    )
     citations: CheckedCitations | None = Field(
         default=None,
         description=(
@@ -187,6 +195,15 @@ def _parse_citations(raw: Any) -> CheckedCitations | None:
     )
 
 
+def _parse_assumptions(raw: Any) -> str:
+    """The assumptions on a ``result`` answer payload, or ``""``.
+
+    The backend sends the key only when the agent stated some, and always as
+    text; anything else is treated as none stated.
+    """
+    return raw.strip() if isinstance(raw, str) else ""
+
+
 def _parse_rows(raw: Any) -> list[dict[str, Any]]:
     """Normalise the agent's result payload into a list of row dicts.
 
@@ -222,6 +239,7 @@ def _build_answer(payload: dict[str, Any]) -> DataAnswer:
         row_count=len(rows),
         truncated=len(rows) > MAX_ROWS,
         reasoning=str(payload.get("thoughts") or ""),
+        assumptions=_parse_assumptions(payload.get("assumptions")),
         citations=_parse_citations(payload.get("citations")),
     )
 
