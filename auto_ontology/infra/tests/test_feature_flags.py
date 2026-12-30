@@ -227,6 +227,39 @@ def test_conversation_briefing_can_be_turned_off_from_the_environment(
         assert feature_flags.is_conversation_briefing_enabled() is False
 
 
+def test_conversation_standing_requests_are_registered_and_on_by_default(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("CONVERSATION_STANDING_REQUESTS_ENABLED", raising=False)
+    with _patched(monkeypatch, None) as cursor:
+        assert feature_flags.is_conversation_standing_requests_enabled() is True
+    assert (
+        feature_flags.get_flag("conversation_standing_requests_enabled").default is True
+    )
+    assert cursor.executed[0][1] == ("conversation_standing_requests_enabled",)
+
+
+def test_conversation_standing_requests_can_be_turned_off_from_the_environment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("CONVERSATION_STANDING_REQUESTS_ENABLED", "false")
+    with _patched(monkeypatch, None):
+        assert feature_flags.is_conversation_standing_requests_enabled() is False
+
+
+def test_conversation_summary_coverage_is_registered_on_and_settable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("CONVERSATION_SUMMARY_COVERAGE_ENABLED", raising=False)
+    with _patched(monkeypatch, None) as cursor:
+        assert feature_flags.is_conversation_summary_coverage_enabled() is True
+    assert cursor.executed[0][1] == ("conversation_summary_coverage_enabled",)
+
+    monkeypatch.setenv("CONVERSATION_SUMMARY_COVERAGE_ENABLED", "false")
+    with _patched(monkeypatch, None):
+        assert feature_flags.is_conversation_summary_coverage_enabled() is False
+
+
 @pytest.mark.parametrize(
     ("stored", "expected"),
     [("45", 45), (" 45 ", 45), ("1", 1), ("3600", 3600)],

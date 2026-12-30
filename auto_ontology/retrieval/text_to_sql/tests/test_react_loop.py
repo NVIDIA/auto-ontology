@@ -1291,6 +1291,163 @@ def test_the_prompt_names_conversations_only_when_they_are_on() -> None:
     assert on.startswith(off[: off.index("\n\nYou start with no schema.")])
 
 
+def test_a_summary_is_told_as_a_story_only_when_asked_to() -> None:
+    def reading(**flags: bool) -> str:
+        return prompts.no_sql_system_prompt(
+            False, True, conversation_briefing=True, **flags
+        )
+
+    rule = "do not leave out a topic because the question did not name it"
+    assert rule in reading(summary_coverage=True)
+    assert rule not in reading()
+
+
+@pytest.mark.parametrize("coverage", [True, False])
+def test_an_answer_written_as_text_on_the_last_turn_is_kept_with_summary_coverage(
+    conversation_ctx: ToolContext, monkeypatch: pytest.MonkeyPatch, coverage: bool
+) -> None:
+    monkeypatch.setattr(config, "max_tool_calls", lambda: 1)
+    _, result = _notes_episode(
+        conversation_ctx,
+        monkeypatch,
+        coverage,
+        [
+            _reply(call("retrieve", "1", query="budget", purpose="conversation")),
+            AIMessage(content="The written answer."),
+        ],
+    )
+
+    if coverage:
+        assert result.submission is not None
+        assert result.submission.response == "The written answer."
+    else:
+        assert result.submission is None
+        assert result.reason == "no_submission"
+
+
+_SHAPE_RULE = "Divide the conversation from its first session to its last"
+
+
+def test_the_answer_shape_rules_come_only_when_asked_for() -> None:
+    def reading(**flags: bool) -> str:
+        return prompts.no_sql_system_prompt(False, True, **flags)
+
+    on = reading(conversation_briefing=True, answer_shape=True)
+
+    assert _SHAPE_RULE in on
+    assert _SHAPE_RULE not in reading(conversation_briefing=True)
+    assert _SHAPE_RULE not in reading(answer_shape=True)
+    assert on.index(_SHAPE_RULE) < on.index("None of this changes")
+
+
+def test_the_answer_shape_rules_sit_beside_summary_coverage() -> None:
+    both = prompts.no_sql_system_prompt(
+        False,
+        True,
+        conversation_briefing=True,
+        summary_coverage=True,
+        answer_shape=True,
+    )
+
+    assert "do not leave out a topic because the question did not name it" in both
+    assert _SHAPE_RULE in both
+    assert both.count("None of this changes") == 1
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_the_answer_shape_flag_reaches_the_system_prompt(
+    conversation_ctx: ToolContext, monkeypatch: pytest.MonkeyPatch, enabled: bool
+) -> None:
+    monkeypatch.setattr(loop, "is_conversation_briefing_enabled", lambda: True)
+    monkeypatch.setattr(loop, "is_conversation_answer_shape_enabled", lambda: enabled)
+    conversation_ctx.calculation_answers = False
+    model = ScriptedModel([_reply(call("submit", "1", sql="", response="x"))])
+
+    loop.run_episode(model, conversation_ctx, "How many shoe sizes did I mention?")
+
+    assert (_SHAPE_RULE in model.seen[0][0].content) is enabled
+
+
+def _notes_episode(
+    ctx: ToolContext,
+    monkeypatch: pytest.MonkeyPatch,
+    coverage: bool,
+    script: list[AIMessage],
+) -> tuple[ScriptedModel, loop.EpisodeResult]:
+    monkeypatch.setattr(loop, "is_conversation_briefing_enabled", lambda: True)
+    monkeypatch.setattr(
+        loop, "is_conversation_summary_coverage_enabled", lambda: coverage
+    )
+    monkeypatch.setattr(loop, "_notes", lambda _ctx, _s, _e: "Part one. Part two.")
+    ctx.calculation_answers = False
+    model = ScriptedModel(script)
+    return model, loop.run_episode(model, ctx, "Summarize what we covered.")
+
+
+def test_a_summary_submitted_soon_after_the_notes_is_sent_back_once(
+    conversation_ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    model, result = _notes_episode(
+        conversation_ctx,
+        monkeypatch,
+        True,
+        [
+            _reply(call("read_session_notes", "1")),
+            _reply(call("retrieve", "2", query="part one", purpose="conversation")),
+            _reply(call("submit", "3", sql="", response="Thin answer.")),
+            _reply(call("submit", "4", sql="", response="Thin answer again.")),
+        ],
+    )
+
+    assert result.submission is not None
+    assert result.submission.response == "Thin answer again."
+    assert model.seen[3][-1].content.startswith(prompts.NOTES_COVERAGE_REMINDER)
+
+
+def test_a_summary_searched_enough_after_the_notes_is_accepted(
+    conversation_ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    searches = [
+        _reply(call("retrieve", str(i), query=f"part {i}", purpose="conversation"))
+        for i in range(2, 5)
+    ]
+    model, result = _notes_episode(
+        conversation_ctx,
+        monkeypatch,
+        True,
+        [
+            _reply(call("read_session_notes", "1")),
+            *searches,
+            _reply(call("submit", "5", sql="", response="Full answer.")),
+        ],
+    )
+
+    assert result.submission is not None
+    assert result.submission.response == "Full answer."
+    assert len(model.seen) == 5
+
+
+@pytest.mark.parametrize("coverage", [True, False])
+def test_the_notes_reminder_needs_the_notes_and_summary_coverage(
+    conversation_ctx: ToolContext, monkeypatch: pytest.MonkeyPatch, coverage: bool
+) -> None:
+    first = [] if coverage else [_reply(call("read_session_notes", "0"))]
+    model, result = _notes_episode(
+        conversation_ctx,
+        monkeypatch,
+        coverage,
+        [
+            *first,
+            _reply(call("retrieve", "1", query="budget", purpose="conversation")),
+            _reply(call("submit", "2", sql="", response="Answer.")),
+        ],
+    )
+
+    assert result.submission is not None
+    assert result.submission.response == "Answer."
+    assert len(model.seen) == len(first) + 2
+
+
 def test_conversations_alone_still_allow_an_answer_in_words() -> None:
     prompt = prompts.system_prompt_for(
         EpisodeMode.SQL, "mysql", conversation_answers=True
@@ -1992,6 +2149,59 @@ def test_the_subjects_tool_lists_the_graph_and_is_not_evidence(
     assert "past conversations (purpose=conversation)" in refused
 
 
+_REQUEST = "Crystal wants dates always formatted as MM/DD/YYYY. (turn 84)"
+
+
+def _with_requests(monkeypatch: pytest.MonkeyPatch, *, enabled: bool) -> None:
+    monkeypatch.setattr(
+        loop, "is_conversation_standing_requests_enabled", lambda: enabled
+    )
+    monkeypatch.setattr(
+        loop,
+        "standing_requests_section",
+        lambda _db, heading, _limit, *, owner: f"{heading}\n- {_REQUEST}",
+    )
+
+
+def test_standing_requests_reach_the_system_prompt(
+    conversation_ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A request about how to answer shares no words with the question it
+    # governs, so it has to be in front of the model rather than behind a search.
+    _with_requests(monkeypatch, enabled=True)
+    conversation_ctx.database_name = "beam"
+    model = ScriptedModel([_reply(call("submit", "1", sql="", response="x"))])
+
+    loop.run_episode(model, conversation_ctx, "When is my meeting?")
+
+    system = model.seen[0][0].content
+    assert f"{prompts.STANDING_REQUESTS_HEADING}\n- {_REQUEST}" in system
+
+
+def test_standing_requests_stay_out_when_the_flag_is_off(
+    conversation_ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _with_requests(monkeypatch, enabled=False)
+    conversation_ctx.database_name = "beam"
+    model = ScriptedModel([_reply(call("submit", "1", sql="", response="x"))])
+
+    loop.run_episode(model, conversation_ctx, "When is my meeting?")
+
+    assert _REQUEST not in model.seen[0][0].content
+
+
+def test_standing_requests_stay_out_without_conversation_answers(
+    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _with_requests(monkeypatch, enabled=True)
+    ctx.database_name = "beam"
+    model = ScriptedModel([_reply(call("submit", "1", sql=FINAL_SQL, response="x"))])
+
+    loop.run_episode(model, ctx, "q")
+
+    assert _REQUEST not in model.seen[0][0].content
+
+
 def test_the_subjects_tool_is_refused_while_a_cutoff_holds(
     conversation_ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2075,8 +2285,32 @@ def test_notes_found_are_evidence_and_none_found_are_not(
     monkeypatch.setattr(
         loop, "digest_listing", lambda *_, **__: "[2] User chose Flask."
     )
-    assert loop._notes(conversation_ctx) == "[2] User chose Flask."
+    found = loop._notes(conversation_ctx)
+    assert found.startswith("[2] User chose Flask.")
+    assert found.endswith(loop._SUMMARY_FROM_NOTES)
     assert conversation_ctx.conversation_retrieved is True
+    assert loop._SUMMARY_FROM_NOTES not in headings
+
+
+def test_the_whole_notes_get_the_larger_limit_only_with_summary_coverage(
+    conversation_ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    conversation_ctx.database_name = "beam"
+    limits: list[int] = []
+    monkeypatch.setattr(
+        loop,
+        "digest_listing",
+        lambda _db, limit, **_: limits.append(limit) or "[2] Notes.",
+    )
+    monkeypatch.setattr(loop, "is_conversation_summary_coverage_enabled", lambda: True)
+    loop._notes(conversation_ctx)
+    loop._notes(conversation_ctx, start="2026-11-04")
+    monkeypatch.setattr(loop, "is_conversation_summary_coverage_enabled", lambda: False)
+    loop._notes(conversation_ctx)
+
+    general = config.max_conversation_observation_chars()
+    assert limits == [config.max_whole_notes_chars(), general, general]
+    assert config.max_whole_notes_chars() > general
 
 
 def test_the_dates_asked_for_reach_the_notes(

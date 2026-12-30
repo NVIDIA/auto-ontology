@@ -88,6 +88,16 @@ def max_conversation_observation_chars() -> int:
     return 24000
 
 
+def max_whole_notes_chars() -> int:
+    """Ceiling on the session notes read without dates, under the summary-coverage flag.
+
+    At 1M the notes on turns run 80,000 to 127,000 characters, so the
+    conversation ceiling only ever shows the level above them, where a topic
+    raised a few times in a session is gone. A summary needs every topic.
+    """
+    return _int_env("TEXT_TO_SQL_REACT_MAX_WHOLE_NOTES_CHARS", 150_000)
+
+
 def max_result_rows() -> int:
     """Rows ``run_sql`` shows back to the model."""
     return _int_env("TEXT_TO_SQL_REACT_MAX_RESULT_ROWS", 100)
