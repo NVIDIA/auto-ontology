@@ -153,3 +153,11 @@ def test_partition_columns_default_to_none() -> None:
     """
     assert _Fake().get_partition_columns() is None
     assert "get_partition_columns" not in SQLDatabase.__abstractmethods__
+
+
+def test_duckdb_lists_a_view_as_a_view() -> None:
+    with connectors.DuckDBDatabase(":memory:", read_only=False) as db:
+        db.execute("CREATE TABLE orders (id INTEGER)")
+        db.execute("CREATE VIEW big_orders AS SELECT id FROM orders WHERE id > 10")
+        types = dict(zip(*db.get_tables()[["table_name", "table_type"]].T.values))
+    assert types == {"orders": "base table", "big_orders": "view"}
