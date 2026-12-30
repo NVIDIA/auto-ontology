@@ -197,6 +197,28 @@ def test_a_non_semantic_term_is_not_in_the_list(world) -> None:
     }
 
 
+def test_term_ids_narrow_the_visible_glossary_before_paging(world: World) -> None:
+    world.table("orders")
+    world.term("A", represents=("orders",))
+    world.term("B", represents=("orders",))
+    world.term("Floating")
+    world.term("Imported", represents=("orders",), source="model_interchange")
+    wanted = world.terms["B"]
+    ids = [wanted, wanted, world.terms["Floating"], world.terms["Imported"], "stale"]
+    assert t.fetch_all_terms(term_ids=ids, search=world.prefix, limit=1) == [
+        row for row in t.fetch_all_terms(search=world.prefix) if row["id"] == wanted
+    ]
+    assert [row["id"] for row in t.fetch_all_terms(term_ids=ids)] == [wanted]
+    assert t.fetch_all_terms(term_ids=[]) == []
+
+
+def test_term_ids_do_not_bypass_zone_scope(straddling: World) -> None:
+    rows = t.fetch_all_terms(
+        zone_ids=[straddling.zone_id], term_ids=list(straddling.terms.values())
+    )
+    assert [row["id"] for row in rows] == [straddling.terms["Order"]]
+
+
 def test_the_list_its_total_and_the_scope_check_agree(world) -> None:
     """The three surfaces that must never disagree, asserted together.
 

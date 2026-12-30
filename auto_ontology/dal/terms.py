@@ -815,6 +815,7 @@ def fetch_all_terms(
     search: str | None = None,
     data_ids_by_zone: dict[str, set[str]] | None = None,
     *,
+    term_ids: list[str] | None = None,
     skip: int = 0,
     limit: int | None = None,
     filters: TermFilters | None = None,
@@ -822,6 +823,9 @@ def fetch_all_terms(
     descending: bool = False,
 ) -> list[dict[str, Any]]:
     """The glossary, paged.
+
+    *term_ids* restricts the visible glossary to those ids before sorting
+    and paging. An empty list matches nothing.
 
     *zone_ids* is a hard authorization boundary. A Term can be represented by
     more than one table, so it is returned only when **every** representing
@@ -839,6 +843,8 @@ def fetch_all_terms(
     and skip another. *filters* narrows by zone, owner, certification and tag.
     Pair with ``count_terms`` (same *filters*) for the total.
     """
+    if term_ids == []:
+        return []
     table_ids = _scope_table_ids(zone_ids, data_ids_by_zone)
     schema_names = (
         select(func.array_agg(func.distinct(s.catalog_schema.c.name)))
@@ -855,6 +861,8 @@ def fetch_all_terms(
     )
 
     conditions = _semantic_terms(zone_ids, search, data_ids_by_zone, filters=filters)
+    if term_ids is not None:
+        conditions.append(s.term.c.id.in_(term_ids))
     page_order: list[str] | None = None
     if sort_by in _PYTHON_SORTS:
         # The order comes from the graph, not a column: rank every matching
