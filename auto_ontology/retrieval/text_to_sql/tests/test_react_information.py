@@ -2,6 +2,7 @@
 # All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+from collections.abc import Iterable
 from typing import Any
 
 import pytest
@@ -62,7 +63,11 @@ def ctx(monkeypatch: pytest.MonkeyPatch) -> ToolContext:
                     "description": "What was paid.",
                     "table_id": "tab-orders",
                     "source_column": "amount",
-                    "primary_column": {"column_name": "amount", "table_name": "orders"},
+                    "primary_column": {
+                        "id": "col-amount",
+                        "column_name": "amount",
+                        "table_name": "orders",
+                    },
                 }
             ]
             if term_id == "t1"
@@ -94,6 +99,7 @@ def ctx(monkeypatch: pytest.MonkeyPatch) -> ToolContext:
                 "table_name": "customers",
                 "database_name": "shop",
                 "col_name": "status",
+                "col_id": "col-status",
             },
             # What the real lookup returns for an attribute whose column is in
             # another database: names filled in, ``database_name`` empty.
@@ -110,6 +116,9 @@ def ctx(monkeypatch: pytest.MonkeyPatch) -> ToolContext:
     )
     for search in ("_uncovered_physical_hits", "_name_hits"):
         setattr(search, lambda *_: [])
+    setattr("fetch_notes_for_terms", lambda ids: {})
+    setattr("fetch_notes_for_columns", lambda ids: {})
+    setattr("fetch_notes_for_tables", lambda ids: {})
     return ToolContext(connectors=[], database_name="shop")
 
 
@@ -158,6 +167,62 @@ def test_an_attribute_is_shown_with_its_column(
     )
 
 
+def _noted(monkeypatch: pytest.MonkeyPatch) -> None:
+    notes = {
+        "t1": [{"column_id": None, "column_name": None, "text": "One per checkout."}],
+        "col-amount": [
+            {"column_id": "col-amount", "column_name": "amount", "text": "In USD."}
+        ],
+        "col-status": [
+            {
+                "column_id": "col-status",
+                "column_name": "status",
+                "text": "Churned is inactive.",
+            }
+        ],
+    }
+
+    def of(ids: Iterable[str]) -> dict:
+        return {i: notes[i] for i in ids if i in notes}
+
+    monkeypatch.setattr(info_module, "fetch_notes_for_terms", of)
+    monkeypatch.setattr(info_module, "fetch_notes_for_columns", of)
+
+
+def test_a_term_and_its_attributes_show_their_supplement_notes(
+    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _found(monkeypatch, [{"id": "t1", "label": "Term"}])
+    _noted(monkeypatch)
+
+    lines = information(ctx, "order").splitlines()
+
+    assert lines[:3] == [
+        "TERM Order — A purchase. (also: Sale)",
+        "  Definitions from the data owner (take precedence):",
+        "  - One per checkout.",
+    ]
+    i = lines.index("    Order Amount (shop.orders.amount) — What was paid.")
+    assert lines[i + 1 : i + 3] == [
+        "      Definitions from the data owner (take precedence):",
+        "      - amount: In USD.",
+    ]
+
+
+def test_an_attribute_shows_its_supplement_notes(
+    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _found(monkeypatch, [{"id": "a1", "label": "ColumnAttribute"}])
+    _noted(monkeypatch)
+
+    assert information(ctx, "status") == (
+        "ATTRIBUTE Customer Status (of Customer) — column shop.customers.status: "
+        "Active or not.\n"
+        "  Definitions from the data owner (take precedence):\n"
+        "  - status: Churned is inactive."
+    )
+
+
 def test_an_attribute_of_another_database_is_not_shown(
     ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -197,6 +262,57 @@ def _column_hit(database_name: str) -> dict:
             }
         ],
     }
+
+
+def test_a_table_and_a_column_no_term_covers_show_their_notes(
+    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _found(monkeypatch, [])
+    monkeypatch.setattr(
+        info_module,
+        "_uncovered_physical_hits",
+        lambda *_: [{"id": "tab-orders", "label": "Table"}, _column_hit("shop")],
+    )
+    monkeypatch.setattr(
+        info_module,
+        "fetch_notes_for_tables",
+        lambda ids: {
+            "tab-orders": [
+                {"column_id": None, "column_name": None, "text": "One per checkout."},
+                {"column_id": "c-x", "column_name": "x", "text": "Column note."},
+            ]
+        },
+    )
+    monkeypatch.setattr(
+        info_module,
+        "fetch_notes_for_columns",
+        lambda ids: (
+            {
+                "col-customer-id": [
+                    {
+                        "column_id": "col-customer-id",
+                        "column_name": "customer_id",
+                        "text": "The buyer.",
+                    }
+                ]
+            }
+            if "col-customer-id" in list(ids)
+            else {}
+        ),
+    )
+
+    text = information(ctx, "orders")
+
+    assert (
+        "TABLE shop.orders — Each purchase.\n"
+        "  Definitions from the data owner (take precedence):\n"
+        "  - One per checkout."
+    ) in text
+    assert "Column note." not in text
+    assert (
+        "  Definitions from the data owner (take precedence):\n"
+        "  - customer_id: The buyer."
+    ) in text.split("COLUMN shop.orders.customer_id", 1)[1]
 
 
 def test_an_undescribed_foreign_key_column_is_shown_with_its_table(
@@ -325,3 +441,44 @@ def test_a_raised_clip_leaves_sample_values_at_200_characters(
     assert line == (
         f"COLUMN shop.customers.status (TEXT) — {_text(2000)}; values: {'v' * 199}…"
     )
+
+
+def _status_hit(values: list[str], complete: bool | None) -> dict:
+    return {
+        "name": "status",
+        "relevant_tables": [
+            {
+                "schema_name": "shop",
+                "name": "customers",
+                "database_name": "shop",
+                "columns": [
+                    {
+                        "name": "status",
+                        "data_type": "TEXT",
+                        "sample_values": values,
+                        "sample_values_complete": complete,
+                    }
+                ],
+            }
+        ],
+    }
+
+
+def test_a_complete_list_is_never_clipped(ctx: ToolContext) -> None:
+    values = [f"status_{i:02d}_{'x' * 10}" for i in range(20)]
+
+    line = info_module._column_line(ctx, _status_hit(values, True))
+
+    assert (
+        line
+        == f"COLUMN shop.customers.status (TEXT) — values (all when profiled): {values}"
+    )
+
+
+def test_a_partial_list_is_clipped_and_says_so(ctx: ToolContext) -> None:
+    values = [f"status_{i:02d}_{'x' * 10}" for i in range(20)]
+
+    line = info_module._column_line(ctx, _status_hit(values, False))
+
+    assert "values (examples, not all): " in line
+    assert line.endswith("…")

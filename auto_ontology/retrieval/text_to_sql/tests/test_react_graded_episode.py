@@ -563,3 +563,25 @@ def test_the_call_limit_can_be_raised_for_a_graded_episode(ctx: ToolContext) -> 
 
     assert result.reason == "submitted"
     assert result.tool_calls == 27
+
+
+@pytest.mark.parametrize("name", ["run_sql", "submit"])
+def test_non_string_sql_does_not_abort_episode(ctx: ToolContext, name: str) -> None:
+    grader = Grader([SubmitOutcome(SubmitStatus.PASSED, "Correct.")])
+    ctx.submit_sql = grader
+    model = ScriptedModel(
+        [
+            _reply(call(name, "1", sql=[WRONG_SQL])),
+            _reply(call("submit", "2", sql=RIGHT_SQL, response="x")),
+        ]
+    )
+
+    result = loop.run_episode(model, ctx, "Revenue of active customers?")
+
+    assert result.reason == "submitted"
+    assert grader.graded == [RIGHT_SQL]
+    assert result.tool_calls == 2
+    assert ctx.sql_runs == 0
+    assert _observations(result)[0].startswith(
+        f"Wrong arguments for {name}: sql must be a string."
+    )

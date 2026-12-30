@@ -30,6 +30,17 @@ def _isolate_fallback_state(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(llm_invoke, "_REASONING_FALLBACK_CLIENT", None)
 
 
+@pytest.fixture(autouse=True)
+def _no_env_inflight_bound(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Ignore LLM_MAX_INFLIGHT from the developer's .env.
+
+    The bound is read at import time, after conftest has loaded ``.env``. Tests
+    assert on the unbounded default, so pin it rather than inherit the setting.
+    """
+    monkeypatch.setattr(llm_invoke, "_ENV_INFLIGHT", None)
+    monkeypatch.setattr(llm_invoke, "_INFLIGHT", None)
+
+
 class _Model:
     """Stand-in exposing the model name the way langchain clients do."""
 
@@ -232,6 +243,35 @@ def test_an_exception_inside_the_block_still_releases_the_bound() -> None:
             assert _bound() == 3
             raise RuntimeError("boom")
     assert _bound() is None
+
+
+def _set_env_bound(monkeypatch: pytest.MonkeyPatch, value: int) -> None:
+    monkeypatch.setattr(llm_invoke, "LLM_MAX_INFLIGHT", value)
+    monkeypatch.setattr(
+        llm_invoke,
+        "_ENV_INFLIGHT",
+        threading.BoundedSemaphore(value) if value > 0 else None,
+    )
+    monkeypatch.setattr(llm_invoke, "_INFLIGHT", llm_invoke._ENV_INFLIGHT)
+
+
+def test_a_block_does_not_loosen_a_lower_env_bound(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """LLM_MAX_INFLIGHT=1 must hold through compilation's limit of 6."""
+    _set_env_bound(monkeypatch, 1)
+    with llm_invoke.limit_inflight(6):
+        assert _bound() == 1
+    assert _bound() == 1
+
+
+def test_a_block_tightens_a_higher_env_bound(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _set_env_bound(monkeypatch, 8)
+    with llm_invoke.limit_inflight(3):
+        assert _bound() == 3
+    assert _bound() == 8
 
 
 class _Schema:
@@ -631,3 +671,77 @@ def test_a_client_error_mentioning_502_is_not_retried(
             client, [HumanMessage(content="q")], _GuidedAnswer
         )
     assert len(payloads) == 1
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "[504] Gateway Timeout",
+        "<html><h1>504 Gateway Time-out</h1></html>",
+    ],
+)
+def test_gateway_timeout_is_retried(
+    monkeypatch: pytest.MonkeyPatch, message: str
+) -> None:
+    """A 504 from a proxy is transient, with or without the SDK's status prefix."""
+    client, payloads = _hosted_chat_nvidia(
+        monkeypatch, [Exception(message), '{"name": "x"}']
+    )
+
+    result = llm_invoke.safe_invoke_with_structured_output(
+        client, [HumanMessage(content="q")], _GuidedAnswer
+    )
+
+    assert result == _GuidedAnswer(name="x")
+    assert len(payloads) == 2
+
+
+def test_invoke_with_retry_retries_a_gateway_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Chat goes through ``invoke_with_retry``, which shares the same check."""
+    client, payloads = _hosted_chat_nvidia(
+        monkeypatch, [Exception("[504] Gateway Timeout"), "hello"]
+    )
+
+    result = llm_invoke.invoke_with_retry(client, [HumanMessage(content="q")])
+
+    assert result.content == "hello"
+    assert len(payloads) == 2
+
+
+def test_a_client_error_mentioning_504_is_not_retried(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, payloads = _hosted_chat_nvidia(
+        monkeypatch,
+        [Exception("[400] Bad Request: max_tokens 1504 is too large"), '{"name": "x"}'],
+    )
+
+    with pytest.raises(Exception, match="400"):
+        llm_invoke.safe_invoke_with_structured_output(
+            client, [HumanMessage(content="q")], _GuidedAnswer
+        )
+    assert len(payloads) == 1
+
+
+@pytest.mark.parametrize(
+    ("message", "attempts"),
+    [("[504] Gateway Timeout", 3), ("[400] Bad Request", 1)],
+)
+def test_failure_log_reports_the_attempts_made(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    message: str,
+    attempts: int,
+) -> None:
+    client, payloads = _hosted_chat_nvidia(monkeypatch, [Exception(message)] * 3)
+
+    result = llm_invoke.invoke_with_structured_output(
+        client, [HumanMessage(content="q")], _GuidedAnswer
+    )
+
+    assert result is None
+    assert len(payloads) == attempts
+    assert f"on attempt {attempts}/3" in caplog.text
+    assert "after 3 attempts" not in caplog.text

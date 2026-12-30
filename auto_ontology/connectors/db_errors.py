@@ -55,6 +55,14 @@ _CONNECTIVITY_MARKERS = (
     "ttransportexception",
     "socket is closed",
     "socket timed out",
+    # psycopg_pool giving up waiting for a free connection.
+    "couldn't get a connection",
+    # psycopg's wording for a connection the server dropped.
+    "server closed the connection",
+    "consuming input failed",
+    "the connection is closed",
+    # Postgres ending a session itself: a restart, or an administrator.
+    "terminating connection due to",
     "name or service not known",
     "temporary failure in name resolution",
     # Microsoft ODBC drivers (Fabric, SQL Server).
@@ -62,11 +70,72 @@ _CONNECTIVITY_MARKERS = (
     "login timeout expired",
 )
 
+# MySQL and MariaDB clients: 2002/2003, 2005, 2006 and 2013/2055. Matched only
+# where a message begins, alone or after a prefix such as "2013 (HY000): ", and
+# before any quote: the server quotes unknown identifiers, and one may contain
+# these everyday words. pyodbc quotes the whole message, as in
+# ('HY000', "[HY000] [MySQL][ODBC 8.0(w) Driver]Can't connect ..."), so there the
+# first quote has to open exactly that.
+_MYSQL_MESSAGE_START = (
+    r"^(?:(?:[^'\"`]*[:)\]] ?)?"
+    r"|[^'\"`]*\('\w{5}', ['\"]\[\w{5}\] \[mysql\]\[odbc [^\]]*\](?:\[[^\]]*\])? ?)"
+)
+_MYSQL_CONNECTIVITY = re.compile(
+    _MYSQL_MESSAGE_START
+    + r"(?:can't connect to (?:local )?(?:mysql |mariadb )?server\b"
+    r"|unknown (?:mysql |mariadb )?server host\b"
+    r"|(?:mysql |mariadb )?server has gone away\b"
+    r"|lost connection to (?:mysql |mariadb )?server\b)"
+)
+
+# MySQL's 2013. A server or a proxy that drops one long query says this while it
+# still accepts connections, so on its own it does not mean the source is down.
+_LOST_DURING_QUERY = re.compile(
+    _MYSQL_MESSAGE_START
+    + r"lost connection to (?:mysql |mariadb )?server during query\b"
+)
+
+# MySQL: disk full, out of memory, sort memory or resources, temporary table full.
+_MYSQL_RESOURCE_CODES = frozenset({1021, 1037, 1038, 1041, 1114})
+
+# Engines whose driver carries no field for it: ClickHouse's error names, BigQuery,
+# and Oracle's temporary segment, process and PGA memory.
+_RESOURCE_MARKERS = (
+    "(memory_limit_exceeded)",
+    "(not_enough_space)",
+    "resources exceeded during query execution",
+    "ora-01652:",
+    "ora-04030:",
+    "ora-04036:",
+)
+
 
 # Literals in the statement are where a marker phrase realistically comes back
 # at us: markers are multi-word English, so they reach an error message as
 # something the caller quoted, not as an identifier.
 _QUOTED_LITERAL = re.compile(r"""'([^']*)'|"([^"]*)"|`([^`]*)`""")
+
+# Unlike the markers above, a name can contain these (``request_timeout_ms``).
+# Matching only from a word's start keeps a very long word from costing a scan
+# per character. The groups around the word are a quote, or the dots of a cut.
+_TIMEOUT = re.compile(
+    r"""(\.{3}|["'`]|)(?<![\w$])([\w$]*(timeout|timed out)[\w$]*)(\.{3}|["'`]|)"""
+)
+_QUOTES = frozenset("\"'`")
+
+# A server's own error code, such as ``[STATEMENT_TIMEOUT]`` or ClickHouse's
+# ``(TIMEOUT_EXCEEDED)``: upper case and bracketed, unlike an echoed name.
+_TIMEOUT_CODE = re.compile(r"[\[(][A-Z0-9_]*TIME(?:D_?)?OUT[A-Z0-9_]*[\])]")
+
+# The value a conversion failed on, which may be a whole phrase: ``the varchar
+# value 'gateway timeout'``. Not everything in quotes: pyodbc quotes its whole
+# message, real timeouts included. The limits keep a long text from costing a scan
+# to its end for every quote that is not closed.
+_UNCONVERTED_VALUE = re.compile(
+    r"""\b(?:value(?: out of range)?|string|literal|format|cast|"""
+    r"""syntax for [\w ]{1,40})[: ]+"""
+    r"""(["'`]).{0,1000}?\1(?!\w)"""
+)
 
 
 def _collapse(text: str) -> str:
@@ -137,10 +206,93 @@ def is_infrastructure_error(
     join, a syntax error -- so a caller that retries on False keeps retrying
     exactly the cases where retrying has a point.
     """
+    if isinstance(error, BaseException) and any(
+        cls.__name__ == "PoolTimeout" for cls in type(error).__mro__
+    ):
+        return True
     text = _diagnosis(error, statement)
     return any(
         marker in text for marker in _SESSION_LOST_MARKERS + _CONNECTIVITY_MARKERS
-    )
+    ) or bool(_MYSQL_CONNECTIVITY.search(text))
 
 
-__all__ = ["is_infrastructure_error", "is_session_lost"]
+def is_lost_during_query(
+    error: BaseException | str, statement: str | None = None
+) -> bool:
+    """Whether the connection was dropped while *statement* was running.
+
+    Also an infrastructure error, but one a long query can cause by itself: a
+    source that is really down refuses the next connection with another error.
+    """
+    return bool(_LOST_DURING_QUERY.search(_diagnosis(error, statement)))
+
+
+def is_resource_exhausted(error: BaseException, statement: str | None = None) -> bool:
+    """Whether the engine ran out of memory or disk while running *statement*.
+
+    The SQL is valid and the source is up; the data was too much for it. Like a
+    timeout, that says nothing about the answer. Not an infrastructure error:
+    a cheaper query can still succeed.
+    """
+    if getattr(error, "error_type", None) == "INSUFFICIENT_RESOURCES":  # Trino
+        return True
+    if str(getattr(error, "sqlstate", None) or "").startswith("53"):  # Postgres
+        return True
+    names = {f"{cls.__module__}.{cls.__name__}" for cls in type(error).__mro__}
+    if "mysql.connector.errors.Error" in names:
+        return getattr(error, "errno", None) in _MYSQL_RESOURCE_CODES
+    if any(name.endswith(".OutOfMemoryException") for name in names):  # DuckDB
+        return True
+    text = _diagnosis(error, statement)
+    return any(marker in text for marker in _RESOURCE_MARKERS)
+
+
+def is_timeout_error(error: BaseException | str, statement: str | None = None) -> bool:
+    """Whether *error* says that something ran out of time.
+
+    An echo of the whole *statement* is dropped first. A driver may also echo
+    only its names, which may contain ``timeout``: a word that is one of them
+    says nothing. The echo may be cut short, as Postgres does
+    (``LINE 1: ... IN (SELECT "request_timeout_...``), so part of a name is one
+    too, but only next to the cut: dots, or a quote without its pair.
+    ``TIMEOUT_EXCEEDED`` elsewhere is a diagnosis even when a table is
+    called ``timeout_exceeded_events``. So is a plain ``timeout`` without
+    quotes, which is how servers report one, while a word in quotes is always
+    a name or a value, and so is a phrase that could not be converted
+    (``converting the varchar value 'gateway timeout'``). A bracketed upper-case
+    code is the server's own even when the statement names the same word.
+    """
+    raw = str(error)
+    if statement:
+        raw = raw.replace(statement, " ")
+    if _TIMEOUT_CODE.search(raw):
+        return True
+    sent = _collapse(statement or "")
+    names = {word for _, word, _, _ in _TIMEOUT.findall(sent)}
+    # Not ``_diagnosis(error, statement)``: that drops each quoted name as well,
+    # so a column called "timeout" would empty "due to statement timeout".
+    text = _diagnosis(error)
+    if sent:
+        text = text.replace(sent, " ")
+    text = _UNCONVERTED_VALUE.sub(" ", text)
+
+    def is_echo(before: str, word: str, marker: str, after: str) -> bool:
+        quoted = (before in _QUOTES, after in _QUOTES)
+        if all(quoted):
+            return True
+        if word == marker and not any(quoted):
+            return False
+        return word in names or (
+            bool(before or after) and any(word in name for name in names)
+        )
+
+    return any(not is_echo(*match) for match in _TIMEOUT.findall(text))
+
+
+__all__ = [
+    "is_infrastructure_error",
+    "is_lost_during_query",
+    "is_resource_exhausted",
+    "is_session_lost",
+    "is_timeout_error",
+]

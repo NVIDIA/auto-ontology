@@ -3,36 +3,12 @@
 
 import { toNumber } from './parse';
 import { formatValue } from './scale';
-import type { ChartKpi, ChartSpec, ChartType } from './types';
+import type { ChartKpi, ChartSpec } from './types';
 
 /** Below this relative spread a single-series chart's bars are visually identical. */
 const FLAT_SPREAD = 0.005;
-/** Categorical charts beyond this many rows are truncated to the largest N. */
-export const MAX_CATEGORY_BARS = 15;
-/**
- * Ranking types where sorting by magnitude and dropping the tail is meaningful.
- * Deliberately excludes `bar`/`grouped-bar`, whose x-axis order is often
- * categorical or temporal and must not be silently reordered.
- */
-const TRUNCATABLE: readonly ChartType[] = ['hbar', 'delta'];
-
-export interface Truncation {
-	shown: number;
-	total: number;
-}
-
-export interface NormalizedChart {
-	spec: ChartSpec;
-	truncation: Truncation | null;
-}
-
 function numericValues(spec: ChartSpec, key: string): number[] {
 	return spec.data.map((row) => toNumber(row[key])).filter((v): v is number => v != null);
-}
-
-/** Largest absolute series value in a row, used to rank rows for truncation. */
-function rowMagnitude(spec: ChartSpec, row: ChartSpec['data'][number]): number {
-	return Math.max(0, ...spec.series.map((s) => Math.abs(toNumber(row[s.key]) ?? 0)));
 }
 
 /**
@@ -83,24 +59,4 @@ export function degenerateKpis(spec: ChartSpec): ChartKpi[] | null {
 	}
 
 	return null;
-}
-
-/**
- * Cap a ranking chart to the {@link MAX_CATEGORY_BARS} largest rows so a huge
- * result never renders as an unreadable wall of bars. Only rankings (`hbar`,
- * `delta`) are ranked and truncated; `bar`/`grouped-bar`/`line`/`area` keep every
- * row and their original order. The caller surfaces `truncation` as a caption so
- * dropped rows are always disclosed, never silent.
- */
-export function normalizeChart(spec: ChartSpec): NormalizedChart {
-	if (!TRUNCATABLE.includes(spec.type) || spec.data.length <= MAX_CATEGORY_BARS) {
-		return { spec, truncation: null };
-	}
-	const ranked = [...spec.data]
-		.sort((a, b) => rowMagnitude(spec, b) - rowMagnitude(spec, a))
-		.slice(0, MAX_CATEGORY_BARS);
-	return {
-		spec: { ...spec, data: ranked },
-		truncation: { shown: ranked.length, total: spec.data.length },
-	};
 }

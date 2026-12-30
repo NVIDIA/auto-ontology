@@ -6,9 +6,21 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any
 
-from sqlalchemy import ColumnElement, Select, Text, exists, literal, not_, or_, select
+from sqlalchemy import (
+    ColumnElement,
+    Select,
+    Text,
+    exists,
+    func,
+    literal,
+    not_,
+    or_,
+    select,
+)
 from sqlalchemy.dialects.postgresql import insert
 
 from auto_ontology.dal import schema as s
@@ -81,6 +93,26 @@ def pii_tagged_column_ids(column_ids: list[str]) -> set[str]:
     return tagged
 
 
+@contextmanager
+def writing_values_of(column_id: str) -> Iterator[bool]:
+    """A transaction for writing one column's values; yields whether it may.
+
+    ``False`` when the column is tagged ``PII`` or gone. Its row is locked until
+    the block commits, and inserting a tag target needs a share lock on that row
+    for its foreign key. So a tag is either committed and seen here, or waits
+    until the values are visible to the clean-up that follows it.
+    """
+    with write_transaction():
+        locked = store().query_read(
+            select(s.catalog_column.c.id)
+            .where(s.catalog_column.c.id == column_id)
+            .with_for_update()
+        )
+        # A statement of its own: only one that starts after the lock was
+        # granted sees a tag whose transaction the lock waited for.
+        yield bool(locked) and not pii_tagged_column_ids([column_id])
+
+
 def _pii_column_scope(
     column_ids: list[str] | None,
 ) -> tuple[ColumnElement[bool], list[list[str] | None]] | None:
@@ -143,7 +175,50 @@ def clear_values_of_pii_columns(column_ids: list[str] | None = None) -> int:
             .returning(s.catalog_column.c.id)
         )
         cleared += len(rows)
+        _clear_notes_quoting(chunk)
     return cleared
+
+
+def _clear_notes_quoting(chunk: list[str] | None) -> None:
+    """Null the value notes that quote a ``PII``-tagged column of their table.
+
+    A code column's note lists another column's values ("codes by country —
+    WE: France, Germany") and names that column, so tagging ``country`` must
+    clear ``region``'s note as well as ``country``'s own profile. *chunk*
+    limits the tagged columns considered, as in the caller.
+    """
+    pii_tag = get_tag_by_name(PII_TAG_NAME)
+    if pii_tag is None:
+        return
+    source = s.catalog_column.alias("pii_source")
+    source_tagged = (
+        select(literal(1))
+        .where(
+            s.tag_target.c.tag_id == str(pii_tag["id"]),
+            s.tag_target.c.column_id == source.c.id,
+        )
+        .exists()
+    )
+    quoted = (
+        select(literal(1))
+        .where(
+            source.c.table_id == s.catalog_column.c.table_id,
+            source.c.id != s.catalog_column.c.id,
+            func.strpos(
+                s.catalog_column.c.value_notes,
+                literal("codes by ") + source.c.name + literal(" — "),
+            )
+            > 0,
+            source_tagged,
+            *([source.c.id.in_(chunk)] if chunk is not None else []),
+        )
+        .exists()
+    )
+    store().query_write(
+        s.catalog_column.update()
+        .where(s.catalog_column.c.value_notes.is_not(None), quoted)
+        .values(value_notes=None)
+    )
 
 
 def fetch_attributes_of_pii_columns(

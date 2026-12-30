@@ -50,6 +50,7 @@ from __future__ import annotations
 
 import logging
 import re
+from collections.abc import Iterable
 from typing import Any, NamedTuple
 
 import sqlglot
@@ -63,17 +64,21 @@ from auto_ontology.dal.attributes import (
 )
 from auto_ontology.dal.candidates import expand_info
 from auto_ontology.dal.datasources import (
+    fetch_composite_foreign_keys,
     fetch_schema_ids_for_database,
     fetch_tables_by_ids,
 )
 from auto_ontology.dal.search import fetch_global_search, search_tokens
+from auto_ontology.dal.supplements import fetch_notes_for_tables
 from auto_ontology.dal.terms import fetch_semantic_coverage, fetch_term_table_pairs
 from auto_ontology.infra.feature_flags import is_flag_enabled
 from auto_ontology.retrieval.data_access.candidates import _get_candidates_information
 from auto_ontology.retrieval.text_to_sql.react import config, jsonb_render
 from auto_ontology.retrieval.text_to_sql.react.context import ToolContext
 from auto_ontology.retrieval.text_to_sql.react.siblings import sibling_lines
+from auto_ontology.semantic.supplement_notes import with_notes
 from auto_ontology.utils.column_types import is_string_type
+from auto_ontology.utils.sql_identifiers import quoted_identifier
 from auto_ontology.utils.retriever import (
     get_data_objects_retriever,
     get_semantic_objects_retriever,
@@ -464,6 +469,23 @@ def _with_own_descriptions(table: dict) -> dict:
     return {**table, "columns": columns}
 
 
+def _with_notes(table: dict, notes: list[dict]) -> dict:
+    """*table* with its and its columns' Supplement notes, as ``supplement_notes``."""
+
+    def of(column: dict) -> list[dict]:
+        if column.get("id"):
+            return [n for n in notes if str(n.get("column_id")) == str(column["id"])]
+        return [n for n in notes if n.get("column_name") == column.get("name")]
+
+    return {
+        **table,
+        "supplement_notes": [n for n in notes if not n.get("column_id")],
+        "columns": [
+            {**c, "supplement_notes": of(c)} for c in table.get("columns") or []
+        ],
+    }
+
+
 def _holds_no_value(column: dict) -> bool:
     """Whether profiling proved *column* NULL in every row (``sample_values`` of ``[]``)."""
     return column.get("sample_values") == []
@@ -538,14 +560,38 @@ def _clip(text: Any, limit: int) -> str:
     return collapsed[: limit - 1] + "…"
 
 
-def _sample_values(values: Any) -> str:
+def sample_values_complete(column: dict) -> bool | None:
+    """Whether *column*'s stored values are all it holds; ``None`` if not known.
+
+    A JSON column's values are its key names, capped, so never all of it: a
+    flag stored while the column was still text does not carry over.
+    """
+    complete = column.get("sample_values_complete")
+    if complete is True and jsonb_render.is_json_type(column.get("data_type")):
+        return False
+    return complete
+
+
+def _sample_values(values: Any, complete: bool | None = None) -> str:
+    """*values* as the column line shows them, or ``""`` when there are none.
+
+    *complete* is whether they are all the column's values. A full list is
+    shown whole and says so; a partial one says it holds examples, so the model
+    looks a value up rather than conclude one it was not shown does not exist.
+    A full list says when it was full, since rows added after profiling can
+    hold new values. ``None`` (not known) shows the values unlabelled.
+    """
     if not values:
         return ""
     if isinstance(values, str):
         values = [values]
-    if config.catalog_clipping_enabled():
+    if config.catalog_clipping_enabled() and not complete:
         values = list(values)[:_MAX_SAMPLE_VALUES]
-    return ", ".join(repr(v) for v in values)
+    shown = ", ".join(repr(v) for v in values)
+    if complete is None:
+        return f"values: {shown}"
+    label = "all when profiled" if complete else "examples, not all"
+    return f"values ({label}): {shown}"
 
 
 #: Tags a column the search matched, so a table that shows every column still
@@ -585,6 +631,49 @@ def _key_marks(table: dict) -> dict[str, str]:
     return {keys[0].lower(): " PRIMARY KEY"} if len(keys) == 1 else {}
 
 
+_PLAIN_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
+def _sql_name(*parts: str | None, dialect: str = "") -> str:
+    """*parts* joined by dots, each quoted only when it is not a plain name.
+
+    Join text is copied into queries, where ``Order ID`` unquoted does not
+    parse; a plain name stays bare, as the rest of the catalog shows it.
+    """
+    return ".".join(
+        p if _PLAIN_NAME.fullmatch(p) else quoted_identifier(p, dialect or None)
+        for p in (str(part) for part in parts if part)
+    )
+
+
+def _composite_key_lines(table: dict, dialect: str = "") -> list[str]:
+    """*table*'s declared keys of more than one column, one line each.
+
+    Each column of such a key is marked on its own line at most as referencing
+    one table; this line says the columns are a key only together, so a join
+    on one of them alone is not taken for the key.
+    """
+    lines = []
+
+    def names(columns: Iterable[str]) -> str:
+        return ", ".join(_sql_name(c, dialect=dialect) for c in columns)
+
+    keys = [str(k) for k in table.get("pk") or []]
+    if len(keys) > 1:
+        lines.append(f"  PRIMARY KEY ({names(keys)})")
+    for key in table.get("composite_fks") or []:
+        pairs = key.get("pairs") or []
+        referenced = _sql_name(
+            key.get("referenced_schema"), key.get("referenced_table"), dialect=dialect
+        )
+        lines.append(
+            f"  FOREIGN KEY ({names(p['source_column'] for p in pairs)}) "
+            f"REFERENCES {referenced} "
+            f"({names(p['target_column'] for p in pairs)})"
+        )
+    return lines
+
+
 def _column_head(column: dict, key_marks: dict[str, str]) -> str:
     head = f"  {column.get('name')} {column.get('data_type') or ''}".rstrip()
     return head + key_marks.get(str(column.get("name") or "").lower(), "")
@@ -620,15 +709,21 @@ def _column_line(
         details.append(
             _described(column["description"], column.get("description_certified"))
         )
-    if samples := _sample_values(column.get("sample_values")):
-        details.append(f"values: {samples}")
+    if samples := _sample_values(
+        column.get("sample_values"), sample_values_complete(column)
+    ):
+        details.append(samples)
     if column.get("format"):
         details.append(f"format: {column['format']}")
+    if column.get("value_notes"):
+        details.append(
+            f"notes: {_clip(column['value_notes'], config.max_description_chars())}"
+        )
     if column.get("semantic_fk"):
         details.append(f"references {column['semantic_fk']}")
     if details:
         parts.append(" — " + "; ".join(details))
-    line = "".join(parts)
+    line = with_notes("".join(parts), column.get("supplement_notes") or [], "    ")
     if json_keys is None:
         return line
     keys = jsonb_render.key_lines(
@@ -693,7 +788,9 @@ def _shown_columns(table: dict, matched: set[str]) -> tuple[list[dict], int]:
     return chosen, len(columns) - len(chosen)
 
 
-def _table_block(table: dict, matched: set[str], seen_before: bool) -> str:
+def _table_block(
+    table: dict, matched: set[str], seen_before: bool, *, dialect: str = ""
+) -> str:
     note = _compact_partition_note(table) if seen_before else _partition_note(table)
     header = f"TABLE {_qualified(table)}{note}"
     if table.get("description"):
@@ -715,7 +812,9 @@ def _table_block(table: dict, matched: set[str], seen_before: bool) -> str:
         )
     columns, hidden = _shown_columns(table, matched)
     lowered = {m.lower() for m in matched}
-    lines = [header] + [_column_line(c, key_marks, lowered, partition) for c in columns]
+    lines = [with_notes(header, table.get("supplement_notes") or [], "  ")]
+    lines += [_column_line(c, key_marks, lowered, partition) for c in columns]
+    lines += _composite_key_lines(table, dialect)
     if hidden:
         lines.append(
             f"  … {hidden} more columns not shown; retrieve with a narrower query "
@@ -724,7 +823,7 @@ def _table_block(table: dict, matched: set[str], seen_before: bool) -> str:
     return "\n".join(lines)
 
 
-def _short_table_block(table: dict, matched: set[str]) -> str:
+def _short_table_block(table: dict, matched: set[str], *, dialect: str = "") -> str:
     """*table* in a few lines, for when its full block does not fit.
 
     Keeps the description and the columns a query most likely needs -- the
@@ -741,15 +840,26 @@ def _short_table_block(table: dict, matched: set[str]) -> str:
     lowered = {m.lower() for m in matched}
     columns = list(table.get("columns") or [])
     partition = _partition_lowered(table)
-    kept = [
-        c
-        for c in columns
-        if str(c.get("name") or "").lower() in lowered
-        or str(c.get("name")) in keys
-        or str(c.get("name") or "").lower() in partition
-        or c.get("semantic_fk")
+
+    def priority(column: dict) -> int:
+        name = str(column.get("name") or "")
+        if name.lower() in lowered:
+            return 0
+        if name in keys or name.lower() in partition:
+            return 1
+        return 2 if column.get("semantic_fk") else 3
+
+    cap = config.max_columns_per_table()
+    # Priority picks which columns survive the cap; they still print in table
+    # order, as the full block does.
+    ranked = sorted((c for c in columns if priority(c) < 3), key=priority)
+    chosen = {id(c) for c in ranked[:cap]}
+    kept = [c for c in columns if id(c) in chosen]
+    lines = [
+        with_notes(
+            header + " (shortened to fit)", table.get("supplement_notes") or [], "  "
+        )
     ]
-    lines = [header + " (shortened to fit)"]
     for column in kept:
         line = _column_head(column, key_marks)
         if str(column.get("name") or "").lower() in lowered:
@@ -759,6 +869,7 @@ def _short_table_block(table: dict, matched: set[str]) -> str:
         if _holds_no_value(column):
             line += f" — {_EMPTY_COLUMN_MARK}"
         lines.append(line)
+    lines += _composite_key_lines(table, dialect)
     tail = []
     if hidden := len(columns) - len(kept):
         tail.append(
@@ -859,31 +970,57 @@ def _hop_text(hop: dict, dialect: str = "") -> str:
     condition copied into a query still runs. A hop with no method is not
     marked: edges stored before methods were recorded carry none, declared
     keys included."""
-    left = ".".join(p for p in (hop.get("source_schema"), hop.get("source_table")) if p)
-    right = ".".join(
-        p for p in (hop.get("target_schema"), hop.get("target_table")) if p
-    )
+
+    def left(column: str | None) -> str:
+        return _sql_name(
+            hop.get("source_schema"), hop.get("source_table"), column, dialect=dialect
+        )
+
+    def right(column: str | None) -> str:
+        return _sql_name(
+            hop.get("target_schema"), hop.get("target_table"), column, dialect=dialect
+        )
+
     source_type = hop.get("source_type") or ""
     target_type = hop.get("target_type") or ""
     trim = bool(hop.get("trim"))
     source = _join_operand(
-        f"{left}.{hop.get('source_column')}",
+        left(hop.get("source_column")),
         source_type,
         target_type,
         trim=trim,
         dialect=dialect,
     )
     target = _join_operand(
-        f"{right}.{hop.get('target_column')}",
+        right(hop.get("target_column")),
         target_type,
         source_type,
         trim=trim,
         dialect=dialect,
     )
+    condition = f"{source} = {target}"
+    # A declared composite key is joined on all its columns; one alone matches
+    # rows the key does not.
+    for pair in hop.get("also") or []:
+        other_source = _join_operand(
+            left(pair.get("source_column")),
+            pair.get("source_type") or "",
+            pair.get("target_type") or "",
+            trim=bool(pair.get("trim")),
+            dialect=dialect,
+        )
+        other_target = _join_operand(
+            right(pair.get("target_column")),
+            pair.get("target_type") or "",
+            pair.get("source_type") or "",
+            trim=bool(pair.get("trim")),
+            dialect=dialect,
+        )
+        condition += f" AND {other_source} = {other_target}"
     method = hop.get("method")
     if method is not None and not semantic_fk_is_data_backed(method):
-        return f"{source} = {target} /* unverified */"
-    return f"{source} = {target}"
+        return f"{condition} /* unverified */"
+    return condition
 
 
 def _hop_tables(hops: list[dict]) -> set[tuple[str | None, str | None]]:
@@ -1073,6 +1210,14 @@ def retrieve(ctx: ToolContext, query: str, kinds: list[str] | None = None) -> st
         str(t["id"]): _with_own_descriptions(_without_flagged_columns(t))
         for t in fetch_tables_by_ids(new_ids)
     }
+    for key in fetch_composite_foreign_keys(list(fetched)) if fetched else []:
+        if (owner := fetched.get(str(key["table_id"]))) is not None:
+            owner.setdefault("composite_fks", []).append(key)
+    for table_id, notes in (
+        fetch_notes_for_tables(list(fetched)) if fetched else {}
+    ).items():
+        if str(table_id) in fetched:
+            fetched[str(table_id)] = _with_notes(fetched[str(table_id)], notes)
     if ctx.value_anchors_shown:
         fetched = {tid: _without_sample_values(t) for tid, t in fetched.items()}
     found = [
@@ -1098,12 +1243,17 @@ def retrieve(ctx: ToolContext, query: str, kinds: list[str] | None = None) -> st
     def own(table: dict) -> set[tuple[str | None, str | None]]:
         return {(table.get("schema_name"), table.get("name"))}
 
+    def dialect_of(table: dict) -> str:
+        return _dialect(ctx, table.get("database_name") or ctx.database_name)
+
     # Most useful first, since the limit shortens or only names what comes
     # last: certified definitions, new tables, how they join, other
     # definitions that carry SQL, then tables seen before. Each block carries
     # the tables it names.
     new_blocks = {
-        str(t["id"]): _table_block(t, matched.get(str(t["id"]), set()), False)
+        str(t["id"]): _table_block(
+            t, matched.get(str(t["id"]), set()), False, dialect=dialect_of(t)
+        )
         for t in new_tables
     }
     # Certified definitions lead, ahead of the tables. They are short, and they
@@ -1143,7 +1293,10 @@ def retrieve(ctx: ToolContext, query: str, kinds: list[str] | None = None) -> st
         and hit.get("id")
         and (block := _definition_block(hit)) is not None
     }
-    earlier = [(_table_block(t, matched[str(t["id"])], True), t) for t in revisited]
+    earlier = [
+        (_table_block(t, matched[str(t["id"])], True, dialect=dialect_of(t)), t)
+        for t in revisited
+    ]
     named += [(block, own(t)) for block, t in earlier]
     block_names = {
         **{new_blocks[str(t["id"])]: _qualified(t) for t in new_tables},
@@ -1156,7 +1309,7 @@ def retrieve(ctx: ToolContext, query: str, kinds: list[str] | None = None) -> st
         )
     short_blocks = {
         new_blocks[str(t["id"])]: _short_table_block(
-            t, matched.get(str(t["id"]), set())
+            t, matched.get(str(t["id"]), set()), dialect=dialect_of(t)
         )
         for t in new_tables
     }
