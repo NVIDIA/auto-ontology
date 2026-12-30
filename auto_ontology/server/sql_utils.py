@@ -63,6 +63,9 @@ def get_schemas(database_name: str | None = None) -> dict:
         return get_schemas_by_ids(schemas_ids)
 
     scoped_ids = fetch_schema_ids_for_database(database_name)
+    if not scoped_ids:
+        # The catalog reader treats an empty ID list as "all schemas".
+        return {}
     return get_schemas_by_ids(scoped_ids)
 
 

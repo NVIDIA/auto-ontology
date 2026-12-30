@@ -40,6 +40,8 @@ from auto_ontology.dal.session import store, write_transaction
 from auto_ontology.dal.sql_attribute_reviews import incompatible_reviewed_sql
 from auto_ontology.dal.sql_attributes import (
     SqlAttributeNameConflict,
+    SqlAttributeSqlError,
+    fetch_tables_from_sql_attributes,
     get_full_sql_attribute_by_id,
 )
 from auto_ontology.infra.postgres import get_postgres_connection_string
@@ -717,8 +719,13 @@ def test_certifying_same_sql_in_two_sources_is_scoped_to_its_own(
 
 
 def test_one_attribute_name_can_exist_once_per_source(
-    world: ReviewWorld, tmp_path: Path
+    world: ReviewWorld, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from auto_ontology.server.sql_attributes import router
+
     ddl = """
         CREATE TABLE orders (id INTEGER PRIMARY KEY, status TEXT);
         INSERT INTO orders VALUES (1, 'Active'), (2, 'Closed');
@@ -728,7 +735,7 @@ def test_one_attribute_name_can_exist_once_per_source(
     world.sources.extend([shop, depot])
     for source in world.sources:
         ingest_catalog(source)
-    shared = "SELECT COUNT(*) FROM orders WHERE status = 'Active'"
+    shared = "SELECT COUNT(*) FROM main.orders WHERE status = 'Active'"
     in_shop = world.create(shop, "orders", "Active orders", shared)
     shop_row = get_full_sql_attribute_by_id(in_shop)
     assert shop_row is not None
@@ -754,6 +761,92 @@ def test_one_attribute_name_can_exist_once_per_source(
             term_id=shop_row["term_id"],
             connector=shop.database_name,
         )
+
+    app = FastAPI()
+    app.include_router(router.router, prefix="/api")
+    monkeypatch.setattr(router, "edit_subject", lambda _attr_id: None)
+    payload = {
+        "expression": shared,
+        "term_id": shop_row["term_id"],
+        "name": shop_row["name"],
+        "description": "edited without connector",
+    }
+    with TestClient(app) as client:
+        # Whatever order an unscoped catalog happens to pick, both edits
+        # must keep their own scope, including pre-save SQL validation.
+        for attr_id, source in [(in_shop, shop), (in_depot, depot)]:
+            sql_id = _sql_query_id(attr_id)
+            validated = client.post(
+                "/api/sql-attributes/validate",
+                json={**payload, "attribute_id": attr_id},
+            )
+            assert validated.status_code == 200, validated.text
+            saved = client.put(f"/api/sql-attributes/{attr_id}", json=payload)
+            assert saved.status_code == 200, saved.text
+            assert saved.json()["data"]["database_name"] == source.database_name
+            assert _sql_query_id(attr_id) == sql_id
+            assert {
+                row["database_name"]
+                for row in fetch_tables_from_sql_attributes([attr_id])
+            } == {source.database_name}
+
+        # A removed catalog has no schema IDs. Never fall back to the other
+        # database merely because that database has a matching table.
+        catalog.wipe(depot.database_name)
+        refused = client.put(f"/api/sql-attributes/{in_depot}", json=payload)
+        assert refused.status_code == 422, refused.text
+        assert depot.database_name in refused.json()["detail"]
+        depot_after = get_full_sql_attribute_by_id(in_depot)
+        assert depot_after is not None and depot_after["database_name"] == (
+            depot.database_name
+        )
+
+
+def test_legacy_sql_attribute_edit_requires_unique_full_binding(
+    world: ReviewWorld, tmp_path: Path
+) -> None:
+    ddl = "CREATE TABLE orders (id INTEGER PRIMARY KEY);"
+    shop = _sqlite_copy(
+        None,
+        tmp_path / f"{world.prefix}_shop.sqlite",
+        "shop",
+        ddl + "CREATE TABLE notes (id INTEGER PRIMARY KEY);",
+    )
+    depot = _sqlite_copy(None, tmp_path / f"{world.prefix}_depot.sqlite", "depot", ddl)
+    world.sources.extend([shop, depot])
+    for source in world.sources:
+        ingest_catalog(source)
+    shared = "SELECT COUNT(*) FROM main.orders"
+    attr_id = world.create(shop, "orders", "Legacy orders", shared)
+    existing = get_full_sql_attribute_by_id(attr_id)
+    assert existing is not None
+    existing_sql_id = _sql_query_id(attr_id)
+    edit = {
+        "attr_id": attr_id,
+        "name": existing["name"],
+        "term_id": existing["term_id"],
+    }
+    local = "SELECT COUNT(*) FROM main.notes"
+
+    with pytest.raises(SqlAttributeSqlError, match="unknown tables"):
+        service.update_sql_attribute(
+            **edit, expression=shared + " CROSS JOIN main.missing"
+        )
+    store().query_write(
+        s.sql_attribute.update()
+        .where(s.sql_attribute.c.id == attr_id)
+        .values(database_name=None)
+    )
+    with pytest.raises(SqlAttributeSqlError, match="more than one database"):
+        service.update_sql_attribute(**edit, expression=shared)
+    assert _sql_query_id(attr_id) == existing_sql_id
+    updated = service.update_sql_attribute(**edit, expression=local)
+    assert updated is not None and updated["database_name"] == shop.database_name
+
+    moved = service.update_sql_attribute(
+        **edit, expression=shared, connector=depot.database_name
+    )
+    assert moved is not None and moved["database_name"] == depot.database_name
 
 
 def test_recertifying_after_a_reset_keeps_the_reviewed_source(
