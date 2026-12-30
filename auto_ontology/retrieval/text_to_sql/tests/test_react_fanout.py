@@ -363,6 +363,104 @@ def test_message_says_how_to_fix_it(profiles: dict[str, KeyProfile]) -> None:
     assert "count the distinct values of its key" in text
 
 
+# -- pass-through CTEs and derived tables -------------------------------------
+
+
+PASS_THROUGH_JOIN = (
+    "WITH b AS (SELECT id, supplier_id, share FROM sourcing WHERE supplier_id = 3), "
+    "p AS (SELECT id, supplier_id, qty FROM asn) "
+    "SELECT SUM(b.share) AS share, SUM(p.qty) AS qty FROM b "
+    "LEFT JOIN p ON p.supplier_id = b.supplier_id"
+)
+
+
+def test_pass_through_ctes_are_checked_with_base_profiles(
+    db: sqlite3.Connection, profiles: dict[str, KeyProfile]
+) -> None:
+    found = _fanouts(PASS_THROUGH_JOIN, profiles)
+
+    assert sorted((f.detail, f.detail_alias, f.key) for f in found) == [
+        ("asn", "p", "supplier_id"),
+        ("sourcing", "b", "supplier_id"),
+    ]
+    (share, qty) = db.execute(PASS_THROUGH_JOIN).fetchone()
+    assert share == 2 * ASNS_PER_SUPPLIER[3] * 50.0
+    assert qty == 2 * _qty_total(3)
+
+
+def test_pass_through_derived_tables_are_checked_with_base_profiles(
+    profiles: dict[str, KeyProfile],
+) -> None:
+    sql = (
+        "SELECT SUM(b.share), SUM(p.qty) FROM "
+        "(SELECT supplier_id, share FROM sourcing) b LEFT JOIN "
+        "(SELECT supplier_id, qty FROM asn) p ON p.supplier_id = b.supplier_id"
+    )
+
+    assert sorted(
+        (f.detail, f.detail_alias, f.key) for f in _fanouts(sql, profiles)
+    ) == [("asn", "p", "supplier_id"), ("sourcing", "b", "supplier_id")]
+
+
+def test_pass_through_cte_maps_projected_column_names(
+    profiles: dict[str, KeyProfile],
+) -> None:
+    sql = (
+        "WITH p AS (SELECT supplier_id AS sid, qty FROM asn) "
+        "SELECT SUM(s.rate) FROM suppliers s JOIN p ON p.sid = s.id"
+    )
+
+    assert [
+        (f.aggregate, f.detail, f.detail_alias, f.key) for f in _fanouts(sql, profiles)
+    ] == [("SUM(s.rate)", "asn", "p", "sid")]
+
+
+def test_pass_through_cte_star_uses_the_base_profile(
+    profiles: dict[str, KeyProfile],
+) -> None:
+    sql = (
+        "WITH p AS (SELECT * FROM asn) "
+        "SELECT SUM(s.rate) FROM suppliers s JOIN p ON p.supplier_id = s.id"
+    )
+
+    assert [(f.detail, f.detail_alias, f.key) for f in _fanouts(sql, profiles)] == [
+        ("asn", "p", "supplier_id")
+    ]
+
+
+def test_deduplicating_cte_is_not_looked_through(
+    profiles: dict[str, KeyProfile],
+) -> None:
+    sql = (
+        "WITH p AS (SELECT DISTINCT supplier_id, qty FROM asn) "
+        "SELECT SUM(s.rate) FROM suppliers s JOIN p ON p.supplier_id = s.id"
+    )
+
+    assert _fanouts(sql, profiles) == []
+
+
+def test_pass_through_cte_inner_unique_filter_spares_the_repeat(
+    profiles: dict[str, KeyProfile],
+) -> None:
+    sql = (
+        "WITH p AS (SELECT supplier_id, qty FROM asn WHERE id = 2) "
+        "SELECT SUM(s.rate) FROM suppliers s JOIN p ON p.supplier_id = s.id"
+    )
+
+    assert _fanouts(sql, profiles) == []
+
+
+def test_pass_through_cte_transformed_join_column_is_not_profiled(
+    profiles: dict[str, KeyProfile],
+) -> None:
+    sql = (
+        "WITH p AS (SELECT supplier_id + 1 AS sid, qty FROM asn) "
+        "SELECT SUM(s.rate) FROM suppliers s JOIN p ON p.sid = s.id"
+    )
+
+    assert _fanouts(sql, profiles) == []
+
+
 # -- accepted: owner-grain and pre-aggregated queries ------------------------
 
 

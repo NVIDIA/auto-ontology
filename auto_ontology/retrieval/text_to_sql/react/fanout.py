@@ -17,11 +17,14 @@ value twice in the column's sample (``distinct_ratio`` below 1.0) and the
 column is not a declared single-column key. Everything else leaves the query
 alone: a join column with no measured ratio, a join on more than one column,
 a joined table that a condition provably narrows to one row per join key,
-derived tables, ``COUNT(DISTINCT ...)``, ``COUNT(*)``, window aggregates, and
-a ``GROUP BY`` that holds a unique key of the joined table. An aggregate over
-a subquery or CTE that already aggregated the detail is not affected, because
-that inner SELECT is checked on its own and the outer one joins no detail
-rows.
+``COUNT(DISTINCT ...)``, ``COUNT(*)``, window aggregates, a ``GROUP BY`` that
+holds a unique key of the joined table, and a CTE or subquery that aggregates,
+deduplicates, limits or joins its rows. A pass-through CTE or subquery (one
+that only selects and filters a single table) is looked through to that
+table's profile, with its projected and filtered columns mapped back to the
+base table. An aggregate over a subquery or CTE that already aggregated the
+detail is not affected, because that inner SELECT is checked on its own and
+the outer one joins no detail rows.
 
 "Provably one row per join key" means a ``WHERE``, ``ON`` or aggregate
 ``FILTER`` condition sets a unique column of the joined table, or every column
@@ -40,7 +43,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Protocol
 
 from sqlglot import exp
@@ -126,6 +129,11 @@ class _Source:
     schema: str | None
     physical: bool
     alias: str
+    # Visible column name -> base table column name. ``None`` means the base
+    # table is exposed directly, so visible and base column names match.
+    column_map: dict[str, str | None] | None = None
+    # Conditions from a pass-through CTE/subquery, keyed by base column name.
+    fixed: dict[str, frozenset[str]] = field(default_factory=dict)
 
 
 def find_fanouts(
@@ -155,20 +163,27 @@ def find_fanouts(
 class _ScopeCheck:
     """The fanout check of one SELECT, without the queries nested in it."""
 
-    def __init__(self, scope: Scope, catalog: _Columns, profile: ProfileLookup):
+    def __init__(
+        self,
+        scope: Scope,
+        catalog: _Columns,
+        profile: ProfileLookup,
+        *,
+        _resolved_sources: dict[str, _Source] | None = None,
+    ):
         self.select = scope.expression
         self.scope = scope
         self.catalog = catalog
         self.profile = profile
         self.sources: dict[str, _Source] = {}
         for alias, (_node, source) in scope.selected_sources.items():
-            physical = isinstance(source, exp.Table) and bool(source.name)
-            self.sources[alias.lower()] = _Source(
-                source.name if physical else alias,
-                (source.db or None) if physical else None,
-                physical,
-                alias,
-            )
+            key = alias.lower()
+            if _resolved_sources is not None and key in _resolved_sources:
+                self.sources[key] = _resolved_sources[key]
+            else:
+                self.sources[key] = _resolve_source(
+                    alias, source, catalog, profile, set()
+                )
         # Join columns per source: lowercased name -> the name as written.
         self.keys: dict[str, dict[str, str]] = {a: {} for a in self.sources}
         self.uncertain: set[str] = set()
@@ -228,6 +243,8 @@ class _ScopeCheck:
         source = self.sources.get(alias)
         if source is None or not source.physical:
             return False
+        if source.column_map is not None:
+            return source.column_map.get(name) is not None
         columns = self.catalog.columns(source.name, source.schema) or []
         return name in {c.lower() for c in columns}
 
@@ -380,25 +397,178 @@ class _ScopeCheck:
         keys = self.keys.get(alias) or {}
         if not source.physical or alias in self.uncertain or len(keys) != 1:
             return None
+        ((key, written),) = keys.items()
+        base_key = _mapped_column(source, key)
+        if base_key is None:
+            return None
         profile = self.profile(source.name, source.schema)
         if profile is None:
             return None
-        ((key, written),) = keys.items()
-        if key in profile.unique or key not in profile.repeats:
+        if base_key in profile.unique or base_key not in profile.repeats:
             return None
-        grouped = self.grouped.get(alias) or set()
+        grouped = {
+            mapped
+            for column in self.grouped.get(alias) or set()
+            if (mapped := _mapped_column(source, column)) is not None
+        }
         if grouped & profile.unique or (profile.pk and set(profile.pk) <= grouped):
             # One row of it per group: grouping by its key undoes the repeat.
             return None
-        fixed = {**self.fixed[alias], **(filtered or {})}
+        fixed = dict(source.fixed)
+        for column, reads in {
+            **self.fixed[alias],
+            **(filtered or {}),
+        }.items():
+            base_column = _mapped_column(source, column)
+            base_reads = _mapped_columns(source, reads)
+            if base_column is not None and base_reads is not None:
+                fixed[base_column] = base_reads
         # The join column is one value per key, so a value read through it is.
-        pinned = {column for column, reads in fixed.items() if reads <= {key}}
+        pinned = {column for column, reads in fixed.items() if reads <= {base_key}}
         if pinned & profile.unique or (
-            profile.pk and set(profile.pk) <= pinned | {key}
+            profile.pk and set(profile.pk) <= pinned | {base_key}
         ):
             # At most one of its rows per join key: nothing is repeated.
             return None
         return written
+
+
+def _mapped_column(source: _Source, name: str) -> str | None:
+    """The base table column *name* maps to, or ``None`` when it does not."""
+    if source.column_map is None:
+        return name
+    return source.column_map.get(name)
+
+
+def _mapped_columns(
+    source: _Source, names: frozenset[str] | set[str]
+) -> frozenset[str] | None:
+    """Base columns for *names*; ``None`` when any name has no base column."""
+    mapped = set()
+    for name in names:
+        column = _mapped_column(source, name)
+        if column is None:
+            return None
+        mapped.add(column)
+    return frozenset(mapped)
+
+
+def _is_star(projection: exp.Expression, alias: str) -> bool:
+    """Whether *projection* is a ``*`` or ``alias.*`` pass-through projection."""
+    if isinstance(projection, exp.Star):
+        return True
+    return (
+        isinstance(projection, exp.Column)
+        and isinstance(projection.this, exp.Star)
+        and (not projection.table or projection.table.lower() == alias.lower())
+    )
+
+
+def _resolve_source(
+    alias: str,
+    source: object,
+    catalog: _Columns,
+    profile: ProfileLookup,
+    visiting: set[int],
+) -> _Source:
+    """Resolve a physical table or a pass-through CTE/subquery to a table.
+
+    A CTE or derived table exposes its table's profile only when it selects
+    rows without aggregating, deduplicating, limiting or joining them. Its
+    projected columns and inner fixed conditions are mapped back to the base
+    table so the outer join is checked against the same profile as a direct
+    join. Everything else stays opaque.
+    """
+    opaque = _Source(alias, None, False, alias)
+    if isinstance(source, exp.Table):
+        if source.name:
+            return _Source(source.name, source.db or None, True, alias)
+        return opaque
+    if not isinstance(source, Scope):
+        return opaque
+    if id(source) in visiting:
+        return opaque
+    select = source.expression
+    if not isinstance(select, exp.Select):
+        return opaque
+    if any(
+        select.args.get(arg)
+        for arg in ("distinct", "group", "having", "limit", "offset", "qualify")
+    ):
+        return opaque
+    if select.args.get("joins"):
+        return opaque
+    if select.find(exp.AggFunc) or select.find(exp.Window):
+        return opaque
+    selected = list(source.selected_sources.items())
+    if len(selected) != 1:
+        return opaque
+    inner_alias, (_node, inner_source) = selected[0]
+    visiting.add(id(source))
+    try:
+        inner = _resolve_source(inner_alias, inner_source, catalog, profile, visiting)
+    finally:
+        visiting.discard(id(source))
+    if not inner.physical:
+        return opaque
+
+    projections = select.expressions
+    if any(_is_star(p, inner_alias) for p in projections):
+        if len(projections) != 1 or not _is_star(projections[0], inner_alias):
+            return opaque
+        column_map = inner.column_map
+    else:
+        mapping: dict[str, str | None] = {}
+        for projection in projections:
+            value = projection.this if isinstance(projection, exp.Alias) else projection
+            if isinstance(projection, exp.Alias):
+                out_name = projection.alias.lower()
+            elif isinstance(value, exp.Column):
+                out_name = value.name.lower()
+            else:
+                continue
+            base_column = None
+            if isinstance(value, exp.Column) and not isinstance(value.this, exp.Star):
+                if not value.table or value.table.lower() == inner_alias.lower():
+                    base_column = _mapped_column(inner, value.name.lower())
+            if out_name in mapping:
+                mapping[out_name] = None
+            else:
+                mapping[out_name] = base_column
+        column_map = mapping
+
+    # Carry the inner WHERE's fixed columns out to the base table, so a
+    # filter that pins a unique key still proves the join is one-to-one.
+    inner_check = _ScopeCheck(
+        source,
+        catalog,
+        profile,
+        _resolved_sources={
+            inner_alias.lower(): _Source(
+                inner.name,
+                inner.schema,
+                inner.physical,
+                inner_alias,
+                inner.column_map,
+                inner.fixed,
+            )
+        },
+    )
+    inner_check._read_joins()
+    fixed: dict[str, frozenset[str]] = {}
+    for column, reads in inner_check.fixed.get(inner_alias.lower(), {}).items():
+        base_column = _mapped_column(inner, column)
+        base_reads = _mapped_columns(inner, reads)
+        if base_column is not None and base_reads is not None:
+            fixed[base_column] = base_reads
+    return _Source(
+        inner.name,
+        inner.schema,
+        True,
+        alias,
+        column_map,
+        fixed,
+    )
 
 
 def _counts_rows(aggregate: exp.Expression) -> bool:
