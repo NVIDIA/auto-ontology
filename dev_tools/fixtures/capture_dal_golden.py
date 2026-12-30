@@ -643,11 +643,21 @@ def capture_arg_reads(cap: Capture, ids: dict[str, Any]) -> None:
     )
     run(
         "sql_attributes.find_attr_by_name",
-        lambda: sql_attributes.find_attr_by_name("total revenue", None),
+        lambda: sql_attributes.find_attr_by_name(
+            "total revenue", None, database_name="pagila"
+        ),
     )
     run(
         "sql_attributes.find_attr_by_name__absent",
-        lambda: sql_attributes.find_attr_by_name("no such attribute", None),
+        lambda: sql_attributes.find_attr_by_name(
+            "no such attribute", None, database_name="pagila"
+        ),
+    )
+    run(
+        "sql_attributes.find_attr_by_name__other_database",
+        lambda: sql_attributes.find_attr_by_name(
+            "total revenue", None, database_name="chinook"
+        ),
     )
 
     # -- custom / pql analyses --------------------------------------------
