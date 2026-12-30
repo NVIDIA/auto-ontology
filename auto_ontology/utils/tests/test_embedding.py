@@ -684,14 +684,20 @@ def test_embed_settings_are_read_when_asked_for_not_when_the_module_loads(
 
 
 def _install_litellm_embed(
-    monkeypatch: pytest.MonkeyPatch, handler: Callable[..., dict[str, Any]]
+    monkeypatch: pytest.MonkeyPatch,
+    handler: Callable[..., dict[str, Any]],
+    **attrs: Any,
 ) -> None:
     monkeypatch.setenv("EMBED_PROVIDER", "litellm")
     monkeypatch.setattr(embedding, "provider", lambda _prefix: "litellm")
     monkeypatch.setitem(
         sys.modules,
         "litellm",
-        type("Litellm", (), {"embedding": staticmethod(handler)}),
+        type(
+            "Litellm",
+            (),
+            {"embedding": staticmethod(handler), **attrs},
+        ),
     )
 
 
@@ -858,6 +864,50 @@ def test_litellm_gemini_embed_sends_literal_text_blocks(
         {"type": "text", "text": "files/README"},
         {"type": "text", "text": "ordinary text"},
     ]
+
+
+def test_litellm_vertex_predict_embed_keeps_string_inputs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured: dict[str, Any] = {}
+
+    def _embedding(**kwargs: Any) -> dict[str, Any]:
+        captured.update(kwargs)
+        return {"data": [{"index": 0, "embedding": [0.1]}]}
+
+    _install_litellm_embed(
+        monkeypatch,
+        _embedding,
+        get_model_info=staticmethod(lambda **_kwargs: {"uses_embed_content": False}),
+    )
+    embed_texts(
+        ["files/README"],
+        _params(model_name="vertex_ai/text-embedding-005"),
+        "passage",
+    )
+    assert captured["input"] == ["files/README"]
+
+
+def test_litellm_vertex_embed_content_sends_literal_text_blocks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured: dict[str, Any] = {}
+
+    def _embedding(**kwargs: Any) -> dict[str, Any]:
+        captured.update(kwargs)
+        return {"data": [{"index": 0, "embedding": [0.1]}]}
+
+    _install_litellm_embed(
+        monkeypatch,
+        _embedding,
+        get_model_info=staticmethod(lambda **_kwargs: {"uses_embed_content": True}),
+    )
+    embed_texts(
+        ["files/README"],
+        _params(model_name="vertex_ai/gemini-embedding-001"),
+        "passage",
+    )
+    assert captured["input"] == [{"type": "text", "text": "files/README"}]
 
 
 def test_litellm_embed_honors_the_caller_retry_budget(

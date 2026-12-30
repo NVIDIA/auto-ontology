@@ -219,6 +219,22 @@ def _litellm_embed_task(model_name: str, input_type: InputType) -> dict[str, str
     return {}
 
 
+def _vertex_uses_embed_content(model_name: str) -> bool:
+    """Whether LiteLLM will send *model_name* through Vertex embedContent.
+
+    Predict-style Vertex embedding models copy each input into
+    ``instances[].content``, which must stay a string. Lookup failures keep
+    that string path.
+    """
+    try:
+        import litellm
+
+        info = litellm.get_model_info(model=model_name, custom_llm_provider="vertex_ai")
+        return bool(info.get("uses_embed_content", False))
+    except Exception:
+        return False
+
+
 def _litellm_embed_input(
     model_name: str, texts: list[str]
 ) -> list[str] | list[dict[str, str]]:
@@ -226,9 +242,15 @@ def _litellm_embed_input(
 
     Gemini treats a bare string such as ``files/README`` as a Files API
     reference and fetches that file instead of embedding the literal text.
-    Explicit text blocks skip that lookup. Other providers keep string inputs.
+    Explicit text blocks skip that lookup. Vertex uses the same embedContent
+    path only when the model advertises ``uses_embed_content``; predict-style
+    Vertex models and every other provider keep string inputs.
     """
-    if _litellm_model_provider(model_name) in {"gemini", "vertex_ai"}:
+    provider_name = _litellm_model_provider(model_name)
+    use_text_blocks = provider_name == "gemini" or (
+        provider_name == "vertex_ai" and _vertex_uses_embed_content(model_name)
+    )
+    if use_text_blocks:
         return [{"type": "text", "text": text} for text in texts]
     return texts
 
