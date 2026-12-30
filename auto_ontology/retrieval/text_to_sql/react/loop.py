@@ -873,7 +873,21 @@ def run_episode(
         and not sql_examples
         and config.preserve_sum_enabled()
     ):
-        context, query = catalog.retained_sum_context(ctx)
+        context, query, clarification = catalog.retained_sum_context(ctx)
+        if clarification and ctx.information_answers:
+            return EpisodeResult(
+                Submission("", clarification, "", None),
+                "submitted",
+                0,
+                [
+                    {
+                        "role": "tool",
+                        "name": "retrieve",
+                        "source": "retained_sum_catalog",
+                        "content": context,
+                    }
+                ],
+            )
         if context:
             ident = "retained_sum_catalog"
             extra.extend(
@@ -904,7 +918,7 @@ def run_episode(
             observation, answer = submit(
                 ctx,
                 query,
-                "The total is calculated at its original grain; the added column counts matching detail rows, including zero.",
+                "The total is calculated at the owner grain; the count covers matching detail rows, including zero.",
             )
             initial_events.append(
                 {

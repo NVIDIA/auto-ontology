@@ -81,7 +81,7 @@ def _worker_loop(
             stream_agent_response,
         )
         from auto_ontology.retrieval.text_to_sql.follow_up import resolve_follow_up
-        from auto_ontology.retrieval.text_to_sql.react import config, preserved_sum
+        from auto_ontology.retrieval.text_to_sql.react import config, report_followup
 
         from auto_ontology.connectors import get_connectors
         from auto_ontology.infra import feature_flags
@@ -205,7 +205,7 @@ def _worker_loop(
                     if not target_db or getattr(c, "database_name", None) == target_db
                 ]
                 if len(scoped) == 1:
-                    bound = preserved_sum.previous_sum(
+                    bound = report_followup.historical_binding(
                         question,
                         conversation_history,
                         getattr(scoped[0], "database_name", None),

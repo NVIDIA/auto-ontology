@@ -1206,13 +1206,15 @@ def retrieve(ctx: ToolContext, query: str, kinds: list[str] | None = None) -> st
     return _render_sql_hits(ctx, query, hits)
 
 
-def retained_sum_context(ctx: ToolContext) -> tuple[str, str | None]:
+def retained_sum_context(ctx: ToolContext) -> tuple[str, str | None, str | None]:
     """Use the same visibility, caps, and key rendering as an ordinary SQL lookup."""
     b = ctx.retained_sum
-    from auto_ontology.retrieval.text_to_sql.react.preserved_sum import count_extension
+    from auto_ontology.retrieval.text_to_sql.react.report_followup import (
+        continue_report,
+    )
 
     if not b or not ctx.database_name or ctx.database_name != b["database"]:
-        return "", None
+        return "", None, None
     words = b["detail_phrase"].split()
     names = {words[-1], "_".join(words)}
     try:
@@ -1220,23 +1222,24 @@ def retained_sum_context(ctx: ToolContext) -> tuple[str, str | None]:
             ctx.database_name, b["schema"], b["table"], names
         )
         if not edges:
-            return "", None
+            return "", None, None
         a, d = edges[0]["owner"], edges[0]["detail"]
         context = _render_sql_hits(
             ctx, ctx.question, [{"id": k, "label": Labels.TABLE} for k in (a, d)]
         )
         parent, detail = ctx.seen_tables.get(a), ctx.seen_tables.get(d)
         if not parent or not detail:
-            return context, None
-        return context, count_extension(
+            return context, None, None
+        query, clarification = continue_report(
             b, parent, detail, edges, _dialect(ctx, ctx.database_name)
         )
+        return context, query, clarification
     except Exception:
         logger.warning(
             "Could not load the retained measure and its named detail table",
             exc_info=True,
         )
-        return "", None
+        return "", None, None
 
 
 def _render_sql_hits(ctx: ToolContext, query: str, hits: list[dict]) -> str:

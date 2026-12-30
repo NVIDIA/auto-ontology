@@ -322,7 +322,7 @@ The ReAct agent doesn't ask clarifying questions.
 
 | Variable | Default | Bounds |
 | --- | --- | --- |
-| `TEXT_TO_SQL_REACT_PRESERVE_SUM` | off | `true` lets a same-database chat follow-up keep a simple grouped SUM and add a count of unfiltered detail rows. Requires a completed prior query, an explicitly named referencing table, and one complete declared FK to the original primary key. |
+| `TEXT_TO_SQL_REACT_PRESERVE_SUM` | off | `true` lets a same-database chat follow-up keep a simple grouped SUM and add a count of unfiltered detail rows. Requires a completed prior query, an explicitly named referencing table, and one complete declared FK to the original primary key. A subsequent request to regroup those same measures can reuse the plan only if the current catalog reconstructs it and identifies the new grouping column. Requests for individual detail rows stay on the normal agent path. |
 | `TEXT_TO_SQL_REACT_MAX_TOOL_CALLS` | 24 | Tool calls per question |
 | `TEXT_TO_SQL_REACT_MAX_SQL_RUNS` | 10 | `run_sql` calls per question |
 | `TEXT_TO_SQL_REACT_MAX_PREDICT_CALLS` | 2 | `predict` calls per question |
