@@ -170,6 +170,7 @@
     "get_chunks_by_ids": "(ids: 'Sequence[str]') -> 'list[dict[str, Any]]'",
     "get_current_by_key": "(document_key: 'str') -> 'dict[str, Any] | None'",
     "get_document": "(document_id: 'str') -> 'dict[str, Any] | None'",
+    "has_update": "() -> 'ColumnElement[bool]'",
     "heartbeat_document": "(document: 'Mapping[str, Any]') -> 'bool'",
     "hold_for_delete": "(document_id: 'str') -> 'dict[str, Any] | None'",
     "holds_document": "(document: 'Mapping[str, Any]') -> 'bool'",

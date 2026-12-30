@@ -18,6 +18,7 @@ import sys
 import time
 from contextlib import suppress
 from pathlib import Path
+from typing import Any
 
 import pypdfium2 as pdfium
 import pytest
@@ -303,6 +304,28 @@ def _pdf(path: Path, pages: int) -> Path:
 
 def test_a_pdfs_pages_are_counted(tmp_path: Path) -> None:
     assert sandbox.count_pdf_pages(_pdf(tmp_path / "a.pdf", 3)) == 3
+
+
+@pytest.mark.parametrize(("pages", "seconds"), [(1, 30), (4, 60)])
+def test_a_long_pdf_gets_more_time(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pages: int, seconds: int
+) -> None:
+    given = []
+    run = sandbox._run
+
+    def record(operation: str, *args: Any, timeout: int, memory: int) -> dict[str, Any]:
+        if operation == "parse":
+            given.append(timeout)
+            raise ParseFailedError("stop here")
+        return run(operation, *args, timeout=timeout, memory=memory)
+
+    monkeypatch.setattr(sandbox, "_run", record)
+    monkeypatch.setenv("DOCUMENTS_PARSE_TIMEOUT_SECONDS", "30")
+
+    with pytest.raises(ParseFailedError):
+        _parse(_pdf(tmp_path / "a.pdf", pages), FileType.PDF)
+
+    assert given == [seconds]
 
 
 def test_a_broken_pdf_is_refused(tmp_path: Path) -> None:

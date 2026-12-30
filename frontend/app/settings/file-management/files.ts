@@ -82,7 +82,8 @@ export const deleteMessage = (upload: UploadedFile): string => {
 		return `${ask} Its turns and graph are removed with it. ${undo}`;
 	if (upload.document.replaces_id != null)
 		return `${ask} Only this update is removed; the previous version stays. ${undo}`;
-	return `${ask} Its content will no longer be searchable. ${undo}`;
+	const update = upload.document.has_update ? ' The update uploaded for it is deleted too.' : '';
+	return `${ask} Its content will no longer be searchable.${update} ${undo}`;
 };
 
 /** Why Rebuild Graph is unavailable for an upload; undefined when it is available. */

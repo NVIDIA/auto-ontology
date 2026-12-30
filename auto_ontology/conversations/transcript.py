@@ -7,16 +7,22 @@
 Two shapes are: ``{"chat": [[message, ...], ...]}``, sessions of messages, and
 a flat list of messages, bare or under ``"messages"``. A message is an object
 with ``role`` and ``content``.
+
+A file can also be a chat in a shape that is not read, such as an export of
+another app. :func:`resembles_transcript` finds those, as they are as private.
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from typing import Any
 
 from auto_ontology.conversations.model import ASSISTANT_ROLES, USER_ROLES
 
-__all__ = ["has_transcript_shape", "is_transcript"]
+__all__ = ["has_transcript_shape", "is_transcript", "resembles_transcript"]
+
+#: Where the chat exports of other apps keep a conversation's messages.
+_MESSAGE_FIELDS = ("chat", "messages", "chat_messages", "mapping")
 
 
 def has_transcript_shape(payload: Any) -> bool:
@@ -28,6 +34,62 @@ def is_transcript(payload: Any) -> bool:
     """Whether *payload* is a transcript in which a user or assistant speaks."""
     return any(
         _speaks(message) for session in _sessions(payload) or () for message in session
+    )
+
+
+def resembles_transcript(payload: Any) -> bool:
+    """Whether *payload* holds what a user or assistant said, in whatever shape.
+
+    True for a transcript with a broken message in it, for a list of
+    conversations, and for the exports of other chat apps. Only the places
+    where a chat has its messages are looked at, so a document that quotes one
+    deeper down, as an API description does, is not taken for a chat.
+    """
+    conversations = [payload]
+    if isinstance(payload, Mapping):
+        conversations += _items(payload.get("conversations"))
+    else:
+        conversations += _items(payload)
+    return any(
+        _says_something(message)
+        for conversation in conversations
+        for message in _messages(conversation)
+    )
+
+
+def _messages(conversation: Any) -> Iterator[Any]:
+    """Whatever is where *conversation*'s messages would be, sessions opened."""
+    fields = (
+        [conversation.get(name) for name in _MESSAGE_FIELDS]
+        if isinstance(conversation, Mapping)
+        else [conversation]
+    )
+    for field in fields:
+        for item in _items(field):
+            yield from item if isinstance(item, list) else [item]
+
+
+def _items(value: Any) -> list[Any]:
+    """The members of a list, or of an object that maps ids to them."""
+    if isinstance(value, Mapping):
+        return list(value.values())
+    return value if isinstance(value, list) else []
+
+
+def _says_something(message: Any) -> bool:
+    """Whether *message* has a speaker who is a user or assistant, and words."""
+    if not isinstance(message, Mapping):
+        return False
+    if isinstance(message.get("message"), Mapping):
+        message = message["message"]
+    author = message.get("author")
+    speakers = (
+        message.get("role"),
+        message.get("sender"),
+        author.get("role") if isinstance(author, Mapping) else author,
+    )
+    return ("content" in message or "text" in message) and any(
+        map(_is_speaker, speakers)
     )
 
 
@@ -57,7 +119,10 @@ def _is_message_list(value: Any) -> bool:
 
 
 def _speaks(message: Mapping[str, Any]) -> bool:
-    role = message["role"]
+    return _is_speaker(message["role"])
+
+
+def _is_speaker(role: Any) -> bool:
     return (
         isinstance(role, str) and role.strip().lower() in USER_ROLES | ASSISTANT_ROLES
     )

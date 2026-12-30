@@ -54,6 +54,7 @@ DOCUMENT = {
     ),
     "id": "d1",
     "document_key": "k1",
+    "has_update": False,
     "database_name": "sales",
     "name": "a.txt",
     "file_name": "a.txt",
@@ -178,6 +179,27 @@ def test_any_other_json_is_a_document(
     assert (upload.status_code, upload.file["kind"]) == (202, "document")
     assert send.call_args.args[1].file_type is FileType.JSON
     ingest.assert_not_called()
+
+
+@pytest.mark.parametrize("name", ["chat.json", "chat.txt", "chat.md"])
+@pytest.mark.parametrize("limit", [None, 1])
+def test_a_chat_that_cannot_be_read_is_refused_and_not_shared(
+    ingest: MagicMock,
+    send: MagicMock,
+    monkeypatch: pytest.MonkeyPatch,
+    name: str,
+    limit: int | None,
+) -> None:
+    """Also one over a transcript's limit, which is looked at in a child process."""
+    if limit is not None:
+        monkeypatch.setattr(conversations, "MAX_UPLOAD_BYTES", limit)
+    broken = {"messages": [*TRANSCRIPT["messages"], {"role": "assistant"}]}
+
+    with pytest.raises(InvalidFileError, match="looks like a chat"):
+        _upload(json.dumps(broken).encode(), name)
+
+    ingest.assert_not_called()
+    send.assert_not_called()
 
 
 def test_a_transcript_has_a_lower_limit_of_its_own(

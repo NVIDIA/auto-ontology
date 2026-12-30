@@ -135,7 +135,9 @@ def upload_file(
 
 
 def _is_transcript(path: Path, file_type: FileType) -> bool:
-    """Whether the file is a transcript. Raises for json that is not valid.
+    """Whether the file is a transcript.
+
+    Raises for json that is not valid, and for a chat in a shape that is not read.
 
     One over a transcript's limit is parsed in a child process. As objects it
     can take gigabytes, and parsing it here would hold up every other request.
@@ -218,6 +220,7 @@ def public_document(document: Mapping[str, Any]) -> dict[str, Any]:
             for key in (
                 "document_key",
                 "replaces_id",
+                "has_update",
                 "page_count",
                 "chunk_count",
                 "chunks_reused",

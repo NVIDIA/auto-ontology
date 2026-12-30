@@ -8,6 +8,7 @@ import {
 	formatsNote,
 	isAccepted,
 	isAlreadyUploaded,
+	pickerFilter,
 	rejectedMessage,
 	uploadErrorMessage,
 } from './uploads';
@@ -16,6 +17,11 @@ describe('isAccepted', () => {
 	it('takes every supported type, whatever the case', () => {
 		for (const name of ['a.docx', 'a.pptx', 'a.html', 'a.PDF', 'a.txt', 'a.md', 'a.json'])
 			expect(isAccepted(name, [])).toBe(true);
+	});
+
+	it('takes the other spellings the backend reads, and offers them in the picker', () => {
+		for (const name of ['a.htm', 'a.MARKDOWN']) expect(isAccepted(name, [])).toBe(true);
+		expect(pickerFilter(['PDF'])).toBe('.docx,.pptx,.html,.txt,.md,.json,.htm,.markdown');
 	});
 
 	it('refuses other types and names without an extension', () => {

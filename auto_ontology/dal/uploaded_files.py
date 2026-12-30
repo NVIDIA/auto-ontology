@@ -17,6 +17,7 @@ from collections.abc import Sequence
 from typing import Any, Literal, get_args
 
 from sqlalchemy import (
+    Boolean,
     ColumnElement,
     Select,
     Subquery,
@@ -30,7 +31,12 @@ from sqlalchemy import (
 )
 
 from auto_ontology.dal import schema as s
+from auto_ontology.dal.conversation_uploads import (
+    DELETE_LEASE as TRANSCRIPT_DELETE_LEASE,
+)
 from auto_ontology.dal.conversation_uploads import INGEST_LEASE
+from auto_ontology.dal.documents import DELETE_LEASE as DOCUMENT_DELETE_LEASE
+from auto_ontology.dal.documents import has_update
 from auto_ontology.dal.groups import account_name_expr
 from auto_ontology.dal.schema import (
     ConversationOrigin,
@@ -75,7 +81,8 @@ NO_FILE_TYPE = "none"
 #: What the page tells apart about a file, in the order files move through
 #: them; the status sort follows this order. Finer than ``status``: a
 #: transcript's failure says whether the ingest or the build failed, an ingest
-#: past its lease is stalled, and a delete that recorded an error has stopped.
+#: past its lease is stalled, and a delete that recorded an error or outlived its
+#: lease has stopped.
 FILE_STATES = (
     "queued",
     "ingesting",
@@ -153,6 +160,40 @@ def _conversation_type() -> ColumnElement[str]:
     )
 
 
+#: The error shown for a delete whose process died, which recorded none.
+DELETE_LAPSED = "The delete did not finish. Delete the file again."
+
+
+def _conversation_error() -> ColumnElement[str]:
+    upload = s.conversation_upload.c
+    return _error(upload, upload.uploaded_at < func.now() - TRANSCRIPT_DELETE_LEASE)
+
+
+def _document_error() -> ColumnElement[str]:
+    document = s.document.c
+    return _error(document, document.claimed_at < func.now() - DOCUMENT_DELETE_LEASE)
+
+
+def _error(table: Any, lapsed: ColumnElement[bool]) -> ColumnElement[str]:
+    """The row's error, or :data:`DELETE_LAPSED` for a delete past its lease.
+
+    Told as an error because that is what a stopped delete is known by, here
+    and on the page.
+    """
+    return case(
+        (
+            and_(
+                # The status values of both tables spell this the same.
+                table.status == DocumentStatus.DELETING.value,
+                table.error.is_(None),
+                lapsed,
+            ),
+            DELETE_LAPSED,
+        ),
+        else_=table.error,
+    )
+
+
 def _conversation_state() -> ColumnElement[str]:
     """The transcript's entry in :data:`FILE_STATES`, on the database's clock."""
     upload = s.conversation_upload.c
@@ -160,7 +201,7 @@ def _conversation_state() -> ColumnElement[str]:
         (
             and_(
                 upload.status == ConversationUploadStatus.DELETING.value,
-                upload.error.is_not(None),
+                _conversation_error().is_not(None),
             ),
             "delete_failed",
         ),
@@ -189,7 +230,7 @@ def _document_state() -> ColumnElement[str]:
         (
             and_(
                 document.status == DocumentStatus.DELETING.value,
-                document.error.is_not(None),
+                _document_error().is_not(None),
             ),
             "delete_failed",
         ),
@@ -205,14 +246,14 @@ def _files() -> Subquery:
     stays private until it is listed here on purpose.
     """
 
-    def common(table: Any) -> list[ColumnElement[Any]]:
+    def common(table: Any, error: ColumnElement[str]) -> list[ColumnElement[Any]]:
         return [
             table.c.id,
             s.catalog_database.c.name.label("database_name"),
             table.c.file_name,
             table.c.size_bytes,
             table.c.status,
-            table.c.error,
+            error.label("error"),
             table.c.uploaded_by,
             table.c.uploaded_at,
         ]
@@ -225,9 +266,10 @@ def _files() -> Subquery:
             literal(CONVERSATION).label("kind"),
             _conversation_type().label("file_type"),
             _conversation_state().label("state"),
-            *common(s.conversation_upload),
+            *common(s.conversation_upload, _conversation_error()),
             *_CONVERSATION_COLUMNS,
             *absent(_DOCUMENT_COLUMNS),
+            null().cast(Boolean).label("has_update"),
         )
         .join_from(
             s.conversation_upload,
@@ -240,9 +282,10 @@ def _files() -> Subquery:
         literal(DOCUMENT).label("kind"),
         func.upper(s.document.c.file_type).label("file_type"),
         _document_state().label("state"),
-        *common(s.document),
+        *common(s.document, _document_error()),
         *absent(_CONVERSATION_COLUMNS),
         *_DOCUMENT_COLUMNS,
+        has_update().label("has_update"),
     ).join_from(
         s.document,
         s.catalog_database,

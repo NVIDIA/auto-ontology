@@ -65,6 +65,7 @@ DOCUMENT = {
     "database_name": "sales",
     "document_key": "k1",
     "replaces_id": None,
+    "has_update": False,
     "name": "Q3.pdf",
     "file_name": "Q3.pdf",
     "file_type": "pdf",
@@ -122,6 +123,7 @@ PUBLIC_DOCUMENT = {
     "document": {
         "document_key": "k1",
         "replaces_id": None,
+        "has_update": False,
         "page_count": 3,
         "chunk_count": 3,
         "chunks_reused": 0,

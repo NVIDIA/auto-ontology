@@ -486,7 +486,7 @@ def test_an_attempt_taken_over_writes_nothing_more(scope: str) -> None:
 
     _assert_lost(first)
 
-    assert dal.get_document(current["id"]) == current
+    assert dal.get_document(current["id"]) == {**current, "has_update": True}
     assert _holds(second)
     assert _finish(second) is not None
     _assert_lost(first)
@@ -550,7 +550,10 @@ def test_an_update_takes_over_only_when_it_is_ready(scope: str) -> None:
     attempt = _claim(_create(scope, sha256="b", replace=True))
     new = _chunks("new")
     assert dal.store_chunks(attempt, new)
-    assert dal.get_current_by_key(current["document_key"]) == current
+    assert dal.get_current_by_key(current["document_key"]) == {
+        **current,
+        "has_update": True,
+    }
     assert [row["id"] for row in dal.get_chunks(current["id"])] == old_chunks
 
     finished = _finish(attempt)
@@ -570,7 +573,10 @@ def test_a_failed_update_leaves_the_current_version_and_can_be_tried_again(
     current, old_chunks = _ready(scope)
     failed = _failed(_create(scope, sha256="b", replace=True))
 
-    assert dal.get_current_by_key(current["document_key"]) == current
+    assert dal.get_current_by_key(current["document_key"]) == {
+        **current,
+        "has_update": True,
+    }
     assert [row["id"] for row in dal.get_chunks(current["id"])] == old_chunks
     assert failed["replaces_id"] == current["id"]
     assert failed["error"] == "broken file"

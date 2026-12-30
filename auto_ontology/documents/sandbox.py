@@ -115,13 +115,14 @@ def parse_file(
     Raises the parser's or chunker's own :class:`DocumentError`, or
     :class:`ParseFailedError` when it crashed or ran out of time or memory.
     """
+    pages = count_pdf_pages(path) if file_type is FileType.PDF else 0
     return _from_json(
         _run(
             "parse",
             path,
             file_type,
             title,
-            timeout=limits.parse_timeout_seconds(),
+            timeout=limits.parse_timeout_seconds(pages),
             memory=limits.parse_memory_bytes(),
         )
     )

@@ -13,7 +13,7 @@ import { Spinner } from '@/common/Spinner';
 import { Text } from '@/common/Text';
 import { ButtonTheme, Size } from '@/enums/button';
 import { TextVariant } from '@/enums/text';
-import { acceptedExtensions, formatsNote, isAccepted, rejectedMessage } from './uploads';
+import { formatsNote, isAccepted, pickerFilter, rejectedMessage } from './uploads';
 
 const MAX_FILES = 10;
 const NOTICE_MS = 4000;
@@ -341,9 +341,7 @@ export const FileUploadModal = ({
 					ref={inputRef}
 					type="file"
 					multiple
-					accept={acceptedExtensions(unavailableTypes)
-						.map((extension) => `.${extension}`)
-						.join(',')}
+					accept={pickerFilter(unavailableTypes)}
 					onChange={handleInputChange}
 					className="hidden"
 				/>

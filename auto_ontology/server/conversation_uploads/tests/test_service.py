@@ -447,6 +447,24 @@ def test_a_file_named_like_another_users_transcript_gets_its_own(
     assert store.calls[0][1]["conversation_id"] == expected
 
 
+def test_a_name_many_users_have_is_still_free_and_replaced_by_the_same_file(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    taken = {"launch_plan": "u1"} | {f"launch_plan_{n}": f"u{n}" for n in range(2, 51)}
+    monkeypatch.setattr(service, "run_conversation_ingest", lambda c, **_: len(c.turns))
+    names = []
+    for owners in (taken, None):
+        store = _Store(owners=owners or {**taken, names[0]: "admin-1"})
+        store.install(monkeypatch)
+        _upload()
+        names.append(store.calls[0][1]["conversation_id"])
+
+    assert names[0] == names[1] and names[0] not in taken
+    assert names[0].startswith("launch_plan_")
+    assert names[0] not in service._candidates("launch_plan", "u1", "Launch Plan.json")
+    assert names[0] not in service._candidates("launch_plan", "admin-1", "x.json")
+
+
 @pytest.mark.parametrize(
     ("owners", "expected"),
     [

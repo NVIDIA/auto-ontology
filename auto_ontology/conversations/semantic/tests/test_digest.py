@@ -224,22 +224,59 @@ def test_a_conversation_built_alone_is_condensed_for_the_ones_beside_it(
     assert digest.levels_above(notes, budget=24_000, others=45_000)
 
 
-def test_the_others_are_measured_at_their_top_level(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    stored = (
-        [_of("a", i) for i in range(10)]
-        + [_of("a", 0, level=1)]
-        + [_of("b", 0)]
-        + [_of("new", i) for i in range(5)]
-    )
-    monkeypatch.setattr(digest, "fetch_digests", lambda *_, **__: stored)
+def test_the_others_are_measured_at_their_top_level() -> None:
+    stored = [_of("a", i) for i in range(10)] + [_of("a", 0, level=1)] + [_of("b", 0)]
 
-    size = digest._others_size("db", [("new", 0, 0)])
+    size = digest._top_size(stored)
 
     assert size == digest._listing_size([stored[10]]) + digest._listing_size(
         [stored[11]]
     )
+
+
+def test_a_conversation_is_sized_beside_its_owners_others_only(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sized: dict[str, int] = {}
+    owners = {"mine": "ada", "also-mine": "ada", "theirs": "bob"}
+    mine, theirs = _of("also-mine", 0), _of("theirs", 0)
+    monkeypatch.setattr(digest, "_database_id", lambda _: "db-1")
+    monkeypatch.setattr(digest, "_owners", lambda _: owners)
+    monkeypatch.setattr(digest, "fetch_turns", lambda *_, **__: [])
+    monkeypatch.setattr(digest, "spans_of", lambda _: ["mine"])
+    monkeypatch.setattr(digest, "_write_note", lambda c: _of(c, 0))
+    monkeypatch.setattr(
+        digest, "fetch_digests", lambda *_, **__: [_of("mine", 0), mine, theirs]
+    )
+    monkeypatch.setattr(digest, "_store", lambda *_, **__: True)
+    monkeypatch.setattr(
+        digest,
+        "levels_above",
+        lambda notes, *, workers, others: (
+            sized.update({notes[0].conversation_id: others}) or []
+        ),
+    )
+
+    digest.build_digests("db", conversation_ids=["mine"])
+
+    assert sized == {"mine": digest._listing_size([mine])}
+
+
+def test_a_full_rebuild_sizes_each_owners_notes_apart(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    built: list[list[str]] = []
+    owners = {"a": "ada", "b": "bob", "c": "ada"}
+    monkeypatch.setattr(digest, "_owners", lambda _: owners)
+    monkeypatch.setattr(
+        digest,
+        "levels_above",
+        lambda notes, **_: built.append([d.conversation_id for d in notes]) or [],
+    )
+
+    digest._levels_per_owner("db-1", [_of(c, 0) for c in "abcxy"], workers=1)
+
+    assert built == [["a", "c"], ["b"], ["x", "y"]]
 
 
 def test_a_condensed_note_overlapping_a_range_is_in_it() -> None:
@@ -414,6 +451,7 @@ def test_a_full_rebuild_replaces_every_note_of_the_database(
 ) -> None:
     stored = {}
     monkeypatch.setattr(digest, "_database_id", lambda _: "db-1")
+    monkeypatch.setattr(digest, "_owners", lambda _: {})
     monkeypatch.setattr(digest, "fetch_turns", lambda _, spans, **__: [])
     monkeypatch.setattr(
         digest, "_store", lambda *args, **kwargs: stored.update(kwargs) or True
@@ -429,7 +467,8 @@ def test_a_rebuild_of_one_conversation_replaces_only_its_notes(
 ) -> None:
     stored, asked = {}, []
     monkeypatch.setattr(digest, "_database_id", lambda _: "db-1")
-    monkeypatch.setattr(digest, "_others_size", lambda *_: 0)
+    monkeypatch.setattr(digest, "_owners", lambda _: {})
+    monkeypatch.setattr(digest, "fetch_digests", lambda *_, **__: [])
     monkeypatch.setattr(
         digest, "fetch_turns", lambda _, spans, **__: asked.extend(spans) or []
     )

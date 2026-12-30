@@ -47,6 +47,8 @@ export type UploadedDocument = UploadedFileBase & {
 		document_key: string;
 		/** The version this one takes over from once it is ready; null for the current version. */
 		replaces_id: string | null;
+		/** An update is listed beside this version; deleting this one deletes both. */
+		has_update: boolean;
 		page_count: number | null;
 		chunk_count: number | null;
 		chunks_reused: number | null;

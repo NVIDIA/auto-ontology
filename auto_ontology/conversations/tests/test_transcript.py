@@ -4,7 +4,11 @@
 
 import pytest
 
-from auto_ontology.conversations.transcript import has_transcript_shape, is_transcript
+from auto_ontology.conversations.transcript import (
+    has_transcript_shape,
+    is_transcript,
+    resembles_transcript,
+)
 
 ASKED = {"role": "user", "content": "How long are invoices kept?"}
 
@@ -47,3 +51,58 @@ def test_the_shape_alone_is_not_enough(role) -> None:
     payload = [{"role": role, "content": "x"}]
     assert has_transcript_shape(payload)
     assert not is_transcript(payload)
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"messages": [ASKED, {"role": "assistant", "tool_calls": []}]},
+        [ASKED, {"role": "assistant", "tool_calls": []}],
+        [[ASKED]],
+        {"chat": [ASKED]},
+        {"chat": {}, "messages": [ASKED]},
+        [{"title": "Plans", "messages": [ASKED]}],
+        {"conversations": [{"messages": [ASKED]}]},
+        # ChatGPT's export, and Claude's.
+        [
+            {
+                "mapping": {
+                    "root": {"message": None},
+                    "a": {
+                        "message": {
+                            "author": {"role": "user"},
+                            "content": {"parts": ["hi"]},
+                        }
+                    },
+                }
+            }
+        ],
+        [{"chat_messages": [{"sender": "human", "text": "hi"}]}],
+    ],
+)
+def test_a_chat_in_another_shape_is_noticed(payload) -> None:
+    assert not is_transcript(payload)
+    assert resembles_transcript(payload)
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        None,
+        "user",
+        42,
+        {},
+        [],
+        {"chat": "enabled", "messages": 3},
+        {"orders": [1, 2]},
+        [{"name": "Ada", "role": "user"}],
+        {"messages": [{"role": "user"}]},
+        {"messages": {"greeting": "Hello", "farewell": "Bye"}},
+        [{"author": "Ada", "text": "A review"}],
+        [{"role": "admin", "content": "x"}],
+        # An API description that shows a chat request.
+        {"paths": {"/chat": {"example": {"messages": [ASKED]}}}},
+    ],
+)
+def test_a_document_is_not_taken_for_a_chat(payload) -> None:
+    assert not resembles_transcript(payload)

@@ -34,6 +34,7 @@ from sqlalchemy import (
     and_,
     case,
     delete,
+    exists,
     func,
     or_,
     select,
@@ -75,6 +76,7 @@ __all__ = [
     "get_chunks_by_ids",
     "get_current_by_key",
     "get_document",
+    "has_update",
     "heartbeat_document",
     "hold_for_delete",
     "holds_document",
@@ -145,9 +147,17 @@ class DocumentInProgressError(_DocumentConflictError):
     _state = "is still being processed or deleted."
 
 
+def has_update() -> ColumnElement[bool]:
+    """Whether a row has a version waiting to replace it, or that failed to."""
+    newer = s.document.alias("newer")
+    return exists(select(newer.c.id).where(newer.c.replaces_id == s.document.c.id))
+
+
 def _select_documents() -> Any:
     return select(
-        s.document, s.catalog_database.c.name.label("database_name")
+        s.document,
+        s.catalog_database.c.name.label("database_name"),
+        has_update().label("has_update"),
     ).select_from(
         s.document.join(
             s.catalog_database, s.catalog_database.c.id == s.document.c.database_id

@@ -53,6 +53,7 @@ const uploadedDocument = (
 	document: {
 		document_key: 'k',
 		replaces_id: replacesId,
+		has_update: false,
 		page_count: null,
 		chunk_count: null,
 		chunks_reused: null,
@@ -130,6 +131,13 @@ describe('what a row says about its kind', () => {
 		expect(deleteMessage(conversation())).toContain('turns and graph');
 		expect(deleteMessage(uploadedDocument())).toContain('no longer be searchable');
 		expect(deleteMessage(uploadedDocument({}, 'old'))).toContain('previous version stays');
+	});
+
+	it('says that an update goes with the version it was to replace', () => {
+		const current = uploadedDocument();
+		expect(deleteMessage(current)).not.toContain('update');
+		current.document.has_update = true;
+		expect(deleteMessage(current)).toContain('The update uploaded for it is deleted too.');
 	});
 });
 
