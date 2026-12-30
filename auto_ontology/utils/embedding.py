@@ -231,7 +231,12 @@ def _vertex_uses_embed_content(model_name: str) -> bool:
 
         info = litellm.get_model_info(model=model_name, custom_llm_provider="vertex_ai")
         return bool(info.get("uses_embed_content", False))
-    except Exception:
+    except Exception as exc:
+        logger.warning(
+            "LiteLLM model lookup failed for %s; using string embedding inputs: %s",
+            model_name,
+            exc,
+        )
         return False
 
 

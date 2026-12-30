@@ -888,6 +888,36 @@ def test_litellm_vertex_predict_embed_keeps_string_inputs(
     assert captured["input"] == ["files/README"]
 
 
+def test_litellm_vertex_lookup_failure_keeps_string_inputs_and_logs(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    captured: dict[str, Any] = {}
+
+    def _embedding(**kwargs: Any) -> dict[str, Any]:
+        captured.update(kwargs)
+        return {"data": [{"index": 0, "embedding": [0.1]}]}
+
+    def _lookup(**_kwargs: Any) -> dict[str, Any]:
+        raise RuntimeError("model is not mapped")
+
+    _install_litellm_embed(
+        monkeypatch,
+        _embedding,
+        get_model_info=staticmethod(_lookup),
+    )
+    with caplog.at_level(logging.WARNING, logger=embedding.logger.name):
+        embed_texts(
+            ["files/README"],
+            _params(model_name="vertex_ai/text-embedding-005"),
+            "passage",
+        )
+
+    assert captured["input"] == ["files/README"]
+    assert "vertex_ai/text-embedding-005" in caplog.text
+    assert "model is not mapped" in caplog.text
+
+
 def test_litellm_vertex_embed_content_sends_literal_text_blocks(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
