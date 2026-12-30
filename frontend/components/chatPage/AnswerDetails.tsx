@@ -161,7 +161,7 @@ export const AnswerDetails = ({
 						<div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-divider">
 							<Icon name={IconName.File} className="h-6 w-6 text-body" aria-hidden />
 						</div>
-						<p className="min-w-0 flex-1 truncate text-sm font-semibold text-body">
+						<p className="min-w-0 flex-1 text-sm font-semibold wrap-anywhere text-body">
 							[{sources.length + index + 1}] {citation.label}
 						</p>
 						<Hint text="Open passage">

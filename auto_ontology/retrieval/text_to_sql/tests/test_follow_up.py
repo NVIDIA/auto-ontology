@@ -69,3 +69,27 @@ def test_resolver_failure_falls_back_to_original(monkeypatch: MonkeyPatch) -> No
     assert follow_up.resolve_follow_up(
         question="What about August?", history=_HISTORY, llm=object()
     ) == (False, "What about August?")
+
+
+def test_an_answer_from_documents_is_marked_for_the_rewrite(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    prompts: list[str] = []
+
+    def record(_llm, messages, _schema):
+        prompts.append(messages[0].content)
+        return None
+
+    monkeypatch.setattr(follow_up, "invoke_with_structured_output", record)
+    cited = {**_HISTORY[0], "documents": ["rental\npolicy.md, section Premium titles"]}
+
+    follow_up.resolve_follow_up(question="How many?", history=[cited], llm=object())
+    follow_up.resolve_follow_up(question="How many?", history=_HISTORY, llm=object())
+
+    marked, plain = prompts
+    assert (
+        "Taken from uploaded documents: rental policy.md, section Premium titles"
+        in marked
+    )
+    assert "never put the value or rule itself" in marked
+    assert "documents" not in plain

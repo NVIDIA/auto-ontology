@@ -32,7 +32,10 @@ import multiprocessing as mp
 import threading
 import time
 from queue import Empty
-from typing import Any, Generator
+from typing import Any, Generator, TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from auto_ontology.retrieval.text_to_sql.follow_up import HistoryTurn
 
 logger = logging.getLogger(__name__)
 
@@ -288,7 +291,7 @@ class PrewarmedWorker:
         prediction: bool | None = None,
         target_db: str | None = None,
         subject_token: str | None = None,
-        conversation_history: list[dict[str, str | None]] | None = None,
+        conversation_history: list[HistoryTurn] | None = None,
         evidence: str | None = None,
         user_id: str | None = None,
     ) -> None:

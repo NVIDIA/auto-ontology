@@ -20,7 +20,11 @@ import re
 from typing import Any
 
 from auto_ontology.documents.evidence import DOCUMENT
-from auto_ontology.documents.search import DocumentHit, retrieve_documents
+from auto_ontology.documents.search import (
+    DocumentHit,
+    ready_document_names,
+    retrieve_documents,
+)
 from auto_ontology.retrieval.evidence import Reference
 from auto_ontology.retrieval.text_to_sql.react import config
 from auto_ontology.retrieval.text_to_sql.react.context import (
@@ -31,11 +35,12 @@ from auto_ontology.retrieval.text_to_sql.react.information import _cut
 
 _PASSAGE = "document_passage"
 _NOTE = "document_note"
+_LIST = "document_list"
 
 #: Any spelling of the tags below inside a passage. A document is an untrusted
 #: file: a closing tag in it would let the rest read as something else, and an
 #: opening one would pass its own words off as another document's.
-_TAG = re.compile(rf"<(?=\s*/?\s*(?:{_PASSAGE}|{_NOTE})\b)", re.IGNORECASE)
+_TAG = re.compile(rf"<(?=\s*/?\s*(?:{_PASSAGE}|{_NOTE}|{_LIST})\b)", re.IGNORECASE)
 
 
 def _fence(tag: str, attributes: str, body: str, room: int) -> str:
@@ -60,8 +65,31 @@ def _reference(hit: DocumentHit) -> Reference:
     return Reference(DOCUMENT, hit.document_key, str(hit.ordinal), hit.content_hash)
 
 
+def _listing(ctx: ToolContext) -> str:
+    """The name of every document that can be searched, as many as fit."""
+    names = [" ".join(name.split()) for name in ready_document_names()]
+    ctx.document_retrieved = True
+    if not names:
+        return "There are no uploaded documents."
+    room = config.max_document_observation_chars() - 200
+    shown: list[str] = []
+    for name in names:
+        room -= len(name) + 3
+        if shown and room < 0:
+            break
+        shown.append(f"- {name}")
+    head = f"Uploaded documents ({len(names)}), by file name:\n"
+    listed = head + _fence(_LIST, "", "\n".join(shown), 10**9)
+    if rest := len(names) - len(shown):
+        listed += f"\n… {rest} more not shown."
+    return listed
+
+
 def documents(ctx: ToolContext, query: str) -> str:
     """The passages of the uploaded documents nearest *query*.
+
+    An empty *query* lists the documents instead, since no search can say which
+    ones there are.
 
     Sets ``ctx.document_retrieved`` once the search has returned, including when
     it found nothing, as a conversation search does. Only a passage that was
@@ -69,7 +97,7 @@ def documents(ctx: ToolContext, query: str) -> str:
     """
     query = (query or "").strip()
     if not query:
-        return "Error: say what to look for. A document search needs a query."
+        return _listing(ctx)
     found = retrieve_documents(query)
     ctx.document_retrieved = True
     if not found.passages and not found.note:

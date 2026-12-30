@@ -37,6 +37,9 @@ class ConversationTurn:
     question: str
     response: str
     sql_code: str | None = None
+    #: The document passages the answer cited, by label. What it took from them
+    #: may have changed since, so a follow-up must not repeat it as settled.
+    documents: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -60,6 +63,13 @@ def _is_context_assistant(row: dict) -> bool:
     return bool(content or row["sql_code"])
 
 
+def _cited_documents(row: dict) -> tuple[str, ...]:
+    """The labels of the passages *row* cites, each once."""
+    citations = row.get("document_citations") or []
+    labels = (str(citation.get("label") or "") for citation in citations)
+    return tuple(dict.fromkeys(label for label in labels if label))
+
+
 def _rows_to_history(rows: list[dict]) -> list[ConversationTurn]:
     turns: list[ConversationTurn] = []
     pending_question: str | None = None
@@ -75,6 +85,7 @@ def _rows_to_history(rows: list[dict]) -> list[ConversationTurn]:
                     question=pending_question[:_MAX_QUESTION_CHARS],
                     response=(row["content"] or "").strip()[:_MAX_RESPONSE_CHARS],
                     sql_code=(row["sql_code"] or "")[:_MAX_SQL_CHARS] or None,
+                    documents=_cited_documents(row),
                 )
             )
             pending_question = None
@@ -124,9 +135,15 @@ def prepare_conversation(
             if owner is None or owner["user_id"] != user_id:
                 raise ConversationAccessError(conversation_str)
 
+            # Read through to_jsonb so that a database whose frontend schema has
+            # no document_citations column yet reads as citing nothing. Only for
+            # answers: it converts the whole row, and a result row can be large.
             cur.execute(
                 f"""
-                SELECT role, content, sql_code, sql_response
+                SELECT role, content, sql_code, sql_response,
+                       CASE WHEN role = 'assistant' AND sql_response IS NULL
+                            THEN to_jsonb(messages) -> 'document_citations'
+                       END AS document_citations
                 FROM {FRONTEND_SCHEMA}.messages
                 WHERE conversation_id = %s
                 ORDER BY created_at ASC, id ASC

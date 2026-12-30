@@ -65,7 +65,12 @@ def _tool_thought(call: dict[str, Any]) -> str:
     if name == ToolName.RETRIEVE and args.get("purpose") == "conversation":
         return f"Looking through past conversations: {args.get('query', '')}"
     if name == ToolName.RETRIEVE and args.get("purpose") == "document":
-        return f"Looking through the documents: {args.get('query', '')}"
+        query = str(args.get("query") or "").strip()
+        return (
+            f"Looking through the documents: {query}"
+            if query
+            else "Listing the documents."
+        )
     if name == ToolName.RETRIEVE:
         return f"Searching for: {args.get('query', '')}"
     if name == ToolName.READ_TURN:

@@ -87,3 +87,23 @@ def test_one_large_turn_is_bounded() -> None:
 
     turn = history[0]
     assert len(turn.question) + len(turn.response) + len(turn.sql_code or "") <= 12_000
+
+
+def test_history_says_which_document_passages_an_answer_cited() -> None:
+    cited = _row("assistant", "Above $4.00.")
+    cited["document_citations"] = [
+        {"label": "policy.md, section Premium"},
+        {"label": "policy.md, section Premium"},
+        {"label": "notes.txt, passage 1"},
+    ]
+    rows = [
+        _row("user", "What is a premium title?"),
+        cited,
+        _row("user", "How many films?"),
+        _row("assistant", "1000"),
+    ]
+
+    first, second = _rows_to_history(rows)
+
+    assert first.documents == ("policy.md, section Premium", "notes.txt, passage 1")
+    assert second.documents == ()

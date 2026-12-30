@@ -198,6 +198,7 @@ const SourceLinks = ({
 						<Tag
 							key={`${citation.document_key}-${citation.ordinal}-${citation.content_hash}`}
 							outline
+							wrap
 							label={citation.label}
 							onClick={() => setOpened(citation)}
 						/>

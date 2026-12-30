@@ -15,7 +15,7 @@ import { useRuledTagIds } from '@/hooks/useRuledTagIds';
 // A tag carries a name, so it is capped and clipped rather than allowed to
 // grow: one oversized value would otherwise take over the whole tag list.
 const TAG_BASE =
-	'inline-flex h-6 min-w-0 max-w-[min(24rem,100%)] items-center overflow-hidden rounded-lg px-2';
+	'inline-flex min-w-0 max-w-[min(24rem,100%)] items-center overflow-hidden rounded-lg px-2';
 // Action-fill green on the tint, not the bright action green: that one reads at
 // about 2:1 on the light tint.
 const TAG_ACTION = 'bg-[var(--color-action-selected)] text-[var(--color-action-fill)]';
@@ -45,6 +45,8 @@ type TagStyleProps = {
 	selected?: boolean;
 	/** 12px text instead of 14px. */
 	small?: boolean;
+	/** Up to three lines instead of one, for names that differ only at their end. */
+	wrap?: boolean;
 	/** The tag's id: when a rule applies it, a lightning icon follows the label. */
 	tagId?: string;
 };
@@ -84,6 +86,7 @@ export const Tag = ({
 	muted = false,
 	outline = false,
 	small = false,
+	wrap = false,
 	selected = false,
 	onRemove,
 	tagId,
@@ -95,6 +98,7 @@ export const Tag = ({
 	const className = [
 		TAG_BASE,
 		small ? 'text-xs' : 'text-sm',
+		wrap ? 'min-h-6 text-left' : 'h-6',
 		selected
 			? TAG_SELECTED
 			: muted
@@ -119,7 +123,7 @@ export const Tag = ({
 	const style = accent ? accentStyle(color as string) : undefined;
 	const content = (
 		<>
-			<Text text={label} />
+			<Text text={label} lines={wrap ? 3 : 1} />
 			{ruled ? (
 				<>
 					<Icon

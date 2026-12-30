@@ -78,7 +78,7 @@ import threading
 import time
 import uuid
 from dataclasses import dataclass, field
-from typing import Any, Generator
+from typing import Any, Generator, TYPE_CHECKING
 from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Request
@@ -108,6 +108,9 @@ from auto_ontology.server.chat.worker import PrewarmedWorker, get_pool
 from auto_ontology.server.identity import resolve_internal_user
 from auto_ontology.utils.llm_invoke import get_llm_client, get_non_reasoning_llm_client
 from auto_ontology.server.responses import ChatCancelResponse
+
+if TYPE_CHECKING:
+    from auto_ontology.retrieval.text_to_sql.follow_up import HistoryTurn
 
 logger = logging.getLogger(__name__)
 
@@ -633,7 +636,7 @@ async def chat_completions(
         displaced.cancelled.set()
         _release(displaced)
 
-    conversation_history: list[dict[str, str | None]] = []
+    conversation_history: list[HistoryTurn] = []
     if request.conversation_id is not None and user_id is not None:
         try:
             prepared = await asyncio.to_thread(
@@ -661,6 +664,7 @@ async def chat_completions(
                 "question": turn.question,
                 "response": turn.response,
                 "sql_code": turn.sql_code,
+                "documents": list(turn.documents),
             }
             for turn in prepared.history
         ]

@@ -7,13 +7,15 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
+from typing import NotRequired, TypedDict
 
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import HumanMessage
 
 from auto_ontology.retrieval.text_to_sql.models import FollowUpResolutionModel
 from auto_ontology.retrieval.text_to_sql.prompts import (
+    FROM_DOCUMENTS,
     create_follow_up_resolution_prompt,
 )
 from auto_ontology.utils.llm_invoke import invoke_with_structured_output
@@ -21,7 +23,22 @@ from auto_ontology.utils.llm_invoke import invoke_with_structured_output
 logger = logging.getLogger(__name__)
 
 
-def _format_history(history: Sequence[Mapping[str, str | None]]) -> str:
+#: How many of a turn's document passages are named, and how much of each name.
+_MAX_DOCUMENTS = 5
+_MAX_LABEL_CHARS = 200
+
+
+class HistoryTurn(TypedDict):
+    """One earlier exchange of the conversation, as the resolver reads it."""
+
+    question: str | None
+    response: str | None
+    sql_code: NotRequired[str | None]
+    #: The document passages the answer cited, by label.
+    documents: NotRequired[list[str]]
+
+
+def _format_history(history: Sequence[HistoryTurn]) -> str:
     blocks: list[str] = []
     for index, turn in enumerate(history, start=1):
         sql = (turn.get("sql_code") or "").strip()
@@ -32,6 +49,13 @@ def _format_history(history: Sequence[Mapping[str, str | None]]) -> str:
         )
         if sql:
             block += f"\nFinal SQL: {sql}"
+        if documents := turn.get("documents"):
+            # A file name is the uploader's text, so it is kept to one line.
+            named = "; ".join(
+                " ".join(label.split())[:_MAX_LABEL_CHARS]
+                for label in documents[:_MAX_DOCUMENTS]
+            )
+            block += f"\n{FROM_DOCUMENTS}: {named}"
         blocks.append(block)
     return "\n\n".join(blocks)
 
@@ -39,7 +63,7 @@ def _format_history(history: Sequence[Mapping[str, str | None]]) -> str:
 def resolve_follow_up(
     *,
     question: str,
-    history: Sequence[Mapping[str, str | None]],
+    history: Sequence[HistoryTurn],
     llm: BaseChatModel | None,
 ) -> tuple[bool, str]:
     """Return ``(is_follow_up, processing_question)`` with safe fallback."""
@@ -50,6 +74,7 @@ def resolve_follow_up(
     prompt = create_follow_up_resolution_prompt(
         question=question,
         conversation_history=_format_history(history),
+        cites_documents=any(turn.get("documents") for turn in history),
     )
     try:
         result = invoke_with_structured_output(
@@ -71,4 +96,4 @@ def resolve_follow_up(
     return True, standalone or question
 
 
-__all__ = ["resolve_follow_up"]
+__all__ = ["HistoryTurn", "resolve_follow_up"]

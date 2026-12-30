@@ -30,7 +30,10 @@ const PassageBody = ({ citation }: { citation: DocumentCitation }) => {
 	if (!passage) return <p className="text-sm text-body">{FAILED}</p>;
 	if (passage.status === 'current') {
 		return (
-			<p className="text-sm whitespace-pre-wrap wrap-anywhere text-body">{passage.text}</p>
+			// Each paragraph runs in its own direction, for Hebrew and Arabic text.
+			<p className="text-start text-sm whitespace-pre-wrap wrap-anywhere text-body [unicode-bidi:plaintext]">
+				{passage.text}
+			</p>
 		);
 	}
 	return (
@@ -55,7 +58,7 @@ export const DocumentPassageModal = ({
 		<header className="flex items-center justify-between gap-2 border-b border-[var(--color-menu-divider)] bg-surface-default px-4 py-3">
 			<h2 className="flex min-w-0 items-center gap-2 text-sm font-semibold text-heading">
 				<Icon name={IconName.File} className="h-6 w-6 shrink-0 text-body" aria-hidden />
-				<span className="truncate">{citation?.label}</span>
+				<span className="wrap-anywhere">{citation?.label}</span>
 			</h2>
 			<Button
 				theme={ButtonTheme.Icon}

@@ -26,6 +26,7 @@ __all__ = [
     "DocumentAnswer",
     "DocumentHit",
     "has_ready_documents",
+    "ready_document_names",
     "retrieve_documents",
     "search_documents",
 ]
@@ -75,6 +76,14 @@ def retrieve_documents(query: str, k: int = 8) -> DocumentAnswer:
 def has_ready_documents() -> bool:
     """Whether there is any document to search."""
     return bool(_ready_documents())
+
+
+def ready_document_names() -> list[str]:
+    """The file names of the documents that can be searched, in order."""
+    return sorted(
+        (str(row["file_name"]) for row in _ready_documents().values()),
+        key=str.casefold,
+    )
 
 
 def search_documents(query: str, k: int = 10) -> list[DocumentHit]:
