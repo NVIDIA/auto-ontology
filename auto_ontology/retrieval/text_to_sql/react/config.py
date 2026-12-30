@@ -196,9 +196,9 @@ def citations_read_first() -> bool:
     and it is off whenever :func:`citations_recorded` is, since without
     ``cited`` there is nothing to check. A cited turn is supported when its
     text reached the model or a note line it read was taken from it; one seen
-    only by its question is not. The refusal names those turns, and the next
-    submission is accepted whatever it cites, so an answer is never held back
-    for good.
+    only in a clipped preview or by its question is not. The refusal names
+    those turns. This check allows the next submission regardless of its
+    citations; recorded-time limits still apply.
     """
     value = os.environ.get("TEXT_TO_SQL_REACT_CITATIONS_READ", "").strip().lower()
     return citations_recorded() and (value in _TRUTHY or not value)

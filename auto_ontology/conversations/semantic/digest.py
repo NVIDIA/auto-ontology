@@ -601,11 +601,9 @@ _CONDENSED = (
 def format_digests(digests: Sequence[Digest], limit: int) -> str:
     """*digests* as one observation of at most *limit* characters.
 
-    Over the limit, every note is shortened by the same share rather than the
-    late ones dropped: a question about how something ended needs the end as
-    much as one about how it began needs the start. When that would leave a
-    note under :data:`MIN_NOTE_CHARS`, the listing gives the headings alone,
-    as many as fit, and says so.
+    Reserve space for short notes before dividing the remaining room among
+    longer ones. A one-line correction matters just as much as the session it
+    corrects. Show only complete lines, or headings if none would fit.
     """
     if not digests:
         return (
@@ -620,14 +618,30 @@ def format_digests(digests: Sequence[Digest], limit: int) -> str:
     text = _join(heading, blocks)
     if len(text) <= limit:
         return text
-    fixed = len(heading) + sum(len(h) + 3 + len(_CUT) for h, _ in blocks)
-    notes = sum(len(n) for _, n in blocks)
-    room = (limit - fixed) / len(blocks)
-    if notes and room >= min(MIN_NOTE_CHARS, notes / len(blocks)):
-        share = (limit - fixed) / notes
-        cut = [n[: int(len(n) * share)].rsplit("\n", 1)[0] for _, n in blocks]
-        if any(cut):
-            return _join(heading, [(h, n + _CUT) for (h, _), n in zip(blocks, cut)])
+    room = limit - len(heading) - sum(len(h) + 3 for h, _ in blocks)
+    # Reserve the omission marker only for notes we actually shorten.
+    extra = sum(max(0, len(n) - MIN_NOTE_CHARS) for _, n in blocks)
+    spare = room - sum(
+        len(n) if len(n) <= MIN_NOTE_CHARS else MIN_NOTE_CHARS + len(_CUT)
+        for _, n in blocks
+    )
+    if extra and spare >= 0:
+        cut = []
+        # Carry unused space forward so even a series of long, single-line
+        # entries can show some complete events instead of only headings.
+        carry = 0
+        for h, note in blocks:
+            if len(note) > MIN_NOTE_CHARS:
+                share = (len(note) - MIN_NOTE_CHARS) * spare // extra
+                size = MIN_NOTE_CHARS + share + carry
+                if len(note) > size + len(_CUT):
+                    # A partial first line can turn a qualified claim into its opposite.
+                    end = note.rfind("\n", 0, size + 1)
+                    note = (note[:end] if end > 0 else "") + _CUT
+                carry = size + len(_CUT) - len(note)
+            cut.append((h, note))
+        if any(n != _CUT and n.strip() for _, n in cut):
+            return _join(heading, cut)
     return _headings_only(heading, [h for h, _ in blocks], limit)
 
 

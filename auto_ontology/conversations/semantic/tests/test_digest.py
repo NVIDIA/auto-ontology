@@ -82,6 +82,30 @@ def test_over_the_limit_every_note_is_shortened_not_the_last_dropped() -> None:
     assert text.count("[...]") == 2
 
 
+@pytest.mark.parametrize("short_first", [True, False])
+def test_short_session_keeps_its_qualification_beside_a_long_session(
+    short_first: bool,
+) -> None:
+    short = "[2] The change passed for new accounts only."
+    long = "\n".join(
+        f"[{i}] Reviewed the longer proposal in detail." for i in range(90)
+    )
+    notes = [short, long] if short_first else [long, short]
+    digests = [_digest(i * 10, note, session=i) for i, note in enumerate(notes)]
+    text = format_digests(digests, 900)
+    assert len(text) <= 900
+    assert short in text and long.splitlines()[0] in text
+    assert text.count("[...]") == 1
+    assert text.index("Session 1,") < text.index("Session 2,")
+
+
+def test_an_oversized_single_event_is_not_a_partial_claim() -> None:
+    event = "[4] Approved " + "details " * 100 + "only for testing."
+    text = format_digests([_digest(0, event)], 550)
+    assert len(text) <= 550
+    assert digest.HEADINGS_ONLY in text and "Approved" not in text
+
+
 def test_no_notes_says_to_search() -> None:
     assert "purpose=conversation" in format_digests([], 10_000)
 

@@ -88,7 +88,7 @@ def _fence(tag: str, attributes: str, body: str, room: int | None = None) -> str
 
 
 def _turn_block(hit: TurnHit) -> str:
-    """One turn in full: where it was said, what was asked, what was answered."""
+    """Search preview with both fields, each potentially shortened."""
     return _fence(
         "turn",
         _turn_attributes(hit),
@@ -402,7 +402,17 @@ def _remember(
         reference = Reference(TURNS, hit.conversation_id, str(hit.turn_index))
         ctx.shown.add(reference)
         whole = (hit.conversation_id, hit.turn_index) in full
-        if whole and _turn_block(hit) in rendered:
+        # The whole block can fit even when _clip shortened a field inside
+        # it. Compare normalized lengths, not the final glyph: a real turn
+        # can end in an ellipsis too.
+        if (
+            whole
+            and all(
+                len(" ".join((field or "").split())) <= _TURN_CHARS
+                for field in (hit.question, hit.answer)
+            )
+            and _turn_block(hit) in rendered
+        ):
             ctx.received.add(reference)
 
 
