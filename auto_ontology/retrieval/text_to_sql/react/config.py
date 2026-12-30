@@ -186,6 +186,18 @@ def grounding_probe_enabled() -> bool:
     return grounding_enabled() and _bool_env("TEXT_TO_SQL_REACT_GROUNDING_PROBE", False)
 
 
+def grounding_merge_evidence_enabled() -> bool:
+    """Whether grounding merges in the hints the question's evidence states.
+
+    On by default under :func:`grounding_enabled`: an episode with evidence
+    makes one more model call, which leads the block with the evidence's
+    hints and keeps only the catalog lines that agree with them.
+    ``TEXT_TO_SQL_REACT_GROUNDING_MERGE_EVIDENCE=false`` grounds the question
+    alone, as without evidence.
+    """
+    return _bool_env("TEXT_TO_SQL_REACT_GROUNDING_MERGE_EVIDENCE", True)
+
+
 def max_grounding_probe_columns() -> int:
     """Columns grounding may search for stored values, per episode."""
     return _int_env("TEXT_TO_SQL_REACT_MAX_GROUNDING_PROBE_COLUMNS", 8)

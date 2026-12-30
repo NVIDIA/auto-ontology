@@ -531,6 +531,8 @@ GROUNDING
 retrieve opens with a GROUNDING block: what each phrase of the question \
 resolved to in this database, each marked with what backs it. It is a starting \
 point, not an answer:
+- A line marked given is the question's evidence and outranks the others; \
+where the Tables line names tables, start from those.
 - certified, name and sample values lines are reliable; check an inferred, \
 description or probe line against the table it names before relying on it.
 - A phrase marked AMBIGUOUS has more than one candidate; settle which one the \

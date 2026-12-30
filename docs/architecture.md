@@ -334,6 +334,7 @@ The ReAct agent doesn't ask clarifying questions.
 | `TEXT_TO_SQL_REACT_SIBLING_COUNT_TIMEOUT_S` | 5 | Seconds one of those row counts may run |
 | `TEXT_TO_SQL_REACT_SIBLINGS` | on | `false` stops `retrieve` from showing near-copy tables and their row counts |
 | `TEXT_TO_SQL_REACT_GROUNDING` | off | `true` makes `retrieve` open with a GROUNDING block: the question's phrases (read by one model call per episode) and the column, stored value or definition each resolved to, the join keys between those tables, and the phrases that were ambiguous or unresolved |
+| `TEXT_TO_SQL_REACT_GROUNDING_MERGE_EVIDENCE` | on | With grounding on and evidence given, one more model call leads the block with the evidence's tables, join keys, mappings, values and domain knowledge (marked `given`) and keeps only the catalog lines that agree with them; `false` grounds the question alone |
 | `TEXT_TO_SQL_REACT_GROUNDING_PROBE` | off | With grounding on, `true` searches the candidate tables' text columns for a value phrase no profiled sample matched |
 | `TEXT_TO_SQL_REACT_MAX_GROUNDING_PROBE_COLUMNS` | 8 | Columns those value searches may read per question |
 | `TEXT_TO_SQL_REACT_GROUNDING_PROBE_TIMEOUT_S` | 5 | Seconds one of those value searches may run |

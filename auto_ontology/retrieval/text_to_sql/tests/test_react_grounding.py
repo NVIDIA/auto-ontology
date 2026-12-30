@@ -14,6 +14,8 @@ from auto_ontology.retrieval.text_to_sql.react import grounding, loop, prompts
 from auto_ontology.retrieval.text_to_sql.react import siblings
 from auto_ontology.retrieval.text_to_sql.react.context import ToolContext
 from auto_ontology.retrieval.text_to_sql.react.grounding import (
+    GivenLine,
+    MergedGrounding,
     QuestionPhrase,
     QuestionPhrases,
 )
@@ -536,6 +538,140 @@ def test_an_episode_that_writes_no_sql_is_not_grounded(extractor: Extractor) -> 
 
     assert grounding.HEADER not in text
     assert extractor.calls == 0
+
+
+# Evidence
+
+EVIDENCE = """Tables: SPACE_DETAIL, SPACE_USAGE
+
+Join keys:
+- SPACE_DETAIL.SPACE_USAGE_KEY = SPACE_USAGE.SPACE_USAGE_KEY
+
+Column mapping:
+- "Stata building": SPACE_DETAIL.BUILDING_KEY
+
+Domain knowledge:
+- "Stata building" is predicated by "TABLE.BUILDING_KEY = '32'"
+
+Sub-questions:
+1. Count the rooms."""
+
+
+class Merger(Extractor):
+    """Answers the phrase call as :class:`Extractor`, and the merge with *merged*."""
+
+    def __init__(self, merged: MergedGrounding | None):
+        super().__init__(PHRASES)
+        self.merged = merged
+        self.merges: list[list] = []
+
+    def __call__(self, llm: Any, messages: list, schema: type) -> Any:
+        if schema is MergedGrounding:
+            self.merges.append(messages)
+            return self.merged
+        return super().__call__(llm, messages, schema)
+
+
+MERGED = MergedGrounding(
+    keep=["t1", "P2", "P3", "X9"],
+    given=[
+        GivenLine(section="Tables", text="SPACE_DETAIL, SPACE_USAGE"),
+        GivenLine(
+            section="Join keys",
+            text="- SPACE_DETAIL.SPACE_USAGE_KEY = SPACE_USAGE.SPACE_USAGE_KEY",
+        ),
+        GivenLine(
+            section="Column mapping",
+            text='"Stata building": SPACE_DETAIL.BUILDING_KEY',
+        ),
+        GivenLine(
+            section="Domain knowledge",
+            text='"Stata building" is predicated by "TABLE.BUILDING_KEY = \'32\'"',
+        ),
+        GivenLine(section="Values", text='"Stata building": BUILDING_NAME = Stata'),
+    ],
+)
+
+
+def _merger(monkeypatch: pytest.MonkeyPatch, merged: MergedGrounding | None) -> Merger:
+    found = Merger(merged)
+    monkeypatch.setattr(grounding, "invoke_with_structured_output", found)
+    return found
+
+
+def test_the_evidence_leads_and_only_the_lines_kept_stay(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    merger = _merger(monkeypatch, MERGED)
+
+    block = _block(tool.retrieve(_ctx(evidence=EVIDENCE), "rooms"))
+
+    assert "Tables: SPACE_DETAIL, SPACE_USAGE\n" in block
+    assert (
+        "Join keys:\n  SPACE_DETAIL.SPACE_USAGE_KEY = SPACE_USAGE.SPACE_USAGE_KEY"
+        " [given]\nColumn mapping:"
+    ) in block
+    assert (
+        'Column mapping:\n  "Stata building": SPACE_DETAIL.BUILDING_KEY [given]\n'
+        '  "square footage": SPACE_DETAIL.ROOM_SQUARE_FOOTAGE [certified]'
+    ) in block
+    assert "\"RESEARCH CENTER\": SPACE_USAGE.SPACE_USAGE = 'RESEARCH CENTER'" in block
+    assert "TABLE.BUILDING_KEY = '32'\" [given]" in block
+    assert '"rooms"' not in block
+    assert "[value notes]" not in block
+    assert len(merger.merges) == 1
+    catalog = merger.merges[0][1].content.split("CATALOG:\n", 1)[1]
+    assert catalog.splitlines()[:3] == [
+        "T1: SPACE_DETAIL",
+        "T2: SPACE_USAGE",
+        "J1: SPACE_DETAIL.SPACE_USAGE_KEY = SPACE_USAGE.SPACE_USAGE_KEY",
+    ]
+
+
+def test_a_hint_not_in_the_evidence_is_dropped(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _merger(monkeypatch, MERGED)
+
+    block = _block(tool.retrieve(_ctx(evidence=EVIDENCE), "rooms"))
+
+    assert "BUILDING_NAME = Stata" not in block
+    assert "Sub-questions" not in block
+
+
+def test_a_table_the_evidence_names_bare_keeps_its_catalog_name() -> None:
+    found = grounding.Grounding(
+        tables=[("dw", "SPACE_USAGE")],
+        given=[("Tables", "SPACE_DETAIL, space_usage")],
+    )
+
+    full = grounding.render(found, set()).full
+
+    assert "Tables: SPACE_DETAIL, dw.SPACE_USAGE" in full
+
+
+def test_a_failed_merge_keeps_the_question_grounding(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _merger(monkeypatch, None)
+
+    block = _block(tool.retrieve(_ctx(evidence=EVIDENCE), "rooms"))
+
+    assert '"rooms": SPACE_DETAIL [inferred]' in block
+    assert "[given]" not in block
+
+
+def test_no_merge_without_evidence_or_with_the_flag_off(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    merger = _merger(monkeypatch, MERGED)
+    tool.retrieve(_ctx(), "rooms")
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_GROUNDING_MERGE_EVIDENCE", "false")
+
+    block = _block(tool.retrieve(_ctx(evidence=EVIDENCE), "rooms"))
+
+    assert merger.merges == []
+    assert '"rooms": SPACE_DETAIL [inferred]' in block
 
 
 # Prompts

@@ -1373,10 +1373,25 @@ def _resolve_value(
 
 
 def _ground(ctx: ToolContext) -> grounding.Grounding:
-    """Resolve the question's phrases against the catalog; once per episode."""
+    """Resolve the question's phrases against the catalog; once per episode.
+
+    Where the question comes with evidence, that is merged in
+    (:func:`grounding.merge_evidence`), so its hints lead and the catalog
+    lines it contradicts are dropped.
+    """
+    found = _ground_phrases(ctx)
+    if not config.grounding_merge_evidence_enabled():
+        return found
+    return grounding.merge_evidence(
+        ctx.prediction_llm, ctx.question, ctx.evidence, found
+    )
+
+
+def _ground_phrases(ctx: ToolContext) -> grounding.Grounding:
+    """What the question's own phrases resolve to in the catalog."""
     phrases = grounding.extract_phrases(ctx.prediction_llm, ctx.question)
     if not phrases:
-        return grounding.Grounding()
+        return grounding.Grounding(dialect=_dialect(ctx, ctx.database_name))
     searched = [(p, *_phrase_hits(ctx, p.phrase)) for p in phrases]
     targets = [_hit_targets(ctx, hits) for _, hits, _ in searched]
     ids = list(
