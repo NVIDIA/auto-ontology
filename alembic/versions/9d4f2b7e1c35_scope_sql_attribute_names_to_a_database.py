@@ -14,7 +14,7 @@ Existing attributes get the database of the tables their SQL reads, when that
 is one database; existing statements keep a NULL database and stay shared.
 
 Revision ID: 9d4f2b7e1c35
-Revises: 4e8b1f0c6a27
+Revises: a6c1e9d4f203
 Create Date: 2026-12-30 15:00:00.000000
 
 """
@@ -27,7 +27,7 @@ import sqlalchemy as sa
 
 # revision identifiers, used by Alembic.
 revision: str = "9d4f2b7e1c35"
-down_revision: Union[str, Sequence[str], None] = "4e8b1f0c6a27"
+down_revision: Union[str, Sequence[str], None] = "a6c1e9d4f203"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 
