@@ -473,6 +473,89 @@ def test_pass_through_cte_transformed_join_column_is_not_profiled(
     assert _fanouts(sql, profiles) == []
 
 
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "WITH p(supplier_id, id) AS (SELECT id, supplier_id FROM asn) "
+        "SELECT SUM(s.rate) FROM suppliers s JOIN p ON p.id = s.id",
+        "SELECT SUM(s.rate) FROM suppliers s JOIN "
+        "(SELECT id, supplier_id FROM asn) AS p(supplier_id, id) ON p.id = s.id",
+    ],
+)
+def test_positional_column_aliases_use_underlying_base_columns(
+    profiles: dict[str, KeyProfile], sql: str
+) -> None:
+    assert [(f.detail, f.detail_alias, f.key) for f in _fanouts(sql, profiles)] == [
+        ("asn", "p", "id")
+    ]
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "WITH p(supplier_id, id) AS (SELECT id, supplier_id FROM asn) "
+        "SELECT SUM(s.rate) FROM suppliers s JOIN p ON p.supplier_id = s.id",
+        "SELECT SUM(s.rate) FROM suppliers s JOIN "
+        "(SELECT id, supplier_id FROM asn) AS p(supplier_id, id) "
+        "ON p.supplier_id = s.id",
+    ],
+)
+def test_positional_column_aliases_can_expose_the_unique_base_column(
+    profiles: dict[str, KeyProfile], sql: str
+) -> None:
+    assert _fanouts(sql, profiles) == []
+
+
+def test_star_with_positional_aliases_maps_underlying_columns(
+    profiles: dict[str, KeyProfile],
+) -> None:
+    sql = (
+        "WITH q AS (SELECT id, supplier_id FROM asn), "
+        "p(supplier_id, id) AS (SELECT * FROM q) "
+        "SELECT SUM(s.rate) FROM suppliers s JOIN p ON p.id = s.id"
+    )
+
+    assert [(f.detail, f.detail_alias, f.key) for f in _fanouts(sql, profiles)] == [
+        ("asn", "p", "id")
+    ]
+
+
+def test_modified_star_is_not_a_pass_through(
+    profiles: dict[str, KeyProfile],
+) -> None:
+    sql = (
+        "WITH p AS (SELECT * REPLACE (id AS supplier_id) FROM asn) "
+        "SELECT SUM(s.rate) FROM suppliers s JOIN p ON p.supplier_id = s.id"
+    )
+
+    assert _fanouts(sql, profiles) == []
+
+
+def test_outer_predicate_keeps_inner_unique_filter(
+    profiles: dict[str, KeyProfile],
+) -> None:
+    sql = (
+        "WITH p AS (SELECT id, supplier_id, qty FROM asn WHERE id = 2) "
+        "SELECT SUM(s.rate) FROM suppliers s JOIN p ON p.supplier_id = s.id "
+        "WHERE p.id = (SELECT p.qty)"
+    )
+
+    assert _fanouts(sql, profiles) == []
+
+
+def test_nested_outer_predicate_keeps_inner_unique_filter(
+    profiles: dict[str, KeyProfile],
+) -> None:
+    sql = (
+        "WITH q AS (SELECT id, supplier_id, qty FROM asn WHERE id = 2), "
+        "p AS (SELECT id, supplier_id, qty FROM q WHERE id = "
+        "(SELECT MAX(qq.qty) FROM asn qq WHERE qq.id = q.id)) "
+        "SELECT SUM(s.rate) FROM suppliers s JOIN p ON p.supplier_id = s.id"
+    )
+
+    assert _fanouts(sql, profiles) == []
+
+
 # -- accepted: owner-grain and pre-aggregated queries ------------------------
 
 

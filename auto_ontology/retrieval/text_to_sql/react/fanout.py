@@ -88,8 +88,9 @@ class KeyProfile:
 
 # (table name, schema or None) -> the table's profile, None when unknown.
 ProfileLookup = Callable[[str, str | None], KeyProfile | None]
-# source -> column set to one value -> the source's own columns that value reads.
-_Fixed = dict[str, dict[str, frozenset[str]]]
+# source -> column set to one value -> the sets of the source's own columns
+# that each constraining value reads.
+_Fixed = dict[str, dict[str, set[frozenset[str]]]]
 
 
 class _Columns(Protocol):
@@ -133,7 +134,7 @@ class _Source:
     # table is exposed directly, so visible and base column names match.
     column_map: dict[str, str | None] | None = None
     # Conditions from a pass-through CTE/subquery, keyed by base column name.
-    fixed: dict[str, frozenset[str]] = field(default_factory=dict)
+    fixed: dict[str, set[frozenset[str]]] = field(default_factory=dict)
 
 
 def find_fanouts(
@@ -170,7 +171,7 @@ class _ScopeCheck:
         profile: ProfileLookup,
         *,
         _resolved_sources: dict[str, _Source] | None = None,
-    ):
+    ) -> None:
         self.select = scope.expression
         self.scope = scope
         self.catalog = catalog
@@ -335,7 +336,7 @@ class _ScopeCheck:
                 continue
             reads = self._value_reads(_unparen(value), alias)
             if reads is not None:
-                fixed[alias][column.name.lower()] = reads
+                fixed[alias].setdefault(column.name.lower(), set()).add(reads)
                 return
 
     def _value_reads(self, value: exp.Expression, alias: str) -> frozenset[str] | None:
@@ -414,17 +415,26 @@ class _ScopeCheck:
         if grouped & profile.unique or (profile.pk and set(profile.pk) <= grouped):
             # One row of it per group: grouping by its key undoes the repeat.
             return None
-        fixed = dict(source.fixed)
-        for column, reads in {
+        fixed: dict[str, set[frozenset[str]]] = {
+            column: set(constraints) for column, constraints in source.fixed.items()
+        }
+        for column, constraints in {
             **self.fixed[alias],
             **(filtered or {}),
         }.items():
             base_column = _mapped_column(source, column)
-            base_reads = _mapped_columns(source, reads)
-            if base_column is not None and base_reads is not None:
-                fixed[base_column] = base_reads
+            if base_column is None:
+                continue
+            for reads in constraints:
+                base_reads = _mapped_columns(source, reads)
+                if base_reads is not None:
+                    fixed.setdefault(base_column, set()).add(base_reads)
         # The join column is one value per key, so a value read through it is.
-        pinned = {column for column, reads in fixed.items() if reads <= {base_key}}
+        pinned = {
+            column
+            for column, constraints in fixed.items()
+            if any(reads <= {base_key} for reads in constraints)
+        }
         if pinned & profile.unique or (
             profile.pk and set(profile.pk) <= pinned | {base_key}
         ):
@@ -454,14 +464,26 @@ def _mapped_columns(
 
 
 def _is_star(projection: exp.Expression, alias: str) -> bool:
-    """Whether *projection* is a ``*`` or ``alias.*`` pass-through projection."""
+    """Whether *projection* is a plain ``*`` or ``alias.*`` pass-through."""
     if isinstance(projection, exp.Star):
-        return True
-    return (
+        star = projection
+    elif (
         isinstance(projection, exp.Column)
         and isinstance(projection.this, exp.Star)
         and (not projection.table or projection.table.lower() == alias.lower())
-    )
+    ):
+        star = projection.this
+    else:
+        return False
+    return not any(star.args.values())
+
+
+def _base_columns(source: _Source, catalog: _Columns) -> list[str | None] | None:
+    """Base columns exposed by *source*, in projection order."""
+    if source.column_map is not None:
+        return list(source.column_map.values())
+    columns = catalog.columns(source.name, source.schema)
+    return [column.lower() for column in columns] if columns is not None else None
 
 
 def _resolve_source(
@@ -513,15 +535,26 @@ def _resolve_source(
         return opaque
 
     projections = select.expressions
+    outer_names = [name.lower() for name in source.outer_columns]
     if any(_is_star(p, inner_alias) for p in projections):
         if len(projections) != 1 or not _is_star(projections[0], inner_alias):
             return opaque
-        column_map = inner.column_map
+        if not outer_names:
+            column_map = inner.column_map
+        else:
+            base_columns = _base_columns(inner, catalog)
+            if base_columns is None or len(base_columns) != len(outer_names):
+                return opaque
+            column_map = dict(zip(outer_names, base_columns, strict=True))
     else:
+        if outer_names and len(outer_names) != len(projections):
+            return opaque
         mapping: dict[str, str | None] = {}
-        for projection in projections:
+        for position, projection in enumerate(projections):
             value = projection.this if isinstance(projection, exp.Alias) else projection
-            if isinstance(projection, exp.Alias):
+            if outer_names:
+                out_name = outer_names[position]
+            elif isinstance(projection, exp.Alias):
                 out_name = projection.alias.lower()
             elif isinstance(value, exp.Column):
                 out_name = value.name.lower()
@@ -555,12 +588,17 @@ def _resolve_source(
         },
     )
     inner_check._read_joins()
-    fixed = dict(inner.fixed)
-    for column, reads in inner_check.fixed.get(inner_alias.lower(), {}).items():
+    fixed: dict[str, set[frozenset[str]]] = {
+        column: set(constraints) for column, constraints in inner.fixed.items()
+    }
+    for column, constraints in inner_check.fixed.get(inner_alias.lower(), {}).items():
         base_column = _mapped_column(inner, column)
-        base_reads = _mapped_columns(inner, reads)
-        if base_column is not None and base_reads is not None:
-            fixed[base_column] = base_reads
+        if base_column is None:
+            continue
+        for reads in constraints:
+            base_reads = _mapped_columns(inner, reads)
+            if base_reads is not None:
+                fixed.setdefault(base_column, set()).add(base_reads)
     return _Source(
         inner.name,
         inner.schema,
