@@ -683,6 +683,18 @@ def test_embed_settings_are_read_when_asked_for_not_when_the_module_loads(
     assert params.api_key == "a-key"
 
 
+def _install_litellm_embed(
+    monkeypatch: pytest.MonkeyPatch, handler: Callable[..., dict[str, Any]]
+) -> None:
+    monkeypatch.setenv("EMBED_PROVIDER", "litellm")
+    monkeypatch.setattr(embedding, "provider", lambda _prefix: "litellm")
+    monkeypatch.setitem(
+        sys.modules,
+        "litellm",
+        type("Litellm", (), {"embedding": staticmethod(handler)}),
+    )
+
+
 def test_litellm_embed_uses_the_provider_sdk(monkeypatch: pytest.MonkeyPatch) -> None:
     captured: dict[str, Any] = {}
 
@@ -695,17 +707,7 @@ def test_litellm_embed_uses_the_provider_sdk(monkeypatch: pytest.MonkeyPatch) ->
             ]
         }
 
-    monkeypatch.setenv("EMBED_PROVIDER", "litellm")
-    monkeypatch.setattr(
-        embedding,
-        "provider",
-        lambda _prefix: "litellm",
-    )
-    monkeypatch.setitem(
-        sys.modules,
-        "litellm",
-        type("Litellm", (), {"embedding": staticmethod(_embedding)}),
-    )
+    _install_litellm_embed(monkeypatch, _embedding)
 
     vectors = embed_texts(
         ["alpha", "beta"],
@@ -716,4 +718,134 @@ def test_litellm_embed_uses_the_provider_sdk(monkeypatch: pytest.MonkeyPatch) ->
     assert captured["model"] == "openai/text-embedding-3-small"
     assert captured["input"] == ["alpha", "beta"]
     assert captured["api_key"] == "sk-test"
+    assert captured["max_retries"] == embedding._REQUEST_RETRIES
+    assert "input_type" not in captured
+    assert "task_type" not in captured
     assert vectors == [[0.1, 0.0], [0.2, 0.3]]
+
+
+@pytest.mark.parametrize(
+    ("model_name", "input_type", "expected"),
+    [
+        (
+            "cohere/embed-english-v3.0",
+            "passage",
+            {"input_type": "search_document"},
+        ),
+        ("cohere/embed-english-v3.0", "query", {"input_type": "search_query"}),
+        ("nvidia_nim/nvidia/nv-embedqa-e5-v5", "query", {"input_type": "query"}),
+        ("voyage/voyage-3", "passage", {"input_type": "document"}),
+        (
+            "gemini/gemini-embedding-001",
+            "query",
+            {"task_type": "RETRIEVAL_QUERY"},
+        ),
+        (
+            "vertex_ai/text-embedding-005",
+            "passage",
+            {"task_type": "RETRIEVAL_DOCUMENT"},
+        ),
+    ],
+)
+def test_litellm_embed_maps_query_and_passage_tasks(
+    monkeypatch: pytest.MonkeyPatch,
+    model_name: str,
+    input_type: str,
+    expected: dict[str, str],
+) -> None:
+    captured: dict[str, Any] = {}
+
+    def _embedding(**kwargs: Any) -> dict[str, Any]:
+        captured.update(kwargs)
+        return {"data": [{"index": 0, "embedding": [0.1, 0.2]}]}
+
+    _install_litellm_embed(monkeypatch, _embedding)
+    embed_texts(["alpha"], _params(model_name=model_name), input_type)  # type: ignore[arg-type]
+    for key, value in expected.items():
+        assert captured[key] == value
+
+
+def test_litellm_embed_honors_the_configured_batch_size(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: list[list[str]] = []
+
+    def _embedding(**kwargs: Any) -> dict[str, Any]:
+        texts = list(kwargs["input"])
+        seen.append(texts)
+        return {
+            "data": [
+                {"index": i, "embedding": [float(len(text)), float(i)]}
+                for i, text in enumerate(texts)
+            ]
+        }
+
+    _install_litellm_embed(monkeypatch, _embedding)
+    texts = ["a", "bb", "ccc", "dddd", "eeeee"]
+    vectors = embed_texts(
+        texts,
+        _params(
+            model_name="openai/text-embedding-3-small",
+            inference_batch_size=2,
+        ),
+        "passage",
+    )
+
+    assert vectors == [
+        [1.0, 0.0],
+        [2.0, 1.0],
+        [3.0, 0.0],
+        [4.0, 1.0],
+        [5.0, 0.0],
+    ]
+    assert sorted(len(batch) for batch in seen) == [1, 2, 2]
+
+
+def test_litellm_embed_rejects_a_short_or_duplicated_response(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def _short(**_kwargs: Any) -> dict[str, Any]:
+        return {"data": [{"index": 0, "embedding": [0.1]}]}
+
+    _install_litellm_embed(monkeypatch, _short)
+    with pytest.raises(RuntimeError, match="1 vector"):
+        embed_texts(
+            ["a", "b"],
+            _params(model_name="openai/text-embedding-3-small"),
+            "passage",
+        )
+
+    def _duplicated(**_kwargs: Any) -> dict[str, Any]:
+        return {
+            "data": [
+                {"index": 0, "embedding": [0.1]},
+                {"index": 0, "embedding": [0.2]},
+            ]
+        }
+
+    _install_litellm_embed(monkeypatch, _duplicated)
+    with pytest.raises(RuntimeError, match="2 vector"):
+        embed_texts(
+            ["a", "b"],
+            _params(model_name="openai/text-embedding-3-small"),
+            "passage",
+        )
+
+
+def test_litellm_embed_honors_the_caller_retry_budget(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured: dict[str, Any] = {}
+
+    def _embedding(**kwargs: Any) -> dict[str, Any]:
+        captured.update(kwargs)
+        return {"data": [{"index": 0, "embedding": [0.1]}]}
+
+    _install_litellm_embed(monkeypatch, _embedding)
+    embed_texts(
+        ["a"],
+        _params(model_name="openai/text-embedding-3-small"),
+        "query",
+        retries=0,
+    )
+    assert captured["max_retries"] == 0

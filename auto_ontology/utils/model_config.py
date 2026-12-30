@@ -77,10 +77,14 @@ def provider(prefix: str) -> str:
     role through LiteLLM.
     """
     return (
-        os.environ.get(f"{prefix}_PROVIDER", "")
-        or os.environ.get("LLM_PROVIDER", "")
-        or "nvidia"
-    ).strip().lower()
+        (
+            os.environ.get(f"{prefix}_PROVIDER", "")
+            or os.environ.get("LLM_PROVIDER", "")
+            or "nvidia"
+        )
+        .strip()
+        .lower()
+    )
 
 
 def credentials_ready(prefix: str) -> bool:

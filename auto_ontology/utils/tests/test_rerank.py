@@ -172,4 +172,32 @@ def test_litellm_rerank_orders_hits_by_relevance(
     assert captured["model"] == "cohere/rerank-english-v3.0"
     assert captured["query"] == "fruit"
     assert captured["documents"] == ["apples", "bananas", "cherries"]
+    assert "api_base" not in captured
     assert [hit["id"] for hit in ranked] == ["c", "a", "b"]
+
+
+def test_litellm_rerank_forwards_the_configured_gateway(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured: dict[str, Any] = {}
+
+    def _rerank(**kwargs: Any) -> dict[str, Any]:
+        captured.update(kwargs)
+        return {"results": [{"index": 0, "relevance_score": 0.5}]}
+
+    monkeypatch.setattr(rerank, "provider", lambda _prefix: "litellm")
+    monkeypatch.setitem(
+        sys.modules,
+        "litellm",
+        types.SimpleNamespace(rerank=_rerank),
+    )
+
+    rerank_hits(
+        "fruit",
+        _HITS[:1],
+        rerank_invoke_url="https://gateway.example/v1/rerank",
+        model_name="cohere/rerank-english-v3.0",
+        api_key="sk-test",
+    )
+
+    assert captured["api_base"] == "https://gateway.example/v1/rerank"

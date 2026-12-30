@@ -66,7 +66,11 @@ def _scores(
         }
         if api_key:
             kwargs["api_key"] = api_key
-        if url and not url.endswith(("/rerank", "/ranking", "/reranking")):
+        # LiteLLM builds the provider rerank route from the gateway base.
+        # Pass the configured endpoint through; do not apply NVIDIA's
+        # ``/rerank`` / ``/ranking`` rewrite, which would hide every URL
+        # that already includes one of those suffixes.
+        if url:
             kwargs["api_base"] = url.rstrip("/")
         response = litellm.rerank(**kwargs)
         results = (
@@ -86,6 +90,7 @@ def _scores(
                 scores[index] = float(score)
         return scores
 
+    url = _ranking_url(url)
     v1 = url.endswith("/rerank")
     if v1:
         payload: dict[str, Any] = {
@@ -144,7 +149,7 @@ def rerank_hits(
     scores = _scores(
         query,
         [str(hit.get(text_key) or "") for hit in hits],
-        url=_ranking_url(rerank_invoke_url),
+        url=rerank_invoke_url,
         model_name=model_name,
         api_key=api_key,
     )
