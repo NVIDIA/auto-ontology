@@ -555,7 +555,7 @@ def _resolve_source(
         },
     )
     inner_check._read_joins()
-    fixed: dict[str, frozenset[str]] = {}
+    fixed = dict(inner.fixed)
     for column, reads in inner_check.fixed.get(inner_alias.lower(), {}).items():
         base_column = _mapped_column(inner, column)
         base_reads = _mapped_columns(inner, reads)

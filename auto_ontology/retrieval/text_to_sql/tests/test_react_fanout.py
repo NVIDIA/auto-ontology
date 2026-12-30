@@ -450,6 +450,18 @@ def test_pass_through_cte_inner_unique_filter_spares_the_repeat(
     assert _fanouts(sql, profiles) == []
 
 
+def test_nested_pass_through_cte_keeps_inner_unique_filter(
+    profiles: dict[str, KeyProfile],
+) -> None:
+    sql = (
+        "WITH q AS (SELECT supplier_id, qty FROM asn WHERE id = 2), "
+        "p AS (SELECT * FROM q) "
+        "SELECT SUM(s.rate) FROM suppliers s JOIN p ON p.supplier_id = s.id"
+    )
+
+    assert _fanouts(sql, profiles) == []
+
+
 def test_pass_through_cte_transformed_join_column_is_not_profiled(
     profiles: dict[str, KeyProfile],
 ) -> None:
