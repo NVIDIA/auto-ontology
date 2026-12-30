@@ -1239,6 +1239,19 @@ def test_wide_tables_show_matched_key_and_reference_columns(
     assert "… 2 more columns not shown" in text
 
 
+def test_a_block_is_shortened_so_the_short_forms_after_it_still_fit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_MAX_OBSERVATION_CHARS", "100")
+    first, second = "A" * 90, "B" * 90
+    shorter = {first: "a" * 10, second: "b" * 10}
+
+    text, kept = tool._cap([first, second], shorter)
+
+    assert kept == {first: "a" * 10, second: "b" * 10}
+    assert text == "a" * 10 + "\n\n" + "b" * 10
+
+
 def test_output_is_capped(calls: dict, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("TEXT_TO_SQL_REACT_MAX_OBSERVATION_CHARS", "200")
     text = tool.retrieve(_ctx(), "how is revenue calculated")

@@ -643,6 +643,52 @@ def test_a_column_the_evidence_names_shows_its_stored_values() -> None:
     ]
 
 
+def test_a_column_the_evidence_only_selects_shows_no_values() -> None:
+    ctx = _ctx(
+        evidence='Column mapping:\n- "usage": SPACE_USAGE.SPACE_USAGE\n'
+        "Join keys:\n- SPACE_DETAIL.BUILDING_NAME = SPACE_USAGE.SPACE_USAGE"
+    )
+
+    found = tool._found_grounding(ctx, tool._Found([DETAIL, USAGE], [], []))
+
+    assert found.resolutions == []
+
+
+def test_a_column_the_evidence_compares_with_a_value_shows_its_values() -> None:
+    ctx = _ctx(
+        evidence="Domain knowledge:\n- \"Building 7\": TABLE.BUILDING_NAME = '7'"
+    )
+
+    found = tool._found_grounding(ctx, tool._Found([DETAIL], [], []))
+
+    assert [r.line() for r in found.resolutions] == [
+        "\"BUILDING_NAME\": SPACE_DETAIL.BUILDING_NAME (values: 'Building 10', "
+        "'Building 7') [sample values]"
+    ]
+
+
+def test_the_tables_the_evidence_names_lead_the_first_call(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _merger(monkeypatch, MERGED)
+    rows = {"space_detail": "t-detail", "space_usage": "t-usage"}
+    monkeypatch.setattr(
+        tool,
+        "fetch_global_search",
+        lambda tokens, types, **_: (
+            [{"id": rows[tokens[0]], "label": "Table", "name": tokens[0].upper()}]
+            if "Table" in types and tokens[0] in rows
+            else []
+        ),
+    )
+
+    text = tool.retrieve(_ctx(evidence=EVIDENCE), "rooms")
+
+    usage = text.index("TABLE SPACE_USAGE")
+    assert text.index("TABLE SPACE_DETAIL") < usage
+    assert "SPACE_USAGE varchar" in text[usage:] or "SPACE_USAGE TEXT" in text[usage:]
+
+
 def test_a_hint_not_in_the_evidence_is_dropped(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

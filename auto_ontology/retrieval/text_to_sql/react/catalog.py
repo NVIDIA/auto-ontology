@@ -1156,12 +1156,24 @@ def _cap(
         else:
             unnamed += 1
 
-    for block in blocks:
+    # Room the short forms of the blocks still to come need, so one block shown
+    # in full cannot leave the ones after it no room even for a short form.
+    reserve: list[int] = []
+    owed = 0
+    for block in reversed(blocks):
+        reserve.append(owed)
+        if block in shorter:
+            owed += len(shorter[block]) + 2
+    reserve.reverse()
+
+    for index, block in enumerate(blocks):
         if block in seen:
             continue
         seen.add(block)
         shown = block
-        if used + len(block) + 2 > limit:
+        if used + len(block) + 2 > limit or (
+            block in shorter and used + len(block) + 2 + reserve[index] > limit
+        ):
             shown = shorter.get(block, "")
             if not shown or used + len(shown) + 2 > limit:
                 miss(block)
@@ -1385,6 +1397,16 @@ _FOUND_VALUES = 5
 _FOUND_DEFINITION_CHARS = 300
 
 
+_EVIDENCE_TABLES_RE = re.compile(r"^\s*Tables:\s*(.+)$", re.M | re.I)
+_MAPPING_RE = re.compile(r'^\s*(?:-\s*)?"([^"]+)"\s*:\s*(.+)$', re.M)
+_COLUMN_REF_RE = re.compile(r"\b(?:[A-Za-z_]\w*\.)+([A-Za-z_]\w*)")
+#: A column compared with a value; ``A.X = B.Y`` is a join, not a filter.
+_CONDITION = (
+    r"\b{}\s*(?:(?:=|<>|!=|<=|>=|<|>)\s*(?![\s=>]|[A-Za-z_]\w*\.[A-Za-z_])"
+    r"|(?:NOT\s+)?(?:IN|LIKE|BETWEEN)\b|IS\b)"
+)
+
+
 def _evidence_columns(table: dict, evidence: str) -> list[dict]:
     """The columns of *table* the evidence names, as a word."""
     words = set(re.findall(r"[a-z_][a-z0-9_]*", evidence.lower()))
@@ -1395,16 +1417,70 @@ def _evidence_columns(table: dict, evidence: str) -> list[dict]:
     ]
 
 
+def _filter_columns(table: dict, evidence: str) -> list[dict]:
+    """The columns of *table* the evidence filters on, whose stored values matter.
+
+    A column counts when the evidence compares it with a value, or maps to it a
+    phrase that reads as a value — one with a capital or a digit, such as
+    "Mathematics" or "Course 18" — and when it holds text or carries notes. The
+    values of a column that is only selected, summed or joined on spell out
+    nothing the query needs, and a short sample of one reads as its whole range.
+    """
+    mapped = {
+        name.lower()
+        for phrase, target in _MAPPING_RE.findall(evidence)
+        if phrase != phrase.lower() or any(ch.isdigit() for ch in phrase)
+        for name in _COLUMN_REF_RE.findall(target)
+    }
+
+    def filtered(name: str) -> bool:
+        if name.lower() in mapped:
+            return True
+        return re.search(_CONDITION.format(re.escape(name)), evidence, re.I) is not None
+
+    return [
+        c
+        for c in _evidence_columns(table, evidence)
+        if filtered(str(c.get("name")))
+        and (
+            grounding.notes_text(c)
+            or not c.get("data_type")
+            or is_string_type(str(c.get("data_type")))
+        )
+    ]
+
+
+def _evidence_table_ids(ctx: ToolContext) -> list[str]:
+    """The tables the evidence's ``Tables:`` line names, found by exact name."""
+    line = _EVIDENCE_TABLES_RE.search(ctx.evidence or "")
+    if not line:
+        return []
+    schema_ids = (
+        fetch_schema_ids_for_database(ctx.database_name) if ctx.database_name else []
+    )
+    ids: list[str] = []
+    for raw in line.group(1).split(","):
+        name = raw.strip().strip("`\"'").split(".")[-1].lower()
+        if not name:
+            continue
+        for row in _names_found(
+            [name], {Labels.TABLE}, schema_ids, include_description=False
+        ):
+            if str(row.get("name") or "").lower() == name and str(row["id"]) not in ids:
+                ids.append(str(row["id"]))
+    return ids
+
+
 def _found_grounding(ctx: ToolContext, found: _Found | None) -> grounding.Grounding:
     """*found* as GROUNDING lines: its tables, join routes, definitions, and the
-    stored values of the columns the evidence names."""
+    stored values of the columns the evidence filters on."""
     dialect = _dialect(ctx, ctx.database_name)
     if found is None:
         return grounding.Grounding(dialect=dialect)
     resolutions: list[grounding.Resolution] = []
     for table in found.tables:
         name = grounding.qualified(table)
-        for column in _evidence_columns(table, ctx.evidence or ""):
+        for column in _filter_columns(table, ctx.evidence or ""):
             values = column.get("sample_values")
             if isinstance(values, str):
                 values = [values]
@@ -1546,6 +1622,25 @@ def _ground_phrases(ctx: ToolContext) -> grounding.Grounding:
     )
 
 
+def _grounds(ctx: ToolContext) -> bool:
+    """Whether ``retrieve`` opens with a GROUNDING block in this episode."""
+    return bool(
+        config.grounding_enabled()
+        and ctx.calculation_answers
+        and (ctx.question or "").strip()
+    )
+
+
+def _grounds_on_evidence(ctx: ToolContext) -> bool:
+    """Whether this call builds the episode's grounding from its evidence."""
+    return (
+        ctx.grounding is None
+        and _grounds(ctx)
+        and config.grounding_merge_evidence_enabled()
+        and bool((ctx.evidence or "").strip())
+    )
+
+
 def _grounding_block(
     ctx: ToolContext, query: str, found: _Found | None = None
 ) -> _GroundingBlock | None:
@@ -1553,11 +1648,7 @@ def _grounding_block(
 
     Built on the first call, from what that call's search *found*.
     """
-    if not (
-        config.grounding_enabled()
-        and ctx.calculation_answers
-        and (ctx.question or "").strip()
-    ):
+    if not _grounds(ctx):
         return None
     if ctx.grounding is None:
         try:
@@ -1591,6 +1682,11 @@ def retrieve(ctx: ToolContext, query: str, kinds: list[str] | None = None) -> st
     )
 
     table_ids, matched = _resolve_tables(ctx, hits)
+    # The tables the evidence names lead the first call, ahead of what the
+    # search ranked higher: otherwise the limit leaves them "also found" and
+    # the model spends a call on each.
+    given_ids = _evidence_table_ids(ctx) if _grounds_on_evidence(ctx) else []
+    table_ids = given_ids + [tid for tid in table_ids if tid not in given_ids]
     new_ids = [tid for tid in table_ids if tid not in ctx.seen_tables]
     # Filtered before the limit, so a table from another database never takes
     # the place of one from this database.
@@ -1606,6 +1702,12 @@ def retrieve(ctx: ToolContext, query: str, kinds: list[str] | None = None) -> st
     ).items():
         if str(table_id) in fetched:
             fetched[str(table_id)] = _with_notes(fetched[str(table_id)], notes)
+    for tid in given_ids:
+        if tid in fetched:
+            matched.setdefault(tid, set()).update(
+                str(c.get("name"))
+                for c in _evidence_columns(fetched[tid], ctx.evidence or "")
+            )
     if ctx.value_anchors_shown:
         fetched = {tid: _without_sample_values(t) for tid, t in fetched.items()}
     found = [
