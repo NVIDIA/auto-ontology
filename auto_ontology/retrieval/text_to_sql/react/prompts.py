@@ -531,8 +531,15 @@ GROUNDING
 retrieve opens with a GROUNDING block: what each phrase of the question \
 resolved to in this database, each marked with what backs it. It is a starting \
 point, not an answer:
-- A line marked given is the question's evidence and outranks the others; \
-where the Tables line names tables, start from those.
+- A line marked given is the question's evidence and outranks the other \
+GROUNDING lines, never the question: where the question asks for one thing and \
+the evidence describes another, answer the question. Where the Tables line \
+names tables, start from those.
+- Given join keys name the routes between tables, not every condition a join \
+needs. Two keys between the same pair of tables are alternatives: use the one \
+the question needs, not both at once. Add a condition the question's meaning \
+needs and no key names, such as matching two tables on the department both \
+carry.
 - certified, name and sample values lines are reliable; check an inferred, \
 description or probe line against the table it names before relying on it.
 - A phrase marked AMBIGUOUS has more than one candidate; settle which one the \
