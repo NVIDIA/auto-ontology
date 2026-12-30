@@ -142,6 +142,9 @@ class ToolContext:
     query, or goes on to a follow-up question. ``max_tool_calls`` overrides
     :func:`config.max_tool_calls` for such an episode, which spans several
     attempts and is bounded by the caller's budget rather than by the count.
+    Only SQL the model wrote after it could read the user's last answer is
+    graded: a submission in the same reply as an answered question is refused,
+    and a draft from before the answer is not submitted when the budget ends.
     ``graded_wrong`` holds the queries the grader failed for the current
     question; ``follow_ups`` counts the follow-up questions started.
     ``ask_before_resubmit`` is set by a wrong grade and cleared by the user's

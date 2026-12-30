@@ -93,6 +93,11 @@ _MAX_CONSECUTIVE_NUDGES = 2
 _NOTES_COVERAGE_SEARCHES = 3
 _TRAJECTORY_TEXT_CHARS = 2000
 _REPEATED_CALL = "You already made this exact call; its result is above."
+_ANSWER_UNREAD = (
+    "Not submitted: you wrote this query before the user answered your question. "
+    "Read the answer above, then submit this query again if it still fits, or a "
+    "corrected one."
+)
 
 
 @dataclass
@@ -984,6 +989,7 @@ def run_episode(
             continue
         nudges = 0
         answered_over_budget = False
+        answer_unread = False
 
         for call in tool_calls:
             name = call.get("name") or ""
@@ -1002,6 +1008,10 @@ def run_episode(
                 # Past the budget a reply gets one answer attempt; each attempt
                 # can run SQL, so further ones in the same reply are refused.
                 observation, answer = (prompts.out_of_calls_for(mode), None)
+            elif answers and answer_unread:
+                # Counted though not graded, like a repeated call below.
+                calls += 1
+                observation, answer = (_ANSWER_UNREAD, None)
             elif key in made and not answers and name != ToolName.ASK_USER:
                 # Counted though not run: otherwise a model that repeats one
                 # call never reaches the budget and the episode never ends.
@@ -1016,12 +1026,18 @@ def run_episode(
                 made.add(key)
                 calls += 1
                 follow_ups = ctx.follow_ups
+                questions_answered = len(ctx.answered_questions)
                 notes_reads = ctx.whole_notes_reads
                 observation, answer = _dispatch(ctx, name, args, offered)
                 if ctx.follow_ups != follow_ups:
                     # The draft answered the question before; submitted for
                     # the follow-up when the budget ends, it would be wrong.
                     draft = None
+                if (
+                    ctx.submit_sql is not None
+                    and len(ctx.answered_questions) > questions_answered
+                ):
+                    answer_unread = True
                 if ctx.whole_notes_reads > notes_reads:
                     notes_read, searches_at_notes = True, ctx.conversation_searches
             if (
@@ -1048,6 +1064,11 @@ def run_episode(
                 return EpisodeResult(
                     None, "predicted", calls, trajectory, prediction=answer
                 )
+
+        if answer_unread:
+            # Cleared after the whole reply, since its later calls draft SQL too:
+            # the grader gets only a query written after the user's answer.
+            draft = None
 
         if last_turn:
             if out_of_queries:
