@@ -302,7 +302,11 @@ export const ChatView = () => {
 		};
 	}, []);
 
+	// Counts new-chat sessions: New chat starts a fresh one, so a creation still in flight for
+	// an earlier session neither blocks the new session's first send nor switches the view.
+	const chatSessionRef = useRef(0);
 	const handleNewChat = useCallback(async () => {
+		chatSessionRef.current += 1;
 		keepWatchingInBackground(activeConvId);
 		clearConversation();
 		setActiveConvId(null);
@@ -453,18 +457,24 @@ export const ChatView = () => {
 		setRenaming(false);
 	}, [titleDraft, activeConvId, activeTitle, handleRename]);
 
-	// True while the first message of a new chat is creating its conversation, so a typed
-	// question and a starter card can't each create one.
-	const creatingConvRef = useRef(false);
+	// The new-chat session whose first conversation is being created, so a typed question and
+	// a starter card can't each create one.
+	const creatingSessionRef = useRef<number | null>(null);
 	const handleSend = useCallback(
 		async (text: string): Promise<boolean> => {
 			let convId = activeConvId;
 			if (!convId) {
-				if (creatingConvRef.current) return false;
-				creatingConvRef.current = true;
+				const session = chatSessionRef.current;
+				if (creatingSessionRef.current === session) return false;
+				creatingSessionRef.current = session;
 				try {
 					const title = text.slice(0, 200) || 'New conversation';
 					const created = await conversationsApi.create(title);
+					if (chatSessionRef.current !== session) {
+						// The user started another new chat meanwhile; this one stays in the sidebar only.
+						refreshConversations();
+						return false;
+					}
 					convId = created.id;
 					loadedFocusRef.current = convId;
 					setActiveConvId(convId);
@@ -473,7 +483,7 @@ export const ChatView = () => {
 				} catch {
 					return false;
 				} finally {
-					creatingConvRef.current = false;
+					if (creatingSessionRef.current === session) creatingSessionRef.current = null;
 				}
 			}
 			return sendMessage(text, convId);
