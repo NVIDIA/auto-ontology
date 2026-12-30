@@ -115,7 +115,13 @@ def test_owner_list_names_only_the_caller_in_a_group(
     assert owners["viewer-1"] == []
     assert owners["viewer-2"] == []
     assert owners["group-1"] == ["viewer-1"]
-    assert list_owners(_request(None))["data"][-1]["member_ids"] == []
+
+
+def test_owner_directory_without_a_caller_is_refused() -> None:
+    with pytest.raises(HTTPException) as refused:
+        list_owners(_request(None))
+    assert refused.value.status_code == 401
+    assert refused.value.detail == "Authenticated user required"
 
 
 def test_group_reads_without_a_caller_are_refused() -> None:

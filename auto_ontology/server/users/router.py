@@ -136,9 +136,12 @@ def list_owners(request: Request) -> dict:
     to offer only the people who may own that kind of object. A group's
     ``member_ids`` names the caller when they belong to it, and nobody else.
     The edit button only needs that. The full roster stays on the admin group
-    list.
+    list. Requires an authenticated user: the directory names every account
+    and admin, so a gateway token alone must not enumerate it.
     """
     caller_id = resolve_internal_user(request, required=False)
+    if not caller_id:
+        raise HTTPException(status_code=401, detail="Authenticated user required")
     directory = dal.list_users_and_groups()
     owners: list[dict[str, Any]] = []
     for user in directory["users"]:
