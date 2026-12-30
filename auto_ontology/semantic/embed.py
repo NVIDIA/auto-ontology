@@ -14,7 +14,7 @@ from typing import Any
 from auto_ontology.dal.supplements import fetch_notes_for_tables, fetch_notes_for_terms
 from auto_ontology.semantic.supplement_notes import with_notes
 from auto_ontology.utils.embedding import EmbedParams, batch_embed
-from auto_ontology.utils.model_config import resolve
+from auto_ontology.utils.model_config import credentials_ready, resolve
 from auto_ontology.utils.sample_values import stringify_sample_values
 from auto_ontology.vdb import get_semantic_vdb
 from auto_ontology.vdb.postgres import PostgresVDB
@@ -110,7 +110,7 @@ def build_semantic_embedder(
 ) -> SemanticEmbedder | None:
     """Construct an embedder bound to the semantic VDB, or None when disabled."""
     api_key = resolve("EMBED", "API_KEY")
-    if not api_key:
+    if not credentials_ready("EMBED"):
         logger.warning(
             "EMBED_API_KEY / DEFAULT_MODELS_API_KEY not set — "
             "semantic VDB embedding disabled"

@@ -5,8 +5,10 @@
 """Tests for LLM invocation helpers."""
 
 import contextlib
+import sys
 import threading
 import time
+import types
 import warnings
 from typing import Any
 from unittest.mock import MagicMock
@@ -103,6 +105,59 @@ def test_chatnvidia_client_gets_the_configured_timeout(monkeypatch: Any) -> None
     )
 
     assert client._client.timeout == 321
+
+
+def test_nvidia_provider_keeps_prefix_routing_to_chat_openai() -> None:
+    from langchain_openai import ChatOpenAI
+
+    client = llm_invoke._build_client(
+        model="azure/anthropic/claude-opus-5-5",
+        api_key="sk-test",
+        base_url="http://localhost:9/v1",
+        temperature=0.0,
+        max_tokens=16,
+    )
+
+    assert isinstance(client, ChatOpenAI)
+
+
+def test_litellm_provider_builds_chat_litellm(monkeypatch: pytest.MonkeyPatch) -> None:
+    captured: dict[str, Any] = {}
+
+    class _FakeChatLiteLLM:
+        def __init__(self, **kwargs: Any) -> None:
+            captured.update(kwargs)
+
+    monkeypatch.setitem(
+        sys.modules,
+        "langchain_litellm",
+        types.SimpleNamespace(ChatLiteLLM=_FakeChatLiteLLM),
+    )
+
+    client = llm_invoke._build_client(
+        model="gemini/gemini-3.5-flash-lite",
+        api_key="",
+        base_url="",
+        provider_name="litellm",
+        temperature=0.0,
+        max_tokens=16,
+    )
+
+    assert isinstance(client, _FakeChatLiteLLM)
+    assert captured["model"] == "gemini/gemini-3.5-flash-lite"
+    assert captured["api_key"] is None
+    assert "temperature" not in captured
+
+
+def test_litellm_reasoning_client_does_not_require_an_api_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sentinel = object()
+    monkeypatch.setattr(llm_invoke, "_API_KEY", "")
+    monkeypatch.setattr(llm_invoke, "provider", lambda _prefix: "litellm")
+    monkeypatch.setattr(llm_invoke, "_build_client", lambda **_kwargs: sentinel)
+
+    assert llm_invoke.get_llm_client() is sentinel
 
 
 def _interleaved() -> list[BaseMessage]:

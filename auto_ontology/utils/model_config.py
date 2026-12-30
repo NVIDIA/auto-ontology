@@ -5,12 +5,13 @@
 """Shared resolution of model-endpoint env var triplets.
 
 Every triplet (``REASONING``, ``NON_REASONING``, ``EMBED``, ``RERANK``) exposes
-three fields — ``ENDPOINT`` (URL), ``API_KEY``, and ``MODEL`` — as
+``PROVIDER``, ``ENDPOINT`` (URL), ``API_KEY``, and ``MODEL`` as
 ``<PREFIX>_<FIELD>`` env vars. Any field left unset falls back to the
 corresponding ``DEFAULT_MODELS_<FIELD>``, so a single ``DEFAULT_MODELS_*`` triplet
 can supply the shared endpoint/key/model for all of them. Each field also falls
 back to its legacy pre-triplet env var name (``NVIDIA_API_KEY`` / ``BASE_URL`` /
-``MODEL_NAME``) for backward compatibility.
+``MODEL_NAME``) for backward compatibility. ``PROVIDER`` defaults to ``nvidia``
+and may be set globally with ``LLM_PROVIDER``.
 
 When even ``DEFAULT_MODELS_<FIELD>`` is unset, a built-in default is used. There
 are two sets — one for ``sk-`` inference-api keys and one for ``nvapi-``
@@ -70,16 +71,28 @@ _LEGACY_ENV: dict[str, str] = {
 def provider(prefix: str) -> str:
     """Return the configured provider for a model triplet.
 
-    ``litellm`` is the provider-neutral path. ``nvidia`` remains available for
-    deployments that depend on ChatNVIDIA's NVIDIA-specific guided-json API.
+    The default is ``nvidia``, which keeps ChatNVIDIA and the existing
+    ``openai/`` / ``azure/`` / ``aws/`` ChatOpenAI routing. Set
+    ``LLM_PROVIDER=litellm`` or ``<PREFIX>_PROVIDER=litellm`` to route that
+    role through LiteLLM.
     """
     return (
         os.environ.get(f"{prefix}_PROVIDER", "")
         or os.environ.get("LLM_PROVIDER", "")
-        # Preserve existing deployments unless they opt into LiteLLM in their
-        # environment. The provider-neutral .env.example sets this to litellm.
         or "nvidia"
     ).strip().lower()
+
+
+def credentials_ready(prefix: str) -> bool:
+    """Whether *prefix* has enough configuration to call its model.
+
+    NVIDIA and OpenAI-compatible clients need an API key. LiteLLM can use
+    native provider credentials such as ``OPENAI_API_KEY``, ``GEMINI_API_KEY``,
+    or the AWS credential chain, so a triplet key is optional on that path.
+    """
+    if resolve(prefix, "API_KEY"):
+        return True
+    return provider(prefix) == "litellm"
 
 
 def _default(field: str) -> str:

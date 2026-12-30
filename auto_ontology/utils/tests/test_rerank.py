@@ -13,6 +13,8 @@ back to the first Term without anyone noticing.
 from __future__ import annotations
 
 import json
+import sys
+import types
 from typing import Any, Callable
 
 import httpx
@@ -28,6 +30,12 @@ _HITS = [
     {"id": "b", "text": "bananas"},
     {"id": "c", "text": "cherries"},
 ]
+
+
+@pytest.fixture(autouse=True)
+def _default_nvidia_rerank_provider(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("LLM_PROVIDER", raising=False)
+    monkeypatch.delenv("RERANK_PROVIDER", raising=False)
 
 
 @pytest.fixture
@@ -130,3 +138,38 @@ def test_no_hits_makes_no_request(server: Server) -> None:
         rerank_hits("q", [], rerank_invoke_url="http://x/rerank", model_name="m") == []
     )
     assert seen == []
+
+
+def test_litellm_rerank_orders_hits_by_relevance(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured: dict[str, Any] = {}
+
+    def _rerank(**kwargs: Any) -> dict[str, Any]:
+        captured.update(kwargs)
+        return {
+            "results": [
+                {"index": 2, "relevance_score": 0.9},
+                {"index": 0, "relevance_score": 0.2},
+            ]
+        }
+
+    monkeypatch.setattr(rerank, "provider", lambda _prefix: "litellm")
+    monkeypatch.setitem(
+        sys.modules,
+        "litellm",
+        types.SimpleNamespace(rerank=_rerank),
+    )
+
+    ranked = rerank_hits(
+        "fruit",
+        _HITS,
+        rerank_invoke_url="",
+        model_name="cohere/rerank-english-v3.0",
+        api_key="sk-test",
+    )
+
+    assert captured["model"] == "cohere/rerank-english-v3.0"
+    assert captured["query"] == "fruit"
+    assert captured["documents"] == ["apples", "bananas", "cherries"]
+    assert [hit["id"] for hit in ranked] == ["c", "a", "b"]

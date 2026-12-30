@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import logging
+import sys
 from typing import Any, Callable
 
 import httpx
@@ -59,6 +60,13 @@ def _ok(request: httpx.Request, *, reverse: bool = False) -> httpx.Response:
     if reverse:
         data.reverse()
     return httpx.Response(200, json={"object": "list", "data": data, "model": "m"})
+
+
+@pytest.fixture(autouse=True)
+def _default_nvidia_embed_provider(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep the OpenAI/NVIDIA embed path unless a test opts into LiteLLM."""
+    monkeypatch.delenv("LLM_PROVIDER", raising=False)
+    monkeypatch.delenv("EMBED_PROVIDER", raising=False)
 
 
 @pytest.fixture
@@ -673,3 +681,39 @@ def test_embed_settings_are_read_when_asked_for_not_when_the_module_loads(
     assert params.model_name == "a-model-set-after-import"
     assert params.embed_invoke_url == "https://embed.example/v1"
     assert params.api_key == "a-key"
+
+
+def test_litellm_embed_uses_the_provider_sdk(monkeypatch: pytest.MonkeyPatch) -> None:
+    captured: dict[str, Any] = {}
+
+    def _embedding(**kwargs: Any) -> dict[str, Any]:
+        captured.update(kwargs)
+        return {
+            "data": [
+                {"index": 1, "embedding": [0.2, 0.3]},
+                {"index": 0, "embedding": [0.1, 0.0]},
+            ]
+        }
+
+    monkeypatch.setenv("EMBED_PROVIDER", "litellm")
+    monkeypatch.setattr(
+        embedding,
+        "provider",
+        lambda _prefix: "litellm",
+    )
+    monkeypatch.setitem(
+        sys.modules,
+        "litellm",
+        type("Litellm", (), {"embedding": staticmethod(_embedding)}),
+    )
+
+    vectors = embed_texts(
+        ["alpha", "beta"],
+        _params(model_name="openai/text-embedding-3-small", api_key="sk-test"),
+        "passage",
+    )
+
+    assert captured["model"] == "openai/text-embedding-3-small"
+    assert captured["input"] == ["alpha", "beta"]
+    assert captured["api_key"] == "sk-test"
+    assert vectors == [[0.1, 0.0], [0.2, 0.3]]

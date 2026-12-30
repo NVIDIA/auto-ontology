@@ -69,11 +69,19 @@ def _scores(
         if url and not url.endswith(("/rerank", "/ranking", "/reranking")):
             kwargs["api_base"] = url.rstrip("/")
         response = litellm.rerank(**kwargs)
-        results = response.get("results", []) if isinstance(response, dict) else response.results
+        results = (
+            response.get("results", [])
+            if isinstance(response, dict)
+            else response.results
+        )
         scores = [float("-inf")] * len(documents)
         for item in results:
             index = item.get("index") if isinstance(item, dict) else item.index
-            score = item.get("relevance_score") if isinstance(item, dict) else item.relevance_score
+            score = (
+                item.get("relevance_score")
+                if isinstance(item, dict)
+                else item.relevance_score
+            )
             if 0 <= index < len(scores):
                 scores[index] = float(score)
         return scores
