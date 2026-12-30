@@ -617,7 +617,7 @@ def test_with_evidence_the_search_result_is_merged_and_no_phrase_is_searched(
 
     note = "(32 is the Stata building (Ray and Maria Stata Center)) [value notes]"
     assert merger.merges[0][1].content.endswith(
-        "CATALOG:\nT1: SPACE_DETAIL\n"
+        "CATALOG:\nT1: SPACE_DETAIL — One row per room\n"
         f'P1: "BUILDING_KEY": SPACE_DETAIL.BUILDING_KEY {note}'
     )
     assert block.split("\n")[1:] == [
@@ -751,7 +751,7 @@ def test_without_evidence_the_search_result_is_narrowed_and_nothing_more_searche
     assert searched == []
 
 
-def test_only_a_phrase_the_merge_finds_nothing_for_is_searched(
+def test_only_a_value_the_merge_finds_nothing_for_is_searched(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     merger = _merger(
@@ -759,8 +759,9 @@ def test_only_a_phrase_the_merge_finds_nothing_for_is_searched(
         MergedGrounding(
             keep=["T1"],
             lookup=[
+                QuestionPhrase(phrase="Stata building", role="value"),
                 QuestionPhrase(phrase="square footage", role="attribute"),
-                QuestionPhrase(phrase="floor area", role="attribute"),
+                QuestionPhrase(phrase="floor area", role="value"),
             ],
         ),
     )
@@ -774,9 +775,112 @@ def test_only_a_phrase_the_merge_finds_nothing_for_is_searched(
 
     block = _block(tool.retrieve(_ctx(), "RESEARCH CENTER"))
 
-    assert searched == ["square footage"]
+    assert searched == ["Stata building"]
     assert merger.calls == 0
-    assert "SPACE_DETAIL.ROOM_SQUARE_FOOTAGE" in block
+    assert '"Stata building": SPACE_DETAIL.BUILDING_KEY' in block
+
+
+def test_a_table_only_the_question_finds_is_offered_and_kept_in_full(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    merger = _merger(monkeypatch, MergedGrounding(keep=["T1", "T2"]))
+    monkeypatch.setitem(MEANING, QUESTION, [USAGE_TERM])
+
+    text = tool.retrieve(_ctx(), "rooms")
+
+    catalog = merger.merges[0][1].content
+    assert "CATALOG:\nT1: SPACE_DETAIL — One row per room\nT2: SPACE_USAGE\n" in catalog
+    assert "SPACE_USAGE.SPACE_USAGE (values: 'RESEARCH CENTER'" in catalog
+    block = _block(text)
+    assert "Tables: SPACE_DETAIL, SPACE_USAGE" in block
+    assert "SPACE_DETAIL.SPACE_USAGE_KEY = SPACE_USAGE.SPACE_USAGE_KEY" in block
+    assert "TABLE SPACE_USAGE" in text
+
+
+def test_a_kept_candidate_leads_the_tables_it_is_shown_with(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _merger(monkeypatch, MergedGrounding(keep=["T2"]))
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_MAX_TABLES_PER_RETRIEVE", "1")
+    monkeypatch.setitem(MEANING, QUESTION, [USAGE_TERM])
+
+    text = tool.retrieve(_ctx(), "rooms")
+
+    assert text.index("TABLE SPACE_USAGE") < text.index("SPACE_DETAIL")
+    assert "TABLE SPACE_DETAIL" not in text
+
+
+def test_a_candidate_the_merge_drops_is_not_shown(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _merger(monkeypatch, MergedGrounding(keep=["T1"]))
+    monkeypatch.setitem(MEANING, QUESTION, [USAGE_TERM])
+
+    text = tool.retrieve(_ctx(), "rooms")
+
+    assert "TABLE SPACE_USAGE" not in text
+    assert "TABLE SPACE_DETAIL" in text
+
+
+def test_a_table_a_join_route_crosses_is_offered(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    merger = _merger(monkeypatch, MergedGrounding(keep=["T3"]))
+    building = {
+        "id": "t-building",
+        "name": "BUILDING",
+        "schema_name": None,
+        "database_name": "mit",
+        "description": "One row per building",
+        "columns": [{"id": "c-building-key", "name": "BUILDING_KEY"}],
+    }
+    monkeypatch.setitem(TABLES, "t-building", building)
+    monkeypatch.setitem(MEANING, "rooms and usage", [ROOM_TERM, USAGE_TERM])
+    monkeypatch.setattr(
+        tool,
+        "find_join_path",
+        lambda *_: [
+            {
+                "source_table": "SPACE_DETAIL",
+                "source_column": "BUILDING_KEY",
+                "target_table": "BUILDING",
+                "target_column": "BUILDING_KEY",
+            },
+            {
+                "source_table": "BUILDING",
+                "source_column": "BUILDING_KEY",
+                "target_table": "SPACE_USAGE",
+                "target_column": "BUILDING_KEY",
+            },
+        ],
+    )
+    monkeypatch.setattr(
+        tool,
+        "fetch_global_search",
+        lambda tokens, types, **_: (
+            [{"id": "t-building", "label": "Table", "name": "BUILDING"}]
+            if "Table" in types and tokens == ["building"]
+            else []
+        ),
+    )
+
+    text = tool.retrieve(_ctx(), "rooms and usage")
+
+    assert "T3: BUILDING — One row per building" in merger.merges[0][1].content
+    assert "TABLE BUILDING" in text
+
+
+def test_with_no_candidate_tables_the_question_is_not_searched(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    merger = _merger(monkeypatch, MergedGrounding(keep=["T1"]))
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_GROUNDING_CANDIDATE_TABLES", "0")
+    monkeypatch.setitem(MEANING, QUESTION, [USAGE_TERM])
+
+    text = tool.retrieve(_ctx(), "rooms")
+
+    assert "SPACE_USAGE" not in merger.merges[0][1].content
+    assert "TABLE SPACE_USAGE" not in text
 
 
 def test_with_the_flag_off_the_phrases_are_resolved_even_with_evidence(

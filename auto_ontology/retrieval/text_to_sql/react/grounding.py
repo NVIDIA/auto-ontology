@@ -113,8 +113,9 @@ class MergedGrounding(StrictLLMOutputModel):
     lookup: list[QuestionPhrase] = Field(
         default_factory=list,
         description=(
-            "Phrases of the question naming something stored in the data that "
-            "nothing above covers, to search the catalog for. Usually empty."
+            "Values the question restricts the answer to that nothing above "
+            "shows the stored spelling of, to search the catalog for. Usually "
+            "empty."
         ),
     )
 
@@ -155,10 +156,11 @@ tables the evidence names, a definition, or a phrase the evidence leaves open. \
 Drop a line that names a table the evidence does not list when it lists \
 tables, maps a phrase to another column than the evidence does, or only \
 repeats it.
-- lookup: each phrase of the question that names a table, column or stored \
-value neither the evidence nor any kept CATALOG line covers, copied word for \
-word, with its role. Leave it empty when they cover the question: each phrase \
-listed costs a catalog search."""
+- lookup: each specific name, code, category or label the question restricts \
+the answer to ("Mathematics", "Course 18") whose stored spelling or column \
+neither the evidence nor any kept CATALOG line shows, copied word for word, \
+with role value. Not tables, columns or measures. Leave it empty when they \
+cover those values: each phrase listed costs a catalog search."""
 
 _SELECT_PROMPT = """\
 You pick the hints a database question needs. CATALOG lines are what a search \
@@ -170,11 +172,15 @@ Return:
 - keep: the ids of the CATALOG lines the question needs, such as the tables it \
 reads, a join route between two of them, the definition of a measure it asks \
 for, or the stored value one of its phrases names. Drop a line about something \
-the question does not ask about.
-- lookup: each phrase of the question that names a table, column or stored \
-value no kept CATALOG line covers, copied word for word, with its role. Leave \
-it empty when they cover the question: each phrase listed costs a catalog \
-search.
+the question does not ask about. Several tables can have alike names: keep the \
+one whose description fits what the question asks for, and a table that \
+describes a thing the question names (a department, a term, a building) \
+beside the tables that only refer to it by code.
+- lookup: each specific name, code, category or label the question restricts \
+the answer to ("Mathematics", "Course 18") whose stored spelling or column no \
+kept CATALOG line shows, copied word for word, with role value. Not tables, \
+columns or measures. Leave it empty when the kept lines cover those values: \
+each phrase listed costs a catalog search.
 Leave given empty."""
 
 
@@ -238,6 +244,8 @@ class Grounding:
     given: list[tuple[str, str]] = field(default_factory=list)
     #: Phrases the merge found nothing for, to be searched one by one.
     lookups: list[QuestionPhrase] = field(default_factory=list)
+    #: What each table holds, for the merge to tell look-alike tables apart.
+    table_notes: dict[tuple[str | None, str], str] = field(default_factory=dict)
 
 
 @dataclass
@@ -309,7 +317,13 @@ def _resolution_text(resolution: Resolution, dialect: str) -> str:
 def _catalog_lines(found: Grounding) -> list[tuple[str, str]]:
     """Each line of *found* with the id the merge keeps it by."""
     return (
-        [(f"T{i}", _table_name(t)) for i, t in enumerate(found.tables, 1)]
+        [
+            (
+                f"T{i}",
+                " — ".join(filter(None, (_table_name(t), found.table_notes.get(t)))),
+            )
+            for i, t in enumerate(found.tables, 1)
+        ]
         + [(f"J{i}", line) for i, (_, line, _) in enumerate(found.join_keys, 1)]
         + [
             (f"P{i}", _resolution_text(r, found.dialect))
@@ -377,7 +391,9 @@ def merge_evidence(
         join_keys=[k for i, k in enumerate(found.join_keys, 1) if f"J{i}" in keep],
         dialect=found.dialect,
         given=given,
-        lookups=_in_question(result.lookup, question)[:_MAX_LOOKUPS],
+        lookups=_in_question([p for p in result.lookup if p.role == "value"], question)[
+            :_MAX_LOOKUPS
+        ],
     )
 
 

@@ -192,11 +192,25 @@ def grounding_merge_evidence_enabled() -> bool:
     On by default under :func:`grounding_enabled`: one model call merges what
     the first ``retrieve`` search found with the evidence's tables, join keys,
     mappings, values and domain knowledge, or, without evidence, keeps what of
-    it the question needs. Only a phrase the call says nothing found covers is
-    searched on its own. ``TEXT_TO_SQL_REACT_GROUNDING_MERGE_EVIDENCE=false``
+    it the question needs. Only a value the question names whose stored
+    spelling the call says nothing found shows is searched on its own. ``TEXT_TO_SQL_REACT_GROUNDING_MERGE_EVIDENCE=false``
     resolves the question's phrases against the catalog instead.
     """
     return _bool_env("TEXT_TO_SQL_REACT_GROUNDING_MERGE_EVIDENCE", True)
+
+
+def grounding_candidate_tables() -> int:
+    """Tables beyond those shown that the grounding call may pick from.
+
+    Under :func:`grounding_merge_evidence_enabled`, the first ``retrieve``
+    offers the call more than the tables it shows: the next ones its search
+    ranked, the ones a search of the question itself finds, and the tables
+    the join routes between them cross. A table the call keeps is shown in
+    full. The question is searched beside the query, so it costs no time.
+    ``TEXT_TO_SQL_REACT_GROUNDING_CANDIDATE_TABLES=0`` offers only the shown
+    tables.
+    """
+    return max(0, _int_env("TEXT_TO_SQL_REACT_GROUNDING_CANDIDATE_TABLES", 8))
 
 
 def max_grounding_probe_columns() -> int:

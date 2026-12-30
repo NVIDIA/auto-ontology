@@ -50,7 +50,9 @@ from __future__ import annotations
 
 import logging
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
+from concurrent.futures import ThreadPoolExecutor
+from itertools import zip_longest
 from typing import Any, NamedTuple
 
 import sqlglot
@@ -1385,16 +1387,19 @@ def _resolve_value(
 
 
 class _Found(NamedTuple):
-    """What one ``retrieve`` search found: its new tables, join routes and hits."""
+    """What one ``retrieve`` search found: its new tables, join routes and hits,
+    and the *candidates*, tables it does not show that grounding may keep."""
 
     tables: list[dict]
     routes: list[_JoinRoute]
     hits: list[dict]
+    candidates: Sequence[dict] = ()
 
 
 #: Stored values one column line shows.
 _FOUND_VALUES = 5
 _FOUND_DEFINITION_CHARS = 300
+_FOUND_TABLE_NOTE_CHARS = 150
 
 
 _EVIDENCE_TABLES_RE = re.compile(r"^\s*Tables:\s*(.+)$", re.M | re.I)
@@ -1482,11 +1487,16 @@ def _evidence_table_ids(ctx: ToolContext) -> list[str]:
     line = _EVIDENCE_TABLES_RE.search(ctx.evidence or "")
     if not line:
         return []
+    return _table_ids_named(ctx, line.group(1).split(","))
+
+
+def _table_ids_named(ctx: ToolContext, names: Iterable[str]) -> list[str]:
+    """The tables of this database with exactly *names*, schema-qualified or not."""
     schema_ids = (
         fetch_schema_ids_for_database(ctx.database_name) if ctx.database_name else []
     )
     ids: list[str] = []
-    for raw in line.group(1).split(","):
+    for raw in names:
         name = raw.strip().strip("`\"'").split(".")[-1].lower()
         if not name:
             continue
@@ -1498,6 +1508,17 @@ def _evidence_table_ids(ctx: ToolContext) -> list[str]:
     return ids
 
 
+def _key(table: dict) -> tuple[str | None, str]:
+    return (table.get("schema_name"), str(table.get("name")))
+
+
+def _table_note(table: dict) -> str:
+    note = " ".join(str(table.get("description") or "").split())
+    if len(note) <= _FOUND_TABLE_NOTE_CHARS:
+        return note
+    return note[: _FOUND_TABLE_NOTE_CHARS - 1] + "…"
+
+
 def _found_grounding(ctx: ToolContext, found: _Found | None) -> grounding.Grounding:
     """*found* as GROUNDING lines: its tables, join routes, definitions, and the
     stored values of the columns the evidence filters on — or, without
@@ -1507,8 +1528,9 @@ def _found_grounding(ctx: ToolContext, found: _Found | None) -> grounding.Ground
     if found is None:
         return grounding.Grounding(dialect=dialect)
     evidence = (ctx.evidence or "").strip()
+    tables = [*found.tables, *found.candidates]
     resolutions: list[grounding.Resolution] = []
-    for table in found.tables:
+    for table in tables:
         name = grounding.qualified(table)
         columns = (
             _filter_columns(table, evidence)
@@ -1557,7 +1579,8 @@ def _found_grounding(ctx: ToolContext, found: _Found | None) -> grounding.Ground
             )
     return grounding.Grounding(
         resolutions=resolutions,
-        tables=[(t.get("schema_name"), str(t.get("name"))) for t in found.tables],
+        tables=[_key(t) for t in tables],
+        table_notes={_key(t): _table_note(t) for t in tables if t.get("description")},
         join_keys=[
             (
                 route.pair,
@@ -1568,6 +1591,39 @@ def _found_grounding(ctx: ToolContext, found: _Found | None) -> grounding.Ground
         ],
         dialect=dialect,
     )
+
+
+def _candidate_routes(
+    found: _Found, merged: grounding.Grounding
+) -> list[tuple[frozenset[str], str, list[dict]]]:
+    """A join route from each candidate the merge kept to another kept table.
+
+    The search's routes join only the tables it shows, so a kept candidate
+    would otherwise reach the block with no way to join it.
+    """
+    by_key = {_key(t): t for t in [*found.tables, *found.candidates]}
+    kept = [by_key[k] for k in merged.tables if k in by_key]
+    shown = {str(t["id"]) for t in found.tables}
+    routes: list[tuple[frozenset[str], str, list[dict]]] = []
+    tries = 0
+    for table in kept:
+        if str(table["id"]) in shown:
+            continue
+        anchor = _anchor_column_id(table)
+        for other in kept:
+            if other is table or not anchor or tries >= _JOIN_PAIRS_PER_CALL:
+                continue
+            dest = _anchor_column_id(other)
+            if not dest:
+                continue
+            tries += 1
+            if hops := find_join_path(anchor, dest):
+                line = " → ".join(_hop_text(h, merged.dialect) for h in hops)
+                routes.append(
+                    (frozenset((str(table["id"]), str(other["id"]))), line, hops)
+                )
+                break
+    return routes
 
 
 def _ground(ctx: ToolContext, found: _Found | None = None) -> grounding.Grounding:
@@ -1589,6 +1645,8 @@ def _ground(ctx: ToolContext, found: _Found | None = None) -> grounding.Groundin
         # Unmerged, the search's lines only repeat the tables shown below.
         if merged is searched:
             return grounding.Grounding(dialect=searched.dialect)
+        if found is not None:
+            merged.join_keys += _candidate_routes(found, merged)
         if merged.lookups:
             extra = _ground_phrases(ctx, merged.lookups)
             merged.resolutions += extra.resolutions
@@ -1717,30 +1775,65 @@ def _grounding_block(
     return _GroundingBlock(rendered, set(ctx.grounding.tables), join_keys)
 
 
-def retrieve(ctx: ToolContext, query: str, kinds: list[str] | None = None) -> str:
-    """Search the ontology for *query* and render what was found."""
-    query = (query or "").strip()
-    if not query:
-        return "Error: query is empty. Say what you are looking for."
-    labels = resolve_kinds(kinds)
-    hits = _merge_hits(
-        _meaning_hits(ctx, query, labels),
-        _uncovered_physical_hits(ctx, query, labels),
-        _name_hits(ctx, query, labels),
+def _offers_candidates(ctx: ToolContext) -> bool:
+    """Whether this call builds the grounding and offers it tables it does not show."""
+    return (
+        ctx.grounding is None
+        and _grounds(ctx)
+        and config.grounding_merge_evidence_enabled()
+        and config.grounding_candidate_tables() > 0
     )
 
-    table_ids, matched = _resolve_tables(ctx, hits)
-    # The tables the evidence names lead the first call, ahead of what the
-    # search ranked higher: otherwise the limit leaves them "also found" and
-    # the model spends a call on each.
-    given_ids = _evidence_table_ids(ctx) if _grounds_on_evidence(ctx) else []
-    table_ids = given_ids + [tid for tid in table_ids if tid not in given_ids]
-    new_ids = [tid for tid in table_ids if tid not in ctx.seen_tables]
-    # Filtered before the limit, so a table from another database never takes
-    # the place of one from this database.
+
+def _question_hits(ctx: ToolContext, labels: list[str]) -> list[dict]:
+    """What a search of the question itself finds, by meaning."""
+    try:
+        return _merge_hits(
+            _meaning_hits(ctx, ctx.question or "", labels),
+            _uncovered_physical_hits(ctx, ctx.question or "", labels),
+        )
+    except Exception:  # noqa: BLE001 — the query's own search must still answer
+        logger.warning("Searching the question for grounding failed", exc_info=True)
+        return []
+
+
+def _interleaved(*rankings: list[dict]) -> list[dict]:
+    """The tables of *rankings*, best of each first, each once."""
+    merged: list[dict] = []
+    for row in zip_longest(*rankings):
+        for table in row:
+            if table is not None and all(table["id"] != t["id"] for t in merged):
+                merged.append(table)
+    return merged
+
+
+def _route_tables(
+    ctx: ToolContext, routes: list[_JoinRoute], known: list[dict]
+) -> list[dict]:
+    """The tables *routes* cross that are not *known*: the ones that join the
+    shown tables, which the question often names (a department, a term)."""
+    known_names = {str(t.get("name")).lower() for t in known}
+    known_names |= {str(t.get("name")).lower() for t in ctx.seen_tables.values()}
+    names = [
+        name
+        for route in routes
+        for _schema, name in sorted(_hop_tables(route.hops), key=str)
+        if name and name.lower() not in known_names
+    ]
+    ids = _table_ids_named(ctx, list(dict.fromkeys(names))) if names else []
+    fetched = _fetched(ctx, ids) if ids else {}
+    return [
+        fetched[tid]
+        for tid in ids
+        if tid in fetched and _in_database(ctx, fetched[tid])
+    ]
+
+
+def _fetched(ctx: ToolContext, ids: list[str]) -> dict[str, dict]:
+    """The tables *ids* as ``retrieve`` shows them, by id."""
     fetched = {
         str(t["id"]): _with_own_descriptions(_without_flagged_columns(t))
-        for t in fetch_tables_by_ids(new_ids)
+        for t in fetch_tables_by_ids(ids)
     }
     for key in fetch_composite_foreign_keys(list(fetched)) if fetched else []:
         if (owner := fetched.get(str(key["table_id"]))) is not None:
@@ -1750,26 +1843,106 @@ def retrieve(ctx: ToolContext, query: str, kinds: list[str] | None = None) -> st
     ).items():
         if str(table_id) in fetched:
             fetched[str(table_id)] = _with_notes(fetched[str(table_id)], notes)
+    if ctx.value_anchors_shown:
+        fetched = {tid: _without_sample_values(t) for tid, t in fetched.items()}
+    return fetched
+
+
+def retrieve(ctx: ToolContext, query: str, kinds: list[str] | None = None) -> str:
+    """Search the ontology for *query* and render what was found."""
+    query = (query or "").strip()
+    if not query:
+        return "Error: query is empty. Say what you are looking for."
+    labels = resolve_kinds(kinds)
+    offers = _offers_candidates(ctx)
+    # The question is searched beside the query, for the grounding call to
+    # pick from what the model's own words missed.
+    executor = ThreadPoolExecutor(max_workers=1) if offers else None
+    try:
+        asked = executor.submit(_question_hits, ctx, labels) if executor else None
+        hits = _merge_hits(
+            _meaning_hits(ctx, query, labels),
+            _uncovered_physical_hits(ctx, query, labels),
+            _name_hits(ctx, query, labels),
+        )
+        question_hits = asked.result() if asked else []
+    finally:
+        if executor:
+            executor.shutdown(wait=False)
+
+    table_ids, matched = _resolve_tables(ctx, hits)
+    # The tables the evidence names lead the first call, ahead of what the
+    # search ranked higher: otherwise the limit leaves them "also found" and
+    # the model spends a call on each.
+    given_ids = _evidence_table_ids(ctx) if _grounds_on_evidence(ctx) else []
+    table_ids = given_ids + [tid for tid in table_ids if tid not in given_ids]
+    new_ids = [tid for tid in table_ids if tid not in ctx.seen_tables]
+    asked_ids, asked_matched = _resolve_tables(ctx, question_hits)
+    asked_ids = [
+        tid for tid in asked_ids if tid not in table_ids and tid not in ctx.seen_tables
+    ]
+    # Filtered before the limit, so a table from another database never takes
+    # the place of one from this database.
+    fetched = _fetched(ctx, new_ids + asked_ids)
     for tid in given_ids:
         if tid in fetched:
             matched.setdefault(tid, set()).update(
                 str(c.get("name"))
                 for c in _evidence_columns(fetched[tid], ctx.evidence or "")
             )
-    if ctx.value_anchors_shown:
-        fetched = {tid: _without_sample_values(t) for tid, t in fetched.items()}
     found = [
         fetched[tid]
         for tid in new_ids
         if tid in fetched and _in_database(ctx, fetched[tid])
     ]
-    new_tables = found[: config.max_tables_per_retrieve()]
+    limit = config.max_tables_per_retrieve()
+    new_tables = found[:limit]
+    candidates = (
+        _interleaved(
+            found[limit:],
+            [
+                fetched[tid]
+                for tid in asked_ids
+                if tid in fetched and _in_database(ctx, fetched[tid])
+            ],
+        )
+        if offers
+        else []
+    )
+    routes = _join_lines(ctx, new_tables, table_ids)
+    if offers:
+        candidates = (_route_tables(ctx, routes, new_tables + candidates) + candidates)[
+            : config.grounding_candidate_tables()
+        ]
+    # The question's grounding leads everything: it is what the rest is for.
+    ground = _grounding_block(ctx, query, _Found(new_tables, routes, hits, candidates))
+    grounded = set(ctx.grounding.tables) if ctx.grounding else set()
+    promoted = [t for t in candidates if _key(t) in grounded]
+    if promoted:
+        # A candidate the grounding kept is shown in full, and the grounded
+        # tables lead: the limit sends the others to "also found".
+        for t in promoted:
+            matched.setdefault(str(t["id"]), set()).update(
+                asked_matched.get(str(t["id"]), set())
+            )
+        lead = [t for t in new_tables if _key(t) in grounded] + promoted
+        rest = [t for t in new_tables if _key(t) not in grounded]
+        new_tables = (lead + rest)[: max(limit, len(lead))]
+        shown_ids = {str(t["id"]) for t in new_tables}
+        routes = [
+            route
+            for route in routes
+            if all(tid in shown_ids or tid in ctx.seen_tables for tid in route.pair)
+        ]
+        found = new_tables + [
+            t for t in rest + found[limit:] if str(t["id"]) not in shown_ids
+        ]
     # A table the model was already shown, shortened or named on a join route, is
     # not "also found": it is not in ``seen_tables`` (that holds tables shown in
     # full), but listing it again would tell the model it has not met it.
     past_limit = [
         _qualified(t)
-        for t in found[config.max_tables_per_retrieve() :]
+        for t in found[len(new_tables) :]
         if not ctx.was_shown(t.get("schema_name"), str(t.get("name")))
     ]
     revisited = [
@@ -1805,9 +1978,6 @@ def retrieve(ctx: ToolContext, query: str, kinds: list[str] | None = None) -> st
         if (block := _definition_block(hit)) is not None:
             entry = (block, _tables_in_view(hit.get("sql")))
             (certified if hit.get("certified") else definitions).append(entry)
-    routes = _join_lines(ctx, new_tables, table_ids)
-    # The question's grounding leads everything: it is what the rest is for.
-    ground = _grounding_block(ctx, query, _Found(new_tables, routes, hits))
     named: list[tuple[str, set[tuple[str | None, str | None]]]] = (
         [(ground.rendered.full, ground.tables)] if ground else []
     )
