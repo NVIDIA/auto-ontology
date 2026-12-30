@@ -44,13 +44,16 @@ def test_refuse_unverified_or_old_versions(value):
         _version(value)
 
 
-def test_options():
-    settings = _settings(URL + "?sslmode=require")
+@pytest.mark.parametrize("sslmode", ["require", "verify-full"])
+def test_options(sslmode: str) -> None:
+    settings = _settings(URL + "?sslmode=" + sslmode)
     assert settings["user"] == "user$"
     assert settings["password"] == "p@#++"
     assert settings["dbname"] == "db name"
     assert settings["autocommit"] is True
-    assert settings["sslmode"] == "require"
+    assert settings["sslmode"] == sslmode
+    with pytest.raises(ValueError):
+        _settings(URL + "?sslrootcert=/client/path")
     with pytest.raises(ValueError):
         _settings(URL + "?host=override")
 

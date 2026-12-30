@@ -81,10 +81,16 @@ on startup and requires Hologres 4.0 or later.
 
 For an environment connection, percent-encode the username, password and
 database separately. Repeat `schema` for each allowed schema. Omit it to
-discover accessible user schemas. The example requires TLS.
+discover accessible user schemas. For TLS, use the endpoint hostname shown
+on the server certificate. Obtain the trusted root CA certificate from your
+instance administrator and make it readable by the API and ingestion service
+accounts. In each runtime, set `PGSSLROOTCERT` to the CA file path or install
+the file at `~/.postgresql/root.crt`. With
+[`sslmode=verify-full`](https://www.postgresql.org/docs/current/libpq-ssl.html),
+libpq verifies both the certificate chain and the hostname.
 
 ```text
-hologres://USER:PASSWORD@HOST:80/DATABASE?sslmode=require&schema=sales&schema=finance&include_query_history=true&include_foreign_tables=false
+hologres://USER:PASSWORD@HOST:80/DATABASE?sslmode=verify-full&schema=sales&schema=finance&include_query_history=true&include_foreign_tables=false
 ```
 
 The connector runs each statement in autocommit mode on a read-only session.
