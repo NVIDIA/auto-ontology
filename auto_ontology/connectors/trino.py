@@ -113,6 +113,23 @@ class TrinoDatabase(PrestoFamilyDatabase):
         # Cleared the first time the cluster refuses _RUN_TIME_PROPERTY.
         self._run_time_property_allowed = True
 
+    def _metadata_schema_names(self) -> list[str]:
+        """Send each allowlist entry as typed, lower-cased and casefolded.
+
+        Trino compares varchar case-sensitively and stores schema names in lower
+        case, so sending only "Sales" would drop the schema ``sales`` on the
+        server, before ``_filter_by_schema`` could match it. The casefolded form
+        is sent too, so "Straße" also reaches ``strasse``. Plain literals, rather
+        than ``lower(column)``, keep the predicate pushed down.
+        """
+        return sorted(
+            {
+                *self._schema_names,
+                *(n.lower() for n in self._schema_names),
+                *(n.casefold() for n in self._schema_names),
+            }
+        )
+
     # ------------------------------------------------------------------
     # Transport
     # ------------------------------------------------------------------
