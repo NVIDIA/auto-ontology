@@ -102,6 +102,18 @@ def test_worker_reresolves_connectors_before_building_the_payload(
     assert payload["connectors"] == ["healed-connector"]
 
 
+def test_worker_refreshes_partial_connectors_when_retry_is_due(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        "auto_ontology.connectors.registry.connector_retry_due", lambda: True
+    )
+    payload = _run_loop(
+        monkeypatch, connector_batches=[["other"], ["other", "recovered"]]
+    )
+    assert payload["connectors"] == ["other", "recovered"]
+
+
 def test_worker_reuses_the_boot_connectors_when_they_are_present(
     monkeypatch: MonkeyPatch,
 ) -> None:

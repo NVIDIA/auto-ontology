@@ -4,7 +4,7 @@
 
 """Hologres connector contract tests, independent of a live instance."""
 
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pandas as pd
 import psycopg
@@ -294,6 +294,92 @@ def test_unavailable_hologres_does_not_disable_other_connectors(monkeypatch, tmp
             assert [c.dialect for c in registry.get_connectors()] == ["sqlite"]
         finally:
             registry.invalidate_connectors_cache()
+
+
+@pytest.mark.parametrize("mixed", [False, True])
+def test_hologres_retries_after_cooldown_without_reopening_healthy_connections(
+    monkeypatch: pytest.MonkeyPatch, mixed: bool
+) -> None:
+    from auto_ontology.connectors import registry
+
+    monkeypatch.setattr(registry, "_connectors", None)
+    healthy = Mock(database_name="other")
+    recovered = Mock(database_name="orders")
+    saved = [
+        dict(
+            type="hologres",
+            host="server",
+            user="u",
+            password="p",
+            database="orders",
+            schemas=["sales"],
+            table_allow_regex="^daily",
+        )
+    ]
+    if mixed:
+        saved.append(
+            dict(
+                type="postgresql",
+                host="other",
+                user="u",
+                password="p",
+                database="other",
+            )
+        )
+    attempts = [
+        ConnectionError(),
+        *([healthy] if mixed else []),
+        PermissionError(),
+        recovered,
+    ]
+    expected = [healthy] if mixed else []
+    with (
+        patch(
+            "auto_ontology.dal.connections.list_connections", return_value=saved
+        ) as read,
+        patch.object(registry, "create_connector", side_effect=attempts) as create,
+        patch.object(registry, "monotonic", return_value=100.0) as clock,
+    ):
+        try:
+            assert registry.get_connectors() == expected
+            assert registry.get_connectors() == expected
+            assert create.call_count == len(saved)
+            clock.return_value += 60
+            assert registry.get_connectors() == expected
+            assert registry.get_connectors() == expected
+            assert create.call_count == len(saved) + 1
+            clock.return_value += 60
+            assert registry.get_connectors() == [recovered, *expected]
+            assert create.call_args == create.call_args_list[0]
+            assert create.call_args.kwargs["schemas"] == ["sales"]
+            assert create.call_args.kwargs["table_filter"].keep("daily_sales")
+            assert not create.call_args.kwargs["table_filter"].keep("weekly_sales")
+            clock.return_value += 60
+            assert registry.get_connectors() == [recovered, *expected]
+            assert create.call_count == len(saved) + 2
+            read.assert_called_once()
+            healthy.close.assert_not_called()
+        finally:
+            registry.invalidate_connectors_cache()
+    recovered.close.assert_called_once()
+
+
+def test_invalidation_forgets_failed_hologres(monkeypatch: pytest.MonkeyPatch) -> None:
+    from auto_ontology.connectors import registry
+
+    monkeypatch.setattr(registry, "_connectors", None)
+    monkeypatch.setenv("CONNECTION_STRINGS", URL)
+    with (
+        patch("auto_ontology.dal.connections.list_connections", return_value=[]),
+        patch.object(
+            registry, "create_connector", side_effect=ConnectionError()
+        ) as create,
+    ):
+        assert registry.get_connectors() == []
+        registry.invalidate_connectors_cache()
+        monkeypatch.delenv("CONNECTION_STRINGS")
+        assert registry.get_connectors() == []
+        create.assert_called_once()
 
 
 def test_offline_model_export_uses_postgres_dialect():

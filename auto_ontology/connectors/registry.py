@@ -9,7 +9,10 @@ from __future__ import annotations
 import logging
 import os
 import re
+import threading
 import unicodedata
+from dataclasses import dataclass, field
+from time import monotonic
 from typing import Any, Mapping
 from urllib.parse import unquote, unquote_plus, urlparse
 
@@ -73,7 +76,50 @@ CONNECTOR_REGISTRY: dict[str, type[SQLDatabase]] = {
     "odbc": ODBCDatabase,
 }
 
-_connectors: list[SQLDatabase] | None = None
+_ConnectorSpec = tuple[str, list[str] | None, TableFilter]
+_HOLOGRES_RETRY_SECONDS = 30
+_cache_lock = threading.Lock()
+
+
+@dataclass
+class _ConnectorCache:
+    # Preserve configured order when a failed source rejoins. Only failed
+    # sources retain their connection strings, which can contain credentials.
+    slots: list[SQLDatabase | None]
+    pending: dict[int, _ConnectorSpec] = field(repr=False)
+    retry_at: float = 0.0
+
+    def available(self) -> list[SQLDatabase]:
+        return [connector for connector in self.slots if connector is not None]
+
+    def connect_pending(self) -> None:
+        seen = {connector.database_name for connector in self.available()}
+        for index, (cs, schemas, table_filter) in list(self.pending.items()):
+            try:
+                connector = create_connector(
+                    cs, schemas=schemas, table_filter=table_filter
+                )
+            except (ValueError, ConnectionError, PermissionError):
+                if cs.partition(":")[0].lower() != "hologres":
+                    raise
+                logger.warning("Skipping unavailable Hologres connection")
+                continue
+            database_name = connector.database_name
+            if database_name in seen:
+                logger.warning(
+                    "Duplicate connector database_name %r — NeMo routes SQL by "
+                    "database_name, so only one connector per name can be used. "
+                    "Set metadata_database on the connection string to disambiguate.",
+                    database_name,
+                )
+            seen.add(database_name)
+            self.slots[index] = connector
+            del self.pending[index]
+        if self.pending:
+            self.retry_at = monotonic() + _HOLOGRES_RETRY_SECONDS
+
+
+_connectors: _ConnectorCache | None = None
 
 
 _CONNECTION_SPLIT_RE = re.compile(r"[\r\n]+|,\s*(?=[a-zA-Z][a-zA-Z0-9+.-]*://)|,\s*$")
@@ -268,15 +314,16 @@ def _table_filter(connection: dict) -> TableFilter:
 
 
 def invalidate_connectors_cache() -> None:
-    """Drop cached connectors so the next :func:`get_connectors` reloads."""
+    """Drop cached connectors and outstanding retries after a settings change."""
     global _connectors
-    if _connectors is not None:
-        for connector in _connectors:
+    with _cache_lock:
+        cache, _connectors = _connectors, None
+    if cache is not None:
+        for connector in cache.available():
             try:
                 connector.close()
             except Exception:
                 logger.exception("Failed to close connector during cache invalidation")
-    _connectors = None
 
 
 def create_connector(
@@ -438,6 +485,58 @@ def saved_connection_objects(saved: list[Any]) -> list[dict[str, Any]]:
     return saved
 
 
+def _configured_specs() -> list[_ConnectorSpec]:
+    from auto_ontology.dal.connections import list_connections
+
+    # Each spec is (connection_string, schema_allowlist, table_filter). The
+    # schema filter is honoured only during ingestion introspection
+    # by the connectors listed in create_connector. The table filter
+    # applies to every connector during ingestion. Neither limits retrieval.
+    specs: list[_ConnectorSpec] = []
+    try:
+        saved = saved_connection_objects(list_connections())
+    except Exception:
+        logger.exception("Failed to load connection strings from the catalog")
+        saved = []
+    # One at a time: a saved connection that cannot be built (a required
+    # field missing, say) is skipped, not allowed to take the others with it.
+    for conn in saved:
+        try:
+            specs.append(
+                (
+                    build_connection_string(conn),
+                    schema_filter(conn),
+                    _table_filter(conn),
+                )
+            )
+        except Exception:
+            logger.exception(
+                "Skipping saved connection %r: its connection string cannot be built",
+                conn.get("database"),
+            )
+    if not specs:
+        # CONNECTION_STRINGS carries no connection dict, so an env-configured
+        # connection cannot express a table filter.
+        raw = os.environ.get("CONNECTION_STRINGS", "")
+        specs = [
+            (connection_string, None, TableFilter())
+            for connection_string in parse_connection_strings(raw)
+        ]
+    if not specs:
+        logger.warning(
+            "No connections configured. Add CONNECTION_STRINGS to your .env "
+            "or create a connection in Settings → Connections."
+        )
+        return []
+    return specs
+
+
+def connector_retry_due() -> bool:
+    """A warm worker may still have a nonempty but incomplete snapshot."""
+    cache = _connectors
+    return bool(cache and cache.pending and monotonic() >= cache.retry_at)
+
+
 def get_connectors() -> list[SQLDatabase]:
     """Return cached connectors for all configured connections.
 
@@ -449,73 +548,25 @@ def get_connectors() -> list[SQLDatabase]:
     physical databases) when wiring multiple connections.
     """
     global _connectors
-    if _connectors is None:
-        from auto_ontology.dal.connections import list_connections
+    cache = _connectors
+    if cache is not None and not connector_retry_due():
+        return cache.available()
 
-        # Each spec is (connection_string, schema_allowlist, table_filter). The
-        # schema filter is honoured only during ingestion introspection
-        # by the connectors listed in create_connector. The table filter
-        # applies to every connector during ingestion. Neither limits retrieval.
-        specs: list[tuple[str, list[str] | None, TableFilter]] = []
-        try:
-            saved = saved_connection_objects(list_connections())
-        except Exception:
-            logger.exception("Failed to load connection strings from the catalog")
-            saved = []
-        # One at a time: a saved connection that cannot be built (a required
-        # field missing, say) is skipped, not allowed to take the others with it.
-        for conn in saved:
-            try:
-                specs.append(
-                    (
-                        build_connection_string(conn),
-                        schema_filter(conn),
-                        _table_filter(conn),
-                    )
-                )
-            except Exception:
-                logger.exception(
-                    "Skipping saved connection %r: its connection string "
-                    "cannot be built",
-                    conn.get("database"),
-                )
-        if not specs:
-            # CONNECTION_STRINGS carries no connection dict, so an env-configured
-            # connection cannot express a table filter.
-            raw = os.environ.get("CONNECTION_STRINGS", "")
-            specs = [
-                (connection_string, None, TableFilter())
-                for connection_string in parse_connection_strings(raw)
-            ]
-        if not specs:
-            logger.warning(
-                "No connections configured. Add CONNECTION_STRINGS to your .env "
-                "or create a connection in Settings → Connections."
-            )
-            return []
-
-        loaded: list[SQLDatabase] = []
-        seen_database_names: set[str] = set()
-        for cs, schemas, table_filter in specs:
-            try:
-                connector = create_connector(
-                    cs, schemas=schemas, table_filter=table_filter
-                )
-            except (ValueError, ConnectionError, PermissionError):
-                if cs.partition(":")[0].lower() != "hologres":
-                    raise
-                # An unsupported Hologres release must not break existing routes.
-                logger.warning("Skipping unavailable Hologres connection")
-                continue
-            database_name = connector.database_name
-            if database_name in seen_database_names:
-                logger.warning(
-                    "Duplicate connector database_name %r — NeMo routes SQL by "
-                    "database_name, so only one connector per name can be used. "
-                    "Set metadata_database on the connection string to disambiguate.",
-                    database_name,
-                )
-            seen_database_names.add(database_name)
-            loaded.append(connector)
-        _connectors = loaded
-    return list(_connectors)
+    # A single caller probes unavailable sources. Concurrent callers continue
+    # to use the healthy connectors while the probe is in progress.
+    if not _cache_lock.acquire(blocking=cache is None):
+        assert cache is not None  # Cold callers wait for the initial load.
+        return cache.available()
+    try:
+        if _connectors is None:
+            specs = _configured_specs()
+            if not specs:
+                return []
+            cache = _ConnectorCache([None] * len(specs), dict(enumerate(specs)))
+            cache.connect_pending()
+            _connectors = cache
+        elif connector_retry_due():
+            _connectors.connect_pending()
+        return _connectors.available()
+    finally:
+        _cache_lock.release()

@@ -49,6 +49,27 @@ def fail_version():
     raise ValueError("version rejected")
 
 
+def test_registry_recovers_after_failed_probe(hg_url, sandbox, monkeypatch):
+    from auto_ontology.connectors import registry
+
+    monkeypatch.setattr(registry, "_connectors", None)
+    monkeypatch.setattr("auto_ontology.dal.connections.list_connections", lambda: [])
+    monkeypatch.setenv("CONNECTION_STRINGS", f"{hg_url}?schema={sandbox.name}")
+    monkeypatch.setattr(registry, "monotonic", lambda: 0)
+    try:
+        with monkeypatch.context() as m:
+            m.setattr(
+                "auto_ontology.connectors.hologres._version", lambda _: fail_version()
+            )
+            assert registry.get_connectors() == []
+        assert registry.get_connectors() == []
+        monkeypatch.setattr(registry, "monotonic", lambda: 60)
+        (db,) = registry.get_connectors()
+        assert db.get_schemas() == [sandbox.name]
+    finally:
+        registry.invalidate_connectors_cache()
+
+
 def test_read_only_and_timeout(hg_url, sandbox):
     ref = sandbox.create("TABLE", "readonly", "(id bigint)")
     session = HologresSession(hg_url)
