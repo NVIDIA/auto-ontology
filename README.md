@@ -353,8 +353,8 @@ JSON path. The chat agent does not answer from documents yet.
 
 Check a chat export before you upload it, because documents are shared:
 
-- **Refused:** a ChatGPT, Claude, Gemini, or ShareGPT export saved as JSON, or a
-  transcript with a broken message.
+- **Refused:** a ChatGPT, Claude, or ShareGPT export or a Gemini API chat saved as
+  JSON, or a transcript with a broken message.
 - **Becomes a shared document:** a chat in another format, one saved as plain text,
   or one with no known role name. The known names are user, human, customer,
   assistant, ai, bot, model, and agent.

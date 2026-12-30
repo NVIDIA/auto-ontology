@@ -78,7 +78,7 @@ def test_the_shape_alone_is_not_enough(role: object) -> None:
             }
         ],
         [{"chat_messages": [{"sender": "human", "text": "hi"}]}],
-        # Gemini's requests, and ShareGPT's export.
+        # The Gemini API's requests, and ShareGPT's export.
         {"contents": [{"role": "user", "parts": [{"text": "hi"}]}]},
         [{"role": "model", "parts": [{"text": "hi"}]}],
         {"conversations": [{"from": "human", "value": "hi"}]},
@@ -106,7 +106,8 @@ def test_a_chat_in_another_shape_is_noticed(payload: object) -> None:
         [{"author": "Ada", "text": "A review"}],
         [{"role": "admin", "content": "x"}],
         {"contents": [{"title": "Scope", "parts": 3}]},
-        [{"from": "EUR", "to": "USD", "value": 1.1}],
+        [{"from": "customer", "to": "bank", "value": 100}],
+        {"messages": [{"from": "customer", "to": "bank", "value": 100}]},
         # An API description that shows a chat request.
         {"paths": {"/chat": {"example": {"messages": [ASKED]}}}},
     ],

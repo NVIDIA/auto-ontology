@@ -360,7 +360,7 @@ request for every file. The server applies the same checks to both.
 | File | Becomes | Who can find it |
 | --- | --- | --- |
 | json, txt or md holding a chat transcript as JSON | A conversation, stored before the request returns (`201`) | Its uploader |
-| json, txt or md holding a transcript with a broken message, or a ChatGPT, Claude, Gemini or ShareGPT chat | Nothing; refused with `422` | No one |
+| json, txt or md holding a transcript with a broken message, or a ChatGPT, Claude, Gemini API or ShareGPT chat | Nothing; refused with `422` | No one |
 | docx, pptx, html, pdf, any other txt, md or json | A document, queued for the ingestion service (`202`) | Upload managers. It is shared, not private to its uploader |
 
 A file counts as a chat only if a speaker in it has a known role name: user,

@@ -22,17 +22,10 @@ from auto_ontology.conversations.model import ASSISTANT_ROLES, USER_ROLES
 __all__ = ["has_transcript_shape", "is_transcript", "resembles_transcript"]
 
 #: Where the chat exports of other apps keep a conversation's messages.
-_MESSAGE_FIELDS = (
-    "chat",
-    "messages",
-    "chat_messages",
-    "mapping",
-    "contents",
-    "conversations",
-)
+_MESSAGE_FIELDS = ("chat", "messages", "chat_messages", "mapping", "contents")
 
 #: What the messages of those exports call their words.
-_WORDS_FIELDS = ("content", "text", "parts", "value")
+_WORDS_FIELDS = ("content", "text", "parts")
 
 
 def has_transcript_shape(payload: Any) -> bool:
@@ -51,9 +44,10 @@ def resembles_transcript(payload: Any) -> bool:
     """Whether *payload* holds what a user or assistant said, in a known shape.
 
     True for a transcript with a broken message in it, for a list of
-    conversations, and for the shapes ChatGPT, Claude, Gemini and ShareGPT use. Only the places
-    where a chat has its messages are looked at, so a document that quotes one
-    deeper down, as an API description does, is not taken for a chat.
+    conversations, and for the shapes ChatGPT, Claude, the Gemini API and
+    ShareGPT use. Only the places where a chat has its messages are looked at,
+    so a document that quotes one deeper down, as an API description does, is
+    not taken for a chat.
     """
     conversations = [payload]
     if isinstance(payload, Mapping):
@@ -77,6 +71,11 @@ def _messages(conversation: Any) -> Iterator[Any]:
     for field in fields:
         for item in _items(field):
             yield from item if isinstance(item, list) else [item]
+    if isinstance(conversation, Mapping):
+        # ShareGPT's. Only here, as a payment also has a "from" and a "value".
+        for item in _items(conversation.get("conversations")):
+            if isinstance(item, Mapping) and "value" in item:
+                yield {"role": item.get("from"), "content": item["value"]}
 
 
 def _items(value: Any) -> list[Any]:
@@ -96,7 +95,6 @@ def _says_something(message: Any) -> bool:
     speakers = (
         message.get("role"),
         message.get("sender"),
-        message.get("from"),
         author.get("role") if isinstance(author, Mapping) else author,
     )
     return any(name in message for name in _WORDS_FIELDS) and any(
