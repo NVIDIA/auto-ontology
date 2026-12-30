@@ -4,6 +4,7 @@
 
 """Hologres connector contract tests, independent of a live instance."""
 
+from pathlib import Path
 from unittest.mock import Mock, patch
 
 import pandas as pd
@@ -32,14 +33,14 @@ URL = "hologres://user%24:p%40%23%2B+@example.org:80/db%20name"
         ("Hologres 10.12.1 (tag: compiler) compatible with PostgreSQL 11.3", (10, 12)),
     ],
 )
-def test_version(value, expected):
+def test_version(value: str, expected: tuple[int, int]) -> None:
     assert _version(value) == expected
 
 
 @pytest.mark.parametrize(
     "value", ["Hologres 3.99.1", "PostgreSQL 11.3", "", "Hologres 4"]
 )
-def test_refuse_unverified_or_old_versions(value):
+def test_refuse_unverified_or_old_versions(value: str) -> None:
     with pytest.raises(ValueError):
         _version(value)
 
@@ -66,7 +67,9 @@ def test_options(sslmode: str) -> None:
         (psycopg.errors.InsufficientPrivilege(URL), PermissionError),
     ],
 )
-def test_failed_probe_closes_pool_and_hides_driver_details(error, expected):
+def test_failed_probe_closes_pool_and_hides_driver_details(
+    error: psycopg.Error, expected: type[Exception]
+) -> None:
     with patch("auto_ontology.connectors.hologres.ConnectionPool") as pool:
         pool.return_value.connection.side_effect = error
         with pytest.raises(expected) as caught:
@@ -89,12 +92,12 @@ def test_failed_probe_closes_pool_and_hides_driver_details(error, expected):
         "SELECT nextval('seq')",
     ],
 )
-def test_reject_writes(sql):
+def test_reject_writes(sql: str) -> None:
     with pytest.raises(ValueError, match="read-only"):
         _select(sql)
 
 
-def test_close_session_if_restore_fails():
+def test_close_session_if_restore_fails() -> None:
     with patch("auto_ontology.connectors.hologres.ConnectionPool") as pool:
         conn = pool.return_value.connection.return_value.__enter__.return_value
         conn.execute.return_value.fetchone.return_value = ("Hologres 4.0", "db")
@@ -111,7 +114,7 @@ def test_close_session_if_restore_fails():
         client.close()
 
 
-def test_catalog_scope():
+def test_catalog_scope() -> None:
     with patch.object(HologresSession, "__init__", return_value=None):
         db = HologresDatabase(URL + "?schema=A%27B&schema=second")
         with patch.object(db, "_query") as run:
@@ -128,12 +131,12 @@ def test_catalog_scope():
 
 
 @pytest.mark.parametrize("schemas", [[], [""], ["  "]])
-def test_empty_scope_never_broadens_to_all_schemas(schemas):
+def test_empty_scope_never_broadens_to_all_schemas(schemas: list[str]) -> None:
     with pytest.raises(ValueError):
         HologresDatabase(URL, schemas=schemas)
 
 
-def test_partition_names_and_permission_failure():
+def test_partition_names_and_permission_failure() -> None:
     assert _partition_names('{"region, code", "日期"}') == ["region, code", "日期"]
     with patch.object(HologresSession, "__init__", return_value=None):
         db = HologresDatabase(URL)
@@ -145,7 +148,7 @@ def test_partition_names_and_permission_failure():
             assert "hg_dump_script" not in query.call_args.args[0]
 
 
-def test_dynamic_type_failure_does_not_downgrade_to_table():
+def test_dynamic_type_failure_does_not_downgrade_to_table() -> None:
     with patch.object(HologresSession, "__init__", return_value=None):
         db = HologresDatabase(URL)
         with patch.object(
@@ -157,7 +160,7 @@ def test_dynamic_type_failure_does_not_downgrade_to_table():
             query.assert_called_once()
 
 
-def test_template_masking_and_scope():
+def test_template_masking_and_scope() -> None:
     allowed = {("demo", "orders")}
     raw = """/* secret */ SELECT id FROM demo.orders WHERE x='secret' AND n=987654
         AND v=$$secret$$ AND b=E'secret' AND f=true -- secret"""
@@ -192,7 +195,7 @@ def test_history_respects_postgres_identifier_case() -> None:
     assert _template("SELECT * FROM DEMO.ORDERS", {("Demo", "Orders")}, "db") is None
 
 
-def test_history_ranking_and_deduplication():
+def test_history_ranking_and_deduplication() -> None:
     t = pd.Timestamp("2025-01-02")
     rows = pd.DataFrame(
         [
@@ -210,7 +213,7 @@ def test_history_ranking_and_deduplication():
     assert [q.split()[1] for q in frame.query_text] == ["id", "c", "a"]
 
 
-def test_history_configuration_and_failure(caplog):
+def test_history_configuration_and_failure(caplog: pytest.LogCaptureFixture) -> None:
     with patch.object(HologresSession, "__init__", return_value=None):
         off = HologresDatabase(URL + "?include_query_history=false")
         assert off.get_queries().empty
@@ -244,7 +247,7 @@ def test_history_configuration_and_failure(caplog):
             assert "secret" not in caplog.text and "Permission denied" in caplog.text
 
 
-def test_foreign_tables_are_opt_in_and_trigger_reingestion():
+def test_foreign_tables_are_opt_in_and_trigger_reingestion() -> None:
     with patch.object(HologresSession, "__init__", return_value=None):
         default = HologresDatabase(URL)
         enabled = HologresDatabase(URL + "?include_foreign_tables=true")
@@ -263,7 +266,7 @@ def test_foreign_tables_are_opt_in_and_trigger_reingestion():
                 default.excluded_relations()
 
 
-def test_structured_connection_and_omitted_options():
+def test_structured_connection_and_omitted_options() -> None:
     from auto_ontology.connectors.connection_string_factory import (
         build_connection_string,
     )
@@ -297,7 +300,9 @@ def test_structured_connection_and_omitted_options():
             build_connection_string({**fields, **invalid})
 
 
-def test_unavailable_hologres_does_not_disable_other_connectors(monkeypatch, tmp_path):
+def test_unavailable_hologres_does_not_disable_other_connectors(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     from auto_ontology.connectors import registry
 
     monkeypatch.setattr(registry, "_connectors", None)
@@ -402,7 +407,7 @@ def test_invalidation_forgets_failed_hologres(monkeypatch: pytest.MonkeyPatch) -
         create.assert_called_once()
 
 
-def test_offline_model_export_uses_postgres_dialect():
+def test_offline_model_export_uses_postgres_dialect() -> None:
     from auto_ontology.server.model_interchange import service
 
     with (
