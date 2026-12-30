@@ -4,7 +4,7 @@
 
 """Connection and transaction scope for the Postgres DAL.
 
-Two entry points, used by every read and write in the DAL:
+Transaction entry points used by the DAL:
 
 * :func:`store` returns the active transaction if there is one, otherwise a
   handle that runs each statement in its own autocommitted transaction — the
@@ -13,6 +13,8 @@ Two entry points, used by every read and write in the DAL:
   work. Nesting reuses the outermost scope, so a routine that calls another
   transactional routine still commits once. :func:`savepoint` is the one
   exception: a block that may fail without aborting the outer transaction.
+* :func:`read_snapshot` keeps the reads for a single response on the same
+  committed state. It inherits an existing transaction when nested.
 
 **Pooling.** The DAL is called from three places with different concurrency
 shapes: FastAPI request handlers, ingestion ``ThreadPoolExecutor`` threads
@@ -249,6 +251,22 @@ def write_transaction() -> Iterator[None]:
             transaction.commit()
         finally:
             _active.reset(token)
+
+
+@contextmanager
+def read_snapshot() -> Iterator[None]:
+    """Read a consistent view across statements in a short, read-only block.
+
+    In an existing transaction the caller owns the isolation level. Changing
+    it after the caller's first statement would fail and discard its work.
+    """
+    if in_write_transaction():
+        yield
+        return
+
+    with write_transaction():
+        store().query_read("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+        yield
 
 
 @contextmanager

@@ -112,6 +112,27 @@ def test_nesting_reuses_the_outermost_transaction() -> None:
     assert not _term_exists(inner)
 
 
+def test_read_snapshot_is_read_only_and_scoped() -> None:
+    with pg_session.read_snapshot():
+        handle = pg_session.store()
+        assert handle.query_read("SHOW transaction_read_only") == [
+            {"transaction_read_only": "on"}
+        ]
+        with pg_session.read_snapshot():
+            assert pg_session.store() is handle
+    assert not pg_session.in_write_transaction()
+    _insert_term(_unique("tx-test-after-snapshot"))
+
+
+def test_read_snapshot_respects_an_existing_write_transaction() -> None:
+    name = _unique("tx-test-outer")
+    with pg_session.write_transaction():
+        _insert_term(name)
+        with pg_session.read_snapshot():
+            assert _term_exists(name)
+        _insert_term(_unique("tx-test-still-writable"))
+
+
 def test_store_autocommits_outside_a_scope() -> None:
     name = _unique("tx-test-autocommit")
     _insert_term(name)
