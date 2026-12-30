@@ -41,7 +41,6 @@ from sqlalchemy import (
     exists,
     false,
     func,
-    literal_column,
     or_,
     select,
     true,
@@ -73,7 +72,6 @@ __all__ = [
     "transcript_column",
     "transcript_id",
     "turn_anchors",
-    "turn_versions",
     "turn_count",
 ]
 
@@ -359,34 +357,6 @@ def turn_anchors(
     return {
         (str(row["conversation_id"]), int(row["turn_index"])): row["time_anchor"]
         for row in rows
-    }
-
-
-def turn_versions(
-    database_name: Memory, *, owner: Owner
-) -> dict[tuple[str, int], tuple[str, str]]:
-    """Short-lived change detector for a single cutoff read, never a durable ID.
-
-    PostgreSQL's xmin changes even when an edit restores the original date.
-    Include the row ID for deletion and recreation, and apply ownership on
-    both reads. Never hold a database transaction over query embedding.
-    """
-    turn = s.conversation
-    rows = store().query_read(
-        _joined(
-            database_name,
-            owner,
-            transcript_column(database_name, turn.c.conversation_id).label(
-                "transcript"
-            ),
-            turn.c.turn_index,
-            turn.c.id,
-            literal_column("conversation.xmin::text").label("revision"),
-        )
-    )
-    return {
-        (str(r["transcript"]), int(r["turn_index"])): (str(r["id"]), str(r["revision"]))
-        for r in rows
     }
 
 

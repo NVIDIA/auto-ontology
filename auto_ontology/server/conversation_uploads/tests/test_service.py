@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterator
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from typing import Any
 
@@ -119,6 +119,10 @@ def test_a_byte_order_mark_does_not_make_a_file_unreadable() -> None:
             _raw(
                 [{"role": "user", "content": " "}, {"role": "assistant", "content": ""}]
             ),
+            "Every user and assistant message is empty",
+        ),
+        (
+            _raw([{"role": "user", "content": [{"type": "image_url"}]}]),
             "Every user and assistant message is empty",
         ),
         (b"[" * 100_000 + b"]" * 100_000, "nested too deeply"),
@@ -244,7 +248,6 @@ class _Store:
         dal = service.uploads_dal
         monkeypatch.setattr(dal, "find_database_name", lambda _name: None)
         monkeypatch.setattr(dal, "start_upload", self.start)
-        monkeypatch.setattr(dal, "ingest_write", lambda _: nullcontext())
         monkeypatch.setattr(dal, "transcript_owners", self.owners_of)
         monkeypatch.setattr(dal, "uploader_files", self.files_of)
         monkeypatch.setattr(dal, "finish_ingest", self.finish)
@@ -366,7 +369,7 @@ def test_an_upload_is_recorded_ingested_and_marked_done(
     ingested: list[tuple[Any, str]] = []
     held_while_ingesting: list[str] = []
 
-    def ingest(conversation: Any, *, database_name: str, **_kwargs: Any) -> int:
+    def ingest(conversation: Any, *, database_name: str) -> int:
         ingested.append((conversation, database_name))
         held_while_ingesting.extend(shared)
         return len(conversation.turns)

@@ -22,7 +22,6 @@ follow as the evidence behind it.
 
 from __future__ import annotations
 
-import hashlib
 import html
 import re
 from collections.abc import Sequence
@@ -34,11 +33,11 @@ from auto_ontology.conversations.store import (
     fetch_turns,
     memory_label,
     turn_anchors,
-    turn_versions,
 )
 from auto_ontology.retrieval.conversation import SemanticHits, TurnHit, search_semantic
 from auto_ontology.retrieval.conversation.cutoff import (
     RecordedCutoff,
+    admits_nothing,
     read_recorded,
     recorded_by,
 )
@@ -188,16 +187,26 @@ def _full_turns(hits: SemanticHits) -> set[tuple[str, int]]:
     return set(chosen)
 
 
-def _cutoff_dates(
-    ctx: ToolContext,
-) -> tuple[dict[tuple[str, int], str | None], dict[tuple[str, int], date | None]]:
-    """Refresh the dates; the user's cutoff is fixed but the turns are not."""
-    ctx.recorded_anchors = turn_anchors(ctx.memory_scope, owner=ctx.memory_owner)
-    ctx.recorded_bounds = recorded_by(ctx.recorded_anchors)
-    return ctx.recorded_anchors, ctx.recorded_bounds
+_DATES_CHANGED = "The recorded dates changed during this read. Try again."
 
 
-_CHANGED = "The conversation changed during this read. Search again before using it."
+def refresh_cutoff_dates(ctx: ToolContext) -> None:
+    """Refresh availability without ever reopening an accepted cutoff."""
+    cutoff = ctx.recorded_cutoff
+    if cutoff is None:
+        return
+    anchors = turn_anchors(ctx.memory_scope, owner=ctx.memory_owner)
+    if anchors != ctx.recorded_anchors:
+        ctx.recorded_anchors = anchors
+        ctx.recorded_bounds = recorded_by(anchors)
+        ctx.date_revision += 1
+        ctx.note_within_cutoff = False
+    error = admits_nothing(cutoff, ctx.recorded_bounds)
+    if error and ctx.cutoff_accepted:
+        error = f"Error: no turn in this memory was {cutoff.phrase()}. The accepted limit stays."
+    ctx.cutoff_admits_nothing = error or ""
+    if not error:
+        ctx.cutoff_accepted = True
 
 
 def _within_cutoff(
@@ -286,8 +295,9 @@ def conversation(ctx: ToolContext, query: str) -> str:
             cutoff=None,
         )
     else:
-        before = turn_versions(ctx.memory_scope, owner=ctx.memory_owner)
-        anchors, bounds = _cutoff_dates(ctx)
+        refresh_cutoff_dates(ctx)
+        revision = ctx.date_revision
+        anchors, bounds = ctx.recorded_anchors, ctx.recorded_bounds
         hits = search_semantic(
             query,
             database_name=ctx.memory_scope,
@@ -295,9 +305,11 @@ def conversation(ctx: ToolContext, query: str) -> str:
             cutoff=ctx.recorded_cutoff,
             bounds=bounds,
         )
-        if before != turn_versions(ctx.memory_scope, owner=ctx.memory_owner):
-            return _CHANGED
+        refresh_cutoff_dates(ctx)
+        if ctx.date_revision != revision:
+            return _DATES_CHANGED
     ctx.conversation_retrieved = True
+    ctx.conversation_searches += 1
     limited = ""
     if ctx.recorded_cutoff is not None:
         hits, limited = _within_cutoff(hits, ctx.recorded_cutoff, anchors, bounds)
@@ -347,9 +359,7 @@ def conversation(ctx: ToolContext, query: str) -> str:
     # Without the limit line, which _remember would otherwise take for the
     # first block and so never find the note leading the observation.
     read = rendered.removeprefix(f"{limited}\n\n") if limited else rendered
-    _remember(
-        ctx, hits, full, read, note, before if ctx.recorded_cutoff is not None else {}
-    )
+    _remember(ctx, hits, full, read, note)
     return rendered
 
 
@@ -359,7 +369,6 @@ def _remember(
     full: set[tuple[str, int]],
     rendered: str,
     note: str | None,
-    versions: dict[tuple[str, int], tuple[str, str]],
 ) -> None:
     """Record what this search put in front of the model, and how much of it.
 
@@ -394,14 +403,9 @@ def _remember(
         reference = Reference(NOTE, memory_label(ctx.memory_scope), "")
         ctx.shown.add(reference)
         ctx.received.add(reference)
-        noted = _noted(hits, note)
-        ctx.noted |= noted
+        ctx.noted |= _noted(hits, note)
         if ctx.recorded_cutoff is not None:
             ctx.note_within_cutoff = True
-            for ref in noted:
-                version = versions.get((ref.source_id, int(ref.locator)))
-                if version is not None:
-                    ctx.noted_versions[ref] = version
     for hit in hits.turns:
         if f"<turn{_turn_attributes(hit)}>" not in rendered:
             continue
@@ -409,7 +413,7 @@ def _remember(
         ctx.shown.add(reference)
         whole = (hit.conversation_id, hit.turn_index) in full
         if whole and _turn_block(hit) in rendered:
-            _receive_turn(ctx, reference, _turn_block(hit), search=True)
+            ctx.received.add(reference)
 
 
 #: How a note line names the turns it was taken from: ``(turn 33)`` or
@@ -488,19 +492,8 @@ def _stored_turn(
     if not rows:
         return None
 
-    hit = _turn_hit(rows[0])
-    room = config.max_conversation_observation_chars()
-    whole = _turn_read(hit, None)
-    said_on = f", said {hit.time_anchor}" if hit.time_anchor else ""
-    return Excerpt(
-        label=f"turn {hit.turn_index} of {hit.conversation_id}{said_on}",
-        text=_turn_read(hit, room),
-        truncated=len(whole) > room,
-    )
-
-
-def _turn_hit(row: dict) -> TurnHit:
-    return TurnHit(
+    row = rows[0]
+    hit = TurnHit(
         conversation_id=str(row["conversation_id"]),
         turn_index=int(row["turn_index"]),
         session_index=row["session_index"],
@@ -508,6 +501,14 @@ def _turn_hit(row: dict) -> TurnHit:
         question=row["question"] or "",
         answer=row["answer"] or "",
         distance=None,
+    )
+    room = config.max_conversation_observation_chars()
+    whole = _turn_read(hit, None)
+    said_on = f", said {hit.time_anchor}" if hit.time_anchor else ""
+    return Excerpt(
+        label=f"turn {hit.turn_index} of {hit.conversation_id}{said_on}",
+        text=_turn_read(hit, room),
+        truncated=len(whole) > room,
     )
 
 
@@ -564,9 +565,8 @@ def read_turn(ctx: ToolContext, conversation: str, turn: int) -> str:
     except (TypeError, ValueError):
         return f"Error: turn is a turn number, and {turn!r} is not one."
 
-    if ctx.recorded_cutoff is not None:
-        before = turn_versions(ctx.memory_scope, owner=ctx.memory_owner)
-        _cutoff_dates(ctx)
+    refresh_cutoff_dates(ctx)
+    revision = ctx.date_revision
     if (outside := _outside_cutoff(ctx, str(conversation), index)) is not None:
         limit = ctx.recorded_cutoff.phrase()  # type: ignore[union-attr]
         return (
@@ -575,10 +575,9 @@ def read_turn(ctx: ToolContext, conversation: str, turn: int) -> str:
         )
     reference = Reference(TURNS, str(conversation), str(index))
     excerpt = resolve(reference, ctx.memory_scope, ctx.memory_owner)
-    if ctx.recorded_cutoff is not None and before != turn_versions(
-        ctx.memory_scope, owner=ctx.memory_owner
-    ):
-        return _CHANGED
+    refresh_cutoff_dates(ctx)
+    if revision != ctx.date_revision:
+        return _DATES_CHANGED
     if excerpt is None:
         return (
             f"No turn {index} in {str(conversation)[:_LINE_CHARS]!r}. The "
@@ -586,16 +585,12 @@ def read_turn(ctx: ToolContext, conversation: str, turn: int) -> str:
             "one that can be read."
         )
 
-    if ctx.recorded_cutoff is not None:
-        # This limit now admitted evidence, even if its first search was empty.
-        ctx.cutoff_can_change = False
-        ctx.cutoff_admits_nothing = ""
     ctx.conversation_retrieved = True
     # The same rule as a search's: a turn cut short is shown, not received,
     # since what is missing from it is the part the model never saw.
     ctx.shown.add(reference)
     if not excerpt.truncated:
-        _receive_turn(ctx, reference, excerpt.text)
+        ctx.received.add(reference)
     return excerpt.text
 
 
@@ -666,42 +661,6 @@ def citations(ctx: ToolContext, cited: Sequence[str] | str | None) -> Citations:
     )
 
 
-def _receive_turn(
-    ctx: ToolContext, reference: Reference, text: str, *, search: bool = False
-) -> None:
-    # Remember the dated turn content, not a durable revision or permission.
-    ctx.received.add(reference)
-    ctx.read_fingerprints[reference] = (search, hashlib.sha256(text.encode()).digest())
-
-
-def _changed_reads(ctx: ToolContext, cited: Sequence[str]) -> set[Reference]:
-    """Compare only cited reads, including those made before a limit was set."""
-    refs = {
-        ref
-        for text in cited
-        if (ref := _cited_reference(ctx, text)) is not None
-        and ref in ctx.read_fingerprints
-    }
-    if not refs:
-        return set()
-    rows = fetch_turns(
-        ctx.memory_scope,
-        owner=ctx.memory_owner,
-        spans=[(ref.source_id, int(ref.locator), int(ref.locator)) for ref in refs],
-    )
-    changed = refs.copy()
-    for row in rows:
-        hit = _turn_hit(row)
-        ref = Reference(TURNS, hit.conversation_id, str(hit.turn_index))
-        if ref not in changed:
-            continue
-        search, digest = ctx.read_fingerprints[ref]
-        rendered = _turn_block(hit) if search else _turn_read(hit, None)
-        if digest == hashlib.sha256(rendered.encode()).digest():
-            changed.discard(ref)
-    return changed
-
-
 def cutoff_refusal(ctx: ToolContext) -> str | None:
     """Why ``submit`` refuses citations outside the cutoff; ``None`` to accept.
 
@@ -716,34 +675,14 @@ def cutoff_refusal(ctx: ToolContext) -> str | None:
     and stays citable.
     """
     record = ctx.citations
-    if ctx.recorded_cutoff is None or record is None:
+    if (
+        ctx.recorded_cutoff is None
+        or record is None
+        or ctx.cutoff_refused
+        or ctx.last_answer_attempt
+    ):
         return None
-    # A prior warning or a final attempt may bypass the date warning, but
-    # must not let a replacement inherit a read of the old turn.
-    before = turn_versions(ctx.memory_scope, owner=ctx.memory_owner)
-    _cutoff_dates(ctx)
-    changed = _changed_reads(ctx, record.cited)
-    if before != turn_versions(ctx.memory_scope, owner=ctx.memory_owner):
-        return _CHANGED
-    # An unbounded note may cite a turn that has since been replaced. Only
-    # trust its turn locator after a bounded search saw that same row, or
-    # after a direct read (which then takes precedence over the note).
-    for text in record.noted:
-        ref = _cited_reference(ctx, text)
-        if ref is None or ref.kind != TURNS:
-            continue
-        version = before.get((ref.source_id, int(ref.locator)))
-        if version is None or ctx.noted_versions.get(ref) != version:
-            return "Not accepted. Read the cited turn within the date limit or remove its citation."
-    if changed:
-        ctx.received.difference_update(changed)
-        ctx.citations = citations(ctx, record.cited)
-        return (
-            "Not accepted. A cited turn changed or became unavailable. "
-            "Read it again or remove its citation."
-        )
-    if ctx.cutoff_refused or ctx.last_answer_attempt:
-        return None
+    refresh_cutoff_dates(ctx)
     outside: list[str] = []
     reasons: list[str] = []
     for text in record.cited:

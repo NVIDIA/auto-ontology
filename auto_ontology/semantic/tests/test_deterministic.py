@@ -352,3 +352,19 @@ def test_a_foreign_key_column_is_described_with_its_reference() -> None:
     assert "  - bill_to_id (integer) — references customers.id\n" in prompt
     assert "  - ship_to_id (integer) — references customers.id\n" in prompt
     assert prompt.endswith("  - note (text)")
+
+
+def test_value_notes_reach_the_column_prompt_clipped() -> None:
+    from auto_ontology.semantic.deterministic import _describe_column_batch
+
+    with patch(f"{_MODULE}.describe_columns", return_value={}) as describe:
+        _describe_column_batch(
+            [{"name": "region", "data_type": "text"}],
+            {"region": {"value_notes": "codes by country — WE: France; " + "x" * 400}},
+        )
+
+    prompt = describe.call_args.args[1]
+    line = next(line for line in prompt.splitlines() if "- region" in line)
+    assert "— notes: codes by country — WE: France; x" in line
+    assert line.endswith("…")
+    assert len(line) < 260

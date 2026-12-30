@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+from auto_ontology.connectors.athena import AthenaDatabase
 from auto_ontology.connectors.base import SQLDatabase
 from auto_ontology.connectors.bigquery import BigQueryDatabase
 from auto_ontology.connectors.clickhouse import ClickHouseDatabase
@@ -15,6 +16,8 @@ from auto_ontology.connectors.kyuubi import KyuubiDatabase
 from auto_ontology.connectors.mysql import MySQLDatabase
 from auto_ontology.connectors.oracle import OracleDatabase
 from auto_ontology.connectors.postgres import PostgresDatabase
+from auto_ontology.connectors.presto import PrestoDatabase
+from auto_ontology.connectors.redshift import RedshiftDatabase
 from auto_ontology.connectors.registry import (
     get_connectors,
     invalidate_connectors_cache,
@@ -25,6 +28,7 @@ from auto_ontology.connectors.trino import TrinoDatabase
 
 __all__ = [
     "SQLDatabase",
+    "AthenaDatabase",
     "BigQueryDatabase",
     "ClickHouseDatabase",
     "DatabricksDatabase",
@@ -35,6 +39,8 @@ __all__ = [
     "MySQLDatabase",
     "OracleDatabase",
     "PostgresDatabase",
+    "PrestoDatabase",
+    "RedshiftDatabase",
     "SnowflakeDatabase",
     "SQLiteDatabase",
     "TrinoDatabase",

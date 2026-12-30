@@ -219,12 +219,11 @@ class ToolContext:
     and one stating a different day is refused, because the question named one
     limit and a second can only be a misreading of it. ``recorded_anchors`` and
     ``recorded_bounds`` are the memory's stored dates and the latest day each
-    turn can have been said on. Refresh them before judging a read: a
-    transcript may be corrected while the episode is running.
+    turn can have been said on. Refresh them for dated reads; a correction
+    can move a turn in or out of the accepted limit.
     ``cutoff_admits_nothing`` is the error for a cutoff that leaves no turn of
     the memory, empty otherwise: such a cutoff is kept, searches without a
-    date repeat the error. ``cutoff_can_change`` allows a misread date to
-    be corrected only until a cutoff has been accepted. ``cutoff_refused``
+    date repeat the error. Only a limit that was never accepted may be restated. ``cutoff_refused``
     holds the citations ``submit`` refused once for naming turns outside it.
     ``note_within_cutoff`` is whether a note was shown while the cutoff held:
     one shown before it was stated may carry later turns, and ``note`` names
@@ -254,6 +253,11 @@ class ToolContext:
     information_retrieved: bool = False
     conversation_answers: bool = False
     conversation_retrieved: bool = False
+    #: Conversation searches that ran, and undated notes reads that returned
+    #: notes. A summary submitted after a notes read is sent back once when
+    #: few searches ran since.
+    conversation_searches: int = 0
+    whole_notes_reads: int = 0
     question: str = ""
     evidence: str = ""
     quoted_names_searched: bool = False
@@ -314,15 +318,9 @@ class ToolContext:
     recorded_cutoff: RecordedCutoff | None = None
     recorded_anchors: dict[tuple[str, int], str | None] = field(default_factory=dict)
     recorded_bounds: dict[tuple[str, int], date | None] = field(default_factory=dict)
+    cutoff_accepted: bool = False
+    date_revision: int = 0
     cutoff_admits_nothing: str = ""
-    cutoff_can_change: bool = False
-    # (search rendering rather than named read, digest of the observed text)
-    read_fingerprints: dict[Reference, tuple[bool, bytes]] = field(
-        default_factory=dict, repr=False
-    )
-    noted_versions: dict[Reference, tuple[str, str]] = field(
-        default_factory=dict, repr=False
-    )
     cutoff_refused: tuple[str, ...] = ()
     note_within_cutoff: bool = False
 
