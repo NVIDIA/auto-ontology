@@ -832,6 +832,34 @@ def test_litellm_embed_rejects_a_short_or_duplicated_response(
         )
 
 
+def test_litellm_gemini_embed_sends_literal_text_blocks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A catalog string such as ``files/README`` must stay text, not a Files API lookup."""
+    captured: dict[str, Any] = {}
+
+    def _embedding(**kwargs: Any) -> dict[str, Any]:
+        captured.update(kwargs)
+        return {
+            "data": [
+                {"index": 0, "embedding": [0.1]},
+                {"index": 1, "embedding": [0.2]},
+            ]
+        }
+
+    _install_litellm_embed(monkeypatch, _embedding)
+    embed_texts(
+        ["files/README", "ordinary text"],
+        _params(model_name="gemini/gemini-embedding-001"),
+        "passage",
+    )
+
+    assert captured["input"] == [
+        {"type": "text", "text": "files/README"},
+        {"type": "text", "text": "ordinary text"},
+    ]
+
+
 def test_litellm_embed_honors_the_caller_retry_budget(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

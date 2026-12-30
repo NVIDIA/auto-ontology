@@ -219,6 +219,20 @@ def _litellm_embed_task(model_name: str, input_type: InputType) -> dict[str, str
     return {}
 
 
+def _litellm_embed_input(
+    model_name: str, texts: list[str]
+) -> list[str] | list[dict[str, str]]:
+    """LiteLLM embedding inputs for *texts*.
+
+    Gemini treats a bare string such as ``files/README`` as a Files API
+    reference and fetches that file instead of embedding the literal text.
+    Explicit text blocks skip that lookup. Other providers keep string inputs.
+    """
+    if _litellm_model_provider(model_name) in {"gemini", "vertex_ai"}:
+        return [{"type": "text", "text": text} for text in texts]
+    return texts
+
+
 def _assign_batch_embeddings(
     data: list[Any],
     indices: tuple[int, ...],
@@ -311,7 +325,10 @@ def embed_texts(
         def _embed_litellm_batch(indices: tuple[int, ...]) -> None:
             kwargs: dict[str, Any] = {
                 "model": params.model_name,
-                "input": [_no_inline_images(stripped[i]) for i in indices],
+                "input": _litellm_embed_input(
+                    params.model_name,
+                    [_no_inline_images(stripped[i]) for i in indices],
+                ),
                 "timeout": timeout or params.request_timeout_s,
                 "max_retries": retry_budget,
                 **task_kwargs,
