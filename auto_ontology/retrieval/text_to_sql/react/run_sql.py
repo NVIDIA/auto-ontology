@@ -312,6 +312,21 @@ def catalog_for(ctx: ToolContext, connector: SQLDatabase) -> CatalogNames:
     return SchemaCatalog(ctx.schemas[database_name])
 
 
+def _purpose_offered(ctx: ToolContext) -> bool:
+    """Whether ``retrieve`` exposes a ``purpose`` argument in this episode.
+
+    Matches :func:`prompts._mode_tools`: ``purpose`` is added to ``retrieve``
+    only when ``submit`` is enabled and another view (information, conversation,
+    or knowledge) is offered alongside ``sql``.
+    """
+    return config.submit_tool_enabled() and (
+        ctx.information_answers
+        or ctx.conversation_answers
+        or ctx.information_lookup
+        or ctx.knowledge is not None
+    )
+
+
 def tables_not_shown(
     statement: exp.Expression, ctx: ToolContext, catalog: CatalogNames
 ) -> list[str]:
@@ -324,6 +339,7 @@ def tables_not_shown(
     stand in for a same-named table in another schema.
     """
     derived = _derived_names(statement)
+    how = " with purpose=sql" if _purpose_offered(ctx) else ""
     problems = []
     for table in statement.find_all(exp.Table):
         if not table.name or table.name.lower() in derived:
@@ -340,7 +356,7 @@ def tables_not_shown(
             continue
         problems.append(
             f"Not in view: {'.'.join(p for p in (table.db, table.name) if p)}. "
-            "Retrieve it (its exact name works) before using it."
+            f"Retrieve it{how} (its exact name works) before using it."
         )
     return list(dict.fromkeys(problems))[:_MAX_PROBLEMS]
 
