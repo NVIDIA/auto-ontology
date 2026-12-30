@@ -1125,13 +1125,20 @@ sql_query = Table(
     Column("nodes_count", Integer, nullable=True),
     Column("join_count", Integer, nullable=False, server_default=text("0")),
     Column("union_count", Integer, nullable=False, server_default=text("0")),
+    # Set only on a SqlAttribute's statement: the same text in two databases
+    # reads different tables, and one shared row would link the tables of both.
+    # Query history leaves it NULL and keeps merging statements by text alone.
+    Column("database_name", Text, nullable=True),
     # model_interchange matches a Sql node by its *text*
     # (match_props={"sql_full_query": sql}). Statement text can exceed the btree
     # row limit, so the uniqueness is enforced on a hash rather than the column.
+    # NULLS NOT DISTINCT keeps history statements (NULL database) unique by text.
     Index(
-        "uq_sql_query_text_md5",
+        "uq_sql_query_text_md5_database",
         func.md5(text("sql_full_query")),
+        text("database_name"),
         unique=True,
+        postgresql_nulls_not_distinct=True,
     ),
 )
 
@@ -1487,7 +1494,11 @@ sql_attribute = Table(
     "sql_attribute",
     METADATA,
     _id(),
-    Column("name", Text, nullable=False, unique=True),
+    Column("name", Text, nullable=False),
+    # The database whose tables the SQL reads. Names are unique per database:
+    # two databases can each define their own "Total revenue". NULL when the
+    # SQL reads no single database.
+    Column("database_name", Text, nullable=True),
     Column("description", Text, nullable=True),
     Column("expression", Text, nullable=True),
     Column("source", Text, nullable=True),
@@ -1503,6 +1514,12 @@ sql_attribute = Table(
     Column("pii_processed", Boolean, nullable=False, server_default=text("false")),
     *_edited(),
     _imported_id(),
+    UniqueConstraint(
+        "name",
+        "database_name",
+        name="uq_sql_attribute_name_database",
+        postgresql_nulls_not_distinct=True,
+    ),
     CheckConstraint(
         "source IS NULL OR source IN "
         "('manual', 'sql', 'table', 'bridgeTable', 'supplement')",

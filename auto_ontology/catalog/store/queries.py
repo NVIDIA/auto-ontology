@@ -220,16 +220,18 @@ def _dedupe(array):
 
 
 def get_sql_by_full_query(sql_full_query: str):
-    """The statement's id, or None.
+    """The query-history statement's id, or None.
 
-    Matched through ``md5`` on both sides so the ``uq_sql_query_text_md5``
+    Matched through ``md5`` on both sides so the ``uq_sql_query_text_md5_database``
     expression index applies; comparing the column directly is a sequential
-    scan. See ``registry.EntitySpec.key_expressions``.
+    scan. See ``registry.EntitySpec.key_expressions``. A SqlAttribute's own
+    statement, which names its database, is not query history.
     """
     rows = store().query_read(
         select(s.sql_query.c.id).where(
             func.md5(s.sql_query.c.sql_full_query)
-            == func.md5(literal(sql_full_query, Text))
+            == func.md5(literal(sql_full_query, Text)),
+            s.sql_query.c.database_name.is_(None),
         )
     )
     return rows[0]["id"] if rows else None

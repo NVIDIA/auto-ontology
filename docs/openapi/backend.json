@@ -4841,7 +4841,7 @@
       },
       "SqlAttribute": {
         "additionalProperties": true,
-        "description": "A SqlAttribute with its owning Term and the SQL text behind it.\n\n``zones`` is resolved only by the single-attribute read; ``sql_id`` and\n``database_name`` only by the create/update writes.",
+        "description": "A SqlAttribute with its owning Term and the SQL text behind it.\n\n``zones`` is resolved only by the single-attribute read; ``sql_id`` only by\nthe create/update writes. ``database_name`` scopes ``name``: two databases\nmay each have an attribute of the same name.",
         "properties": {
           "certified": {
             "anyOf": [

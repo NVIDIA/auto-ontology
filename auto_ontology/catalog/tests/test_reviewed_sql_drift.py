@@ -38,7 +38,10 @@ from auto_ontology.dal.model_interchange import fetch_export_rows
 from auto_ontology.dal import reset, sql_attribute_baselines
 from auto_ontology.dal.session import store, write_transaction
 from auto_ontology.dal.sql_attribute_reviews import incompatible_reviewed_sql
-from auto_ontology.dal.sql_attributes import get_full_sql_attribute_by_id
+from auto_ontology.dal.sql_attributes import (
+    SqlAttributeNameConflict,
+    get_full_sql_attribute_by_id,
+)
 from auto_ontology.infra.postgres import get_postgres_connection_string
 from auto_ontology.retrieval.text_to_sql.react import catalog as react_catalog
 from auto_ontology.retrieval.text_to_sql.react.context import ToolContext
@@ -189,6 +192,14 @@ def _last_review(attr_id: str) -> dict:
             s.sql_attribute_review.c.attribute_id == attr_id
         )
     )[0]
+
+
+def _sql_query_id(attr_id: str) -> str:
+    return store().query_read(
+        select(s.sql_attribute__sql.c.sql_query_id).where(
+            s.sql_attribute__sql.c.attribute_id == attr_id
+        )
+    )[0]["sql_query_id"]
 
 
 def _status(attr_id: str) -> str:
@@ -648,7 +659,7 @@ def test_deferred_sql_keeps_its_source_when_another_still_links_it(
     assert _status(in_shop) == "incompatible"
 
 
-def test_untracked_sql_shared_by_two_sources_is_flagged_when_one_drifts(
+def test_same_sql_in_two_sources_drifts_independently(
     world: ReviewWorld, tmp_path: Path
 ) -> None:
     ddl = """
@@ -670,17 +681,20 @@ def test_untracked_sql_shared_by_two_sources_is_flagged_when_one_drifts(
         .values(certified=True)
     )
 
+    assert _sql_query_id(in_shop) != _sql_query_id(in_depot)
+
     ingest_catalog(shop)
-    assert _status(in_shop) == _status(in_depot) == "untracked"
+    shop_status = _status(in_shop)
 
     with sqlite3.connect(depot_path) as db:
         db.execute("ALTER TABLE orders DROP COLUMN status")
     ingest_catalog(depot)
 
-    assert _status(in_shop) == _status(in_depot) == "incompatible"
+    assert _status(in_depot) == "incompatible"
+    assert _status(in_shop) == shop_status != "incompatible"
 
 
-def test_certifying_sql_shared_by_two_sources_names_both(
+def test_certifying_same_sql_in_two_sources_is_scoped_to_its_own(
     world: ReviewWorld, tmp_path: Path
 ) -> None:
     ddl = """
@@ -693,14 +707,53 @@ def test_certifying_sql_shared_by_two_sources_names_both(
     for source in world.sources:
         ingest_catalog(source)
     shared = "SELECT COUNT(*) FROM orders"
-    world.create(depot, "orders", "Depot orders", shared)
+    other = world.create(depot, "orders", "Depot orders", shared)
     target = world.create(shop, "orders", "Shop orders", shared)
 
-    with pytest.raises(ValueError, match="more than one source") as refused:
-        service.update_sql_attribute(attr_id=target, certified=True)
-    assert shop.database_name in str(refused.value)
-    assert depot.database_name in str(refused.value)
-    assert _status(target) == "pending"
+    world.approve(target)
+
+    assert _last_review(target)["database_name"] == shop.database_name
+    assert _status(other) == "pending"
+
+
+def test_one_attribute_name_can_exist_once_per_source(
+    world: ReviewWorld, tmp_path: Path
+) -> None:
+    ddl = """
+        CREATE TABLE orders (id INTEGER PRIMARY KEY, status TEXT);
+        INSERT INTO orders VALUES (1, 'Active'), (2, 'Closed');
+    """
+    shop = _sqlite_copy(None, tmp_path / f"{world.prefix}_shop.sqlite", "shop", ddl)
+    depot = _sqlite_copy(None, tmp_path / f"{world.prefix}_depot.sqlite", "depot", ddl)
+    world.sources.extend([shop, depot])
+    for source in world.sources:
+        ingest_catalog(source)
+    shared = "SELECT COUNT(*) FROM orders WHERE status = 'Active'"
+    in_shop = world.create(shop, "orders", "Active orders", shared)
+    shop_row = get_full_sql_attribute_by_id(in_shop)
+    assert shop_row is not None
+
+    in_depot = service.create_sql_attribute(
+        name=shop_row["name"],
+        description="",
+        expression=shared,
+        term_id=shop_row["term_id"],
+        connector=depot.database_name,
+    )["id"]
+
+    depot_row = get_full_sql_attribute_by_id(in_depot)
+    assert depot_row is not None and in_depot != in_shop
+    assert shop_row["database_name"] == shop.database_name
+    assert depot_row["database_name"] == depot.database_name
+    assert _sql_query_id(in_shop) != _sql_query_id(in_depot)
+    with pytest.raises(SqlAttributeNameConflict, match=shop.database_name):
+        service.create_sql_attribute(
+            name=shop_row["name"],
+            description="",
+            expression="SELECT COUNT(*) FROM orders",
+            term_id=shop_row["term_id"],
+            connector=shop.database_name,
+        )
 
 
 def test_recertifying_after_a_reset_keeps_the_reviewed_source(

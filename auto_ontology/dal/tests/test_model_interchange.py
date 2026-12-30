@@ -1876,6 +1876,57 @@ def test_a_created_sql_attribute_embeds_the_name_the_term_kept(world: World) -> 
     assert texts and all(f"term: {world.prefix}-Order," in t for t in texts)
 
 
+def test_one_sql_attribute_name_imports_once_per_database(world: World) -> None:
+    from auto_ontology.server.model_interchange.schemas import ModelSqlAttribute
+
+    other_table, _ = _other_database_column(world)
+    _link(s.table__term, table_id=other_table, term_id=world.term)
+    other = f"{world.prefix}-other"
+    name = f"{world.prefix}-order-count"
+    document = _document(world)
+    term_id = document.semantic_layer.terms[0].id
+    document.semantic_layer.sql_attributes.manual.extend(
+        [
+            ModelSqlAttribute(
+                id=f"{name}-main",
+                name=name,
+                sql="SELECT COUNT(*) FROM public.orders",
+                term_id=term_id,
+                database_name=world.prefix,
+            ),
+            ModelSqlAttribute(
+                id=f"{name}-other",
+                name=name,
+                sql="SELECT COUNT(*) FROM sales.returns",
+                term_id=term_id,
+                database_name=other,
+            ),
+        ]
+    )
+
+    mi.apply_import_model(document, replace=True)
+
+    stored = store().query_read(
+        select(s.sql_attribute.c.id, s.sql_attribute.c.database_name).where(
+            s.sql_attribute.c.name == name
+        )
+    )
+    assert sorted(r["database_name"] for r in stored) == sorted([world.prefix, other])
+    other_db = store().query_read(
+        select(s.catalog_database.c.id).where(s.catalog_database.c.name == other)
+    )[0]["id"]
+    exported = mi.assemble_export_document(
+        mi.fetch_export_rows([world.database, other_db]),
+        dialect_by_db_name={world.prefix: "postgres", other: "postgres"},
+        sql_column_resolver=lambda sql, database_name: [],
+    )
+    assert sorted(
+        a.database_name
+        for a in exported.semantic_layer.sql_attributes.manual
+        if a.name == name
+    ) == sorted([world.prefix, other])
+
+
 def test_a_term_moved_to_another_database_is_rebuilt_there(world: World) -> None:
     """The vectors follow the representation the import commits, not the one
     the Term had when its description changed."""

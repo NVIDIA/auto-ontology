@@ -471,6 +471,7 @@ def _export_sql_attributes(database_ids: list[str]) -> list[dict[str, Any]]:
         statement.add_columns(
             s.sql_attribute.c.expression,
             s.sql_attribute.c.source,
+            s.sql_attribute.c.database_name.label("attribute_database_name"),
             s.term.c.id.label("term_id"),
         )
         .join(
@@ -782,6 +783,9 @@ def _assemble_sql_attributes(
             ModelSqlAttribute(
                 id=str(row["id"]),
                 name=row.get("name") or "",
+                database_name=row.get("attribute_database_name")
+                or row.get("database_name")
+                or "",
                 description=row.get("description") or "",
                 sql=sql_text,
                 sql_column_is=_scoped_column_ids(
@@ -918,7 +922,9 @@ def _preflight_import(document: AutoOntologyModelDocument, *, replace: bool) -> 
             ]
             if not key_values:
                 natural_match = literal(False)
-            elif len(keys) == 1:
+            elif len(keys) == 1 or any(None in values for values in key_values):
+                # A row IN never matches NULL, so a key with a NULL part is
+                # collected by its first part; ``stored_key`` compares the rest.
                 natural_match = table.c[keys[0]].in_(
                     [values[0] for values in key_values]
                 )
@@ -1168,14 +1174,19 @@ def _preflight_import(document: AutoOntologyModelDocument, *, replace: bool) -> 
         ("name", "source_column", "term_name", "table_id", "source"),
         deleted=deleted.get(s.column_attribute.name),
     )
+    attribute_databases = _document_sql_attribute_databases(document)
     check(
         s.sql_attribute,
         [
-            (attr.id, {"name": attr.name}, [key, attr.name])
+            (
+                attr.id,
+                {"name": attr.name, "database_name": attribute_databases[attr.id]},
+                [key, attr.name],
+            )
             for key in _YAML_SOURCE_KEYS
             for attr in getattr(document.semantic_layer.sql_attributes, key)
         ],
-        ("name",),
+        ("name", "database_name"),
         deleted=deleted.get(s.sql_attribute.name),
     )
     check(
@@ -1363,6 +1374,34 @@ def _remap_optional(id_map: dict[str, str], yaml_id: str) -> str | None:
     for these it is the expected shape of a partial export.
     """
     return id_map.get(yaml_id)
+
+
+def _document_sql_attribute_databases(
+    document: AutoOntologyModelDocument,
+) -> dict[str, str | None]:
+    """The database each SqlAttribute of *document* belongs to, by its id.
+
+    Its own ``database_name``; failing that, the first database by name that
+    its Term represents a table of in the document; ``None`` when neither says.
+    """
+    database_of_table: dict[str, str] = {}
+    for db in document.data_layer.databases:
+        for schema in db.schemas:
+            name = schema.database_name or schema.name or db.id
+            for table in schema.tables:
+                database_of_table[table.id] = name
+    term_databases = {
+        term.id: sorted(
+            {database_of_table[t] for t in term.represents if t in database_of_table}
+        )
+        for term in document.semantic_layer.terms
+    }
+    return {
+        attr.id: attr.database_name
+        or next(iter(term_databases.get(attr.term_id) or []), None)
+        for key in _YAML_SOURCE_KEYS
+        for attr in getattr(document.semantic_layer.sql_attributes, key)
+    }
 
 
 def _database_names_for_terms(term_ids: list[str]) -> dict[str, str]:
@@ -3174,7 +3213,16 @@ def _persist_sql_object(
         existing_id=node_id,
         match_props={"id": node_id},
     )
-    query_obj.sql_node.match_props = {"sql_full_query": sql}
+    if node_label == "SqlAttribute":
+        # A SqlAttribute's statement is its database's own, as in
+        # ``server.sql_attributes.service._persist_attr_with_sql``.
+        query_obj.sql_node.match_props = {
+            "sql_full_query": sql,
+            "database_name": database_name,
+        }
+        query_obj.sql_node.add_property("database_name", database_name)
+    else:
+        query_obj.sql_node.match_props = {"sql_full_query": sql}
     query_obj.edges.append((node, query_obj.sql_node, {Props.ANALYSIS_ID: node_id}))
     add_query(query_obj.get_edges())
 
@@ -3193,6 +3241,19 @@ def _import_sql_attributes(
         for key in _YAML_SOURCE_KEYS
         for attr in getattr(document.semantic_layer.sql_attributes, key)
     ]
+    # The database scopes the name, so it is known before the rows are
+    # resolved: the document's own, else the first one the live Term is on.
+    # The resolve and the database-name lookups are batched up front; SQL
+    # parsing is inherently per-item.
+    document_databases = _document_sql_attribute_databases(document)
+    term_databases = _database_names_for_terms(
+        list({live for _, attr in grouped if (live := id_map.get(attr.term_id))})
+    )
+    attribute_databases = {
+        attr.id: document_databases.get(attr.id)
+        or term_databases.get(id_map.get(attr.term_id) or "")
+        for _, attr in grouped
+    }
     attr_results = _resolve_entities_batch(
         s.sql_attribute,
         [
@@ -3200,6 +3261,7 @@ def _import_sql_attributes(
                 attr.id,
                 {
                     "name": attr.name,
+                    "database_name": attribute_databases[attr.id],
                     "description": attr.description,
                     "expression": attr.sql,
                     "source": source,
@@ -3211,17 +3273,6 @@ def _import_sql_attributes(
     for _source, attr in grouped:
         id_map[attr.id] = attr_results[attr.id][0]
 
-    # SQL parsing is inherently per-item, but the resolve and the database-name
-    # lookups it needs are batched up front.
-    newly_created_terms = list(
-        {
-            _remap(id_map, attr.term_id, kind="sql attribute term")
-            for _source, attr in grouped
-            if attr_results[attr.id][1]
-        }
-    )
-    db_names = _database_names_for_terms(newly_created_terms)
-
     for source, attr in grouped:
         live_attr_id, was_created = attr_results[attr.id]
         if not was_created:
@@ -3229,7 +3280,7 @@ def _import_sql_attributes(
             continue
         created["sql_attributes"] += 1
         live_term_id = _remap(id_map, attr.term_id, kind="sql attribute term")
-        database_name = db_names.get(live_term_id)
+        database_name = attribute_databases[attr.id]
         detach_existing_sql_edges(live_attr_id)
         _persist_sql_object(
             node_label="SqlAttribute",
