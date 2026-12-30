@@ -257,9 +257,6 @@ class ToolContext:
     information_retrieved: bool = False
     conversation_answers: bool = False
     conversation_retrieved: bool = False
-    # Only the explicit public transcript endpoint needs a sourced answer or abstention.
-    scoped_transcript: bool = False
-    requested_citation_repair: bool = False
     question: str = ""
     evidence: str = ""
     quoted_names_searched: bool = False
@@ -324,6 +321,9 @@ class ToolContext:
     cutoff_admits_nothing: str = ""
     cutoff_refused: tuple[str, ...] = ()
     note_within_cutoff: bool = False
+    # Only the explicit public transcript endpoint needs a sourced answer or abstention.
+    scoped_transcript: bool = False
+    requested_citation_repair: bool = False
 
     @property
     def memory_scope(self) -> str | tuple[str, ...] | None:
