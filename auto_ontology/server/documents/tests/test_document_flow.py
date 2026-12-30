@@ -282,6 +282,7 @@ def test_a_failed_replacement_leaves_the_current_version(
     assert failed["status"] == "failed"
     assert "Too large to index" in failed["error"]
     assert failed["document"]["replaces_id"] == current["id"]
+    current["document"]["has_update"] = True
     assert _ended(client, current["id"]) == current
     assert _vectors(scope) == vectors
     _until(lambda: not any(directory.iterdir()), "the file to be deleted")

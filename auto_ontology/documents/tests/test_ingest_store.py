@@ -227,7 +227,7 @@ def test_a_failed_replacement_leaves_the_old_version_as_it_was(world: World) -> 
     # Copied and written by then, and both removed again.
     assert world.embedded == ["gamma"]
     assert dal.get_chunks(row["id"]) == []
-    assert dal.get_current_by_key(old["document_key"]) == old
+    assert dal.get_current_by_key(old["document_key"]) == {**old, "has_update": True}
     world.assert_only(old, "alpha", "beta")
     assert world.vectors() == before
 

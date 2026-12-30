@@ -600,12 +600,14 @@ class DocumentDetails(ApiModel):
     ``document_key`` is the same for every version of a document. A row with
     ``replaces_id`` is an update still on its way to replacing that version, or
     one that failed to. The counts are null until the step that sets them.
-    ``pictures_skipped`` counts the pictures in an Office file that were not
+    ``has_update`` is whether such a row is there for this one; deleting this
+    one deletes both. ``pictures_skipped`` counts the pictures in an Office file that were not
     read, so their text is not searchable.
     """
 
     document_key: str
     replaces_id: str | None = None
+    has_update: bool = False
     page_count: int | None = None
     chunk_count: int | None = None
     chunks_reused: int | None = None

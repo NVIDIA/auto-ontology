@@ -11,6 +11,12 @@ import tempfile
 from pathlib import Path
 
 
+#: What a pdf page may take on average, several being read at once. A page full
+#: of figures was measured at 3 to 4 seconds with four at once; the rest is for a
+#: reader that is slow or over its quota. One that is down ends the reading itself.
+_SECONDS_PER_PAGE = 15
+
+
 def _positive(name: str, default: int) -> int:
     raw = os.environ.get(name, "").strip()
     if not raw:
@@ -43,8 +49,11 @@ def min_picture_pixels() -> int:
     return _positive("DOCUMENTS_MIN_PICTURE_PIXELS", 100)
 
 
-def parse_timeout_seconds() -> int:
-    return _positive("DOCUMENTS_PARSE_TIMEOUT_SECONDS", 1800)
+def parse_timeout_seconds(pages: int = 0) -> int:
+    """How long reading one file may take: longer for a pdf of many *pages*."""
+    return max(
+        _positive("DOCUMENTS_PARSE_TIMEOUT_SECONDS", 1800), pages * _SECONDS_PER_PAGE
+    )
 
 
 def parse_memory_bytes() -> int:

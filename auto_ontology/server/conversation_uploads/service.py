@@ -33,6 +33,7 @@ never read one back.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import re
@@ -95,7 +96,8 @@ UPLOAD_SOURCE = "chat"
 #: in places; keeping to that avoids two long names colliding after the cut.
 _MAX_NAME_CHARS = 63
 
-#: How far :func:`_own_transcript` counts past a name other users hold.
+#: How far :func:`_own_transcript` counts past a name other users hold, before
+#: it takes one no other user can have.
 _MAX_NAME_SUFFIX = 50
 
 _NOT_A_NAME_CHAR = re.compile(r"[^a-z0-9]+")
@@ -288,11 +290,18 @@ def _same_file(stored: str, sent: str) -> bool:
     )
 
 
-def _candidates(name: str) -> list[str]:
-    """*name*, then ``name_2``, ``name_3``... as :func:`_own_transcript` tries them."""
+def _candidates(name: str, owner: str, file_name: str) -> list[str]:
+    """*name*, ``name_2``, ``name_3``... as :func:`_own_transcript` tries them.
+
+    The last is made from *owner* and *file_name*, so it is free however many
+    users have a file of that name, and the same each time the file is sent.
+    """
+    file = PurePosixPath(file_name.replace("\\", "/")).name
+    own = hashlib.sha256(f"{owner}\0{file}".encode("utf-8", "replace")).hexdigest()
+    suffixes = [f"_{n}" for n in range(2, _MAX_NAME_SUFFIX + 1)] + [f"_{own[:12]}"]
     return [name] + [
         f"{name[: _MAX_NAME_CHARS - len(suffix)].rstrip('_')}{suffix}"
-        for suffix in (f"_{n}" for n in range(2, _MAX_NAME_SUFFIX + 1))
+        for suffix in suffixes
     ]
 
 
@@ -306,7 +315,7 @@ def _own_transcript(scope: str, name: str, owner: str, file_name: str) -> str:
     to is theirs to replace with it, ``plan_2`` from their ``plan_2.json`` is
     another file and is not.
     """
-    candidates = _candidates(name)
+    candidates = _candidates(name, owner, file_name)
     owners = uploads_dal.transcript_owners(scope, candidates)
     for upload in uploads_dal.uploader_files(owner, candidates, database_name=scope):
         if _same_file(upload["file_name"], file_name):
@@ -378,7 +387,7 @@ def upload_conversation(
     scope = (
         _own_upload_scope(
             uploaded_by,
-            [transcript] if named else _candidates(transcript),
+            [transcript] if named else _candidates(transcript, uploaded_by, file_name),
             None if named else file_name,
         )
         or UPLOADS_SCOPE

@@ -2045,7 +2045,7 @@
       },
       "DocumentDetails": {
         "additionalProperties": true,
-        "description": "What only an uploaded document has.\n\n``document_key`` is the same for every version of a document. A row with\n``replaces_id`` is an update still on its way to replacing that version, or\none that failed to. The counts are null until the step that sets them.\n``pictures_skipped`` counts the pictures in an Office file that were not\nread, so their text is not searchable.",
+        "description": "What only an uploaded document has.\n\n``document_key`` is the same for every version of a document. A row with\n``replaces_id`` is an update still on its way to replacing that version, or\none that failed to. The counts are null until the step that sets them.\n``has_update`` is whether such a row is there for this one; deleting this\none deletes both. ``pictures_skipped`` counts the pictures in an Office file that were not\nread, so their text is not searchable.",
         "properties": {
           "chunk_count": {
             "anyOf": [
@@ -2083,6 +2083,11 @@
               }
             ],
             "title": "Embedding Model"
+          },
+          "has_update": {
+            "default": false,
+            "title": "Has Update",
+            "type": "boolean"
           },
           "page_count": {
             "anyOf": [
@@ -8218,7 +8223,7 @@
     },
     "/api/connections": {
       "get": {
-        "description": "List every configured database connection, credential-free.\n\nCredentials \u2014 passwords, private keys and the Kyuubi truststore password \u2014\nare stripped from each connection object, so the payload is safe to render\nin the UI. ``database_name`` doubles as the connection's identity in the\nother routes here.",
+        "description": "List every configured database connection, credential-free.\n\nCredentials \u2014 passwords, private keys, session tokens and the Kyuubi\ntruststore password among them \u2014 are stripped from each connection object,\nso the payload is safe to render in the UI. ``database_name`` doubles as\nthe connection's identity in the other routes here.",
         "operationId": "list_connections_api_connections_get",
         "responses": {
           "200": {
@@ -8410,7 +8415,7 @@
         ]
       },
       "put": {
-        "description": "Rewrite a connection's settings and return it credential-free.\n\n``database`` and ``type`` are the connection's identity and cannot change \u2014\nsending different ones is a 422. Credentials left blank keep their stored\nvalue, since the UI is never given them to send back. Re-ingest is\ntriggered only when the ``schemas`` allowlist changed.\n\n404 when no connection carries that ``database_name``.",
+        "description": "Rewrite a connection's settings and return it credential-free.\n\n``database`` and ``type`` are the connection's identity and cannot change \u2014\nsending different ones is a 422. A credential left blank keeps its stored\nvalue, since the UI is never given it to send back, but only while the\nserver settings and user are unchanged; otherwise it has to be entered\nagain. A new Athena key pair drops the stored session token.\n\nRe-ingest is triggered only when what is ingested changed: the ``schemas``\nallowlist, a table filter, the Athena region, the ODBC catalog, or the\nOracle user when there is no allowlist.\n\n404 when no connection carries that ``database_name``.",
         "operationId": "update_connection_api_connections__database_name__put",
         "parameters": [
           {

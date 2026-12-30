@@ -25,6 +25,7 @@ build artifact — see `pyproject.toml`, `frontend/package.json`, and the
 | Alembic | >=1.19.1 | MIT | https://github.com/sqlalchemy/alembic |
 | apache-ossie-nvidia-auto-ontology | git (`nvidia`) | Apache-2.0 | https://github.com/apache/ossie-converters |
 | azure-identity (optional `fabric` extra) | >=1.27.0 | MIT | https://github.com/Azure/azure-sdk-for-python |
+| boto3 | >=1.35.0 | Apache-2.0 | https://github.com/boto/boto3 |
 | cryptography | >=50.0.1 | Apache-2.0 OR BSD-3-Clause | https://github.com/pyca/cryptography |
 | databricks-sql-connector (`databricks-sql-connector[pyarrow]`) | >=4.4.0 | Apache-2.0 | https://github.com/databricks/databricks-sql-python |
 | docling-core (installed by `docling-slim`) | >=2.109.0 | MIT | https://github.com/docling-project/docling-core |
@@ -45,6 +46,7 @@ build artifact — see `pyproject.toml`, `frontend/package.json`, and the
 | oracledb (python-oracledb) | >=26.1.0 | Apache-2.0 OR UPL-1.0 | https://github.com/oracle/python-oracledb |
 | pandas | >=2.3.3,<3 | BSD-3-Clause | https://github.com/pandas-dev/pandas |
 | Pillow | >=13.0.0 | MIT-CMU — see note below | https://github.com/python-pillow/Pillow |
+| presto-python-client | >=0.8.4,<0.9 | Apache-2.0 | https://github.com/prestodb/presto-python-client |
 | psycopg (`psycopg[binary]`) | >=3.3.4 | LGPL-3.0-only — see note below | https://github.com/psycopg/psycopg |
 | psycopg-pool | >=3.3.1 | LGPL-3.0-only | https://github.com/psycopg/psycopg |
 | pure-sasl | >=0.6.2 | MIT | https://github.com/thobbs/pure-sasl |

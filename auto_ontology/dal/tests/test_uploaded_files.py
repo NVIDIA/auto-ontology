@@ -62,6 +62,12 @@ def _transcript(scope: str, conversation_id: str, **values: Any) -> dict[str, An
     ).upload
 
 
+def _transcript_ready(scope: str, conversation_id: str) -> dict[str, Any]:
+    upload = _transcript(scope, conversation_id)
+    uploads.finish_ingest(upload, turns=1)
+    return upload
+
+
 def _document(scope: str, name: str, **values: Any) -> dict[str, Any]:
     return documents.create_document(
         document_id=str(uuid.uuid4()),
@@ -173,6 +179,9 @@ def test_an_update_is_listed_beside_the_version_it_replaces(scope: str) -> None:
     assert rows[current["id"]]["state"] == "ready"
     assert rows[update["id"]]["state"] == "queued"
     assert rows[update["id"]]["replaces_id"] == current["id"]
+    assert rows[current["id"]]["has_update"] is True
+    assert rows[update["id"]]["has_update"] is False
+    assert documents.get_document(current["id"])["has_update"] is True
 
 
 def test_a_documents_state_says_when_its_delete_stopped(scope: str) -> None:
@@ -183,6 +192,32 @@ def test_a_documents_state_says_when_its_delete_stopped(scope: str) -> None:
     assert _page(scope, states=["deleting"]) == ["a.pdf"]
     assert _page(scope, states=["delete_failed"]) == ["b.pdf"]
     assert _page(scope, states=["failed"]) == ["c.pdf"]
+
+
+def test_a_delete_past_its_lease_reads_as_failed(scope: str) -> None:
+    """Its process died, so nothing recorded an error and nothing will finish it."""
+    before = dal.files_summary()["processing"]
+    held = [
+        documents.hold_for_delete(_document(scope, name)["id"])
+        for name in ("a.pdf", "b.pdf")
+    ]
+    transcript = uploads.hold_for_delete(_transcript_ready(scope, "c")["id"])
+    assert dal.files_summary()["processing"] == before + 3
+
+    ago = documents.DELETE_LEASE + timedelta(minutes=1)
+    _set(s.document, held[0], claimed_at=held[0]["claimed_at"] - ago)
+    ago = uploads.DELETE_LEASE + timedelta(minutes=1)
+    _set(s.conversation_upload, transcript, uploaded_at=transcript["uploaded_at"] - ago)
+
+    assert dal.files_summary()["processing"] == before + 1
+    assert _page(scope, states=["deleting"]) == ["b.pdf"]
+    assert sorted(_page(scope, states=["delete_failed"])) == ["a.pdf", "c.json"]
+    errors = {row["file_name"]: row["error"] for row in dal.page_files(search=scope)}
+    assert errors == {
+        f"{scope}_a.pdf": dal.DELETE_LAPSED,
+        f"{scope}_b.pdf": None,
+        f"{scope}_c.json": dal.DELETE_LAPSED,
+    }
 
 
 def test_the_summary_offers_what_the_files_have(scope: str) -> None:

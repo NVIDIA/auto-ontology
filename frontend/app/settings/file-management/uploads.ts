@@ -10,10 +10,14 @@ import type { UploadedFile } from '@/types/documents';
 
 const SUPPORTED_EXTENSIONS = ['docx', 'pptx', 'html', 'pdf', 'txt', 'md', 'json'];
 
-/** The name's extension in lower case; a file named just "json" has none. */
+/** Extensions the backend reads as one of the supported ones. */
+const OTHER_SPELLINGS: Record<string, string> = { htm: 'html', markdown: 'md' };
+
+/** The name's extension in lower case, as the supported types spell it; a file named just "json" has none. */
 const extensionOf = (fileName: string): string => {
 	const dot = fileName.lastIndexOf('.');
-	return dot < 0 ? '' : fileName.slice(dot + 1).toLowerCase();
+	const extension = dot < 0 ? '' : fileName.slice(dot + 1).toLowerCase();
+	return OTHER_SPELLINGS[extension] ?? extension;
 };
 
 /** The backend names unavailable types in upper case, as the File type column does. */
@@ -22,6 +26,15 @@ const isUnavailable = (extension: string, unavailableTypes: string[]): boolean =
 
 export const acceptedExtensions = (unavailableTypes: string[]): string[] =>
 	SUPPORTED_EXTENSIONS.filter((extension) => !isUnavailable(extension, unavailableTypes));
+
+/** The file picker's filter: every extension that is accepted, with its dot. */
+export const pickerFilter = (unavailableTypes: string[]): string => {
+	const accepted = acceptedExtensions(unavailableTypes);
+	const others = Object.keys(OTHER_SPELLINGS).filter((other) =>
+		accepted.includes(OTHER_SPELLINGS[other]),
+	);
+	return [...accepted, ...others].map((extension) => `.${extension}`).join(',');
+};
 
 export const isAccepted = (fileName: string, unavailableTypes: string[]): boolean =>
 	acceptedExtensions(unavailableTypes).includes(extensionOf(fileName));

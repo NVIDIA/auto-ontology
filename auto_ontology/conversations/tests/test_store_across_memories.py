@@ -17,7 +17,7 @@ from collections.abc import Iterator
 import pytest
 from sqlalchemy import delete, select
 
-from auto_ontology.conversations.semantic.digest import fetch_digests
+from auto_ontology.conversations.semantic.digest import _owners, fetch_digests
 from auto_ontology.conversations.semantic.store import (
     fetch_nodes,
     session_index_by_turn,
@@ -31,7 +31,7 @@ from auto_ontology.conversations.store import (
     turn_count,
 )
 from auto_ontology.dal import schema as s
-from auto_ontology.dal.schema import ConversationUploadStatus
+from auto_ontology.dal.schema import ConversationOrigin, ConversationUploadStatus
 from auto_ontology.dal.session import store
 from auto_ontology.retrieval.conversation.inventory import conversation_inventory
 from auto_ontology.retrieval.conversation.outline import conversation_outline
@@ -335,3 +335,22 @@ def test_a_transcript_with_no_owner_is_no_ones_memory(
         row["answer"]
         for row in fetch_turns(first, owner=EVERYONE, spans=[("notes", 0, 0)])
     ] == [f"said in {first}"]
+
+
+def test_a_slack_channel_has_no_owner_to_size_its_notes_by(
+    memories: tuple[str, str],
+) -> None:
+    database_id = store().query_read(
+        select(s.catalog_database.c.id).where(s.catalog_database.c.name == memories[0])
+    )[0]["id"]
+    _own(database_id, "channel", "u-admin")
+    store().query_write(
+        s.conversation_upload.update()
+        .where(
+            s.conversation_upload.c.database_id == database_id,
+            s.conversation_upload.c.conversation_id == "channel",
+        )
+        .values(origin=ConversationOrigin.SLACK.value)
+    )
+
+    assert _owners(str(database_id)) == {"notes": OWNER}
