@@ -35,6 +35,7 @@ class ConversationTurn:
     question: str
     response: str
     sql_code: str | None = None
+    target_db: str | None = None
 
 
 @dataclass(frozen=True)
@@ -73,6 +74,9 @@ def _rows_to_history(rows: list[dict]) -> list[ConversationTurn]:
                     question=pending_question[:_MAX_QUESTION_CHARS],
                     response=(row["content"] or "").strip()[:_MAX_RESPONSE_CHARS],
                     sql_code=(row["sql_code"] or "")[:_MAX_SQL_CHARS] or None,
+                    target_db=row.get("target_db")
+                    if len(row["sql_code"] or "") < _MAX_SQL_CHARS
+                    else None,
                 )
             )
             pending_question = None
@@ -124,7 +128,7 @@ def prepare_conversation(
 
             cur.execute(
                 f"""
-                SELECT role, content, sql_code, sql_response
+                SELECT role, content, sql_code, sql_response, target_db
                 FROM {FRONTEND_SCHEMA}.messages
                 WHERE conversation_id = %s
                 ORDER BY created_at ASC, id ASC

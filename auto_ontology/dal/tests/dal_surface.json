@@ -119,6 +119,7 @@
     "fetch_item_by_id": "(item_id: 'str', label: 'str | list[str]') -> 'dict | None'",
     "fetch_join_edges": "() -> 'list[dict[str, Any]]'",
     "fetch_join_neighbors": "(table_id: 'str') -> 'list[dict[str, Any]]'",
+    "fetch_named_detail_pair": "(database: 'str', schema: 'str', owner: 'str', names: 'set[str]') -> 'list[dict[str, Any]]'",
     "fetch_node_properties_by_id": "(id: 'str', label: 'str | list[str]') -> 'dict | None'",
     "fetch_parent_table_id_for_column": "(column_id: 'str') -> 'str | None'",
     "fetch_schema_ids_for_database": "(database_name: 'str') -> 'list[str]'",

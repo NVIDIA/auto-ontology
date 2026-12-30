@@ -157,6 +157,35 @@ def _by_name(rows: list[dict]) -> dict[str, dict]:
 # --------------------------------------------------------------------------
 
 
+def test_detail_count_lookup_is_named_scoped_and_complete(world: World) -> None:
+    rows = d.fetch_named_detail_pair(world.prefix, "shop", "customers", {"orders"})
+    assert [(r["owner"], r["detail"], r["fk"], r["pk"]) for r in rows] == [
+        (
+            world.tables["customers"],
+            world.tables["orders"],
+            "customer_id",
+            "customer_id",
+        )
+    ]
+    assert not d.fetch_named_detail_pair("other", "shop", "customers", {"orders"})
+    assert not d.fetch_named_detail_pair(world.prefix, "other", "customers", {"orders"})
+    assert not d.fetch_named_detail_pair(world.prefix, "shop", "customers", {"tags"})
+    _link(
+        s.column__foreign_key,
+        source_column_id=world.columns["order_tag.tag_id"],
+        target_column_id=world.columns["customers.customer_id"],
+    )
+    assert not d.fetch_named_detail_pair(
+        world.prefix, "shop", "customers", {"orders", "order_tag"}
+    )
+    store().query_write(
+        update(s.catalog_column)
+        .where(s.catalog_column.c.id == world.columns["orders.customer_id"])
+        .values(is_not_useful=True)
+    )
+    assert not d.fetch_named_detail_pair(world.prefix, "shop", "customers", {"orders"})
+
+
 def test_tables_for_schema_counts_columns_and_terms(world) -> None:
     """The Term count is a union of two routes, deduplicated.
 

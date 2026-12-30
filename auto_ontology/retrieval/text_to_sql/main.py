@@ -20,7 +20,10 @@ from auto_ontology.retrieval.text_to_sql.connector_routing import (
 )
 from auto_ontology.retrieval.text_to_sql.node_labels import NODE_LABELS
 from auto_ontology.retrieval.text_to_sql.react.agent import STEP_NAME as REACT_STEP
-from auto_ontology.retrieval.text_to_sql.react.config import submit_tool_enabled
+from auto_ontology.retrieval.text_to_sql.react.config import (
+    preserve_sum_enabled,
+    submit_tool_enabled,
+)
 from auto_ontology.retrieval.text_to_sql.react.prompts import custom_prompts_section
 from auto_ontology.retrieval.text_to_sql.state import (
     AgentState,
@@ -162,6 +165,9 @@ def _build_state(payload: AgentRequest) -> AgentState:
         ),
         "sql_examples": list(payload.get("sql_examples") or []),
         "value_anchors": list(payload.get("value_anchors") or []),
+        "retained_sum": (payload.get("retained_sum") or {})
+        if preserve_sum_enabled()
+        else {},
         "shorten_answer": bool(payload.get("shorten_answer")),
     }
     return state

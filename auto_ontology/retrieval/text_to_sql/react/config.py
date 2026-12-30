@@ -234,6 +234,11 @@ def citations_read_first() -> bool:
     return citations_recorded() and (value in _TRUTHY or not value)
 
 
+def preserve_sum_enabled() -> bool:
+    """Opt in to appending an unfiltered detail count to a previous grouped sum."""
+    return _bool_env("TEXT_TO_SQL_REACT_PRESERVE_SUM", False)
+
+
 def fanout_check_enabled() -> bool:
     """Whether fanout profiling, refusals and advisory notes are enabled.
 

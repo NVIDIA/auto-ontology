@@ -23,6 +23,7 @@ from typing import Any, Callable
 
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import (
+    AIMessage,
     BaseMessage,
     HumanMessage,
     SystemMessage,
@@ -72,7 +73,10 @@ from auto_ontology.retrieval.text_to_sql.react.grep import grep
 from auto_ontology.retrieval.text_to_sql.react.information import information
 from auto_ontology.retrieval.text_to_sql.react.mode import EpisodeMode, ToolName
 from auto_ontology.retrieval.text_to_sql.react.predict import Prediction, predict
-from auto_ontology.retrieval.text_to_sql.react.catalog import retrieve
+from auto_ontology.retrieval.text_to_sql.react.catalog import (
+    retained_sum_context,
+    retrieve,
+)
 from auto_ontology.retrieval.text_to_sql.react.requirements import (
     requirements_rejection,
 )
@@ -863,6 +867,65 @@ def run_episode(
     trajectory: list[dict[str, Any]] = [
         {"role": m.type, "content": m.content} for m in messages
     ]
+
+    if (
+        ctx.retained_sum
+        and writes_sql
+        and mode == EpisodeMode.SQL
+        and ctx.submit_sql is None
+        and ctx.can_run_queries is None
+        and not ctx.evidence
+        and not custom_prompts
+        and not sql_examples
+        and config.preserve_sum_enabled()
+    ):
+        context, query = retained_sum_context(ctx)
+        if context:
+            ident = "retained_sum_catalog"
+            messages.extend(
+                [
+                    AIMessage(
+                        content="",
+                        tool_calls=[
+                            {
+                                "name": "retrieve",
+                                "args": {"query": question, "purpose": "sql"},
+                                "id": ident,
+                                "type": "tool_call",
+                            }
+                        ],
+                    ),
+                    ToolMessage(content=context, tool_call_id=ident),
+                ]
+            )
+            trajectory.append(
+                {
+                    "role": "tool",
+                    "name": "retrieve",
+                    "source": "retained_sum_catalog",
+                    "content": context,
+                }
+            )
+        if query:
+            observation, answer = submit(
+                ctx,
+                query,
+                "The total is calculated at its original grain; the added column counts matching detail rows, including zero.",
+            )
+            trajectory.append(
+                {
+                    "role": "tool",
+                    "name": "submit",
+                    "source": "retained_sum",
+                    "content": observation,
+                }
+            )
+            return EpisodeResult(
+                answer,
+                "submitted" if answer is not None else "retained_sum_unverified",
+                1,
+                trajectory,
+            )
 
     def tools_now(last_turn: bool, out_of_queries: bool) -> list[dict]:
         # Read each turn: a caller that charges for asking can stop affording

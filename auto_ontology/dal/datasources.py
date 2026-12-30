@@ -1452,6 +1452,57 @@ def fetch_tables_by_ids(table_ids: list[str]) -> list[dict[str, Any]]:
     return list(tables.values())
 
 
+def fetch_named_detail_pair(
+    database: str, schema: str, owner: str, names: set[str]
+) -> list[dict[str, Any]]:
+    """A prior table and one explicitly named referencing table in its database."""
+    if not database or not schema or not owner or not names or len(names) > 96:
+        return []
+    a, b = s.catalog_column.alias("detail_col"), s.catalog_column.alias("owner_col")
+    st, dt = s.catalog_table.alias("detail"), s.catalog_table.alias("owner")
+    ss, ds = (
+        s.catalog_schema.alias("detail_schema"),
+        s.catalog_schema.alias("owner_schema"),
+    )
+    fk = s.column__foreign_key
+    pairs = store().query_read(
+        select(
+            dt.c.id.label("owner"),
+            st.c.id.label("detail"),
+            a.c.name.label("fk"),
+            b.c.name.label("pk"),
+            a.c.is_not_useful.label("hide_fk"),
+            b.c.is_not_useful.label("hide_pk"),
+        )
+        .select_from(
+            fk.join(a, a.c.id == fk.c.source_column_id)
+            .join(b, b.c.id == fk.c.target_column_id)
+            .join(st, st.c.id == a.c.table_id)
+            .join(dt, dt.c.id == b.c.table_id)
+            .join(ss, ss.c.id == st.c.schema_id)
+            .join(ds, ds.c.id == dt.c.schema_id)
+            .join(s.catalog_database, s.catalog_database.c.id == ds.c.database_id)
+        )
+        .where(
+            s.catalog_database.c.name == database,
+            ds.c.database_id == ss.c.database_id,
+            dt.c.name == owner,
+            ds.c.name == schema,
+            st.c.id != dt.c.id,
+            func.lower(st.c.name).in_(names),
+        )
+        .order_by(a.c.ordinal_position, a.c.id)
+        .limit(17)
+    )
+    if (
+        len(pairs) > 16
+        or len({(p["owner"], p["detail"]) for p in pairs}) != 1
+        or any(p["hide_fk"] or p["hide_pk"] for p in pairs)
+    ):
+        return []
+    return [dict(p) for p in pairs]
+
+
 def fetch_composite_foreign_keys(table_ids: list[str]) -> list[dict[str, Any]]:
     """Declared foreign keys of more than one column touching *table_ids*.
 
