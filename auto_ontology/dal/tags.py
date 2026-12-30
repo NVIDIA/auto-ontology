@@ -70,6 +70,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError
 
 from auto_ontology.dal import schema as s
+from auto_ontology.dal.sql_fragments import name_contains
 from auto_ontology.dal.session import IN_QUERY_BATCH, store, write_transaction
 
 #: The rule ``uq_tag_name_lower`` indexes, as a comparison the DAL can run.
@@ -209,7 +210,7 @@ def _matching(
     """
     conditions: list[ColumnElement[bool]] = []
     if search is not None and search.strip() != "":
-        conditions.append(s.tag.c.name.ilike(f"%{search.strip()}%"))
+        conditions.append(name_contains(s.tag.c.name, search))
     if created_by:
         conditions.append(s.tag.c.created_by == created_by)
     if modified_by:

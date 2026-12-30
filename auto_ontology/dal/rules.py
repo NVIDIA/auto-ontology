@@ -52,6 +52,7 @@ from sqlalchemy import ColumnElement, func, literal, or_, select
 from sqlalchemy.exc import IntegrityError
 
 from auto_ontology.dal import schema as s
+from auto_ontology.dal.sql_fragments import name_contains
 from auto_ontology.dal.session import store, write_transaction
 
 #: The rule ``uq_rule_name_lower`` indexes, as a comparison the DAL can run.
@@ -214,14 +215,15 @@ def _matching(search: str | None) -> list[ColumnElement[bool]]:
     if search is None or search.strip() == "":
         return []
 
-    pattern = f"%{search.strip()}%"
     tagged = (
         select(literal(1))
         .select_from(s.rule__tag.join(s.tag, s.tag.c.id == s.rule__tag.c.tag_id))
-        .where(s.rule__tag.c.rule_id == s.rule.c.id, s.tag.c.name.ilike(pattern))
+        .where(
+            s.rule__tag.c.rule_id == s.rule.c.id, name_contains(s.tag.c.name, search)
+        )
         .exists()
     )
-    return [or_(s.rule.c.name.ilike(pattern), tagged)]
+    return [or_(name_contains(s.rule.c.name, search), tagged)]
 
 
 def list_rules(
