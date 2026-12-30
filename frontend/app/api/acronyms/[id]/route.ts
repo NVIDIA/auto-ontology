@@ -6,28 +6,46 @@ import { NextResponse } from 'next/server';
 import { getPrisma } from '@/lib/prisma';
 import { withPermission } from '@/auth/with-auth';
 import { acronymSelect } from '@/lib/apiSelects';
+import { supplementEdit } from '@/lib/supplements';
 
 type Ctx = { params: Promise<{ id: string }> };
 
-// Update an acronym's name or description.
+// A save retries when another save lands between its read and its write.
+const SAVE_ATTEMPTS = 3;
+
+const notFound = () => NextResponse.json({ error: 'Supplement not found' }, { status: 404 });
+
+// Update a Supplement's name or description.
 //
 // Both fields are optional and only the ones present in the body are written,
-// so a partial body leaves the rest of the record untouched.
+// so a partial body leaves the rest of the record untouched. A changed name or
+// description empties the digests, so every database's next semantic compile
+// digests the new text. The write applies only while the stored text is the
+// one compared, so a save racing another cannot keep digests of text that is
+// no longer there.
 export const PATCH = withPermission<Ctx>({ acronym: ['update'] })(async (req, { params }) => {
 	const prisma = getPrisma();
 	const { id } = await params;
 	const body = await req.json();
 
-	const data: Record<string, string> = {};
-	if (typeof body.name === 'string') data.name = body.name;
-	if (typeof body.description === 'string') data.description = body.description;
-
-	const acronym = await prisma.acronym.update({
-		where: { id },
-		data,
-		select: acronymSelect,
-	});
-	return NextResponse.json(acronym);
+	for (let attempt = 0; attempt < SAVE_ATTEMPTS; attempt++) {
+		const current = await prisma.acronym.findUnique({ where: { id }, select: acronymSelect });
+		if (!current) {
+			return notFound();
+		}
+		const { count } = await prisma.acronym.updateMany({
+			where: { id, name: current.name, description: current.description },
+			data: supplementEdit(current, body),
+		});
+		if (count === 1) {
+			const saved = await prisma.acronym.findUnique({ where: { id }, select: acronymSelect });
+			return saved ? NextResponse.json(saved) : notFound();
+		}
+	}
+	return NextResponse.json(
+		{ error: 'The Supplement kept changing while it was saved; try again' },
+		{ status: 409 },
+	);
 });
 
 // Delete an acronym permanently. Answers 204 with no body.

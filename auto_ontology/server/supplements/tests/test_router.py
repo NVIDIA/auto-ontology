@@ -1,0 +1,75 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES.
+# All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""What the pages read of the Supplements' digest."""
+
+from __future__ import annotations
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from auto_ontology.server.supplements import router as supplements_router
+from auto_ontology.server.terms import router as terms_router
+
+
+@pytest.fixture
+def client() -> TestClient:
+    app = FastAPI()
+    app.include_router(supplements_router.router, prefix="/api")
+    app.include_router(terms_router.router, prefix="/api")
+    return TestClient(app)
+
+
+def test_enrichments_are_listed(client: TestClient, monkeypatch) -> None:
+    enrichment = {
+        "supplement_id": "s1",
+        "terms": [{"id": "t1", "name": "Seats"}],
+        "column_attributes": [],
+        "sql_attributes": [{"id": "q1", "name": "Paid", "term_id": "t1"}],
+        "tables": [
+            {"id": "tb", "name": "zones", "schema_id": "sc", "database_id": "db"}
+        ],
+        "columns": [],
+    }
+    monkeypatch.setattr(
+        supplements_router.dal, "fetch_supplement_enrichments", lambda: [enrichment]
+    )
+
+    response = client.get("/api/supplements/enrichments")
+
+    assert response.status_code == 200
+    assert response.json()["count"] == 1
+    assert response.json()["data"][0]["sql_attributes"][0]["term_id"] == "t1"
+
+
+def test_each_column_attribute_carries_the_notes_on_its_column(
+    client: TestClient, monkeypatch
+) -> None:
+    attrs = [
+        {"id": "a1", "name": "High", "primary_column": {"id": "c1"}},
+        {"id": "a2", "name": "Orphan", "primary_column": None},
+    ]
+    note = {"supplement_id": "s1", "supplement_name": "Tiers", "text": "Paid."}
+    monkeypatch.setattr(
+        terms_router.terms_dal,
+        "fetch_column_attributes_by_term_id",
+        lambda *_args, **_kwargs: attrs,
+    )
+    asked: list[list] = []
+
+    def notes(column_ids):
+        asked.append(list(column_ids))
+        return {"c1": [note]}
+
+    monkeypatch.setattr(
+        terms_router.supplements_dal, "fetch_supplement_notes_of_columns", notes
+    )
+
+    response = client.get("/api/terms/t1/column-attributes")
+
+    assert asked == [["c1", None]]
+    data = response.json()["data"]
+    assert data[0]["supplement_notes"] == [{**note, "table_name": None}]
+    assert data[1]["supplement_notes"] == []

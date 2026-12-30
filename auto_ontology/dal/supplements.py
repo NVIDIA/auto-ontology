@@ -4,11 +4,12 @@
 
 """Supplements and what the semantic compile's digest makes of them.
 
-A Supplement is a row of Prisma's ``frontend.prompts``, written on the Semantic
-Input page. The digest (``auto_ontology.semantic.supplements``) reads the ones
-a database has not digested yet, records each database's digest in the row's
-``digests`` map, and stores the definitions it finds as ``supplement_note``
-rows; nothing here decides what a Supplement means.
+A Supplement is a row of Prisma's ``frontend.acronyms``, written in the
+Supplements list of the Semantic Input page; its text is ``name: description``.
+The digest (``auto_ontology.semantic.supplements``) reads the ones a database
+has not digested yet, records each database's digest in the row's ``digests``
+map, and stores the definitions it finds as ``supplement_note`` rows; nothing
+here decides what a Supplement means.
 """
 
 from __future__ import annotations
@@ -46,13 +47,20 @@ from auto_ontology.semantic.constants import SEMANTIC_SOURCE
 
 logger = logging.getLogger(__name__)
 
-_PROMPTS = table(
-    "prompts",
+_SUPPLEMENTS = table(
+    "acronyms",
     column("id"),
-    column("content", Text),
+    column("name", Text),
+    column("description", Text),
     column("digests", JSONB),
     schema=FRONTEND_SCHEMA,
 )
+# What the digest reads and records as the Supplement's text: a change to
+# either field is a new text. One with no description says nothing.
+_CONTENT = func.concat(
+    _SUPPLEMENTS.c.name, literal(": ", Text), _SUPPLEMENTS.c.description
+)
+_HAS_TEXT = func.trim(func.coalesce(_SUPPLEMENTS.c.description, "")) != ""
 
 _COLUMNS = table(
     "columns",
@@ -68,29 +76,26 @@ def fetch_undigested_supplements(database_name: str) -> list[dict[str, Any]]:
 
     Rows carry ``id``, ``content`` and ``previous``: the ``digests`` entry for
     *database_name* — what a failed digest of this text left, or ``None``.
-    Blank ones are left out, and so are those whose entry has
+    Those with no description are left out, and so are those whose entry has
     ``digested_at``. An instance whose frontend has not created the table or
     its ``digests`` column yet has nothing to digest.
     """
     digested = func.coalesce(
-        _PROMPTS.c.digests[database_name].has_key("digested_at"), false()
+        _SUPPLEMENTS.c.digests[database_name].has_key("digested_at"), false()
     )
     try:
         return store().query_read(
             select(
-                cast(_PROMPTS.c.id, Text).label("id"),
-                _PROMPTS.c.content,
-                _PROMPTS.c.digests[database_name].label("previous"),
+                cast(_SUPPLEMENTS.c.id, Text).label("id"),
+                _CONTENT.label("content"),
+                _SUPPLEMENTS.c.digests[database_name].label("previous"),
             )
-            .where(
-                not_(digested),
-                func.trim(func.coalesce(_PROMPTS.c.content, "")) != "",
-            )
-            .order_by(_PROMPTS.c.id)
+            .where(not_(digested), _HAS_TEXT)
+            .order_by(_SUPPLEMENTS.c.id)
         )
     except ProgrammingError:
         logger.warning(
-            "Supplements unavailable (%s.prompts or its digests column missing); "
+            "Supplements unavailable (%s.acronyms or its digests column missing); "
             "nothing to digest",
             FRONTEND_SCHEMA,
         )
@@ -105,12 +110,12 @@ def fetch_digested_supplements_with_missing_tables(
     Rows carry ``id`` and ``missing_tables``, the names as the Supplement
     gave them (``result.missing_tables`` of the digest).
     """
-    entry = _PROMPTS.c.digests[database_name]
+    entry = _SUPPLEMENTS.c.digests[database_name]
     missing = entry["result"]["missing_tables"]
     try:
         return store().query_read(
             select(
-                cast(_PROMPTS.c.id, Text).label("id"),
+                cast(_SUPPLEMENTS.c.id, Text).label("id"),
                 missing.label("missing_tables"),
             )
             .where(
@@ -118,7 +123,7 @@ def fetch_digested_supplements_with_missing_tables(
                 missing.is_not(None),
                 missing != cast(literal("[]"), JSONB),
             )
-            .order_by(_PROMPTS.c.id)
+            .order_by(_SUPPLEMENTS.c.id)
         )
     except ProgrammingError:
         return []
@@ -126,19 +131,19 @@ def fetch_digested_supplements_with_missing_tables(
 
 def clear_supplement_digest(prompt_id: str, database_name: str) -> bool:
     """Forget that *database_name* digested the Supplement, so the next digest takes it again."""
-    entry = _PROMPTS.c.digests[database_name]
+    entry = _SUPPLEMENTS.c.digests[database_name]
     rows = store().query_write(
-        update(_PROMPTS)
+        update(_SUPPLEMENTS)
         .where(
-            cast(_PROMPTS.c.id, Text) == prompt_id,
+            cast(_SUPPLEMENTS.c.id, Text) == prompt_id,
             func.coalesce(entry.has_key("digested_at"), false()),
         )
         .values(
-            digests=_PROMPTS.c.digests.op("-", return_type=JSONB)(
+            digests=_SUPPLEMENTS.c.digests.op("-", return_type=JSONB)(
                 literal(database_name, Text)
             )
         )
-        .returning(_PROMPTS.c.id)
+        .returning(_SUPPLEMENTS.c.id)
     )
     return bool(rows)
 
@@ -154,22 +159,25 @@ def clear_supplement_digests(database_name: str | None = None) -> int:
     has_digests = store().query_read(
         select(func.count().label("n")).where(
             _COLUMNS.c.table_schema == FRONTEND_SCHEMA,
-            _COLUMNS.c.table_name == "prompts",
+            _COLUMNS.c.table_name == "acronyms",
             _COLUMNS.c.column_name == "digests",
         )
     )
     if not has_digests[0]["n"]:
         return 0
     if database_name is None:
-        cleared = _PROMPTS.c.digests != cast(literal("{}"), JSONB)
+        cleared = _SUPPLEMENTS.c.digests != cast(literal("{}"), JSONB)
         emptied = cast(literal("{}"), JSONB)
     else:
-        cleared = _PROMPTS.c.digests.has_key(database_name)
-        emptied = _PROMPTS.c.digests.op("-", return_type=JSONB)(
+        cleared = _SUPPLEMENTS.c.digests.has_key(database_name)
+        emptied = _SUPPLEMENTS.c.digests.op("-", return_type=JSONB)(
             literal(database_name, Text)
         )
     rows = store().query_write(
-        update(_PROMPTS).where(cleared).values(digests=emptied).returning(_PROMPTS.c.id)
+        update(_SUPPLEMENTS)
+        .where(cleared)
+        .values(digests=emptied)
+        .returning(_SUPPLEMENTS.c.id)
     )
     return len(rows)
 
@@ -179,22 +187,19 @@ def _record_digest(
 ) -> bool:
     """Set ``digests[database_name]`` to *entry* while the text is still *content*."""
     rows = store().query_write(
-        update(_PROMPTS)
-        .where(
-            cast(_PROMPTS.c.id, Text) == prompt_id,
-            _PROMPTS.c.content == content,
-        )
+        update(_SUPPLEMENTS)
+        .where(cast(_SUPPLEMENTS.c.id, Text) == prompt_id, _CONTENT == content)
         .values(
-            digests=func.coalesce(_PROMPTS.c.digests, cast(literal("{}"), JSONB)).op(
-                "||", return_type=JSONB
-            )(
+            digests=func.coalesce(
+                _SUPPLEMENTS.c.digests, cast(literal("{}"), JSONB)
+            ).op("||", return_type=JSONB)(
                 func.jsonb_build_object(
                     literal(database_name, Text),
                     cast(literal(json.dumps(entry, default=str)), JSONB),
                 )
             )
         )
-        .returning(_PROMPTS.c.id)
+        .returning(_SUPPLEMENTS.c.id)
     )
     if not rows:
         logger.info(
@@ -243,19 +248,18 @@ def mark_supplement_failed(
 
 
 def _live_prompt_ids(prompt_ids: Iterable[str]) -> set[str]:
-    """Those of *prompt_ids* that still name a Supplement; a blank one is as good as deleted."""
+    """Those of *prompt_ids* that still name a Supplement; one with no description is as good as deleted."""
     ids = list(prompt_ids)
     if not ids:
         return set()
     exists = store().query_read(
-        select(func.to_regclass(f"{FRONTEND_SCHEMA}.prompts").is_not(None).label("ok"))
+        select(func.to_regclass(f"{FRONTEND_SCHEMA}.acronyms").is_not(None).label("ok"))
     )
     if not exists[0]["ok"]:
         return set()
     rows = store().query_read(
-        select(cast(_PROMPTS.c.id, Text).label("id")).where(
-            cast(_PROMPTS.c.id, Text).in_(ids),
-            func.trim(func.coalesce(_PROMPTS.c.content, "")) != "",
+        select(cast(_SUPPLEMENTS.c.id, Text).label("id")).where(
+            cast(_SUPPLEMENTS.c.id, Text).in_(ids), _HAS_TEXT
         )
     )
     return {row["id"] for row in rows}
@@ -488,10 +492,8 @@ def replace_supplement_notes(
     touched: set[str] = set()
     with write_transaction():
         if content is not None and not store().query_write(
-            select(_PROMPTS.c.id)
-            .where(
-                cast(_PROMPTS.c.id, Text) == prompt_id, _PROMPTS.c.content == content
-            )
+            select(_SUPPLEMENTS.c.id)
+            .where(cast(_SUPPLEMENTS.c.id, Text) == prompt_id, _CONTENT == content)
             .with_for_update()
         ):
             logger.info(
@@ -536,7 +538,7 @@ def fetch_notes_for_tables(table_ids: Iterable[str]) -> dict[str, list[dict[str,
     table note) and ``text``; table notes come first. The notes of a deleted
     Supplement are read until the next compile removes them
     (:func:`delete_orphan_supplement_notes`); checking each read against
-    ``frontend.prompts`` would cost two more queries on a hot path.
+    ``frontend.acronyms`` would cost two more queries on a hot path.
     """
     ids = list(table_ids)
     if not ids:
@@ -692,3 +694,222 @@ def fetch_curated_attributes_of_columns(
         )
         .order_by(s.catalog_table.c.name, s.catalog_column.c.ordinal_position)
     )
+
+
+# --------------------------------------------------------------------------
+# What the pages show of the digest
+# --------------------------------------------------------------------------
+
+
+def _supplement_names(supplement_ids: Iterable[str]) -> dict[str, str]:
+    """``{id: name}`` for those of *supplement_ids* still in the Supplements list."""
+    ids = list(set(supplement_ids))
+    if not ids:
+        return {}
+    try:
+        rows = store().query_read(
+            select(
+                cast(_SUPPLEMENTS.c.id, Text).label("id"), _SUPPLEMENTS.c.name
+            ).where(cast(_SUPPLEMENTS.c.id, Text).in_(ids))
+        )
+    except ProgrammingError:
+        return {}
+    return {row["id"]: row["name"] for row in rows}
+
+
+def _named(notes: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """*notes* with ``supplement_name`` added: ``None`` once the Supplement is deleted."""
+    names = _supplement_names(note["supplement_id"] for note in notes)
+    return [
+        {**note, "supplement_name": names.get(note["supplement_id"])} for note in notes
+    ]
+
+
+def fetch_supplement_notes_of_term(term_id: str) -> list[dict[str, Any]]:
+    """The table notes on the tables of the Term, as its page shows them.
+
+    Rows carry ``supplement_id``, ``supplement_name``, ``table_name`` and
+    ``text``, ordered by table. They are the notes :func:`fetch_notes_for_terms`
+    puts beside the Term's description wherever it is embedded.
+    """
+    rows = store().query_read(
+        select(
+            s.supplement_note.c.prompt_id.label("supplement_id"),
+            s.catalog_table.c.name.label("table_name"),
+            s.supplement_note.c.text,
+        )
+        .join(s.table__term, s.table__term.c.table_id == s.supplement_note.c.table_id)
+        .join(s.catalog_table, s.catalog_table.c.id == s.supplement_note.c.table_id)
+        .where(
+            s.table__term.c.term_id == term_id,
+            s.supplement_note.c.column_id.is_(None),
+        )
+        .order_by(s.catalog_table.c.name, s.supplement_note.c.id)
+    )
+    return _named(rows)
+
+
+def fetch_supplement_notes_of_columns(
+    column_ids: Iterable[str],
+) -> dict[str, list[dict[str, Any]]]:
+    """The notes on *column_ids*, by column id, as an attribute's page shows them.
+
+    Each carries ``supplement_id``, ``supplement_name`` and ``text``.
+    """
+    ids = [str(column_id) for column_id in column_ids if column_id]
+    if not ids:
+        return {}
+    rows = store().query_read(
+        select(
+            s.supplement_note.c.column_id,
+            s.supplement_note.c.prompt_id.label("supplement_id"),
+            s.supplement_note.c.text,
+        )
+        .where(s.supplement_note.c.column_id.in_(ids))
+        .order_by(s.supplement_note.c.column_id, s.supplement_note.c.id)
+    )
+    notes: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for row in _named(rows):
+        column_id = row.pop("column_id")
+        notes[column_id].append(row)
+    return dict(notes)
+
+
+def fetch_supplement_enrichments() -> list[dict[str, Any]]:
+    """What each Supplement's digest added to the layer, for links to those pages.
+
+    One row per Supplement with notes or SQL attributes, carrying
+    ``supplement_id`` and, each ordered by name:
+
+    - ``tables`` and ``columns`` it noted, with the catalog ids their pages
+      are addressed by (``database_id``, ``schema_id``, and ``table_id`` and
+      ``table_name`` for a column);
+    - ``terms``: the Terms of the tables it gave a table note, whose pages
+      show that note;
+    - ``column_attributes``: those of the columns it noted, whose pages show
+      the note, with their ``term_id``;
+    - ``sql_attributes``: those its digests wrote, with their ``term_id``.
+
+    An attribute that belongs to no Term has no page and is left out.
+    """
+    note_rows = store().query_read(
+        select(
+            s.supplement_note.c.prompt_id.label("supplement_id"),
+            s.supplement_note.c.table_id,
+            s.catalog_table.c.name.label("table_name"),
+            s.catalog_table.c.schema_id,
+            s.catalog_schema.c.database_id,
+            s.supplement_note.c.column_id,
+            s.catalog_column.c.name.label("column_name"),
+        ).select_from(
+            s.supplement_note.join(
+                s.catalog_table, s.catalog_table.c.id == s.supplement_note.c.table_id
+            )
+            .join(
+                s.catalog_schema, s.catalog_schema.c.id == s.catalog_table.c.schema_id
+            )
+            .outerjoin(
+                s.catalog_column, s.catalog_column.c.id == s.supplement_note.c.column_id
+            )
+        )
+    )
+    noted_tables = {r["table_id"] for r in note_rows if r["column_id"] is None}
+    noted_columns = {r["column_id"] for r in note_rows if r["column_id"] is not None}
+    terms_of_table: dict[str, list[dict[str, str]]] = defaultdict(list)
+    if noted_tables:
+        for row in store().query_read(
+            select(s.table__term.c.table_id, s.term.c.id, s.term.c.name)
+            .join(s.term, s.term.c.id == s.table__term.c.term_id)
+            .where(s.table__term.c.table_id.in_(noted_tables))
+        ):
+            terms_of_table[row["table_id"]].append(
+                {"id": row["id"], "name": row["name"]}
+            )
+    attributes_of_column: dict[str, list[dict[str, str]]] = defaultdict(list)
+    if noted_columns:
+        for row in store().query_read(
+            select(
+                s.column__has_attribute.c.column_id,
+                s.column_attribute.c.id,
+                s.column_attribute.c.name,
+                s.column_attribute__term.c.term_id,
+            )
+            .join(
+                s.column_attribute,
+                s.column_attribute.c.id == s.column__has_attribute.c.attribute_id,
+            )
+            .join(
+                s.column_attribute__term,
+                s.column_attribute__term.c.attribute_id == s.column_attribute.c.id,
+            )
+            .where(s.column__has_attribute.c.column_id.in_(noted_columns))
+        ):
+            attributes_of_column[row["column_id"]].append(
+                {"id": row["id"], "name": row["name"], "term_id": row["term_id"]}
+            )
+    link = s.supplement_sql_attribute
+    sql_rows = store().query_read(
+        select(
+            link.c.prompt_id.label("supplement_id"),
+            s.sql_attribute.c.id,
+            s.sql_attribute.c.name,
+            s.sql_attribute__term.c.term_id,
+        )
+        .join(s.sql_attribute, s.sql_attribute.c.id == link.c.attribute_id)
+        .join(
+            s.sql_attribute__term,
+            s.sql_attribute__term.c.attribute_id == s.sql_attribute.c.id,
+        )
+    )
+
+    found: dict[str, dict[str, dict[str, dict[str, Any]]]] = defaultdict(
+        lambda: defaultdict(dict)
+    )
+    for row in note_rows:
+        kinds = found[row["supplement_id"]]
+        kinds["tables"][row["table_id"]] = {
+            "id": row["table_id"],
+            "name": row["table_name"],
+            "schema_id": row["schema_id"],
+            "database_id": row["database_id"],
+        }
+        if row["column_id"] is None:
+            for term in terms_of_table[row["table_id"]]:
+                kinds["terms"][term["id"]] = term
+            continue
+        kinds["columns"][row["column_id"]] = {
+            "id": row["column_id"],
+            "name": row["column_name"],
+            "table_id": row["table_id"],
+            "table_name": row["table_name"],
+            "schema_id": row["schema_id"],
+            "database_id": row["database_id"],
+        }
+        for attribute in attributes_of_column[row["column_id"]]:
+            kinds["column_attributes"][attribute["id"]] = attribute
+    for row in sql_rows:
+        found[row["supplement_id"]]["sql_attributes"][row["id"]] = {
+            "id": row["id"],
+            "name": row["name"],
+            "term_id": row["term_id"],
+        }
+
+    def by_name(items: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
+        return sorted(items.values(), key=lambda item: (item["name"] or "", item["id"]))
+
+    return [
+        {
+            "supplement_id": supplement_id,
+            **{
+                kind: by_name(kinds.get(kind, {}))
+                for kind in (
+                    "terms",
+                    "column_attributes",
+                    "sql_attributes",
+                    "tables",
+                    "columns",
+                )
+            },
+        }
+        for supplement_id, kinds in sorted(found.items())
+    ]

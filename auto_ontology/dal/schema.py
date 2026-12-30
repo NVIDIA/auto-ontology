@@ -1278,7 +1278,7 @@ term__term_family = Table(
 # A definition a Supplement gives for a table, or for one of its columns when
 # `column_id` is set. Written by the semantic compile's digest and read into
 # the prompts that describe the table's Terms and the column's attributes.
-# `prompt_id` is the Supplement's id in Prisma's ``frontend.prompts``, which
+# `prompt_id` is the Supplement's id in Prisma's ``frontend.acronyms``, which
 # this schema does not own, so it carries no foreign key; a digest of the same
 # Supplement replaces its notes.
 supplement_note = Table(

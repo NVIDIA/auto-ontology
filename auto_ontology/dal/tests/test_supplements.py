@@ -32,38 +32,47 @@ def require_schema():
 
 
 @pytest.fixture
-def prompts():
-    """``frontend.prompts`` with the columns the digest uses, emptied around each test.
+def supplements():
+    """``frontend.acronyms`` with the columns the digest uses, emptied around each test.
 
-    Prisma owns the table; a store it never migrated gets a minimal one.
+    Prisma owns the table; a store it never migrated gets a minimal one, and
+    one migrated before the digest gets its ``digests`` column.
     """
     store().query_write("CREATE SCHEMA IF NOT EXISTS frontend")
     store().query_write(
-        "CREATE TABLE IF NOT EXISTS frontend.prompts ("
+        "CREATE TABLE IF NOT EXISTS frontend.acronyms ("
         "id uuid PRIMARY KEY DEFAULT gen_random_uuid(), "
-        "content text NOT NULL DEFAULT '', "
-        "digests jsonb NOT NULL DEFAULT '{}'::jsonb)"
+        "name text NOT NULL UNIQUE, "
+        "description text NOT NULL DEFAULT '', "
+        "created_at timestamptz NOT NULL DEFAULT now(), "
+        "updated_at timestamptz NOT NULL DEFAULT now())"
     )
-    store().query_write("DELETE FROM frontend.prompts")
+    store().query_write(
+        "ALTER TABLE frontend.acronyms "
+        "ADD COLUMN IF NOT EXISTS digests jsonb NOT NULL DEFAULT '{}'::jsonb"
+    )
+    store().query_write("DELETE FROM frontend.acronyms")
     yield
-    store().query_write("DELETE FROM frontend.prompts")
+    store().query_write("DELETE FROM frontend.acronyms")
 
 
-def _prompt(content: str, digests: str = "{}") -> str:
+def _supplement(content: str, digests: str = "{}") -> str:
+    """A Supplement whose text, ``name: description``, is *content*."""
+    name, _, description = content.partition(": ")
     pid = str(uuid.uuid4())
     store().query_write(
         text(
-            "INSERT INTO frontend.prompts (id, content, digests) "
-            "VALUES (CAST(:id AS uuid), :c, CAST(:d AS jsonb))"
+            "INSERT INTO frontend.acronyms (id, name, description, digests) "
+            "VALUES (CAST(:id AS uuid), :n, :d, CAST(:g AS jsonb))"
         ),
-        {"id": pid, "c": content, "d": digests},
+        {"id": pid, "n": name, "d": description, "g": digests},
     )
     return pid
 
 
 def _digests(pid: str) -> dict:
     return store().query_read(
-        text("SELECT digests FROM frontend.prompts WHERE id = CAST(:id AS uuid)"),
+        text("SELECT digests FROM frontend.acronyms WHERE id = CAST(:id AS uuid)"),
         {"id": pid},
     )[0]["digests"]
 
@@ -148,28 +157,30 @@ def world():
 # --------------------------------------------------------------------------
 
 
-def test_only_supplements_this_database_has_not_digested_are_pulled(prompts) -> None:
-    fresh = _prompt("Paid tiers are High and Highest.")
-    _prompt("   ")
-    elsewhere = _prompt("About db b.", '{"b": {"digested_at": "2026-01-01"}}')
-    _prompt("Already in.", '{"a": {"digested_at": "2026-01-01"}}')
-    failed = _prompt("Failed.", '{"a": {"error": "LLM down"}}')
+def test_only_supplements_this_database_has_not_digested_are_pulled(
+    supplements,
+) -> None:
+    fresh = _supplement("Tiers: Paid tiers are High and Highest.")
+    _supplement("Blank:    ")
+    elsewhere = _supplement("Db b: About db b.", '{"b": {"digested_at": "2026-01-01"}}')
+    _supplement("In: Already in.", '{"a": {"digested_at": "2026-01-01"}}')
+    failed = _supplement("Failed: Failed.", '{"a": {"error": "LLM down"}}')
 
     rows = sup.fetch_undigested_supplements("a")
 
     assert {r["id"]: r["content"] for r in rows} == {
-        fresh: "Paid tiers are High and Highest.",
-        elsewhere: "About db b.",
-        failed: "Failed.",
+        fresh: "Tiers: Paid tiers are High and Highest.",
+        elsewhere: "Db b: About db b.",
+        failed: "Failed: Failed.",
     }
 
 
-def test_each_database_records_its_own_digest(prompts) -> None:
-    pid = _prompt("x")
-    assert sup.mark_supplement_failed(pid, "a", "x", "LLM down") is True
+def test_each_database_records_its_own_digest(supplements) -> None:
+    pid = _supplement("X: x")
+    assert sup.mark_supplement_failed(pid, "a", "X: x", "LLM down") is True
 
-    assert sup.mark_supplement_digested(pid, "a", "x", {"notes": [{"text": "x"}]})
-    assert sup.mark_supplement_digested(pid, "b", "x", {"notes": []})
+    assert sup.mark_supplement_digested(pid, "a", "X: x", {"notes": [{"text": "x"}]})
+    assert sup.mark_supplement_digested(pid, "b", "X: x", {"notes": []})
 
     digests = _digests(pid)
     assert digests["a"]["result"] == {"notes": [{"text": "x"}]}
@@ -179,20 +190,20 @@ def test_each_database_records_its_own_digest(prompts) -> None:
     assert _undigested("c") == [pid]
 
 
-def test_a_failed_supplement_stays_undigested(prompts) -> None:
-    pid = _prompt("x")
+def test_a_failed_supplement_stays_undigested(supplements) -> None:
+    pid = _supplement("X: x")
 
-    sup.mark_supplement_failed(pid, "a", "x", "a description rewrite failed")
+    sup.mark_supplement_failed(pid, "a", "X: x", "a description rewrite failed")
 
     assert _digests(pid)["a"]["error"] == "a description rewrite failed"
     assert _undigested("a") == [pid]
 
 
-def test_a_retry_reads_back_what_the_failed_digest_saved(prompts) -> None:
-    pid = _prompt("x")
+def test_a_retry_reads_back_what_the_failed_digest_saved(supplements) -> None:
+    pid = _supplement("X: x")
     pending = {"notes": [], "sql_attributes": [{"item": {}, "entry": None}]}
 
-    sup.mark_supplement_failed(pid, "a", "x", "no Term yet", pending)
+    sup.mark_supplement_failed(pid, "a", "X: x", "no Term yet", pending)
 
     (row,) = sup.fetch_undigested_supplements("a")
     assert row["previous"]["error"] == "no Term yet"
@@ -201,11 +212,11 @@ def test_a_retry_reads_back_what_the_failed_digest_saved(prompts) -> None:
     assert other["previous"] is None
 
 
-def test_text_edited_during_the_digest_is_not_recorded(prompts) -> None:
-    pid = _prompt("edited text")
+def test_text_edited_during_the_digest_is_not_recorded(supplements) -> None:
+    pid = _supplement("Edited: new text")
 
-    assert sup.mark_supplement_digested(pid, "a", "old text", {}) is False
-    assert sup.mark_supplement_failed(pid, "a", "old text", "x") is False
+    assert sup.mark_supplement_digested(pid, "a", "Edited: old text", {}) is False
+    assert sup.mark_supplement_failed(pid, "a", "Edited: old text", "x") is False
 
     assert _digests(pid) == {}
     assert _undigested("a") == [pid]
@@ -240,10 +251,12 @@ def test_table_terms_and_attribute_terms(world) -> None:
     assert sup.fetch_attribute_terms([attr, "nope"]) == {attr: term}
 
 
-def test_notes_are_replaced_per_supplement_and_read_table_first(world, prompts) -> None:
+def test_notes_are_replaced_per_supplement_and_read_table_first(
+    world, supplements
+) -> None:
     table = world.tables["balance_v"]
     column = world.columns["balance_v.High_SeatsDesired"]
-    p1, p2 = _prompt("one"), _prompt("two")
+    p1, p2 = _supplement("One: one"), _supplement("Two: two")
     sup.replace_supplement_notes(
         p1, [table], [{"table_id": table, "column_id": None, "text": "old"}]
     )
@@ -270,9 +283,11 @@ def test_notes_are_replaced_per_supplement_and_read_table_first(world, prompts) 
     assert d.fetch_table_context(table)["notes"] == notes
 
 
-def test_replacing_notes_returns_the_tables_whose_notes_changed(world, prompts) -> None:
+def test_replacing_notes_returns_the_tables_whose_notes_changed(
+    world, supplements
+) -> None:
     zones, balance = world.tables["zones"], world.tables["balance_v"]
-    pid = _prompt("x")
+    pid = _supplement("X: x")
     sup.replace_supplement_notes(
         pid, [zones], [{"table_id": zones, "column_id": None, "text": "old"}]
     )
@@ -287,13 +302,13 @@ def test_replacing_notes_returns_the_tables_whose_notes_changed(world, prompts) 
     assert sup.replace_supplement_notes(pid, [zones, balance], []) == {balance}
 
 
-def test_notes_are_read_by_term_and_by_column(world, prompts) -> None:
+def test_notes_are_read_by_term_and_by_column(world, supplements) -> None:
     table = world.tables["balance_v"]
     column = world.columns["balance_v.High_SeatsDesired"]
     term = world.term("balance_v", "Seats")
     other = world.term("zones", "Zone")
     sup.replace_supplement_notes(
-        _prompt("x"),
+        _supplement("X: x"),
         [table],
         [
             {"table_id": table, "column_id": None, "text": "One row per zone."},
@@ -315,10 +330,12 @@ def test_notes_are_read_by_term_and_by_column(world, prompts) -> None:
     }
 
 
-def test_notes_go_with_their_table(world, prompts) -> None:
+def test_notes_go_with_their_table(world, supplements) -> None:
     table = world.tables["zones"]
     sup.replace_supplement_notes(
-        _prompt("x"), [table], [{"table_id": table, "column_id": None, "text": "x"}]
+        _supplement("X: x"),
+        [table],
+        [{"table_id": table, "column_id": None, "text": "x"}],
     )
 
     store().query_write(s.catalog_table.delete().where(s.catalog_table.c.id == table))
@@ -326,15 +343,15 @@ def test_notes_go_with_their_table(world, prompts) -> None:
     assert sup.fetch_notes_for_tables([table]) == {}
 
 
-def test_notes_of_a_deleted_supplement_are_purged(world, prompts) -> None:
+def test_notes_of_a_deleted_supplement_are_purged(world, supplements) -> None:
     table = world.tables["zones"]
-    kept, deleted = _prompt("kept"), _prompt("deleted")
+    kept, deleted = _supplement("Kept: kept"), _supplement("Deleted: deleted")
     for pid in (kept, deleted):
         sup.replace_supplement_notes(
             pid, [table], [{"table_id": table, "column_id": None, "text": pid}]
         )
     store().query_write(
-        text("DELETE FROM frontend.prompts WHERE id = CAST(:id AS uuid)"),
+        text("DELETE FROM frontend.acronyms WHERE id = CAST(:id AS uuid)"),
         {"id": deleted},
     )
 
@@ -342,39 +359,78 @@ def test_notes_of_a_deleted_supplement_are_purged(world, prompts) -> None:
     assert [n["text"] for n in sup.fetch_notes_for_tables([table])[table]] == [kept]
 
 
-def test_notes_of_a_blanked_supplement_are_purged(world, prompts) -> None:
+def test_notes_of_a_blanked_supplement_are_purged(world, supplements) -> None:
     table = world.tables["zones"]
-    pid = _prompt("x")
+    pid = _supplement("X: x")
     sup.replace_supplement_notes(
         pid, [table], [{"table_id": table, "column_id": None, "text": "x"}]
     )
     store().query_write(
-        text("UPDATE frontend.prompts SET content = '  ' WHERE id = CAST(:id AS uuid)"),
+        text(
+            "UPDATE frontend.acronyms SET description = '  ' WHERE id = CAST(:id AS uuid)"
+        ),
         {"id": pid},
     )
 
     assert sup.delete_orphan_supplement_notes() == [table]
 
 
-def test_notes_of_an_older_text_do_not_replace_the_newer(world, prompts) -> None:
+def test_notes_of_an_older_text_do_not_replace_the_newer(world, supplements) -> None:
     table = world.tables["zones"]
-    pid = _prompt("new text")
+    pid = _supplement("Note: new text")
     sup.replace_supplement_notes(
         pid,
         [table],
         [{"table_id": table, "column_id": None, "text": "new"}],
-        "new text",
+        "Note: new text",
     )
 
     written = sup.replace_supplement_notes(
         pid,
         [table],
         [{"table_id": table, "column_id": None, "text": "old"}],
-        "old text",
+        "Note: old text",
     )
 
     assert written == set()
     assert [n["text"] for n in sup.fetch_notes_for_tables([table])[table]] == ["new"]
+
+
+def test_the_pages_read_notes_with_their_supplement(world, supplements) -> None:
+    table = world.tables["balance_v"]
+    column = world.columns["balance_v.High_SeatsDesired"]
+    term = world.term("balance_v", "Seats")
+    pid = _supplement("Tiers: High is paid.")
+    sup.replace_supplement_notes(
+        pid,
+        [table],
+        [
+            {"table_id": table, "column_id": None, "text": "One row per zone."},
+            {"table_id": table, "column_id": column, "text": "High is paid."},
+        ],
+    )
+
+    assert sup.fetch_supplement_notes_of_term(term) == [
+        {
+            "supplement_id": pid,
+            "supplement_name": "Tiers",
+            "table_name": "balance_v",
+            "text": "One row per zone.",
+        }
+    ]
+    assert sup.fetch_supplement_notes_of_columns(
+        [column, world.columns["balance_v.zone"], None]
+    ) == {
+        column: [
+            {"supplement_id": pid, "supplement_name": "Tiers", "text": "High is paid."}
+        ]
+    }
+
+    store().query_write(
+        text("DELETE FROM frontend.acronyms WHERE id = CAST(:id AS uuid)"), {"id": pid}
+    )
+    (note,) = sup.fetch_supplement_notes_of_term(term)
+    assert note["supplement_name"] is None
 
 
 @pytest.fixture
@@ -397,9 +453,9 @@ def sql_attributes():
 
 
 def test_sql_attributes_are_linked_per_database_and_orphans_found(
-    prompts, sql_attributes
+    supplements, sql_attributes
 ) -> None:
-    kept, deleted = _prompt("kept"), _prompt("deleted")
+    kept, deleted = _supplement("Kept: kept"), _supplement("Deleted: deleted")
     mine, other_db, gone = (
         sql_attributes(f"supp_link_{uuid.uuid4().hex}") for _ in range(3)
     )
@@ -407,7 +463,7 @@ def test_sql_attributes_are_linked_per_database_and_orphans_found(
     sup.link_supplement_sql_attribute(kept, "other", other_db)
     sup.link_supplement_sql_attribute(deleted, "gfn", gone)
     store().query_write(
-        text("DELETE FROM frontend.prompts WHERE id = CAST(:id AS uuid)"),
+        text("DELETE FROM frontend.acronyms WHERE id = CAST(:id AS uuid)"),
         {"id": deleted},
     )
 
@@ -415,8 +471,60 @@ def test_sql_attributes_are_linked_per_database_and_orphans_found(
     assert sup.fetch_orphan_supplement_sql_attributes() == [gone]
 
 
-def test_a_deleted_sql_attribute_drops_its_link(prompts, sql_attributes) -> None:
-    pid, attribute_id = _prompt("x"), sql_attributes(f"supp_link_{uuid.uuid4().hex}")
+def test_enrichments_name_the_pages_each_supplement_enriched(
+    world, supplements, sql_attributes
+) -> None:
+    table = world.tables["balance_v"]
+    column = world.columns["balance_v.High_SeatsDesired"]
+    term = world.term("balance_v", "Seats")
+    attribute = world.attribute("balance_v.High_SeatsDesired")
+    store().query_write(
+        s.column_attribute__term.insert().values(attribute_id=attribute, term_id=term)
+    )
+    sql_attribute = sql_attributes(f"supp_enrich_{uuid.uuid4().hex}")
+    store().query_write(
+        s.sql_attribute__term.insert().values(attribute_id=sql_attribute, term_id=term)
+    )
+    unlinked = sql_attributes(f"supp_enrich_{uuid.uuid4().hex}")
+    pid, quiet = _supplement("Tiers: High is paid."), _supplement("Quiet: nothing")
+    sup.replace_supplement_notes(
+        pid,
+        [table],
+        [
+            {"table_id": table, "column_id": None, "text": "One row per zone."},
+            {"table_id": table, "column_id": column, "text": "High is paid."},
+        ],
+    )
+    sup.link_supplement_sql_attribute(pid, "gfn", sql_attribute)
+    sup.link_supplement_sql_attribute(pid, "other", unlinked)
+
+    enrichments = {e["supplement_id"]: e for e in sup.fetch_supplement_enrichments()}
+
+    assert quiet not in enrichments
+    mine = enrichments[pid]
+    assert mine["terms"] == [{"id": term, "name": f"{world.prefix}-Seats"}]
+    assert mine["column_attributes"] == [
+        {
+            "id": attribute,
+            "name": f"{world.prefix}-balance_v.High_SeatsDesired",
+            "term_id": term,
+        }
+    ]
+    assert [a["id"] for a in mine["sql_attributes"]] == [sql_attribute]
+    assert mine["sql_attributes"][0]["term_id"] == term
+    (noted_table,) = mine["tables"]
+    assert noted_table["id"] == table and noted_table["schema_id"] == world.schema
+    (noted_column,) = mine["columns"]
+    assert noted_column["id"] == column
+    assert noted_column["table_name"] == "balance_v"
+    assert noted_column["database_id"] == noted_table["database_id"]
+
+
+def test_a_deleted_sql_attribute_drops_its_link(supplements, sql_attributes) -> None:
+    pid, attribute_id = (
+        _supplement("X: x"),
+        sql_attributes(f"supp_link_{uuid.uuid4().hex}"),
+    )
     sup.link_supplement_sql_attribute(pid, "gfn", attribute_id)
 
     store().query_write(
@@ -426,15 +534,19 @@ def test_a_deleted_sql_attribute_drops_its_link(prompts, sql_attributes) -> None
     assert sup.fetch_supplement_sql_attributes(pid, "gfn") == []
 
 
-def test_digests_that_named_missing_tables_are_found_and_cleared(prompts) -> None:
-    missing = _prompt(
-        "x",
+def test_digests_that_named_missing_tables_are_found_and_cleared(supplements) -> None:
+    missing = _supplement(
+        "X: x",
         '{"gfn": {"digested_at": "t", "result": {"missing_tables": ["gfn.b"]}},'
         ' "other": {"digested_at": "t"}}',
     )
-    _prompt("y", '{"gfn": {"digested_at": "t", "result": {"dropped": []}}}')
-    _prompt("z", '{"gfn": {"failed_at": "t", "result": {"missing_tables": ["a"]}}}')
-    _prompt("w", '{"other": {"digested_at": "t", "result": {"missing_tables": ["a"]}}}')
+    _supplement("Y: y", '{"gfn": {"digested_at": "t", "result": {"dropped": []}}}')
+    _supplement(
+        "Z: z", '{"gfn": {"failed_at": "t", "result": {"missing_tables": ["a"]}}}'
+    )
+    _supplement(
+        "W: w", '{"other": {"digested_at": "t", "result": {"missing_tables": ["a"]}}}'
+    )
 
     assert sup.fetch_digested_supplements_with_missing_tables("gfn") == [
         {"id": missing, "missing_tables": ["gfn.b"]}
@@ -446,9 +558,11 @@ def test_digests_that_named_missing_tables_are_found_and_cleared(prompts) -> Non
     assert sup.fetch_digested_supplements_with_missing_tables("gfn") == []
 
 
-def test_a_reset_forgets_the_digests_of_its_database(prompts) -> None:
-    both = _prompt("x", '{"gfn": {"digested_at": "t"}, "other": {"digested_at": "t"}}')
-    untouched = _prompt("y", '{"other": {"digested_at": "t"}}')
+def test_a_reset_forgets_the_digests_of_its_database(supplements) -> None:
+    both = _supplement(
+        "X: x", '{"gfn": {"digested_at": "t"}, "other": {"digested_at": "t"}}'
+    )
+    untouched = _supplement("Y: y", '{"other": {"digested_at": "t"}}')
 
     assert sup.clear_supplement_digests("gfn") == 1
     assert _digests(both) == {"other": {"digested_at": "t"}}
@@ -483,9 +597,9 @@ def test_only_an_uncurated_sql_attribute_is_locked_for_deletion(sql_attributes) 
     ids=["certified", "edited"],
 )
 def test_a_curated_sql_attribute_is_released_from_its_supplement(
-    prompts, sql_attributes, curated
+    supplements, sql_attributes, curated
 ) -> None:
-    pid = _prompt("x")
+    pid = _supplement("X: x")
     plain, kept = (sql_attributes(f"supp_link_{uuid.uuid4().hex}") for _ in range(2))
     sup.link_supplement_sql_attribute(pid, "gfn", plain)
     sup.link_supplement_sql_attribute(pid, "gfn", kept)
@@ -496,7 +610,7 @@ def test_a_curated_sql_attribute_is_released_from_its_supplement(
     assert sup.fetch_supplement_sql_attributes(pid, "gfn") == [plain]
     assert sup.unlink_curated_supplement_sql_attributes() == 1
     store().query_write(
-        text("DELETE FROM frontend.prompts WHERE id = CAST(:id AS uuid)"), {"id": pid}
+        text("DELETE FROM frontend.acronyms WHERE id = CAST(:id AS uuid)"), {"id": pid}
     )
     assert sup.fetch_orphan_supplement_sql_attributes() == [plain]
 

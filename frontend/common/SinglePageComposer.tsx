@@ -33,6 +33,7 @@ import {
 	type ComposerRelatedTermsSection,
 	type ComposerDataTableSection,
 	type ComposerCertification,
+	type ComposerTextCardSection,
 } from '@/types/composer-section';
 import { CertificationStatus } from '@/enums/certification';
 import { fieldStatus } from '@/lib/certification';
@@ -987,6 +988,23 @@ const ZonesSection = ({ section }: { section: ComposerZonesSection }) => {
 	);
 };
 
+const TextCardItems = ({
+	items,
+	className,
+}: {
+	items: NonNullable<ComposerTextCardSection['items']>;
+	className?: string;
+}) => (
+	<ul className={`flex flex-col gap-3 text-sm ${className ?? ''}`}>
+		{items.map((item, index) => (
+			<li key={index} className="flex flex-col gap-0.5">
+				<span className="text-xs font-semibold text-secondary">{item.label}</span>
+				<p className="whitespace-pre-line text-body">{item.text}</p>
+			</li>
+		))}
+	</ul>
+);
+
 function renderComposerSection(
 	section: ComposerSection,
 	onTermClick?: (termId: string) => void,
@@ -1012,7 +1030,9 @@ function renderComposerSection(
 							title={section.title}
 							icon={IconName.Description}
 						>
-							{section.body.trim() === '' ? (
+							{section.items ? (
+								<TextCardItems items={section.items} className="p-3" />
+							) : section.body.trim() === '' ? (
 								// "AO-IL Placeholder / Empty State": the description's own illustration over a line of text.
 								<div className="flex flex-col items-center gap-0.5 px-3 py-4 text-sm text-secondary">
 									{/* Plain <img>s: static, fixed-size design illustrations. */}
@@ -1080,7 +1100,11 @@ function renderComposerSection(
 							/>
 						) : null}
 					</div>
-					<Text as="p" text={section.body} lines={3} variant={TextVariant.Body} />
+					{section.items ? (
+						<TextCardItems items={section.items} />
+					) : (
+						<Text as="p" text={section.body} lines={3} variant={TextVariant.Body} />
+					)}
 				</div>
 			);
 		case ComposerSectionKind.TAG_LIST:

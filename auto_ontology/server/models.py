@@ -663,17 +663,75 @@ class TermTable(ApiModel):
     db_id: str | None = None
 
 
+class SupplementNote(ApiModel):
+    """A note the digest of a Supplement put on a table or a column.
+
+    ``supplement_name`` is null once the Supplement is deleted and before the
+    next compile removes its notes. ``table_name`` is set on a Term's notes,
+    which are on its tables.
+    """
+
+    supplement_id: str
+    supplement_name: str | None = None
+    table_name: str | None = None
+    text: str
+
+
+class EnrichedNode(ApiModel):
+    """A Term, ColumnAttribute or SqlAttribute a Supplement's digest enriched.
+
+    ``term_id`` is the Term whose page shows an attribute.
+    """
+
+    id: str
+    name: str | None = None
+    term_id: str | None = None
+
+
+class EnrichedTable(ApiModel):
+    """A table a Supplement noted, with the catalog ids its page is found by."""
+
+    id: str
+    name: str | None = None
+    schema_id: str | None = None
+    database_id: str | None = None
+
+
+class EnrichedColumn(EnrichedTable):
+    """A column a Supplement noted, with its table."""
+
+    table_id: str | None = None
+    table_name: str | None = None
+
+
+class SupplementEnrichment(ApiModel):
+    """The pages a Supplement's digest enriched, each list ordered by name.
+
+    ``terms`` show its notes on their tables, ``column_attributes`` its notes
+    on their columns; ``sql_attributes`` are those it wrote.
+    """
+
+    supplement_id: str
+    terms: list[EnrichedNode] = Field(default_factory=list)
+    column_attributes: list[EnrichedNode] = Field(default_factory=list)
+    sql_attributes: list[EnrichedNode] = Field(default_factory=list)
+    tables: list[EnrichedTable] = Field(default_factory=list)
+    columns: list[EnrichedColumn] = Field(default_factory=list)
+
+
 class TermDetail(Term):
     """One Term with the tables that represent it and its related terms.
 
     ``tags`` is resolved here and on the paged list. The list reads them once
-    for the page, which is what its cards draw.
+    for the page, which is what its cards draw. ``supplement_notes`` are the
+    notes on its tables.
     """
 
     table_count: int | None = None
     tables: list[TermTable] = Field(default_factory=list)
     related_terms: list[TermSummary] = Field(default_factory=list)
     tags: list[TagChip] = Field(default_factory=list)
+    supplement_notes: list[SupplementNote] = Field(default_factory=list)
     # Null until a person saves an edit. ``modified_by`` null with a timestamp
     # is an edit that carried no identity, shown as Auto Generated.
     created: datetime | None = None
@@ -715,7 +773,8 @@ class ColumnAttribute(ApiModel):
     """A ColumnAttribute of a Term.
 
     ``primary_column`` is the HAS_ATTRIBUTE owner and ``referenced_columns``
-    the SEMANTIC_FK sources; both are absent from the patch response, which
+    the SEMANTIC_FK sources; ``supplement_notes`` are the notes on the
+    primary column. All three are absent from the patch response, which
     echoes only the fields it wrote.
     """
 
@@ -735,6 +794,7 @@ class ColumnAttribute(ApiModel):
     tags: list[TagChip] | None = None
     primary_column: ColumnRef | None = None
     referenced_columns: list[ColumnRef] | None = None
+    supplement_notes: list[SupplementNote] | None = None
     created: datetime | None = None
     modified: datetime | None = None
     created_by: str | None = None

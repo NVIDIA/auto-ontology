@@ -28,6 +28,8 @@ export type ComposerTextCardSection = {
 	id: string;
 	title: string;
 	body: string;
+	/** Shown in place of `body` as one labelled paragraph each, on a card that is not editable. */
+	items?: { label: string; text: string }[];
 	editable?: boolean;
 	suggestable?: boolean;
 	/** When set, renders a certification badge (view) / dropdown (edit) on the card. */

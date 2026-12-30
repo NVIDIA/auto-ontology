@@ -67,11 +67,11 @@ def _report_fallback_terms(database_name: str) -> None:
 
 def _digest_supplements(database_name: str) -> SupplementDigestCounts:
     """Digest the Supplements last: the digest searches the finished layer and
-    rewrites the descriptions the stages above wrote without its notes.
+    re-embeds the Terms of the tables its notes are on.
 
-    ``frontend.prompts`` also holds prompt overrides never written for the
-    semantic layer, so the digest is opt-in. Supplements are optional input:
-    a failure here is logged and the compile goes on.
+    Supplements written before the digest existed were written for the chat
+    agent alone, so the digest is opt-in. Supplements are optional input: a
+    failure here is logged and the compile goes on.
     """
     try:
         if not is_flag_enabled("supplement_digest_enabled"):

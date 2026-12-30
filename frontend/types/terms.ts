@@ -56,13 +56,30 @@ export type TermTable = {
 	db_id: string;
 };
 
-/** The detail read adds the tables and related terms the list card does not. */
+/**
+ * A note the semantic compile derived from a Supplement and put on a table or
+ * a column. `supplement_name` is null once the Supplement is deleted, until the
+ * next compile removes its notes. `table_name` is set on a Term's notes, which
+ * are on its tables.
+ */
+export type SupplementNote = {
+	supplement_id: string;
+	supplement_name: string | null;
+	table_name?: string | null;
+	text: string;
+};
+
+/**
+ * The detail read adds the tables and related terms the list card does not,
+ * and the Supplements' notes on those tables.
+ */
 export type TermDetail = Term &
 	GlossaryActivity & {
 		table_count: number;
 		tables: TermTable[];
 		related_terms: RelatedTerm[];
 		tags: TagChip[];
+		supplement_notes?: SupplementNote[];
 	};
 
 export type AttributeColumnRef = {
@@ -91,6 +108,8 @@ export type ColumnAttribute = {
 	primary_column: AttributeColumnRef | null;
 	/** Columns elsewhere that point at this attribute via `SEMANTIC_FK`. */
 	referenced_columns: AttributeColumnRef[];
+	/** The Supplements' notes on the primary column. Absent from the patch response. */
+	supplement_notes?: SupplementNote[];
 	certified: boolean;
 	review_status?: 'pending' | 'untracked' | 'current' | 'incompatible' | null;
 } & GlossaryActivity;

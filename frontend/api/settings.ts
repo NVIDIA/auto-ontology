@@ -67,6 +67,33 @@ export const acronymsApi = {
 	delete: (id: string) => fetch(`/api/acronyms/${id}`, { method: 'DELETE' }),
 };
 
+/** A Term, ColumnAttribute or SqlAttribute; `term_id` is the Term whose page shows an attribute. */
+export type EnrichedNode = { id: string; name: string | null; term_id?: string | null };
+
+export type EnrichedTable = {
+	id: string;
+	name: string | null;
+	schema_id: string | null;
+	database_id: string | null;
+};
+
+export type EnrichedColumn = EnrichedTable & { table_id: string | null; table_name: string | null };
+
+/** The pages a Supplement's digest enriched, each list ordered by name. */
+export type SupplementEnrichment = {
+	supplement_id: string;
+	terms: EnrichedNode[];
+	column_attributes: EnrichedNode[];
+	sql_attributes: EnrichedNode[];
+	tables: EnrichedTable[];
+	columns: EnrichedColumn[];
+};
+
+export const supplementsApi = {
+	getEnrichments: () =>
+		json<{ data: SupplementEnrichment[]; count: number }>('/api/supplements/enrichments'),
+};
+
 export const semanticCompilationApi = {
 	get: () => json<{ enabled: boolean }>('/api/configurations/semantic-compilation'),
 

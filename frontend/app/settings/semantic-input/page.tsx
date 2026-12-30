@@ -9,7 +9,8 @@ import { SettingsSection } from '@/components/settings/SettingsSection';
 import { StickyPageHeader } from '@/common/StickyPageHeader';
 import { Text } from '@/common/Text';
 import { TextVariant } from '@/enums/text';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
 import { Icon, IconName } from '@/common/icons';
 import { SkeletonBlock, SkeletonTable } from '@/common/Skeleton';
 import { ProductSpinner, Spinner } from '@/common/Spinner';
@@ -21,8 +22,17 @@ import { Size, ButtonTheme } from '@/enums/button';
 import { EmptyStateVariant } from '@/enums/emptyState';
 import { ModalCreateNewItem, ConfirmModal } from '@/common/modal';
 import { PopoverMenu } from '@/common/PopoverMenu';
-import { acronymsApi, promptsApi, type Acronym, type Prompt } from '@/api/settings';
+import {
+	acronymsApi,
+	promptsApi,
+	supplementsApi,
+	type Acronym,
+	type Prompt,
+	type SupplementEnrichment,
+} from '@/api/settings';
+import { SupplementLinks } from '@/components/settings/SupplementLinks';
 import { promptsAfterFailedCreate } from '@/lib/customPrompts';
+import { enrichmentLinks } from '@/lib/supplements';
 import { SkeletonVariant } from '@/enums/skeleton';
 
 type CustomPromptsSectionProps = {
@@ -39,6 +49,7 @@ type CustomPromptsSectionProps = {
 const acronymColumns = (
 	onEdit: (a: Acronym) => void,
 	onDelete: (a: Acronym) => void,
+	enrichments: Map<string, SupplementEnrichment>,
 ): TableColumn<Acronym>[] => [
 	{
 		key: 'name',
@@ -52,6 +63,17 @@ const acronymColumns = (
 		header: 'Description',
 		className: 'wrap-anywhere',
 		cell: (acronym) => acronym.description,
+	},
+	{
+		key: 'enriched',
+		header: 'Enriched',
+		nowrap: true,
+		cell: (acronym) => (
+			<SupplementLinks
+				name={acronym.name}
+				groups={enrichmentLinks(enrichments.get(acronym.id))}
+			/>
+		),
 	},
 	{
 		key: 'actions',
@@ -104,6 +126,17 @@ const AcronymsSection = ({ onLoaded }: { onLoaded: () => void }) => {
 	const [description, setDescription] = useState('');
 	// The last answer from the name check, keyed by the name it was asked about.
 	const [nameCheck, setNameCheck] = useState<{ name: string; exists: boolean } | null>(null);
+
+	// Written by the semantic compile, not by this page, so read once. A
+	// failed read leaves every row without links rather than failing the list.
+	const { data: enrichments } = useQuery({
+		queryKey: ['supplements', 'enrichments'],
+		queryFn: supplementsApi.getEnrichments,
+	});
+	const enrichmentsById = useMemo(
+		() => new Map((enrichments?.data ?? []).map((e) => [e.supplement_id, e])),
+		[enrichments],
+	);
 
 	const isEditing = editingAcronym !== null;
 
@@ -232,11 +265,11 @@ const AcronymsSection = ({ onLoaded }: { onLoaded: () => void }) => {
 		>
 			{loading ? (
 				<div role="status" aria-label="Loading supplements">
-					<SkeletonTable columns={3} rows={5} />
+					<SkeletonTable columns={4} rows={5} />
 				</div>
 			) : hasAcronyms ? (
 				<Table
-					columns={acronymColumns(openEditModal, setConfirmDelete)}
+					columns={acronymColumns(openEditModal, setConfirmDelete, enrichmentsById)}
 					rows={acronyms}
 					rowKey={(a) => a.id}
 					layout="auto"

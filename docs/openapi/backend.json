@@ -154,7 +154,7 @@
       },
       "ColumnAttribute": {
         "additionalProperties": true,
-        "description": "A ColumnAttribute of a Term.\n\n``primary_column`` is the HAS_ATTRIBUTE owner and ``referenced_columns``\nthe SEMANTIC_FK sources; both are absent from the patch response, which\nechoes only the fields it wrote.",
+        "description": "A ColumnAttribute of a Term.\n\n``primary_column`` is the HAS_ATTRIBUTE owner and ``referenced_columns``\nthe SEMANTIC_FK sources; ``supplement_notes`` are the notes on the\nprimary column. All three are absent from the patch response, which\nechoes only the fields it wrote.",
         "properties": {
           "certified": {
             "anyOf": [
@@ -315,6 +315,20 @@
               }
             ],
             "title": "Source Column"
+          },
+          "supplement_notes": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/SupplementNote"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Supplement Notes"
           },
           "table_id": {
             "anyOf": [
@@ -2149,6 +2163,161 @@
         "title": "DescriptionSuggestionResponse",
         "type": "object"
       },
+      "EnrichedColumn": {
+        "additionalProperties": true,
+        "description": "A column a Supplement noted, with its table.",
+        "properties": {
+          "database_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Database Id"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "schema_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Schema Id"
+          },
+          "table_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Table Id"
+          },
+          "table_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Table Name"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "title": "EnrichedColumn",
+        "type": "object"
+      },
+      "EnrichedNode": {
+        "additionalProperties": true,
+        "description": "A Term, ColumnAttribute or SqlAttribute a Supplement's digest enriched.\n\n``term_id`` is the Term whose page shows an attribute.",
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "term_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Term Id"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "title": "EnrichedNode",
+        "type": "object"
+      },
+      "EnrichedTable": {
+        "additionalProperties": true,
+        "description": "A table a Supplement noted, with the catalog ids its page is found by.",
+        "properties": {
+          "database_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Database Id"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "schema_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Schema Id"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "title": "EnrichedTable",
+        "type": "object"
+      },
       "ExplorationEdge": {
         "additionalProperties": true,
         "description": "Two tables connected by a shared SQL query and/or a foreign key.\n\n``queries`` is empty for an edge that exists only because of a foreign\nkey; ``foreign_keys`` is empty for a SQL-only edge. ``relationship_types``\nnames the relationship kind(s) behind the edge (``SQL`` and/or\n``FOREIGN_KEY``), for labeling the connection in the graph.",
@@ -3422,6 +3591,28 @@
           "count"
         ],
         "title": "ListResponse[SqlAttribute]",
+        "type": "object"
+      },
+      "ListResponse_SupplementEnrichment_": {
+        "additionalProperties": true,
+        "properties": {
+          "count": {
+            "title": "Count",
+            "type": "integer"
+          },
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/SupplementEnrichment"
+            },
+            "title": "Data",
+            "type": "array"
+          }
+        },
+        "required": [
+          "data",
+          "count"
+        ],
+        "title": "ListResponse[SupplementEnrichment]",
         "type": "object"
       },
       "ListResponse_TableSummary_": {
@@ -5743,6 +5934,98 @@
         "title": "StatusResponse",
         "type": "object"
       },
+      "SupplementEnrichment": {
+        "additionalProperties": true,
+        "description": "The pages a Supplement's digest enriched, each list ordered by name.\n\n``terms`` show its notes on their tables, ``column_attributes`` its notes\non their columns; ``sql_attributes`` are those it wrote.",
+        "properties": {
+          "column_attributes": {
+            "items": {
+              "$ref": "#/components/schemas/EnrichedNode"
+            },
+            "title": "Column Attributes",
+            "type": "array"
+          },
+          "columns": {
+            "items": {
+              "$ref": "#/components/schemas/EnrichedColumn"
+            },
+            "title": "Columns",
+            "type": "array"
+          },
+          "sql_attributes": {
+            "items": {
+              "$ref": "#/components/schemas/EnrichedNode"
+            },
+            "title": "Sql Attributes",
+            "type": "array"
+          },
+          "supplement_id": {
+            "title": "Supplement Id",
+            "type": "string"
+          },
+          "tables": {
+            "items": {
+              "$ref": "#/components/schemas/EnrichedTable"
+            },
+            "title": "Tables",
+            "type": "array"
+          },
+          "terms": {
+            "items": {
+              "$ref": "#/components/schemas/EnrichedNode"
+            },
+            "title": "Terms",
+            "type": "array"
+          }
+        },
+        "required": [
+          "supplement_id"
+        ],
+        "title": "SupplementEnrichment",
+        "type": "object"
+      },
+      "SupplementNote": {
+        "additionalProperties": true,
+        "description": "A note the digest of a Supplement put on a table or a column.\n\n``supplement_name`` is null once the Supplement is deleted and before the\nnext compile removes its notes. ``table_name`` is set on a Term's notes,\nwhich are on its tables.",
+        "properties": {
+          "supplement_id": {
+            "title": "Supplement Id",
+            "type": "string"
+          },
+          "supplement_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Supplement Name"
+          },
+          "table_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Table Name"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "supplement_id",
+          "text"
+        ],
+        "title": "SupplementNote",
+        "type": "object"
+      },
       "TableColumns": {
         "additionalProperties": true,
         "description": "A table with one page of its columns.\n\nEvery field but ``columns`` is absent from the empty fallback the route\nreturns when the table (or its schema/database path) is missing.",
@@ -6610,7 +6893,7 @@
       },
       "TermDetail": {
         "additionalProperties": true,
-        "description": "One Term with the tables that represent it and its related terms.\n\n``tags`` is resolved here and on the paged list. The list reads them once\nfor the page, which is what its cards draw.",
+        "description": "One Term with the tables that represent it and its related terms.\n\n``tags`` is resolved here and on the paged list. The list reads them once\nfor the page, which is what its cards draw. ``supplement_notes`` are the\nnotes on its tables.",
         "properties": {
           "certification": {
             "anyOf": [
@@ -6733,6 +7016,13 @@
               "$ref": "#/components/schemas/TermSummary"
             },
             "title": "Related Terms",
+            "type": "array"
+          },
+          "supplement_notes": {
+            "items": {
+              "$ref": "#/components/schemas/SupplementNote"
+            },
+            "title": "Supplement Notes",
             "type": "array"
           },
           "synonyms": {
@@ -11510,6 +11800,28 @@
         ]
       }
     },
+    "/api/supplements/enrichments": {
+      "get": {
+        "description": "Return, per digested Supplement, the pages its digest enriched.\n\nA Supplement appears once its digest left a note or wrote a SQL attribute\nin some database; the lists name the Terms, ColumnAttributes and\nSqlAttributes that show or are that output, and the catalog tables and\ncolumns it noted, with the ids each page is addressed by.",
+        "operationId": "list_supplement_enrichments_api_supplements_enrichments_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListResponse_SupplementEnrichment_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "List Supplement Enrichments",
+        "tags": [
+          "supplements"
+        ]
+      }
+    },
     "/api/tables/{schema_id}": {
       "get": {
         "description": "Tables under a schema (lazy tree).",
@@ -12279,7 +12591,7 @@
     },
     "/api/terms/{term_id}": {
       "get": {
-        "description": "Return a single Term node by id, including zones and related terms.",
+        "description": "Return a single Term node by id, including zones, related terms and the\nSupplements' notes on its tables.",
         "operationId": "get_term_api_terms__term_id__get",
         "parameters": [
           {

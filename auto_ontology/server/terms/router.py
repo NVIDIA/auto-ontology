@@ -13,6 +13,7 @@ from fastapi import APIRouter, HTTPException, Path, Query, Request
 from pydantic import BaseModel, Field
 
 from auto_ontology.dal import sql_attributes as sql_attr_dal
+from auto_ontology.dal import supplements as supplements_dal
 from auto_ontology.dal import terms as terms_dal
 from auto_ontology.dal.owners import CATALOG_EDIT, edit_subject
 from auto_ontology.server.identity import resolve_internal_user
@@ -168,6 +169,10 @@ def list_term_column_attributes_by_id(
         if skip or limit is not None
         else len(attrs)
     )
+    column_ids = [(a.get("primary_column") or {}).get("id") for a in attrs]
+    notes = supplements_dal.fetch_supplement_notes_of_columns(column_ids)
+    for attr, column_id in zip(attrs, column_ids, strict=True):
+        attr["supplement_notes"] = notes.get(column_id, [])
     return {"data": attrs, "count": len(attrs), "total": total}
 
 
@@ -330,9 +335,11 @@ def update_term(request: Request, term_id: str, body: TermUpdate) -> dict:
 
 @router.get("/terms/{term_id}", response_model=TermDetailResponse)
 def get_term(term_id: str) -> dict:
-    """Return a single Term node by id, including zones and related terms."""
+    """Return a single Term node by id, including zones, related terms and the
+    Supplements' notes on its tables."""
     term = terms_dal.get_full_term_by_id(term_id, zone_ids=None)
     if term is None:
         raise HTTPException(status_code=404, detail="Term not found")
     term["related_terms"] = terms_dal.fetch_related_terms(term_id, zone_ids=None)
+    term["supplement_notes"] = supplements_dal.fetch_supplement_notes_of_term(term_id)
     return {"data": term}

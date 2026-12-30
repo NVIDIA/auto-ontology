@@ -49,12 +49,9 @@ model Message {
   @@schema("frontend")
 }
 
-// A Supplement on the Semantic Input page. The semantic compile of each
-// database digests it into SQL attributes, description notes and semantic FKs
-// and records that in digests, keyed by database name: {digested_at, result}
-// when done, {error, failed_at} when the next compile should try again.
-// Editing the content empties digests, so every database digests the new text.
-// The API does not return digests: they name catalog tables and columns.
+// A custom prompt prefix on the Semantic Input page, read verbatim by the chat
+// agent. digests is no longer read: Supplements are Acronyms now. It stays
+// because `prisma db push` will not drop a column that holds data.
 model Prompt {
   id      String @id @default(uuid()) @db.Uuid
   content String @default("")
@@ -84,10 +81,19 @@ model Configuration {
   @@schema("frontend")
 }
 
+// A Supplement on the Semantic Input page: a name and what it means, read
+// verbatim by the chat agent. The semantic compile of each database digests
+// "name: description" into notes on tables and columns and SQL attributes,
+// and records that in digests, keyed by database name: {digested_at, result}
+// when done, {error, failed_at} when the next compile should try again.
+// Editing the name or description empties digests, so every database digests
+// the new text. The API does not return digests: they name catalog tables
+// and columns.
 model Acronym {
   id          String   @id @default(uuid()) @db.Uuid
   name        String   @unique
   description String   @default("")
+  digests     Json     @default("{}") @map("digests")
   created_at  DateTime @default(now()) @map("created_at") @db.Timestamptz
   updated_at  DateTime @updatedAt @map("updated_at") @db.Timestamptz
 

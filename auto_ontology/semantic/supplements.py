@@ -4,8 +4,9 @@
 
 """Digest Supplements into the semantic layer — the last stage of a compile.
 
-A Supplement is a statement a data owner wrote on the Semantic Input page
-(``frontend.prompts``). The chat agent reads every Supplement verbatim; the
+A Supplement is a name and a definition a data owner wrote in the Supplements
+list of the Semantic Input page (``frontend.acronyms``), read as the statement
+``name: description``. The chat agent reads every Supplement verbatim; the
 digest turns the ones not yet digested into what the layer stores:
 
 - **SQL attributes** — a value the statement defines (a measure or a ratio
