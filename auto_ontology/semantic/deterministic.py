@@ -18,6 +18,7 @@ from langchain_core.messages import HumanMessage, SystemMessage
 from auto_ontology.dal.datasources import store_column_descriptions
 from auto_ontology.semantic.date_format import is_date_type
 from auto_ontology.semantic.models import ColumnAttributeSpec, ColumnDescriptionResult
+from auto_ontology.semantic.value_notes import EVIDENCE_RULES, prompt_note
 from auto_ontology.utils.catalog_reembed import refresh_catalog_embeddings
 from auto_ontology.utils.llm_invoke import (
     get_llm_client,
@@ -33,7 +34,8 @@ logger = logging.getLogger(__name__)
 _DESCRIPTION_BATCH_SIZE = 15
 _DESCRIPTION_MAX_WORKERS = 1
 
-_DESCRIPTION_SYSTEM = """\
+_DESCRIPTION_SYSTEM = (
+    """\
 You are a data analyst documenting the columns of a relational table for a \
 semantic layer. For every column you are given, write ONE concise sentence \
 describing what the column represents in business terms.
@@ -44,7 +46,11 @@ Rules:
 - For a column that references another table, state the role the reference \
 plays in this row ("the customer the order is shipped to"), not only what the \
 referenced entity is.
+"""
+    + EVIDENCE_RULES
+    + """
 - Return exactly one entry per column provided, using the physical column name."""
+)
 
 
 def _is_word_char(char: str) -> bool:
@@ -135,6 +141,8 @@ def _describe_column_batch(
                 line += f" — references {target}"
             if samples := _get_column_samples(col, columns_profiling_samples):
                 line += f" — samples: {', '.join(samples)}"
+            if notes := (columns_profiling_samples.get(name) or {}).get("value_notes"):
+                line += f" — notes: {prompt_note(notes)}"
             lines.append(line)
         return context + "Columns:\n" + "\n".join(lines)
 

@@ -110,10 +110,14 @@ ARG WITH_FABRIC
 ARG WITH_MSSQL_ODBC
 ARG WITH_ODBC
 
+# SSL_CERT_FILE: psycopg's binary wheel bundles an OpenSSL whose default CA
+# store is empty, so sslrootcert=system (Redshift's "Verify full") would trust
+# nothing. Point it at the bundle the ca-certificates package installs.
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PATH="/opt/venv/bin:${PATH}" \
-    PORT=3001
+    PORT=3001 \
+    SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt
 
 # The pinned base image predates later Ubuntu security fixes (libssl3, gpgv,
 # ...), so apply them before installing anything on top.

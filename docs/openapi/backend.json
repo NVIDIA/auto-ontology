@@ -7923,7 +7923,7 @@
     },
     "/api/connections": {
       "get": {
-        "description": "List every configured database connection, credential-free.\n\nCredentials \u2014 passwords, private keys and the Kyuubi truststore password \u2014\nare stripped from each connection object, so the payload is safe to render\nin the UI. ``database_name`` doubles as the connection's identity in the\nother routes here.",
+        "description": "List every configured database connection, credential-free.\n\nCredentials \u2014 passwords, private keys, session tokens and the Kyuubi\ntruststore password among them \u2014 are stripped from each connection object,\nso the payload is safe to render in the UI. ``database_name`` doubles as\nthe connection's identity in the other routes here.",
         "operationId": "list_connections_api_connections_get",
         "responses": {
           "200": {
@@ -8115,7 +8115,7 @@
         ]
       },
       "put": {
-        "description": "Rewrite a connection's settings and return it credential-free.\n\n``database`` and ``type`` are the connection's identity and cannot change \u2014\nsending different ones is a 422. Re-enter credentials when changing the user\nor server settings. Otherwise blank fields keep the stored credentials.\nFor SQL Server, omitting ``schemas`` preserves the saved list and sending\n``[]`` clears it. Changes to the ingestion scope trigger re-ingestion.\n\n404 when no connection carries that ``database_name``.",
+        "description": "Rewrite a connection's settings and return it credential-free.\n\n``database`` and ``type`` are the connection's identity and cannot change \u2014\nsending different ones is a 422. A credential left blank keeps its stored\nvalue, since the UI is never given it to send back, but only while the\nserver settings and user are unchanged; otherwise it has to be entered\nagain. A new Athena key pair drops the stored session token. For SQL Server,\nomitting ``schemas`` preserves the saved list and sending ``[]`` clears it.\n\nRe-ingest is triggered only when what is ingested changed: the ``schemas``\nallowlist, a table filter, the Athena region, the ODBC catalog, or the\nOracle user when there is no allowlist.\n\n404 when no connection carries that ``database_name``.",
         "operationId": "update_connection_api_connections__database_name__put",
         "parameters": [
           {

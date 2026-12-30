@@ -41,6 +41,7 @@ from auto_ontology.dal.datasources import (
     store_column_sample_values,
     store_column_sample_values_complete,
     store_column_uniqueness,
+    store_column_value_notes,
     store_empty_column_marks,
 )
 from auto_ontology.dal.pii import pii_tagged_column_ids
@@ -68,6 +69,7 @@ from auto_ontology.semantic.fk_suggester import (
 )
 from auto_ontology.semantic.models import ColumnAttributeSpec, ProcessTableResult
 from auto_ontology.semantic.sql_attribute_extractor import extract_sql_attributes
+from auto_ontology.semantic.value_notes import TEXT_TYPES, value_notes
 from auto_ontology.semantic.term_extractor import (
     apply_display_names_to_specs,
     extract_term,
@@ -143,7 +145,7 @@ _NOT_DISTINCT_COUNTABLE_TYPES = (
     "bytea",
 )
 # Declared data-type substrings treated as free/categorical text.
-_TEXT_SAMPLE_TYPES = ("char", "text", "string", "clob", "enum")
+_TEXT_SAMPLE_TYPES = TEXT_TYPES
 # JSONB nested-key names that mark a sibling value as unit-qualified (e.g.
 # {"value": 45000, "unit": "annual"}). When a container has one of these,
 # every other key in that container is annotated with the unit key's path so
@@ -1481,6 +1483,46 @@ def calculate_columns_profiling(
         logger.info("[%s] profiling reads: %s", table["name"], cost.summary())
 
 
+def _is_missing(value: Any) -> bool:
+    """None, NaN or NaT, as ``dropna`` drops them; arrays are values."""
+    return value is None or (pd.api.types.is_scalar(value) and bool(pd.isna(value)))
+
+
+def _value_notes(
+    df: Any,
+    catalog_name_by_label: dict[str, str],
+    type_by_column: dict[str, str | None],
+    uniqueness: dict[str, bool],
+) -> dict[str, str | None]:
+    """Value notes for the sampled columns; see :mod:`.value_notes`.
+
+    JSON columns are left out: their values are documents, not codes.
+    A failure costs only the notes, never the profile.
+    """
+    labels = {
+        label: name
+        for label, name in catalog_name_by_label.items()
+        if "json" not in (type_by_column.get(name) or "").lower()
+    }
+    try:
+        rows = [
+            {
+                labels[label]: _json_ready_sample(value)
+                for label, value in record.items()
+                if label in labels and not _is_missing(value)
+            }
+            for record in df[list(labels)].to_dict("records")
+        ]
+        return value_notes(
+            rows,
+            {name: type_by_column.get(name) for name in labels.values()},
+            unique={name for name, flag in uniqueness.items() if flag},
+        )
+    except Exception:
+        logger.warning("value notes could not be computed", exc_info=True)
+        return {}
+
+
 def _profile_columns(
     table: dict[str, Any],
     columns: list[dict[str, Any]],
@@ -1901,13 +1943,19 @@ def _profile_columns(
             sample_values[col_name] = filtered
 
     table_id = table["id"]
+    notes: dict[str, str | None] = {}
     if capture_sample_values:
+        notes = _value_notes(df, catalog_name_by_label, type_by_column, uniqueness)
+        for name, note in notes.items():
+            if note and name in profiling:
+                profiling[name]["value_notes"] = note
         # One transaction: the samples and the marks of one compilation stand
         # or fall together, so a failed marks write cannot leave new samples
         # beside the marks of an earlier compilation.
         with write_transaction():
             store_column_sample_values(table_id, sample_values)
             store_column_sample_values_complete(table_id, samples_complete)
+            store_column_value_notes(table_id, notes)
             store_empty_column_marks(
                 table_id,
                 empty_columns,

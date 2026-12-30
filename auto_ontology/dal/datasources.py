@@ -599,7 +599,13 @@ VALUE_PROFILE_COLUMNS = (
     "is_unique",
     "distinct_ratio",
     "format",
+    "value_notes",
 )
+
+
+def store_column_value_notes(table_id: str, notes: dict[str, str | None]) -> None:
+    """Write each column's value notes; None clears a note an earlier compile left."""
+    _set_column_property(table_id, notes, "value_notes")
 
 
 def clear_column_values(table_id: str, column_names: Sequence[str]) -> None:
@@ -1371,6 +1377,7 @@ def fetch_tables_by_ids(table_ids: list[str]) -> list[dict[str, Any]]:
                 s.catalog_column.c.format,
                 s.catalog_column.c.sample_values,
                 s.catalog_column.c.sample_values_complete,
+                s.catalog_column.c.value_notes,
                 s.catalog_column.c.is_nullable,
                 s.catalog_column.c.is_not_useful,
                 semantic_fk_target.label("semantic_fk"),
@@ -1436,6 +1443,7 @@ def fetch_tables_by_ids(table_ids: list[str]) -> list[dict[str, Any]]:
                     "format": row["format"],
                     "sample_values": _stored_sample_values(row["sample_values"]),
                     "sample_values_complete": row.get("sample_values_complete"),
+                    "value_notes": row.get("value_notes"),
                     "is_nullable": row["is_nullable"],
                     "is_not_useful": bool(row["is_not_useful"]),
                     "semantic_fk": row["semantic_fk"],
