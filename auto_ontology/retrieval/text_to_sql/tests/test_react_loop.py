@@ -8,6 +8,7 @@ from collections.abc import Callable
 from datetime import date
 
 import pytest
+from typing import Any
 from langchain_core.messages import AIMessage, ToolMessage
 
 from auto_ontology.retrieval.conversation.cutoff import RecordedCutoff
@@ -713,6 +714,446 @@ def test_a_sql_search_does_not_unlock_an_answer_without_sql(
     assert observations[1].startswith(
         "Not accepted. An answer without SQL has to come from the catalog"
     )
+
+
+_OUTAGE = "embedding endpoint: DEGRADED function cannot be invoked"
+_SQL_SEARCH_OFF = (
+    "retrieve with purpose=sql is unavailable for the rest of this question. "
+    "Continue with the other tools."
+)
+
+
+def _search_down(_ctx: ToolContext, query: str, kinds: list[str] | None = None) -> str:
+    raise RuntimeError(_OUTAGE)
+
+
+def test_a_lookup_that_keeps_failing_is_withdrawn(
+    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The model stops paying turns for a search that cannot work, and answers with SQL."""
+    monkeypatch.setattr(loop, "retrieve", _search_down)
+    model = ScriptedModel(
+        [
+            _reply(call("retrieve", "1", query="revenue")),
+            _reply(call("retrieve", "2", query="sales")),
+            _reply(call("run_sql", "3", sql="SELECT DISTINCT status FROM customers")),
+            _reply(
+                call(
+                    "submit",
+                    "4",
+                    sql=FINAL_SQL,
+                    response="Revenue of active customers.",
+                )
+            ),
+        ]
+    )
+
+    result = loop.run_episode(model, ctx, "What is revenue from active customers?")
+
+    observations = [t["content"] for t in result.trajectory if t["role"] == "tool"]
+    assert observations[0] == f"retrieve failed: {_OUTAGE}"
+    assert observations[1] == (f"retrieve failed: {_OUTAGE}\n\n{_SQL_SEARCH_OFF}")
+    assert "retrieve" in model.bound_tool_names[1]
+    assert all("retrieve" not in names for names in model.bound_tool_names[2:])
+    assert result.reason == "submitted"
+    assert result.submission.sql == FINAL_SQL
+
+
+def test_without_search_or_a_shown_table_the_episode_ends(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """No schema was ever shown: later turns could only guess column names."""
+    catalog = FakeCatalog(SHOP_CATALOG)
+    monkeypatch.setattr(run_sql_module, "catalog_for", lambda *_: catalog)
+    monkeypatch.setattr(loop, "retrieve", _search_down)
+    model = ScriptedModel(
+        [
+            _reply(call("retrieve", "1", query="revenue")),
+            _reply(call("retrieve", "2", query="sales")),
+            _reply(call("run_sql", "3", sql="SELECT revenue FROM orders")),
+        ]
+    )
+    ctx = ToolContext(connectors=[SQLiteConnector(SHOP_SCRIPT)])
+
+    result = loop.run_episode(model, ctx, "What is revenue from active customers?")
+
+    assert result.reason == "tool_error"
+    assert result.submission is None
+    assert len(model.seen) == 2
+    assert result.trajectory[-1] == {
+        "role": "error",
+        "content": f"retrieve failed: {_OUTAGE}",
+    }
+
+
+def test_a_lookup_withdrawn_mid_reply_does_not_run_again_in_that_reply(
+    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    searched: list[str] = []
+
+    def retrieve(_ctx: ToolContext, query: str, kinds: list[str] | None = None) -> str:
+        searched.append(query)
+        raise RuntimeError(_OUTAGE)
+
+    monkeypatch.setattr(loop, "retrieve", retrieve)
+    model = ScriptedModel(
+        [
+            _reply(
+                call("retrieve", "1", query="revenue"),
+                call("retrieve", "2", query="sales"),
+                call("retrieve", "3", query="orders"),
+            ),
+            _reply(
+                call(
+                    "submit",
+                    "4",
+                    sql=FINAL_SQL,
+                    response="Revenue of active customers.",
+                )
+            ),
+        ]
+    )
+
+    result = loop.run_episode(model, ctx, "What is revenue from active customers?")
+
+    assert searched == ["revenue", "sales"]
+    observations = [t["content"] for t in result.trajectory if t["role"] == "tool"]
+    assert observations[2] == _SQL_SEARCH_OFF
+    assert result.reason == "submitted"
+
+
+def test_an_answer_in_words_still_possible_keeps_the_episode_going(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A lookup already returned what a prose answer may rest on: no early end."""
+    catalog = FakeCatalog(SHOP_CATALOG)
+    monkeypatch.setattr(run_sql_module, "catalog_for", lambda *_: catalog)
+    monkeypatch.setattr(loop, "retrieve", _search_down)
+    looked_up = iter(["TERM order", RuntimeError(_OUTAGE), RuntimeError(_OUTAGE)])
+
+    def information(
+        _ctx: ToolContext, query: str, kinds: list[str] | None = None
+    ) -> str:
+        outcome = next(looked_up)
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+    monkeypatch.setattr(loop, "information", information)
+    answer = "Table orders stores each order."
+    model = ScriptedModel(
+        [
+            _reply(call("retrieve", "1", query="orders", purpose="information")),
+            _reply(call("retrieve", "2", query="order lines", purpose="information")),
+            _reply(call("retrieve", "3", query="order totals", purpose="information")),
+            _reply(call("submit", "4", sql="", response=answer)),
+        ]
+    )
+    ctx = _information_ctx(ToolContext(connectors=[SQLiteConnector(SHOP_SCRIPT)]))
+
+    result = loop.run_episode(model, ctx, "What is in orders?")
+
+    assert result.reason == "submitted"
+    assert result.submission.response == answer
+
+
+def test_a_failing_catalog_search_leaves_the_knowledge_lookup(
+    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each retrieve purpose is its own source: one failing blocks only itself."""
+    monkeypatch.setattr(loop, "retrieve", _search_down)
+    ctx.knowledge = lambda query: f"NOTE {query}"
+    model = ScriptedModel(
+        [
+            _reply(call("retrieve", "1", query="revenue", purpose="sql")),
+            _reply(call("retrieve", "2", query="sales", purpose="sql")),
+            _reply(call("retrieve", "3", query="discounts", purpose="knowledge")),
+            _reply(
+                call(
+                    "submit",
+                    "4",
+                    sql=FINAL_SQL,
+                    response="Revenue of active customers.",
+                )
+            ),
+        ]
+    )
+
+    result = loop.run_episode(model, ctx, "What is revenue from active customers?")
+
+    observations = [t["content"] for t in result.trajectory if t["role"] == "tool"]
+    assert observations[2] == "NOTE discounts"
+    assert "retrieve" in model.bound_tool_names[2]
+    assert result.reason == "submitted"
+
+
+def test_a_tool_raising_type_error_itself_counts_as_failing(
+    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def retrieve(_ctx: ToolContext, query: str, kinds: list[str] | None = None) -> str:
+        raise TypeError("unsupported operand type(s)")
+
+    monkeypatch.setattr(loop, "retrieve", retrieve)
+    model = ScriptedModel(
+        [
+            _reply(call("retrieve", "1", query="revenue")),
+            _reply(call("retrieve", "2", query="sales")),
+            _reply(
+                call(
+                    "submit",
+                    "3",
+                    sql=FINAL_SQL,
+                    response="Revenue of active customers.",
+                )
+            ),
+        ]
+    )
+
+    result = loop.run_episode(model, ctx, "What is revenue from active customers?")
+
+    observations = [t["content"] for t in result.trajectory if t["role"] == "tool"]
+    assert observations[0] == "retrieve failed: unsupported operand type(s)"
+    assert observations[1].endswith(_SQL_SEARCH_OFF)
+
+
+def _breaker_with(*keys: tuple[str, str]) -> Any:
+    breaker = loop._Breaker()
+    breaker.blocked.update(keys)
+    return breaker
+
+
+_SQL_DOWN = ("retrieve", "sql")
+_INFORMATION_DOWN = ("retrieve", "information")
+_CONVERSATION_DOWN = ("retrieve", "conversation")
+
+
+@pytest.mark.parametrize(
+    ("information", "conversation", "evidence", "blocked", "offered", "possible"),
+    [
+        # Only SQL, and its search is down: nothing left.
+        (False, False, {}, [_SQL_DOWN], [], False),
+        # Answers in words are on and their search still works.
+        (True, False, {}, [_SQL_DOWN], [], True),
+        (True, False, {}, [_SQL_DOWN, _INFORMATION_DOWN], [], False),
+        # A lookup already returned what a prose answer may rest on.
+        (
+            True,
+            False,
+            {"information_retrieved": True},
+            [_SQL_DOWN, _INFORMATION_DOWN],
+            [],
+            True,
+        ),
+        # ...but only when answers in words are switched on.
+        (False, False, {"information_retrieved": True}, [_SQL_DOWN], [], False),
+        # read_turn reads a conversation without the search.
+        (False, True, {}, [_SQL_DOWN, _CONVERSATION_DOWN], ["read_turn"], True),
+        (False, True, {}, [_SQL_DOWN, _CONVERSATION_DOWN], [], False),
+        (
+            False,
+            True,
+            {},
+            [_SQL_DOWN, _CONVERSATION_DOWN, ("read_turn", "")],
+            ["read_turn"],
+            False,
+        ),
+        # The notes are conversation evidence read without the search too.
+        (
+            False,
+            True,
+            {},
+            [_SQL_DOWN, _CONVERSATION_DOWN, ("read_turn", "")],
+            ["read_turn", "read_session_notes"],
+            True,
+        ),
+        (
+            False,
+            True,
+            {},
+            [_SQL_DOWN, _CONVERSATION_DOWN, ("read_session_notes", "")],
+            ["read_session_notes"],
+            False,
+        ),
+        # ...but they are refused under a cutoff.
+        (
+            False,
+            True,
+            {"recorded_cutoff": RecordedCutoff(date(2024, 5, 25), True)},
+            [_SQL_DOWN, _CONVERSATION_DOWN],
+            ["read_session_notes"],
+            False,
+        ),
+        # submit takes evidence of either kind once one switch is on.
+        (
+            False,
+            True,
+            {"information_retrieved": True},
+            [_SQL_DOWN, _CONVERSATION_DOWN],
+            [],
+            True,
+        ),
+        (
+            True,
+            False,
+            {"conversation_retrieved": True},
+            [_SQL_DOWN, _INFORMATION_DOWN],
+            [],
+            True,
+        ),
+        # Tables were shown: SQL can still be written.
+        (False, False, {"shown_tables": {("", "orders")}}, [_SQL_DOWN], [], True),
+    ],
+)
+def test_an_answer_route_stays_open_while_its_evidence_can_still_be_found(
+    information: bool,
+    conversation: bool,
+    evidence: dict[str, Any],
+    blocked: list[tuple[str, str]],
+    offered: list[str],
+    possible: bool,
+) -> None:
+    ctx = ToolContext(
+        connectors=[SQLiteConnector(SHOP_SCRIPT)],
+        information_answers=information,
+        conversation_answers=conversation,
+    )
+    for name, value in evidence.items():
+        setattr(ctx, name, value)
+    purposes = prompts.purposes_for(True, information, conversation)
+
+    assert (
+        loop._answer_still_possible(ctx, _breaker_with(*blocked), purposes, offered)
+        is possible
+    )
+
+
+def test_an_information_view_keeps_the_route_open_for_conversation_answers() -> None:
+    """The view returns evidence ``submit`` takes, though its own answers are off."""
+    ctx = ToolContext(
+        connectors=[SQLiteConnector(SHOP_SCRIPT)],
+        information_answers=False,
+        conversation_answers=True,
+        information_lookup=True,
+    )
+    purposes = prompts.purposes_for(True, False, True, loop._lookups(ctx))
+    down = [_SQL_DOWN, _CONVERSATION_DOWN]
+
+    assert loop._answer_still_possible(ctx, _breaker_with(*down), purposes, [])
+    down.append(_INFORMATION_DOWN)
+    assert not loop._answer_still_possible(ctx, _breaker_with(*down), purposes, [])
+
+
+def test_a_withdrawn_lookup_called_again_is_refused_without_running(
+    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    searched: list[str] = []
+
+    def retrieve(_ctx: ToolContext, query: str, kinds: list[str] | None = None) -> str:
+        searched.append(query)
+        raise RuntimeError(_OUTAGE)
+
+    monkeypatch.setattr(loop, "retrieve", retrieve)
+    model = ScriptedModel(
+        [
+            _reply(call("retrieve", "1", query="revenue")),
+            _reply(call("retrieve", "2", query="sales")),
+            _reply(call("retrieve", "3", query="orders")),
+            _reply(
+                call(
+                    "submit",
+                    "4",
+                    sql=FINAL_SQL,
+                    response="Revenue of active customers.",
+                )
+            ),
+        ]
+    )
+
+    result = loop.run_episode(model, ctx, "What is revenue from active customers?")
+
+    assert searched == ["revenue", "sales"]
+    observations = [t["content"] for t in result.trajectory if t["role"] == "tool"]
+    assert observations[2] == _SQL_SEARCH_OFF
+    assert result.reason == "submitted"
+
+
+def test_one_failed_lookup_keeps_the_tool(
+    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    outcomes = iter([RuntimeError("timeout"), "TABLE orders"])
+
+    def retrieve(_ctx: ToolContext, query: str, kinds: list[str] | None = None) -> str:
+        outcome = next(outcomes)
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+    monkeypatch.setattr(loop, "retrieve", retrieve)
+    model = ScriptedModel(
+        [
+            _reply(call("retrieve", "1", query="revenue")),
+            _reply(call("retrieve", "2", query="sales")),
+            _reply(
+                call(
+                    "submit",
+                    "3",
+                    sql=FINAL_SQL,
+                    response="Revenue of active customers.",
+                )
+            ),
+        ]
+    )
+
+    result = loop.run_episode(model, ctx, "What is revenue from active customers?")
+
+    observations = [t["content"] for t in result.trajectory if t["role"] == "tool"]
+    assert observations[:2] == ["retrieve failed: timeout", "TABLE orders"]
+    assert all("retrieve" in names for names in model.bound_tool_names[:3])
+    assert result.reason == "submitted"
+
+
+def test_run_sql_is_never_withdrawn(
+    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def run_sql(_ctx: ToolContext, sql: str) -> str:
+        raise RuntimeError("warehouse unreachable")
+
+    monkeypatch.setattr(loop, "run_sql", run_sql)
+    model = ScriptedModel(
+        [
+            _reply(call("run_sql", "1", sql="SELECT 1")),
+            _reply(call("run_sql", "2", sql="SELECT 2")),
+            _reply(call("run_sql", "3", sql="SELECT 3")),
+        ]
+    )
+
+    loop.run_episode(model, ctx, "What is revenue from active customers?")
+
+    assert all("run_sql" in names for names in model.bound_tool_names[:3])
+
+
+def test_wrong_arguments_do_not_withdraw_a_tool(ctx: ToolContext) -> None:
+    model = ScriptedModel(
+        [
+            _reply(call("retrieve", "1", nonsense="a")),
+            _reply(call("retrieve", "2", nonsense="b")),
+            _reply(call("retrieve", "3", query="revenue")),
+            _reply(
+                call(
+                    "submit",
+                    "4",
+                    sql=FINAL_SQL,
+                    response="Revenue of active customers.",
+                )
+            ),
+        ]
+    )
+
+    result = loop.run_episode(model, ctx, "What is revenue from active customers?")
+
+    observations = [t["content"] for t in result.trajectory if t["role"] == "tool"]
+    assert observations[2] == "TABLE orders (for revenue)"
+    assert result.reason == "submitted"
 
 
 def test_a_failed_information_lookup_does_not_unlock_an_answer_without_sql(
