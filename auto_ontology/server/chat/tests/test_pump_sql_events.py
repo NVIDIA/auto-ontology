@@ -226,3 +226,100 @@ def test_no_sql_event_leaves_the_turn_unchanged(
     _run_pump([{"type": "error", "message": "boom"}])
 
     assert persisted[0]["sql_code"] is None
+
+
+def test_generation_stored_on_slot(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``_pump`` forwards the slot's generation to assistant persistence."""
+
+    calls: list[dict[str, Any]] = []
+    monkeypatch.setattr(
+        router, "persist_assistant_result", lambda **kwargs: calls.append(kwargs)
+    )
+    monkeypatch.setattr(router, "_build_charts_event", lambda *_args: None)
+    monkeypatch.setattr(router, "_release", lambda _slot: None)
+
+    generation = uuid.uuid4()
+    slot = router._Slot(
+        key=f"user:{uuid.uuid4()}",
+        worker=lambda: None,  # type: ignore[arg-type]
+        user_id="user",
+        conversation_id=uuid.uuid4(),
+        analytics_id="analytics",
+        question="how many orders?",
+        client_alive=threading.Event(),
+        cancelled=threading.Event(),
+        released=threading.Event(),
+        generation=generation,
+    )
+
+    class _FakeWorker:
+        def events(self) -> Iterator[dict[str, Any]]:
+            return iter(
+                [
+                    {
+                        "type": "sql",
+                        "node": "construct_sql_from_candidates",
+                        "sql": "SELECT 1",
+                    },
+                    {
+                        "type": "result",
+                        "answer": {"response": "1", "sql_code": "SELECT 1"},
+                    },
+                ]
+            )
+
+    slot.worker = _FakeWorker()  # type: ignore[assignment]
+    router._pump(slot)
+
+    assert len(calls) == 1
+    assert calls[0]["generation"] == generation
+
+
+def test_generation_propagates_to_chart_persistence(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``_build_charts_event`` forwards the slot's generation to Message 2."""
+
+    calls: list[dict[str, Any]] = []
+    monkeypatch.setattr(router, "persist_assistant_result", lambda **_kwargs: None)
+    monkeypatch.setattr(
+        router, "persist_result_message", lambda **kwargs: calls.append(kwargs)
+    )
+    monkeypatch.setattr(router, "_non_reasoning_llm", None)
+    monkeypatch.setattr(router, "_reasoning_llm", None)
+    monkeypatch.setattr(router, "_release", lambda _slot: None)
+
+    generation = uuid.uuid4()
+    slot = router._Slot(
+        key=f"user:{uuid.uuid4()}",
+        worker=lambda: None,  # type: ignore[arg-type]
+        user_id="user",
+        conversation_id=uuid.uuid4(),
+        analytics_id="analytics",
+        question="how many orders?",
+        client_alive=threading.Event(),
+        cancelled=threading.Event(),
+        released=threading.Event(),
+        generation=generation,
+    )
+
+    class _FakeWorker:
+        def events(self) -> Iterator[dict[str, Any]]:
+            return iter(
+                [
+                    {
+                        "type": "result",
+                        "answer": {
+                            "response": "1",
+                            "sql_code": "SELECT 1",
+                            "sql_response_from_db": [{"count": 1}],
+                        },
+                    }
+                ]
+            )
+
+    slot.worker = _FakeWorker()  # type: ignore[assignment]
+    router._pump(slot)
+
+    assert len(calls) == 1
+    assert calls[0]["generation"] == generation
