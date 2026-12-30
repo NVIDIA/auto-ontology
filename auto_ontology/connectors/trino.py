@@ -75,7 +75,7 @@ _SYSTEM_SCHEMA = "information_schema"
 # Session property capping a query's wall clock, queueing included.
 _RUN_TIME_PROPERTY = "query_max_run_time"
 
-_TABLE_SCHEMA = ["table_schema", "table_name", "table_type"]
+_TABLE_SCHEMA = ["table_schema", "table_name", "table_type", "description"]
 
 _COLUMN_SCHEMA = [
     "table_schema",
@@ -84,6 +84,7 @@ _COLUMN_SCHEMA = [
     "data_type",
     "is_nullable",
     "ordinal_position",
+    "description",
 ]
 
 _VIEW_SCHEMA = ["table_schema", "table_name", "view_definition"]
@@ -494,8 +495,29 @@ class TrinoDatabase(SQLDatabase):
             return []
         return [str(name) for name in frame.iloc[:, 0].tolist()]
 
+    def _metadata_with_comments(self, sql: str, fallback: str) -> pd.DataFrame:
+        """Keep introspection available when optional comment metadata is inaccessible."""
+        try:
+            return self.execute(sql)
+        except Exception as exc:
+            if getattr(exc, "error_name", None) not in {
+                "PERMISSION_DENIED",
+                "COLUMN_NOT_FOUND",
+                "TABLE_NOT_FOUND",
+                "SCHEMA_NOT_FOUND",
+                "CATALOG_NOT_FOUND",
+                "NOT_SUPPORTED",
+            }:
+                raise
+            logger.debug(
+                "Retrying Trino metadata query without comments", exc_info=True
+            )
+            frame = self.execute(fallback)
+            frame["description"] = None
+            return frame
+
     def get_tables(self) -> pd.DataFrame:
-        frame = self.execute(f"""
+        tables = f"""
             SELECT
                 table_schema,
                 table_name,
@@ -505,25 +527,37 @@ class TrinoDatabase(SQLDatabase):
                 END AS table_type
             FROM {self._information_schema("tables")}
             WHERE {self._schema_condition()}
-            ORDER BY table_schema, table_name
-        """)
+        """
+        frame = self._metadata_with_comments(
+            f"""
+            SELECT t.*, NULLIF(c."comment", '') AS description
+            FROM ({tables}) t
+            LEFT JOIN (
+                SELECT schema_name, table_name, "comment"
+                FROM system.metadata.table_comments
+                WHERE catalog_name = {_quoted_literal(self._catalog.lower())}
+                  AND {self._schema_condition("schema_name")}
+            ) c ON c.schema_name = t.table_schema AND c.table_name = t.table_name
+            ORDER BY t.table_schema, t.table_name
+            """,
+            f"{tables} ORDER BY table_schema, table_name",
+        )
         if frame.empty:
             return pd.DataFrame(columns=_TABLE_SCHEMA)
         return self._filter_by_schema(frame)
 
     def get_columns(self) -> pd.DataFrame:
-        frame = self.execute(f"""
-            SELECT
-                table_schema,
-                table_name,
-                column_name,
-                data_type,
-                is_nullable,
-                ordinal_position
+        # Trino hides "comment" from SELECT *, but allows projecting it explicitly.
+        fields = "table_schema, table_name, column_name, data_type, is_nullable, ordinal_position"
+        source = f"""
             FROM {self._information_schema("columns")}
             WHERE {self._schema_condition()}
             ORDER BY table_schema, table_name, ordinal_position
-        """)
+        """
+        frame = self._metadata_with_comments(
+            f"""SELECT {fields}, NULLIF("comment", '') AS description {source}""",
+            f"SELECT {fields} {source}",
+        )
         if frame.empty:
             return pd.DataFrame(columns=_COLUMN_SCHEMA)
         return self._filter_by_schema(frame)

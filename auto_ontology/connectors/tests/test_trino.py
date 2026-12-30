@@ -4,14 +4,19 @@
 
 """Trino connector tests.
 
-Everything here is driver-free: the connector is exercised against a fake
-``trino.dbapi`` connection, so no cluster has to be reachable.
+A fake ``trino.dbapi`` connection and SQLite metadata fixtures avoid a Trino
+dependency. The reingestion test uses the project's PostgreSQL test store.
 """
 
 from __future__ import annotations
 
+import os
+import sqlite3
+from collections.abc import Iterator
+from contextlib import closing
 from typing import Any
 from urllib.parse import parse_qs, urlparse
+from uuid import uuid4
 
 import pandas as pd
 import pytest
@@ -404,6 +409,7 @@ def test_empty_metadata_results_keep_the_expected_columns() -> None:
         "table_schema",
         "table_name",
         "table_type",
+        "description",
     ]
     assert list(database.get_columns().columns) == [
         "table_schema",
@@ -412,6 +418,7 @@ def test_empty_metadata_results_keep_the_expected_columns() -> None:
         "data_type",
         "is_nullable",
         "ordinal_position",
+        "description",
     ]
 
 
@@ -480,3 +487,147 @@ def test_qualify_rejects_a_missing_schema() -> None:
     # "hive"."events" would be read as schema.table, not catalog.table.
     with pytest.raises(ValueError, match="requires a schema"):
         _database().qualify(None, "events")
+
+
+@pytest.fixture(params=["lower", "upper"])
+def commented_trino(
+    monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
+) -> Iterator[TrinoDatabase]:
+    """Run the bulk queries on SQLite, stripping only Trino's catalog qualifiers."""
+    name = f"trino_{uuid4().hex}"
+    catalog = name.upper() if request.param == "upper" else name
+    db = TrinoDatabase(f"trino://analyst@{HOST}/{catalog}", schemas=["a", "b"])
+    with closing(sqlite3.connect(":memory:")) as conn:
+        conn.executescript(f"""
+            CREATE TABLE tables (table_schema, table_name, table_type);
+            INSERT INTO tables VALUES ('a','files','BASE TABLE'), ('b','files','VIEW'),
+                ('a','plain','BASE TABLE'), ('other','files','BASE TABLE');
+            CREATE TABLE table_comments (catalog_name, schema_name, table_name, comment);
+            INSERT INTO table_comments VALUES ('{name}','a','files','Fichiers 📦'),
+                ('{name}','b','files',''), ('other','a','files','Wrong catalog');
+            CREATE TABLE columns (table_schema, table_name, column_name, data_type,
+                is_nullable, ordinal_position, comment);
+            INSERT INTO columns VALUES ('a','files','size','bigint','YES',1,'حجم به بایت'),
+                ('b','files','size','bigint','YES',1,'File size in KB'),
+                ('a','plain','id','bigint','NO',1,NULL), ('a','files','note','varchar','YES',2,''),
+                ('other','files','size','bigint','YES',1,'Wrong schema');
+            CREATE TABLE views (table_schema, table_name, view_definition);
+        """)
+
+        def execute(sql: str) -> pd.DataFrame:
+            sql = sql.replace(f'"{catalog}"."information_schema".', "").replace(
+                "system.metadata.", ""
+            )
+            return pd.read_sql_query(sql, conn)
+
+        monkeypatch.setattr(db, "execute", execute)
+        yield db
+
+
+def test_trino_comments_are_scoped_by_catalog_schema_and_table(
+    commented_trino: TrinoDatabase,
+) -> None:
+    from auto_ontology.catalog.extract import data_for_populate_tabular
+
+    data = data_for_populate_tabular(commented_trino)
+    tables = data["tables"].set_index(["table_schema", "table_name"])
+    assert list(tables.index) == [("a", "files"), ("a", "plain"), ("b", "files")]
+    assert tables.loc[("a", "files"), "description"] == "Fichiers 📦"
+    assert pd.isna(tables.loc[("a", "plain"), "description"])
+    assert pd.isna(tables.loc[("b", "files"), "description"])
+    assert tables.loc[("b", "files"), "table_type"] == "view"
+    cols = data["columns"].set_index(["table_schema", "table_name", "column_name"])
+    assert len(cols) == 4
+    assert cols.loc[("a", "files", "size"), "description"] == "حجم به بایت"
+    assert cols.loc[("b", "files", "size"), "description"] == "File size in KB"
+    assert pd.isna(cols.loc[("a", "files", "note"), "description"])
+    assert pd.isna(cols.loc[("a", "plain", "id"), "description"])
+
+
+def test_trino_reingest_preserves_curated_descriptions(
+    commented_trino: TrinoDatabase,
+) -> None:
+    if not os.environ.get("POSTGRES_USER"):
+        pytest.skip("Catalog store requires POSTGRES_*")
+    from auto_ontology.catalog import ingest_catalog
+    from auto_ontology.catalog.tests.catalog_inspector import wipe
+    from auto_ontology.dal.session import store
+
+    def read():
+        return store().query_read(
+            """SELECT t.id AS tid, c.id AS cid, t.description AS td, c.description AS cd
+               FROM catalog_column c JOIN catalog_table t ON t.id = c.table_id
+               JOIN catalog_schema s ON s.id = t.schema_id
+               JOIN catalog_database d ON d.id = s.database_id
+               WHERE d.name = :db AND s.name = 'a' AND t.name = 'files' AND c.name = 'size'""",
+            {"db": commented_trino.database_name},
+        )[0]
+
+    try:
+        ingest_catalog(commented_trino)
+        row = read()
+        assert (row["td"], row["cd"]) == ("Fichiers 📦", "حجم به بایت")
+        store().query_write(
+            "UPDATE catalog_table SET description = 'Curated files' WHERE id = :id",
+            {"id": row["tid"]},
+        )
+        store().query_write(
+            "UPDATE catalog_column SET description = 'Curated size' WHERE id = :id",
+            {"id": row["cid"]},
+        )
+        ingest_catalog(commented_trino)
+        assert read() == {**row, "td": "Curated files", "cd": "Curated size"}
+    finally:
+        wipe(commented_trino.database_name)
+
+
+def test_trino_comments_keep_bulk_queries_and_filters() -> None:
+    db = TrinoDatabase(f"trino://analyst@{HOST}/hive", schemas=["it's", "sales"])
+    fake = _wire(db)
+    db.get_tables()
+    db.get_columns()
+    tables, columns = fake.statements
+    assert "system.metadata.table_comments" in tables
+    assert "catalog_name = 'hive'" in tables
+    assert "schema_name IN ('it''s', 'sales')" in tables
+    assert "table_schema IN ('it''s', 'sales')" in columns
+    assert '"comment"' in columns
+
+
+@pytest.mark.parametrize(
+    ("method", "error"),
+    [("get_tables", "PERMISSION_DENIED"), ("get_columns", "COLUMN_NOT_FOUND")],
+)
+def test_unavailable_comments_do_not_hide_metadata(
+    monkeypatch: pytest.MonkeyPatch, method: str, error: str
+) -> None:
+    db = _database(schema="sales")
+    statements = []
+
+    class Unavailable(Exception):
+        error_name = error
+
+    def execute(sql: str) -> pd.DataFrame:
+        statements.append(sql)
+        if "comment" in sql:
+            raise Unavailable()
+        return pd.DataFrame({"table_schema": ["sales"], "table_name": ["orders"]})
+
+    monkeypatch.setattr(db, "execute", execute)
+    result = getattr(db, method)()
+    assert len(statements) == 2
+    assert all("table_schema IN ('sales')" in sql for sql in statements)
+    assert result["table_name"].tolist() == ["orders"]
+    assert result["description"].isna().all()
+
+
+def test_unrelated_metadata_errors_propagate(monkeypatch: pytest.MonkeyPatch) -> None:
+    db = _database()
+
+    def execute(sql: str) -> pd.DataFrame:
+        assert "comment" in sql
+        raise RuntimeError("connection lost")
+
+    monkeypatch.setattr(db, "execute", execute)
+    with pytest.raises(RuntimeError, match="connection lost"):
+        db.get_tables()
