@@ -28,6 +28,7 @@ from auto_ontology.connectors.mysql import MySQLDatabase
 from auto_ontology.connectors.odbc import ODBCDatabase
 from auto_ontology.connectors.oracle import OracleDatabase
 from auto_ontology.connectors.postgres import PostgresDatabase
+from auto_ontology.connectors.presto import PrestoDatabase
 from auto_ontology.connectors.snowflake import SnowflakeDatabase
 from auto_ontology.connectors.sqlite import SQLiteDatabase
 from auto_ontology.connectors.trino import TrinoDatabase
@@ -62,6 +63,7 @@ CONNECTOR_REGISTRY: dict[str, type[SQLDatabase]] = {
     "kyuubi": KyuubiDatabase,
     "sqlite": SQLiteDatabase,
     "trino": TrinoDatabase,
+    "presto": PrestoDatabase,
     "bigquery": BigQueryDatabase,
     "odbc": ODBCDatabase,
 }
@@ -189,8 +191,8 @@ def create_connector(
 
     *schemas* is an optional ingestion allowlist. It is only honoured by
     connectors that support schema filtering (currently Databricks, Snowflake,
-    Kyuubi, Trino, BigQuery, PostgreSQL, Hologres, Fabric, Oracle, and ODBC).
-    Other connectors ignore it.
+    Kyuubi, Trino, PrestoDB, BigQuery, PostgreSQL, Hologres, Fabric, Oracle,
+    and ODBC). Other connectors ignore it.
 
     *table_filter* is the connection's regex allow/deny pair. Unlike *schemas*
     it applies to every connector, because it is enforced centrally in
@@ -217,6 +219,7 @@ def create_connector(
             SnowflakeDatabase,
             KyuubiDatabase,
             TrinoDatabase,
+            PrestoDatabase,
             BigQueryDatabase,
             PostgresDatabase,
             FabricDatabase,

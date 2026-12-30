@@ -42,6 +42,7 @@ build artifact — see `pyproject.toml`, `frontend/package.json`, and the
 | openai | ==2.44.0 | Apache-2.0 | https://github.com/openai/openai-python |
 | oracledb (python-oracledb) | >=26.1.0 | Apache-2.0 OR UPL-1.0 | https://github.com/oracle/python-oracledb |
 | pandas | >=2.3.3,<3 | BSD-3-Clause | https://github.com/pandas-dev/pandas |
+| presto-python-client | >=0.8.4,<0.9 | Apache-2.0 | https://github.com/prestodb/presto-python-client |
 | psycopg (`psycopg[binary]`) | >=3.3.4 | LGPL-3.0-only — see note below | https://github.com/psycopg/psycopg |
 | psycopg-pool | >=3.3.1 | LGPL-3.0-only | https://github.com/psycopg/psycopg |
 | pure-sasl | >=0.6.2 | MIT | https://github.com/thobbs/pure-sasl |
