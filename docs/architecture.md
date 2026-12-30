@@ -196,9 +196,9 @@ when that is set lower.
   so later compilations skip it; edit the placeholder by hand, or reset the
   semantic layer to regenerate it.
 - Certifying a name, description, or attribute marks it as reviewed in the UI
-  and in search results. It also changes retrieval: certified definitions are
-  shown first to the agent, and the agent is told to compute the measure the
-  certified definition's way.
+  and in search results. It also changes retrieval: certified definition blocks
+  are shown ahead of the tables, so they survive the result size limit, and the
+  agent is told to compute the measure the certified definition's way.
 - Import and export model definitions as Ossie YAML with **Settings → Import /
   Export**, `POST /api/model/import`, or `POST /api/model/export`.
 
