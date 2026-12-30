@@ -40,6 +40,7 @@ from auto_ontology.retrieval.conversation.cutoff import (
 )
 from auto_ontology.retrieval.conversation.inventory import inventory_listing
 from auto_ontology.retrieval.conversation.outline import outline_listing
+from auto_ontology.retrieval.conversation.requests import standing_requests_section
 from auto_ontology.retrieval.text_to_sql.agents.sql_execution import (
     QueryResponse,
     _run_sql,
@@ -87,6 +88,9 @@ from auto_ontology.retrieval.text_to_sql.react.run_sql import (
 logger = logging.getLogger(__name__)
 
 _MAX_CONSECUTIVE_NUDGES = 2
+#: Conversation searches after reading the whole session notes below which a
+#: prose answer is sent back once to search what they show.
+_NOTES_COVERAGE_SEARCHES = 3
 _TRAJECTORY_TEXT_CHARS = 2000
 _REPEATED_CALL = "You already made this exact call; its result is above."
 
@@ -464,6 +468,28 @@ def _outline(ctx: ToolContext) -> str:
     )
 
 
+#: Follows the notes rather than sitting in the tool's description, which is
+#: sent with every question: there it lengthened answers that never read the
+#: notes, and they followed the user's requests less often.
+_SUMMARY_FROM_NOTES = (
+    "A summary goes through every part these notes show, in order, and keeps "
+    "each concrete thing that happened there -- what was done, decided, fixed "
+    "or changed, with its date -- rather than a selection of highlights."
+)
+
+
+def _text_of(reply: BaseMessage) -> str:
+    """The text of *reply*, joined from its blocks when it has several."""
+    content = reply.content
+    if isinstance(content, list):
+        content = "".join(
+            part if isinstance(part, str) else str(part.get("text", ""))
+            for part in content
+            if isinstance(part, (str, dict))
+        )
+    return str(content or "").strip()
+
+
 def _notes(ctx: ToolContext, start: str = "", end: str = "") -> str:
     """The dated notes written for the episode's memory, or those from *start* through *end*.
 
@@ -491,19 +517,22 @@ def _notes(ctx: ToolContext, start: str = "", end: str = "") -> str:
             f"{ctx.recorded_cutoff.phrase()}: the notes cover every turn. "
             "Search with purpose=conversation instead."
         )
-    listing = digest_listing(
-        scope,
-        config.max_conversation_observation_chars(),
-        owner=ctx.memory_owner,
-        start=start,
-        end=end,
+    whole = not (start or end)
+    limit = (
+        config.max_whole_notes_chars()
+        if whole
+        else config.max_conversation_observation_chars()
     )
+    listing = digest_listing(scope, limit, owner=ctx.memory_owner, start=start, end=end)
     if (
         not listing.startswith(("No notes", "Error:"))
         and HEADINGS_ONLY not in listing
         and not HEADINGS_ONLY.startswith(listing)  # Even the notice was clipped.
     ):
         ctx.conversation_retrieved = True
+        if whole:
+            ctx.whole_notes_reads += 1
+        return f"{listing}\n\n{_SUMMARY_FROM_NOTES}"
     return listing
 
 
@@ -783,6 +812,7 @@ def run_episode(
     # Read here rather than inside ``prompts``, which stays a pure function of
     # its arguments so a prompt can be asserted without a database.
     briefing = ctx.conversation_answers and is_conversation_briefing_enabled()
+    cover_notes = briefing and not ctx.calculation_answers
     system_prompt = prompts.system_prompt_for(
         mode,
         dialect,
@@ -790,9 +820,22 @@ def run_episode(
         information_answers=ctx.information_answers,
         conversation_answers=ctx.conversation_answers,
         conversation_briefing=briefing,
+        answer_shape=briefing,
+        summary_coverage=briefing,
     )
     if custom_prompts:
         system_prompt = f"{system_prompt}\n\n{custom_prompts}"
+    if prompts.conversation_answers_offered(
+        ctx.conversation_answers
+    ) and ctx.memory_scope not in ("", None):
+        requests = standing_requests_section(
+            ctx.memory_scope,
+            prompts.STANDING_REQUESTS_HEADING,
+            config.max_standing_requests_chars(),
+            owner=ctx.memory_owner,
+        )
+        if requests:
+            system_prompt = f"{system_prompt}\n\n{requests}"
     # Dialect rules, e.g. for MySQL: do not CAST or ROUND computed values,
     # which changes the digits an exact grader compares.
     dialect_rules = format_dialect_rules(dialect).strip() if writes_sql else ""
@@ -863,6 +906,9 @@ def run_episode(
     made: set[str] = set()
     draft: str | None = None
     out_of_queries = False
+    notes_read = False
+    searches_at_notes = 0
+    coverage_reminded = False
 
     while True:
         last_turn = calls >= budget
@@ -918,6 +964,18 @@ def run_episode(
                             HumanMessage(content=_with_cost_status(ctx, fallback))
                         )
                         continue
+                written = _text_of(reply)
+                if cover_notes and last_turn and written and ctx.conversation_retrieved:
+                    # Out of calls, the reader sometimes writes its answer as
+                    # text instead of submitting it. Submitted as it is, with
+                    # the checks a submission gets and no turn to resend.
+                    ctx.last_answer_attempt = True
+                    observation, submission = submit(ctx, response=written)
+                    trajectory.append(
+                        {"role": "text_submission", "content": observation}
+                    )
+                    if submission is not None:
+                        return EpisodeResult(submission, "submitted", calls, trajectory)
                 return EpisodeResult(None, "no_submission", calls, trajectory)
             nudge = prompts.nudge_for(
                 mode,
@@ -962,11 +1020,26 @@ def run_episode(
                 made.add(key)
                 calls += 1
                 follow_ups = ctx.follow_ups
+                notes_reads = ctx.whole_notes_reads
                 observation, answer = _dispatch(ctx, name, args, offered)
                 if ctx.follow_ups != follow_ups:
                     # The draft answered the question before; submitted for
                     # the follow-up when the budget ends, it would be wrong.
                     draft = None
+                if ctx.whole_notes_reads > notes_reads:
+                    notes_read, searches_at_notes = True, ctx.conversation_searches
+            if (
+                isinstance(answer, Submission)
+                and cover_notes
+                and notes_read
+                and not coverage_reminded
+                and not answer.sql
+                and ctx.conversation_searches - searches_at_notes
+                < _NOTES_COVERAGE_SEARCHES
+                and calls < budget
+            ):
+                coverage_reminded = True
+                observation, answer = prompts.NOTES_COVERAGE_REMINDER, None
             if answer is None:
                 observation = _with_cost_status(ctx, observation)
             messages.append(
