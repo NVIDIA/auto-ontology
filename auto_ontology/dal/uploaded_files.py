@@ -58,6 +58,7 @@ __all__ = [
     "file_extension",
     "files_summary",
     "page_files",
+    "shown_error",
 ]
 
 CONVERSATION = "conversation"
@@ -172,6 +173,17 @@ def _conversation_error() -> ColumnElement[str]:
 def _document_error() -> ColumnElement[str]:
     document = s.document.c
     return _error(document, document.claimed_at < func.now() - DOCUMENT_DELETE_LEASE)
+
+
+def shown_error(kind: str, file_id: str) -> str | None:
+    """The error the list shows for one file: its own, or that its delete died."""
+    table, error = (
+        (s.document, _document_error())
+        if kind == DOCUMENT
+        else (s.conversation_upload, _conversation_error())
+    )
+    rows = store().query_read(select(error.label("error")).where(table.c.id == file_id))
+    return rows[0]["error"] if rows else None
 
 
 def _error(table: Any, lapsed: ColumnElement[bool]) -> ColumnElement[str]:
