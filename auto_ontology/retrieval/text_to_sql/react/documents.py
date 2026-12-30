@@ -43,6 +43,10 @@ _LIST = "document_list"
 _TAG = re.compile(rf"<(?=\s*/?\s*(?:{_PASSAGE}|{_NOTE}|{_LIST})\b)", re.IGNORECASE)
 
 
+#: What the user is told instead of an answer from documents that names no
+#: passage, even after it was sent back for one.
+UNVERIFIED = "I couldn't verify an answer from the uploaded documents."
+
 #: Most of a passage's label its tag carries: a heading can be a whole paragraph.
 _MAX_SOURCE_CHARS = 500
 
@@ -186,21 +190,47 @@ def document_citations(ctx: ToolContext) -> list[dict[str, Any]]:
     ]
 
 
-def uncited_refusal(ctx: ToolContext) -> str | None:
+def unsourced_answer(ctx: ToolContext) -> bool:
+    """Whether an answer in words would rest on documents and name no passage.
+
+    Only when documents are the one source searched and passages were shown.
+    An answer that had the catalog, a conversation or a query as well may rest
+    on that, and a list of the documents has no passage to cite. An id that was
+    never shown, or a passage that was cut, is no source.
+    """
+    return (
+        bool(ctx.document_passages)
+        and not (
+            ctx.information_retrieved
+            or ctx.conversation_retrieved
+            or ctx.other_source_searched
+            or ctx.sql_runs
+        )
+        and not document_citations(ctx)
+    )
+
+
+def uncited_refusal(ctx: ToolContext, unsourced: bool = False) -> str | None:
     """Why ``submit`` sends back an answer that names no passage; ``None`` to accept.
 
-    Once, and never on the last attempt. An answer may well rest on none of
-    them, so it asks and takes the second submission as it comes: without this,
-    an answer drawn from a document can reach the user with no source.
+    Once, and never on the last attempt. Any other answer may well rest on
+    none of them, so its second submission is taken as it comes. An *unsourced*
+    one (:func:`unsourced_answer`) can rest on nothing else, so after this
+    ``submit`` replaces it with :data:`UNVERIFIED`.
     """
-    if (
-        not ctx.document_passages
-        or ctx.citation_asked
-        or ctx.last_answer_attempt
-        or ctx.citations is not None
-    ):
+    if not ctx.document_passages or ctx.citation_asked or ctx.last_answer_attempt:
+        return None
+    if ctx.citations is not None and not unsourced:
         return None
     ctx.citation_asked = True
+    if unsourced:
+        return (
+            "Not accepted yet. You searched only the documents and cite no "
+            "passage you were shown. Submit again with the id of each passage "
+            "the answer uses in cited, searching again first if you need to. "
+            "Never cite one that does not support the answer: with none, the "
+            "user is told that no answer could be verified."
+        )
     return (
         "Not accepted yet. You were shown document passages and cite none. If "
         "the answer or its query uses anything from one, submit again with its "

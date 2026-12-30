@@ -64,8 +64,10 @@ from auto_ontology.retrieval.text_to_sql.react.conversation import (
     unread_refusal,
 )
 from auto_ontology.retrieval.text_to_sql.react.documents import (
+    UNVERIFIED,
     documents,
     uncited_refusal,
+    unsourced_answer,
 )
 from auto_ontology.retrieval.text_to_sql.react.empty_result import (
     empty_result_rejection,
@@ -163,9 +165,10 @@ def submit(
     *cited* is what the answer rests on, offered only when
     :func:`config.citations_recorded` is on. It is read against what the
     episode was shown and written down. Naming a turn that was never read
-    fails a submission once, under :func:`config.citations_read_first`, and
-    nothing else about it does. The gate below is unchanged: the rule is
-    still that something was looked up.
+    fails a submission once, under :func:`config.citations_read_first`. An
+    answer in words that had only documents to rest on and names no passage is
+    sent back once, then replaced (:func:`.documents.unsourced_answer`). The
+    gate below is unchanged: the rule is still that something was looked up.
     """
     # Before the checks, so that a submission recorded at any of the exits
     # below carries what it claimed; every attempt overwrites it, one citing
@@ -173,15 +176,21 @@ def submit(
     # Under the same condition that puts cited in the schema: a model can still
     # send an argument it was not offered, and a SQL episode has nothing a
     # citation could name.
+    sql = (sql or "").strip().rstrip(";")
+    unsourced = False
     if prompts.citations_offered(ctx.conversation_answers, ctx.document_answers):
         ctx.citations = citations(ctx, cited) if cited else None
+        unsourced = not sql and unsourced_answer(ctx)
+        # One retry in all: an answer sent back for a made-up id is not sent
+        # back again for naming none.
+        sent_back = ctx.citation_asked or bool(ctx.unread_refused)
         # The cutoff first: telling the model to read a turn it may not use
         # spends a call on a refusal.
-        if refusal := (
-            cutoff_refusal(ctx) or unread_refusal(ctx) or uncited_refusal(ctx)
-        ):
+        refusal = cutoff_refusal(ctx)
+        if refusal is None and not (unsourced and sent_back):
+            refusal = unread_refusal(ctx) or uncited_refusal(ctx, unsourced)
+        if refusal:
             return refusal, None
-    sql = (sql or "").strip().rstrip(";")
     if not sql:
         if not prompts.prose_answers_offered(
             ctx.information_answers, ctx.conversation_answers, ctx.document_answers
@@ -212,6 +221,15 @@ def submit(
                 f"{_prose_sources(ctx)}: retrieve what you will say first, or "
                 "write a query.",
                 None,
+            )
+        if unsourced:
+            # Also on the last attempt, which leaves no turn to name a passage:
+            # refusing there would end the question with no answer at all.
+            logger.info("Withheld a document answer that names no passage")
+            return (
+                "Accepted, but the user is told that no answer could be "
+                "verified: it cites no passage.",
+                Submission("", UNVERIFIED, "", None),
             )
         return "Accepted.", Submission("", response, assumptions, None)
     connector = connector_for(ctx, sql)
@@ -382,7 +400,9 @@ def _retrieve(
     if refusal is not None:
         return refusal
     if purpose == "knowledge" and ctx.knowledge is not None:
-        return ctx.knowledge(query)
+        found = ctx.knowledge(query)
+        ctx.other_source_searched = True
+        return found
     if purpose == "information" and (
         prompts.information_answers_offered(ctx.information_answers)
         or ctx.information_lookup
@@ -422,7 +442,9 @@ def _retrieve(
             f"Error: purpose {purpose!r} is not available here. "
             f"Use {offered or 'submit'} instead."
         )
-    return retrieve(ctx, query, kinds)
+    found = retrieve(ctx, query, kinds)
+    ctx.other_source_searched = True
+    return found
 
 
 def _subjects(ctx: ToolContext) -> str:

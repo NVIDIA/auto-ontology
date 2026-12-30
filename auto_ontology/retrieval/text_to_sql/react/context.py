@@ -210,6 +210,9 @@ class ToolContext:
     the model, under the short id it was shown with: the id is what an answer
     cites, and one that is not here was never shown. ``citation_asked`` is
     whether ``submit`` has already sent an answer back to name its passages.
+    ``other_source_searched`` is whether the SQL view of the catalog or the
+    caller's ``knowledge`` was searched, which have no flag of their own: an
+    answer that had only documents to rest on has to name a passage.
 
     ``shown`` and ``received`` are what the episode has been given to read, as
     evidence references. ``shown`` is everything a search printed, the turns
@@ -281,6 +284,7 @@ class ToolContext:
     document_retrieved: bool = False
     document_passages: dict[str, DocumentPassage] = field(default_factory=dict)
     citation_asked: bool = False
+    other_source_searched: bool = False
     question: str = ""
     evidence: str = ""
     quoted_names_searched: bool = False

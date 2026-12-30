@@ -213,24 +213,130 @@ def test_an_answer_carries_the_passages_it_cites(
     ]
 
 
-def test_an_answer_citing_no_passage_is_sent_back_once(
-    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    _found(monkeypatch, _hit())
-    model = ScriptedModel(
-        [
-            _reply(call("retrieve", "1", query="refunds", purpose="document")),
-            _reply(call("submit", "2", response="The documents do not say.")),
-            _reply(call("submit", "3", response="The documents do not say.")),
-        ]
-    )
+def _episode(ctx: ToolContext, *submissions: dict) -> loop.EpisodeResult:
+    """One document search, then each of *submissions*."""
+    replies = [_reply(call("retrieve", "0", query="refunds", purpose="document"))]
+    replies += [
+        _reply(call("submit", str(n), **answer))
+        for n, answer in enumerate(submissions, 1)
+    ]
+    return loop.run_episode(ScriptedModel(replies), ctx, "when is approval needed?")
 
-    result = loop.run_episode(model, ctx, "what is the travel policy?")
+
+def _tool_results(result: loop.EpisodeResult) -> list[str]:
+    return [s["content"] for s in result.trajectory if s["role"] == "tool"]
+
+
+NONE = {"response": "Over $500."}
+MADE_UP = {"response": "Over $500.", "cited": ["d8"]}
+CITED = {"response": "Over $500.", "cited": ["d1"]}
+
+
+@pytest.mark.parametrize("read_first", ["true", "false"])
+@pytest.mark.parametrize("first", [NONE, MADE_UP])
+@pytest.mark.parametrize("second", [NONE, MADE_UP])
+def test_an_answer_with_no_source_is_replaced_after_one_retry(
+    ctx: ToolContext,
+    monkeypatch: pytest.MonkeyPatch,
+    first: dict,
+    second: dict,
+    read_first: str,
+) -> None:
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_CITATIONS_READ", read_first)
+    _found(monkeypatch, _hit())
+
+    result = _episode(ctx, first, second)
 
     assert result.reason == "submitted"
-    observations = [s["content"] for s in result.trajectory if s["role"] == "tool"]
-    assert observations[1].startswith("Not accepted yet.")
-    assert observations[2] == "Accepted."
+    assert result.submission.response == view.UNVERIFIED
+    assert _tool_results(result)[1].startswith("Not accepted")
+    assert len(_tool_results(result)) == 3
+    assert view.document_citations(ctx) == []
+
+
+@pytest.mark.parametrize("first", [NONE, MADE_UP])
+def test_an_answer_that_names_its_source_when_asked_is_kept(
+    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch, first: dict
+) -> None:
+    _found(monkeypatch, _hit())
+
+    result = _episode(ctx, first, CITED)
+
+    assert result.submission.response == "Over $500."
+    assert len(view.document_citations(ctx)) == 1
+
+
+@pytest.mark.parametrize("answer", [NONE, MADE_UP])
+def test_the_last_attempt_is_replaced_and_not_refused(
+    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch, answer: dict
+) -> None:
+    ctx.max_tool_calls = 1
+    _found(monkeypatch, _hit())
+
+    result = _episode(ctx, answer)
+
+    assert result.reason == "submitted"
+    assert result.submission.response == view.UNVERIFIED
+
+
+def test_a_cut_passage_is_no_source(
+    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _found(monkeypatch, _hit(0, "a" * 30000))
+
+    result = _episode(ctx, CITED, CITED)
+
+    assert result.submission.response == view.UNVERIFIED
+
+
+@pytest.mark.parametrize(
+    "used", ["information", "conversation", "catalog", "knowledge", "query"]
+)
+def test_an_answer_that_had_another_source_is_asked_once_and_kept(
+    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch, used: str
+) -> None:
+    _found(monkeypatch, _hit())
+    ctx.information_retrieved = used == "information"
+    ctx.conversation_retrieved = used == "conversation"
+    ctx.sql_runs = int(used == "query")
+    if used == "catalog":
+        ctx.calculation_answers = True
+        monkeypatch.setattr(loop, "retrieve", lambda *_a: "TABLE rental")
+        loop._retrieve(ctx, "rental", None, "sql")
+    if used == "knowledge":
+        ctx.knowledge = lambda _query: "a note"
+        loop._retrieve(ctx, "rental", None, "knowledge")
+
+    result = _episode(ctx, NONE, NONE)
+
+    assert "submit the same answer again" in _tool_results(result)[1]
+    assert result.submission.response == "Over $500."
+
+
+def test_a_list_of_the_documents_needs_no_source(
+    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(view, "ready_document_names", lambda: ["handbook.md"])
+    view.documents(ctx, "")
+
+    observation, submission = loop.submit(ctx, response="There is handbook.md.")
+
+    assert observation == "Accepted."
+    assert submission.response == "There is handbook.md."
+
+
+def test_a_query_is_not_replaced(
+    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """It is asked for its passages once; then the SQL checks alone decide."""
+    _found(monkeypatch, _hit())
+    view.documents(ctx, "refunds")
+
+    first, _ = loop.submit(ctx, "SELECT 1", "One.")
+    second, submission = loop.submit(ctx, "SELECT 1", "One.")
+
+    assert "submit the same answer again" in first
+    assert submission is None and "database" in second.lower()
 
 
 def test_words_need_a_search_behind_them(ctx: ToolContext) -> None:
