@@ -44,8 +44,9 @@ _TAG = re.compile(rf"<(?=\s*/?\s*(?:{_PASSAGE}|{_NOTE}|{_LIST})\b)", re.IGNORECA
 
 
 #: What the user is told instead of an answer from documents that names no
-#: passage, even after it was sent back for one.
-UNVERIFIED = "I couldn't verify an answer from the uploaded documents."
+#: passage, even after it was sent back for one. Worded to be true as well when
+#: the documents simply do not cover the question.
+UNVERIFIED = "I couldn't find an answer in the uploaded documents that I can verify."
 
 #: Most of a passage's label its tag carries: a heading can be a whole paragraph.
 _MAX_SOURCE_CHARS = 500
