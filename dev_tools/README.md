@@ -148,3 +148,20 @@ Kubernetes:
 - `frontend/Dockerfile` — frontend (Next.js standalone)
 - `helm/auto-ontology/` — Helm chart with deployments, services, optional Ingress,
   HPA, PDB and a sample Postgres manifest
+
+## Calibrating a reviewed result fixture
+
+Run `python -m dev_tools.check_result_controls` with a single JSON panel on stdin.
+For a two-row answer where either tied choice is allowed, try the following.
+
+```json
+{"accepted": [[["a"], ["a"]], [["b"], ["b"]]], "rejected": [[["a"]], [["a"], ["b"]]]}
+```
+
+The first negative control would pass a set comparison. The second incorrectly
+mixes two legal results. Both fail a comparison that preserves duplicates.
+The report counts these set-only false positives and any contradictory controls
+without echoing cells. Exit codes are 0 for consistent controls, 1 for a
+negative example equal to a legal answer and 2 for invalid input. Use one
+approved fixture at a time, with exact scalar values and consistent column order.
+The reviewer must establish the allowed answers independently.
