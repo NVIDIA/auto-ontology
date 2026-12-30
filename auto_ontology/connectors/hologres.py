@@ -10,6 +10,8 @@ import csv
 import re
 import time
 import weakref
+from collections.abc import Mapping, Sequence
+from typing import Any
 from urllib.parse import parse_qs, parse_qsl, unquote, urlencode, urlsplit
 
 import pandas as pd
@@ -156,7 +158,10 @@ class HologresSession:
         return self._query(sql, parameters, timeout_s)
 
     def _query(
-        self, sql: str, parameters=None, timeout_s: float | None = None
+        self,
+        sql: str,
+        parameters: Sequence[Any] | None = None,
+        timeout_s: float | None = None,
     ) -> pd.DataFrame:
         with self._pool.connection() as conn:
             if timeout_s is None:
@@ -191,7 +196,7 @@ def _partition_names(value: str) -> list[str]:
     return next(csv.reader([value], skipinitialspace=True, strict=True))
 
 
-def _flag(options, name, default):
+def _flag(options: dict[str, list[str]], name: str, default: bool) -> bool:
     values = options.pop(name, None)
     if values is None:
         return default
@@ -250,7 +255,9 @@ class HologresDatabase(HologresSession, SQLDatabase):
         return frame["nspname"].tolist()
 
     @classmethod
-    def ingest_scope_terms(cls, connection, schemas) -> list[str]:
+    def ingest_scope_terms(
+        cls, connection: Mapping[str, Any], schemas: list[str]
+    ) -> list[str]:
         include = str(connection.get("include_foreign_tables", False)).lower() == "true"
         return ["include_foreign_tables=true"] if include else []
 

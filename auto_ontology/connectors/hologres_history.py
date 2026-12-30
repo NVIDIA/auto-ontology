@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import logging
+from typing import TYPE_CHECKING
 
 import pandas as pd
 import sqlglot
@@ -14,6 +15,9 @@ from sqlglot import exp
 from sqlglot.optimizer.normalize_identifiers import normalize_identifiers
 from sqlglot.optimizer.scope import traverse_scope
 from sqlglot.tokens import TokenType as Token
+
+if TYPE_CHECKING:
+    from auto_ontology.connectors.hologres import HologresDatabase
 
 logger = logging.getLogger(__name__)
 _LIMIT = 500
@@ -136,7 +140,9 @@ _RANKED = """
 """
 
 
-def read_history(db, hours: int, application: str | None = None) -> pd.DataFrame:
+def read_history(
+    db: HologresDatabase, hours: int, application: str | None = None
+) -> pd.DataFrame:
     import psycopg
 
     empty = pd.DataFrame(columns=["end_time", "query_text"])
