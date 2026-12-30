@@ -10,7 +10,7 @@ import { Button } from '@/common/Button';
 import { Icon, IconName } from '@/common/icons';
 import { Popover } from '@/common/Popover';
 import { ButtonTheme, Size } from '@/enums/button';
-import type { EnrichmentGroup } from '@/lib/supplements';
+import type { SupplementLinksProps } from '@/types/supplements';
 
 const countLabel = (count: number): string => `${count} ${count === 1 ? 'page' : 'pages'}`;
 
@@ -22,16 +22,7 @@ const countLabel = (count: number): string => `${count} ${count === 1 ? 'page' :
  * whether a compile digested the Supplement: if so, it added nothing, or a
  * person removed all it added.
  */
-export const SupplementLinks = ({
-	name,
-	groups,
-	digested,
-}: {
-	name: string;
-	groups: EnrichmentGroup[];
-	/** Undefined while that is not known. */
-	digested: boolean | undefined;
-}) => {
+export const SupplementLinks = ({ name, groups, digested }: SupplementLinksProps) => {
 	const count = groups.reduce((sum, group) => sum + group.links.length, 0);
 	if (count === 0) {
 		if (digested == null) return <span className="text-sm text-secondary">—</span>;

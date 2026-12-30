@@ -4,7 +4,8 @@
 
 import type { FeatureFlagKey } from '@/lib/featureFlags';
 import { requests } from './requests';
-import type { ResponseWithError } from './types';
+import type { ApiResponse, ResponseWithError } from './types';
+import type { SupplementEnrichment } from '@/types/supplements';
 import type { SupplementNote } from '@/types/terms';
 
 export type Prompt = {
@@ -68,45 +69,26 @@ export const acronymsApi = {
 	delete: (id: string) => fetch(`/api/acronyms/${id}`, { method: 'DELETE' }),
 };
 
-/** A Term, ColumnAttribute or SqlAttribute; `term_id` is the Term whose page shows an attribute. */
-export type EnrichedNode = { id: string; name: string | null; term_id?: string | null };
-
-export type EnrichedTable = {
-	id: string;
-	name: string | null;
-	schema_id: string | null;
-	database_id: string | null;
-};
-
-export type EnrichedColumn = EnrichedTable & { table_id: string | null; table_name: string | null };
-
-/** The pages a Supplement's digest enriched, each list ordered by name. */
-export type SupplementEnrichment = {
-	supplement_id: string;
-	terms: EnrichedNode[];
-	column_attributes: EnrichedNode[];
-	sql_attributes: EnrichedNode[];
-	tables: EnrichedTable[];
-	columns: EnrichedColumn[];
-};
-
 export const supplementsApi = {
-	getEnrichments: () =>
-		json<{ data: SupplementEnrichment[]; count: number }>('/api/supplements/enrichments'),
+	getEnrichments: (): Promise<ApiResponse<SupplementEnrichment[]>> =>
+		requests.get('supplements/enrichments'),
 
-	/** The notes on one catalog table (its own, not its columns') or one column. */
-	getNotes: (on: { tableId: string } | { columnId: string }) =>
-		json<{ data: SupplementNote[]; count: number }>(
-			'tableId' in on
-				? `/api/supplements/notes?table_id=${encodeURIComponent(on.tableId)}`
-				: `/api/supplements/notes?column_id=${encodeURIComponent(on.columnId)}`,
+	/** The notes on one catalog table (its own and its columns') or one column. */
+	getNotes: (
+		on: { tableId: string } | { columnId: string },
+	): Promise<ApiResponse<SupplementNote[]>> =>
+		requests.get(
+			'supplements/notes',
+			'tableId' in on ? { table_id: on.tableId } : { column_id: on.columnId },
 		),
 
 	/** Removes the note from the page of *pageId*, the node that page shows; it stays on its others. */
-	removeNote: (id: string, pageId: string) =>
-		json<{ data: { id: string } }>(
-			`/api/supplements/notes/${encodeURIComponent(id)}?page_id=${encodeURIComponent(pageId)}`,
-			{ method: 'DELETE' },
+	removeNote: (
+		id: string,
+		pageId: string,
+	): Promise<ResponseWithError<{ data: { id: string } }>> =>
+		requests.delete(
+			`supplements/notes/${encodeURIComponent(id)}?page_id=${encodeURIComponent(pageId)}`,
 		),
 };
 

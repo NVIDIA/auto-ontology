@@ -25,6 +25,8 @@ export type ComposerCertification = {
 
 /** One labelled paragraph of a read-only text card. */
 export type TextCardItem = {
+	/** Keys the item's row, so a removal prompt left open stays with its item when the list reloads. */
+	id?: string;
 	label: string;
 	text: string;
 	/** Makes `text` a link to this page. */

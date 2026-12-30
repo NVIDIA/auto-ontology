@@ -132,17 +132,15 @@ const fetchFocusedSupplementNotes = async (focusId: string | null): Promise<Supp
 	const tagType = focusedTagType(focusId);
 	const nodeId = focusedNodeId(focusId);
 	if (nodeId == null) return [];
-	try {
-		if (tagType === TagItemType.Table) {
-			return (await supplementsApi.getNotes({ tableId: nodeId })).data;
-		}
-		if (tagType === TagItemType.Column) {
-			return (await supplementsApi.getNotes({ columnId: nodeId })).data;
-		}
-	} catch {
-		return [];
-	}
-	return [];
+	const on =
+		tagType === TagItemType.Table
+			? { tableId: nodeId }
+			: tagType === TagItemType.Column
+				? { columnId: nodeId }
+				: null;
+	if (on == null) return [];
+	const res = await supplementsApi.getNotes(on);
+	return res.error ? [] : res.data;
 };
 
 export function DataWorkspaceView() {

@@ -7,6 +7,7 @@ import { getPrisma } from '@/lib/prisma';
 import { withPermission } from '@/auth/with-auth';
 import { acronymSelect } from '@/lib/apiSelects';
 import { supplementEdit } from '@/lib/supplements';
+import { acronymPatchBody } from './openapi';
 
 type Ctx = { params: Promise<{ id: string }> };
 
@@ -26,7 +27,17 @@ const notFound = () => NextResponse.json({ error: 'Supplement not found' }, { st
 export const PATCH = withPermission<Ctx>({ acronym: ['update'] })(async (req, { params }) => {
 	const prisma = getPrisma();
 	const { id } = await params;
-	const body = await req.json();
+	let raw: unknown;
+	try {
+		raw = await req.json();
+	} catch {
+		return NextResponse.json({ error: 'Body must be JSON.' }, { status: 400 });
+	}
+	const parsed = acronymPatchBody.safeParse(raw);
+	if (!parsed.success) {
+		return NextResponse.json({ error: 'Body must be a JSON object.' }, { status: 400 });
+	}
+	const body = parsed.data;
 
 	for (let attempt = 0; attempt < SAVE_ATTEMPTS; attempt++) {
 		const current = await prisma.acronym.findUnique({ where: { id }, select: acronymSelect });

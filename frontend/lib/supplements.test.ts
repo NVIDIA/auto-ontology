@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { describe, expect, it } from 'vitest';
-import type { SupplementEnrichment } from '@/api/settings';
+import type { SupplementEnrichment } from '@/types/supplements';
 import {
 	SUPPLEMENTS_PAGE,
 	enrichmentLinks,
@@ -39,7 +39,7 @@ describe('supplementEdit', () => {
 });
 
 describe('supplementNoteItems', () => {
-	it('heads each note with its Supplement and table', () => {
+	it('heads each note with its Supplement and table, and keys it by its id', () => {
 		expect(
 			supplementNoteItems([
 				{
@@ -59,9 +59,9 @@ describe('supplementNoteItems', () => {
 				},
 			]),
 		).toEqual([
-			{ label: 'High · zones', text: 'Paid.' },
-			{ label: 'Deleted Supplement', text: 'Gone.' },
-			{ label: 'High · SeatsDesired', text: 'Per tier.' },
+			{ id: 'n1', label: 'High · zones', text: 'Paid.' },
+			{ id: 'n2', label: 'Deleted Supplement', text: 'Gone.' },
+			{ id: 'n3', label: 'High · SeatsDesired', text: 'Per tier.' },
 		]);
 	});
 

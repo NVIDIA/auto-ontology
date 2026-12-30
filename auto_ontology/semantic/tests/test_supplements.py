@@ -7,7 +7,8 @@
 from __future__ import annotations
 
 import json
-from contextlib import nullcontext
+from collections.abc import Iterator
+from contextlib import contextmanager, nullcontext
 from typing import Any
 from unittest.mock import MagicMock
 
@@ -135,6 +136,7 @@ def dal(monkeypatch: pytest.MonkeyPatch) -> dict[str, MagicMock]:
         "fetch_orphan_supplement_sql_attributes": MagicMock(return_value=[]),
         "unlink_curated_supplement_sql_attributes": MagicMock(return_value=0),
         "write_transaction": MagicMock(side_effect=nullcontext),
+        "term_reembed_lock": MagicMock(side_effect=lambda _term_id: nullcontext()),
         "get_semantic_vdb": MagicMock(),
         "is_cancelled": MagicMock(return_value=False),
         "information": MagicMock(return_value="No matches for 'x'."),
@@ -615,13 +617,31 @@ def test_the_terms_of_tables_whose_notes_changed_are_reembedded(
     embedder.vdb.run.side_effect = lambda *a, **k: order.append("write")
     embedder.vdb.delete_superseded.side_effect = lambda old: order.append("delete")
 
+    @contextmanager
+    def lock(term_id: str) -> Iterator[None]:
+        order.append(f"lock {term_id}")
+        yield
+        order.append("unlock")
+
+    dal["term_reembed_lock"].side_effect = lock
+
     sup.digest_supplements("gfn")
 
     assert {"t:balance_v"} in [
         set(c.args[0]) for c in dal["fetch_table_terms"].call_args_list
     ]
     assert all(c.kwargs == {"upsert": True} for c in embedder.vdb.run.call_args_list)
-    assert order == ["write", "delete", "write", "delete"]
+    # Each Term is held from reading its notes to writing its rows.
+    assert order == [
+        "lock term:seats",
+        "write",
+        "delete",
+        "unlock",
+        "lock term:zone",
+        "write",
+        "delete",
+        "unlock",
+    ]
     deleted = {}
     for c in embedder.vdb.delete_superseded.call_args_list:
         deleted.update(c.args[0])
@@ -776,11 +796,14 @@ def test_a_failed_check_is_retried_without_classifying_again(
     dal["replace_supplement_notes"].return_value = set()
     state = _saved_state(dal)
     assert state["checked"] is False and state["defined"] is False
+    assert state["notes_stored"] is False
 
     _retry(dal, state)
+    dal["replace_supplement_notes"].reset_mock()
     _answer(dal, _Contradictions, _Contradictions())
     counts = sup.digest_supplements("gfn")
 
+    dal["replace_supplement_notes"].assert_called_once()
     assert _Classification not in _schemas_asked(dal)
     assert _Contradictions in _schemas_asked(dal)
     assert counts.supplements == 1 and counts.notes == 1
@@ -868,12 +891,16 @@ def test_a_retry_redoes_only_what_was_left_undone(dal: dict[str, MagicMock]) -> 
         "sa1",
         None,
     ]
+    assert state["notes_stored"] is True
 
     _retry(dal, state)
+    dal["replace_supplement_notes"].reset_mock()
     dal["create_sql_attribute"].reset_mock(side_effect=True)
     dal["create_sql_attribute"].return_value = {"id": "sa2"}
     counts = sup.digest_supplements("gfn")
 
+    # Rewriting the stored notes would bring one back where a person removed it.
+    dal["replace_supplement_notes"].assert_not_called()
     dal["invoke_with_structured_output"].assert_not_called()
     dal["information"].assert_not_called()
     (call,) = dal["create_sql_attribute"].call_args_list

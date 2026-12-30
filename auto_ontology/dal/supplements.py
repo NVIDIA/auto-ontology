@@ -17,10 +17,12 @@ from __future__ import annotations
 import json
 import logging
 from collections import defaultdict
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from typing import Any
 
+import psycopg
 from sqlalchemy import (
     Text,
     cast,
@@ -37,12 +39,15 @@ from sqlalchemy import (
     update,
 )
 from sqlalchemy import Select
-from sqlalchemy.dialects.postgresql import JSONB, aggregate_order_by
+from sqlalchemy.dialects.postgresql import JSONB, JSONPATH, aggregate_order_by
 from sqlalchemy.exc import ProgrammingError
 
 from auto_ontology.dal import schema as s
-from auto_ontology.dal.session import store, write_transaction
-from auto_ontology.infra.postgres import FRONTEND_SCHEMA
+from auto_ontology.dal.session import get_engine, store, write_transaction
+from auto_ontology.infra.postgres import (
+    FRONTEND_SCHEMA,
+    get_postgres_connection_string,
+)
 from auto_ontology.semantic.constants import SEMANTIC_SOURCE
 
 logger = logging.getLogger(__name__)
@@ -968,18 +973,16 @@ def _digested_supplement_ids() -> list[str]:
     """The Supplements some database digested in their current text."""
     try:
         rows = store().query_read(
-            select(cast(_SUPPLEMENTS.c.id, Text).label("id"), _SUPPLEMENTS.c.digests)
+            select(cast(_SUPPLEMENTS.c.id, Text).label("id")).where(
+                func.jsonb_path_exists(
+                    _SUPPLEMENTS.c.digests,
+                    cast(literal("$.*.digested_at"), JSONPATH),
+                )
+            )
         )
     except ProgrammingError:
         return []
-    return [
-        row["id"]
-        for row in rows
-        if any(
-            isinstance(entry, dict) and "digested_at" in entry
-            for entry in (row["digests"] or {}).values()
-        )
-    ]
+    return [row["id"] for row in rows]
 
 
 def fetch_supplement_enrichments() -> list[dict[str, Any]]:
@@ -1135,3 +1138,26 @@ def fetch_supplement_enrichments() -> list[dict[str, Any]]:
         }
         for supplement_id, kinds in sorted(found.items())
     ]
+
+
+@contextmanager
+def term_reembed_lock(term_id: str) -> Iterator[None]:
+    """Hold a Term while its notes are read, embedded and written.
+
+    Its rows are upserted under ids derived from its own, so the last write
+    wins: two re-embeds that overlap, each after a note was removed, would
+    otherwise let the one that read the notes first write last, putting the
+    removed note back in the Term's vector.
+    """
+    if get_engine().dialect.name != "postgresql":
+        yield
+        return
+    with psycopg.connect(
+        get_postgres_connection_string(), autocommit=True, connect_timeout=3
+    ) as conn:
+        conn.execute(
+            "SELECT pg_advisory_lock(hashtextextended(%s, 0))",
+            (f"auto_ontology.term_reembed:{term_id}",),
+        )
+        # Closing the connection releases the lock.
+        yield

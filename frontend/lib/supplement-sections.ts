@@ -16,10 +16,9 @@ import type { SupplementNote } from '@/types/terms';
 export const removeSupplementNote =
 	(pageId: string, reload: () => void) =>
 	async (noteId: string): Promise<string | null> => {
-		try {
-			await supplementsApi.removeNote(noteId, pageId);
-		} catch (error) {
-			return error instanceof Error && error.message.includes('403')
+		const res = await supplementsApi.removeNote(noteId, pageId);
+		if (res.error) {
+			return res.status === 403
 				? 'You may not remove notes from Supplements.'
 				: 'The note could not be removed.';
 		}

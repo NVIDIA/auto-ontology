@@ -2,8 +2,8 @@
 // All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import type { SupplementEnrichment } from '@/api/settings';
 import type { TextCardItem } from '@/types/composer-section';
+import type { EnrichmentGroup, SupplementEnrichment } from '@/types/supplements';
 import type { SupplementNote } from '@/types/terms';
 
 type SupplementText = { name: string; description: string };
@@ -37,6 +37,7 @@ export const supplementNoteItems = (
 	remove?: (noteId: string) => Promise<string | null>,
 ): TextCardItem[] =>
 	notes.map((note) => ({
+		id: note.id,
 		label: [note.supplement_name ?? 'Deleted Supplement', note.table_name, note.column_name]
 			.filter(Boolean)
 			.join(' · '),
@@ -60,9 +61,6 @@ export const sqlAttributeOriginItems = (
 					...(supplement.name != null ? { href: SUPPLEMENTS_PAGE } : {}),
 				},
 			];
-
-export type EnrichmentLink = { label: string; href: string };
-export type EnrichmentGroup = { title: string; links: EnrichmentLink[] };
 
 const focusUrl = (page: string, focusId: string): string =>
 	`${page}?focus=${encodeURIComponent(focusId)}`;

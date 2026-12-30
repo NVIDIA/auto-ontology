@@ -10,19 +10,22 @@ const pathParams = z.object({
 	id: z.string().describe('Acronym id.'),
 });
 
+export const acronymPatchBody = z.object({
+	name: z.string().optional().catch(undefined),
+	description: z.string().optional().catch(undefined),
+});
+
 export const openapi: OpenApiRoute = {
 	patch: {
 		path: pathParams,
 		body: {
 			description:
 				'Both fields are optional; non-string values are ignored. A changed name or description makes every database’s next semantic compile digest it again.',
-			schema: z.object({
-				name: z.string().optional(),
-				description: z.string().optional(),
-			}),
+			schema: acronymPatchBody,
 		},
 		responses: {
 			200: { description: 'The updated acronym.', schema: acronymSchema },
+			400: { description: 'The body is not a JSON object.', schema: errorSchema },
 			404: { description: 'No acronym with that id.', schema: errorSchema },
 			409: {
 				description:

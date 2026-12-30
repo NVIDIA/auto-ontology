@@ -1057,7 +1057,7 @@ const TextCardItemRow = ({ item }: { item: TextCardItem }) => {
 const TextCardItems = ({ items, className }: { items: TextCardItem[]; className?: string }) => (
 	<ul className={`flex flex-col gap-3 text-sm ${className ?? ''}`}>
 		{items.map((item, index) => (
-			<TextCardItemRow key={index} item={item} />
+			<TextCardItemRow key={item.id ?? index} item={item} />
 		))}
 	</ul>
 );

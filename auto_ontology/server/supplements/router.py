@@ -67,8 +67,8 @@ def delete_supplement_note(
     page_id: str = Query(
         description=(
             "The node whose page the note is removed from: its table, or one "
-            "of the table's Terms for a table note, or its column or one of "
-            "the column's ColumnAttributes for a column note."
+            "of the table's Terms for a table note; its table, its column, or "
+            "one of the column's ColumnAttributes for a column note."
         )
     ),
 ) -> dict:

@@ -10,7 +10,7 @@ import { StickyPageHeader } from '@/common/StickyPageHeader';
 import { Text } from '@/common/Text';
 import { TextVariant } from '@/enums/text';
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Icon, IconName } from '@/common/icons';
 import { SkeletonBlock, SkeletonTable } from '@/common/Skeleton';
 import { ProductSpinner, Spinner } from '@/common/Spinner';
@@ -22,18 +22,14 @@ import { Size, ButtonTheme } from '@/enums/button';
 import { EmptyStateVariant } from '@/enums/emptyState';
 import { ModalCreateNewItem, ConfirmModal } from '@/common/modal';
 import { PopoverMenu } from '@/common/PopoverMenu';
-import {
-	acronymsApi,
-	promptsApi,
-	supplementsApi,
-	type Acronym,
-	type Prompt,
-	type SupplementEnrichment,
-} from '@/api/settings';
+import { acronymsApi, promptsApi, supplementsApi, type Acronym, type Prompt } from '@/api/settings';
 import { SupplementLinks } from '@/components/settings/SupplementLinks';
 import { promptsAfterFailedCreate } from '@/lib/customPrompts';
 import { enrichmentLinks } from '@/lib/supplements';
 import { SkeletonVariant } from '@/enums/skeleton';
+import type { SupplementEnrichment } from '@/types/supplements';
+
+const ENRICHMENTS_QUERY_KEY = ['supplements', 'enrichments'];
 
 type CustomPromptsSectionProps = {
 	title: string;
@@ -131,9 +127,14 @@ const AcronymsSection = ({ onLoaded }: { onLoaded: () => void }) => {
 
 	// Written by the semantic compile, not by this page, so read once. A
 	// failed read leaves every row without links rather than failing the list.
+	const queryClient = useQueryClient();
 	const { data: enrichments } = useQuery({
-		queryKey: ['supplements', 'enrichments'],
-		queryFn: supplementsApi.getEnrichments,
+		queryKey: ENRICHMENTS_QUERY_KEY,
+		queryFn: async () => {
+			const res = await supplementsApi.getEnrichments();
+			if (res.error) throw new Error(res.message);
+			return res;
+		},
 	});
 	const enrichmentsById = useMemo(
 		() =>
@@ -238,6 +239,8 @@ const AcronymsSection = ({ onLoaded }: { onLoaded: () => void }) => {
 		}
 		handleClose();
 		await fetchAcronyms();
+		// An edited text's digests were emptied, so its old links are gone.
+		await queryClient.invalidateQueries({ queryKey: ENRICHMENTS_QUERY_KEY });
 	};
 
 	const handleDelete = async () => {

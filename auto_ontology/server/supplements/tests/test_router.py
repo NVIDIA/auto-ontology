@@ -22,7 +22,9 @@ def client() -> TestClient:
     return TestClient(app)
 
 
-def test_enrichments_are_listed(client: TestClient, monkeypatch) -> None:
+def test_enrichments_are_listed(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
     enrichment = {
         "supplement_id": "s1",
         "terms": [{"id": "t1", "name": "Seats"}],
@@ -45,7 +47,7 @@ def test_enrichments_are_listed(client: TestClient, monkeypatch) -> None:
 
 
 def test_each_column_attribute_carries_the_notes_on_its_column(
-    client: TestClient, monkeypatch
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     attrs = [
         {"id": "a1", "name": "High", "primary_column": {"id": "c1"}},
@@ -64,7 +66,9 @@ def test_each_column_attribute_carries_the_notes_on_its_column(
     )
     asked: list[dict] = []
 
-    def notes(attribute_columns):
+    def notes(
+        attribute_columns: dict[str, str | None],
+    ) -> dict[str, list[dict[str, str]]]:
         asked.append(attribute_columns)
         return {"a1": [note]}
 
@@ -83,7 +87,7 @@ def test_each_column_attribute_carries_the_notes_on_its_column(
 
 
 def test_notes_are_read_for_a_table_or_a_column(
-    client: TestClient, monkeypatch
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     note = {
         "id": "n1",
@@ -117,12 +121,12 @@ def test_notes_are_read_for_a_table_or_a_column(
 
 
 def test_a_note_is_removed_from_one_page_and_its_table_reembedded(
-    client: TestClient, monkeypatch
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     reembedded: list[set[str]] = []
     removals: list[tuple[str, str]] = []
 
-    def remove(note_id: str, page_id: str):
+    def remove(note_id: str, page_id: str) -> dict[str, object] | None:
         removals.append((note_id, page_id))
         if note_id != "n1":
             return None
