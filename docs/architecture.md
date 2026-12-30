@@ -322,6 +322,7 @@ The ReAct agent doesn't ask clarifying questions.
 
 | Variable | Default | Bounds |
 | --- | --- | --- |
+| `TEXT_TO_SQL_REACT_PRESERVE_SUM` | off | `true` lets a same-database chat follow-up keep a simple grouped SUM and add a count of unfiltered detail rows. Requires a completed prior query, an explicitly named referencing table, and one complete declared FK to the original primary key. |
 | `TEXT_TO_SQL_REACT_MAX_TOOL_CALLS` | 24 | Tool calls per question |
 | `TEXT_TO_SQL_REACT_MAX_SQL_RUNS` | 10 | `run_sql` calls per question |
 | `TEXT_TO_SQL_REACT_MAX_PREDICT_CALLS` | 2 | `predict` calls per question |
@@ -332,7 +333,6 @@ The ReAct agent doesn't ask clarifying questions.
 | `TEXT_TO_SQL_REACT_MAX_COLUMNS_PER_TABLE` | 25 | Columns shown for a wide table |
 | `TEXT_TO_SQL_REACT_MAX_SIBLING_COUNTS` | 4 | Row counts one `retrieve` runs for near-copy tables |
 | `TEXT_TO_SQL_REACT_SIBLING_COUNT_TIMEOUT_S` | 5 | Seconds one of those row counts may run |
-| `TEXT_TO_SQL_REACT_PRESERVE_SUM` | off | `true` lets a same-database chat follow-up keep a simple grouped SUM and add a count of unfiltered detail rows. Requires a completed prior query, an explicitly named referencing table, and one complete declared FK to the original primary key. |
 | `TEXT_TO_SQL_REACT_SIBLINGS` | on | `false` stops `retrieve` from showing near-copy tables and their row counts |
 | `TEXT_TO_SQL_REACT_CLIP_CATALOG` | on | `retrieve` clips descriptions to `TEXT_TO_SQL_REACT_MAX_DESCRIPTION_CHARS` characters (160 by default), definition SQL to 500 and sample values to 5; `false` shows them whole |
 | `TEXT_TO_SQL_REACT_MAX_DESCRIPTION_CHARS` | 160 | Characters of one description in `retrieve` |

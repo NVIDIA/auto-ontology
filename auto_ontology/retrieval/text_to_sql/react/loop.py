@@ -50,6 +50,7 @@ from auto_ontology.retrieval.text_to_sql.agents.sql_execution import (
 from auto_ontology.retrieval.text_to_sql.models import is_placeholder_string
 from auto_ontology.retrieval.text_to_sql.prompts import format_dialect_rules
 from auto_ontology.retrieval.text_to_sql.react import (
+    catalog,
     config,
     evidence_conflict,
     fanout,
@@ -73,10 +74,7 @@ from auto_ontology.retrieval.text_to_sql.react.grep import grep
 from auto_ontology.retrieval.text_to_sql.react.information import information
 from auto_ontology.retrieval.text_to_sql.react.mode import EpisodeMode, ToolName
 from auto_ontology.retrieval.text_to_sql.react.predict import Prediction, predict
-from auto_ontology.retrieval.text_to_sql.react.catalog import (
-    retained_sum_context,
-    retrieve,
-)
+from auto_ontology.retrieval.text_to_sql.react.catalog import retrieve
 from auto_ontology.retrieval.text_to_sql.react.requirements import (
     requirements_rejection,
 )
@@ -860,14 +858,8 @@ def run_episode(
         value_anchors=value_anchors if writes_sql else None,
         sql_examples=sql_examples if writes_sql else None,
     )
-    messages: list[BaseMessage] = [
-        SystemMessage(content=system_prompt),
-        HumanMessage(content=_with_cost_status(ctx, user_message)),
-    ]
-    trajectory: list[dict[str, Any]] = [
-        {"role": m.type, "content": m.content} for m in messages
-    ]
-
+    extra: list[BaseMessage] = []
+    initial_events: list[dict[str, Any]] = []
     if (
         ctx.retained_sum
         and writes_sql
@@ -876,13 +868,15 @@ def run_episode(
         and ctx.can_run_queries is None
         and not ctx.evidence
         and not custom_prompts
+        and not ctx.conversation_answers
+        and not value_anchors
         and not sql_examples
         and config.preserve_sum_enabled()
     ):
-        context, query = retained_sum_context(ctx)
+        context, query = catalog.retained_sum_context(ctx)
         if context:
             ident = "retained_sum_catalog"
-            messages.extend(
+            extra.extend(
                 [
                     AIMessage(
                         content="",
@@ -898,7 +892,7 @@ def run_episode(
                     ToolMessage(content=context, tool_call_id=ident),
                 ]
             )
-            trajectory.append(
+            initial_events.append(
                 {
                     "role": "tool",
                     "name": "retrieve",
@@ -912,7 +906,7 @@ def run_episode(
                 query,
                 "The total is calculated at its original grain; the added column counts matching detail rows, including zero.",
             )
-            trajectory.append(
+            initial_events.append(
                 {
                     "role": "tool",
                     "name": "submit",
@@ -924,8 +918,17 @@ def run_episode(
                 answer,
                 "submitted" if answer is not None else "retained_sum_unverified",
                 1,
-                trajectory,
+                [{"role": "human", "content": user_message}, *initial_events],
             )
+
+    messages: list[BaseMessage] = [
+        SystemMessage(content=system_prompt),
+        HumanMessage(content=_with_cost_status(ctx, user_message)),
+        *extra,
+    ]
+    trajectory: list[dict[str, Any]] = [
+        {"role": m.type, "content": m.content} for m in messages
+    ]
 
     def tools_now(last_turn: bool, out_of_queries: bool) -> list[dict]:
         # Read each turn: a caller that charges for asking can stop affording
