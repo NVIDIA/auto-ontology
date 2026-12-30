@@ -1188,8 +1188,7 @@ def reembed_tables(table_ids: Iterable[str]) -> None:
                 embedder.vdb.delete_superseded(
                     {
                         node_id: [
-                            row_id
-                            for *_, row_id in stored[database].get(node_id, [])
+                            row_id for *_, row_id in stored[database].get(node_id, [])
                         ]
                         for node_id in written
                     }
