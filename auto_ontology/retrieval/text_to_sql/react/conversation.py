@@ -51,7 +51,7 @@ from auto_ontology.retrieval.text_to_sql.react import config
 from auto_ontology.retrieval.text_to_sql.react.context import ToolContext
 from auto_ontology.retrieval.text_to_sql.react.information import _clip, _cut, _fit
 
-#: Turns shown in full; the rest get one line.
+#: Turns previewed with answers; the rest get one line.
 #:
 #: The same two tiers ``information`` uses for terms, and here it is the
 #: difference between working and not. One conversation turn is a question and
@@ -62,7 +62,7 @@ from auto_ontology.retrieval.text_to_sql.react.information import _clip, _cut, _
 #: that may turn out to need both.
 _FULL_TURNS = 3
 
-#: One turn's question and answer, each clipped to this, when shown in full.
+#: Maximum length of each field in a search preview.
 _TURN_CHARS = 700
 
 #: A turn reduced to one line.
@@ -88,7 +88,7 @@ def _fence(tag: str, attributes: str, body: str, room: int | None = None) -> str
 
 
 def _turn_block(hit: TurnHit) -> str:
-    """One turn in full: where it was said, what was asked, what was answered."""
+    """Search preview with both fields, each potentially shortened."""
     return _fence(
         "turn",
         _turn_attributes(hit),
@@ -369,10 +369,9 @@ def _remember(
     never having been shown, which is the thing this is recorded against.
 
     Hence two memberships. A turn whose opening tag survived was named, and
-    is something the model may ask to read. A turn whose whole block survived
-    was read, and is something an answer may rest on. A turn cut halfway is
-    the first and not the second: what is missing from it is exactly the part
-    that was not shown.
+    is something the model may ask to read. A turn counts as read only if
+    neither field was clipped and the whole block survived the observation
+    budget. A complete closing tag alone does not establish that.
 
     The note is recorded too, as its own kind, so that an answer taken from
     it has something true to cite. So are the turns its lines name: a line
@@ -402,7 +401,17 @@ def _remember(
         reference = Reference(TURNS, hit.conversation_id, str(hit.turn_index))
         ctx.shown.add(reference)
         whole = (hit.conversation_id, hit.turn_index) in full
-        if whole and _turn_block(hit) in rendered:
+        # The whole block can fit even when _clip shortened a field inside
+        # it. Compare normalized lengths, not the final glyph: a real turn
+        # can end in an ellipsis too.
+        if (
+            whole
+            and all(
+                len(" ".join((field or "").split())) <= _TURN_CHARS
+                for field in (hit.question, hit.answer)
+            )
+            and _turn_block(hit) in rendered
+        ):
             ctx.received.add(reference)
 
 
