@@ -628,6 +628,29 @@ def test_reading_a_file_needs_the_permission(
     assert search.status_code == 403
 
 
+@pytest.mark.parametrize("kept", [DOCUMENT, UPLOAD], ids=["document", "transcript"])
+def test_a_file_read_alone_says_its_delete_died(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, kept: dict[str, Any]
+) -> None:
+    deleting = {**kept, "status": "deleting"}
+    is_document = kept is DOCUMENT
+    monkeypatch.setattr(
+        files_router.documents_dal,
+        "get_document",
+        lambda _: deleting if is_document else None,
+    )
+    monkeypatch.setattr(files_router.uploads_dal, "get_upload", lambda _: deleting)
+    asked = MagicMock(return_value="It did not finish.")
+    monkeypatch.setattr(files_router.files_dal, "shown_error", asked)
+
+    data = client.get(f"/api/documents/{kept['id']}").json()["data"]
+
+    assert (data["status"], data["error"]) == ("deleting", "It did not finish.")
+    asked.assert_called_once_with(
+        "document" if is_document else "conversation", kept["id"]
+    )
+
+
 def test_either_kind_is_read_by_its_id(client: TestClient) -> None:
     assert client.get("/api/documents/u1").json() == {"data": PUBLIC_UPLOAD}
     assert client.get("/api/documents/d1").json() == {"data": PUBLIC_DOCUMENT}

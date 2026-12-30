@@ -32,7 +32,7 @@ from auto_ontology.dal import documents as documents_dal
 from auto_ontology.dal import uploaded_files as files_dal
 from auto_ontology.dal.documents import DocumentInProgressError
 from auto_ontology.dal.owners import EditSubject
-from auto_ontology.dal.schema import ConversationOrigin
+from auto_ontology.dal.schema import ConversationOrigin, DocumentStatus
 from auto_ontology.dal.uploaded_files import CONVERSATION, DOCUMENT
 from auto_ontology.documents.errors import DocumentError
 from auto_ontology.server.conversation_uploads import service as conversations
@@ -362,7 +362,11 @@ def get_document(request: Request, file_id: str) -> dict[str, Any]:
     Another user's app chat memory is not found.
     """
     enforce_edit(request, _READ)
-    return {"data": _public(*_found(file_id, request))}
+    kind, row = _found(file_id, request)
+    if row["status"] == DocumentStatus.DELETING.value:
+        # A delete whose process died recorded no error, and nothing will end it.
+        row = {**row, "error": files_dal.shown_error(kind, file_id)}
+    return {"data": _public(kind, row)}
 
 
 @router.get(

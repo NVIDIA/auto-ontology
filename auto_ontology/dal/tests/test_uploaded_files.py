@@ -218,6 +218,13 @@ def test_a_delete_past_its_lease_reads_as_failed(scope: str) -> None:
         f"{scope}_b.pdf": None,
         f"{scope}_c.json": dal.DELETE_LAPSED,
     }
+    # One file read alone says the same.
+    assert dal.shown_error(dal.DOCUMENT, held[0]["id"]) == dal.DELETE_LAPSED
+    assert dal.shown_error(dal.DOCUMENT, held[1]["id"]) is None
+    assert dal.shown_error(dal.CONVERSATION, transcript["id"]) == dal.DELETE_LAPSED
+    documents.fail_delete(documents.hold_for_delete(held[0]["id"]), error="down")
+    assert dal.shown_error(dal.DOCUMENT, held[0]["id"]) == "down"
+    assert dal.shown_error(dal.DOCUMENT, str(uuid.uuid4())) is None
 
 
 def test_the_summary_offers_what_the_files_have(scope: str) -> None:

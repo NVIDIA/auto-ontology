@@ -492,7 +492,8 @@
     "count_files": "(*, search: 'str | None' = None, kinds: 'Sequence[str]' = (), file_types: 'Sequence[str]' = (), states: 'Sequence[str]' = ()) -> 'int'",
     "file_extension": "(file_name: 'str') -> 'str'",
     "files_summary": "() -> 'dict[str, Any]'",
-    "page_files": "(*, search: 'str | None' = None, kinds: 'Sequence[str]' = (), file_types: 'Sequence[str]' = (), states: 'Sequence[str]' = (), sort_by: 'str' = 'uploaded_at', descending: 'bool' = True, skip: 'int' = 0, limit: 'int | None' = None) -> 'list[dict[str, Any]]'"
+    "page_files": "(*, search: 'str | None' = None, kinds: 'Sequence[str]' = (), file_types: 'Sequence[str]' = (), states: 'Sequence[str]' = (), sort_by: 'str' = 'uploaded_at', descending: 'bool' = True, skip: 'int' = 0, limit: 'int | None' = None) -> 'list[dict[str, Any]]'",
+    "shown_error": "(kind: 'str', file_id: 'str') -> 'str | None'"
   },
   "users": {
     "get_accessible_catalog_ids_for_zones": "(zone_ids: 'list[str]') -> 'dict[str, set[str]]'",

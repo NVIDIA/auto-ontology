@@ -22,7 +22,17 @@ from auto_ontology.conversations.model import ASSISTANT_ROLES, USER_ROLES
 __all__ = ["has_transcript_shape", "is_transcript", "resembles_transcript"]
 
 #: Where the chat exports of other apps keep a conversation's messages.
-_MESSAGE_FIELDS = ("chat", "messages", "chat_messages", "mapping")
+_MESSAGE_FIELDS = (
+    "chat",
+    "messages",
+    "chat_messages",
+    "mapping",
+    "contents",
+    "conversations",
+)
+
+#: What the messages of those exports call their words.
+_WORDS_FIELDS = ("content", "text", "parts", "value")
 
 
 def has_transcript_shape(payload: Any) -> bool:
@@ -38,10 +48,10 @@ def is_transcript(payload: Any) -> bool:
 
 
 def resembles_transcript(payload: Any) -> bool:
-    """Whether *payload* holds what a user or assistant said, in whatever shape.
+    """Whether *payload* holds what a user or assistant said, in a known shape.
 
     True for a transcript with a broken message in it, for a list of
-    conversations, and for the exports of other chat apps. Only the places
+    conversations, and for the shapes ChatGPT, Claude, Gemini and ShareGPT use. Only the places
     where a chat has its messages are looked at, so a document that quotes one
     deeper down, as an API description does, is not taken for a chat.
     """
@@ -86,9 +96,10 @@ def _says_something(message: Any) -> bool:
     speakers = (
         message.get("role"),
         message.get("sender"),
+        message.get("from"),
         author.get("role") if isinstance(author, Mapping) else author,
     )
-    return ("content" in message or "text" in message) and any(
+    return any(name in message for name in _WORDS_FIELDS) and any(
         map(_is_speaker, speakers)
     )
 
