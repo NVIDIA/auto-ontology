@@ -39,6 +39,7 @@ import logging
 import re
 from collections.abc import Mapping, Sequence
 from datetime import datetime
+from functools import partial
 from pathlib import PurePosixPath
 from typing import Any
 
@@ -475,12 +476,15 @@ def _ingest(
 
     upload = started.upload
     expected = sum(1 for turn in turns if _has_text(turn))
+    guard = partial(uploads_dal.ingest_write, upload)
     try:
         if started.replacing:
-            _forget_graph(scope, transcript)
+            with guard():
+                _forget_graph(scope, transcript)
         embedded = run_conversation_ingest(
             Conversation(conversation_id=transcript, turns=tuple(turns), source=source),
             database_name=scope,
+            write_guard=guard,
         )
         if embedded < expected:
             raise RuntimeError(
@@ -488,6 +492,8 @@ def _ingest(
                 "cannot be found by search. Check the embedding endpoint and "
                 "upload again with replace=true."
             )
+    except uploads_dal.LostIngestAttempt as exc:
+        raise UploadLostError(scope, transcript) from exc
     except Exception as exc:
         logger.exception(
             "Ingesting uploaded conversation %s into %s failed", transcript, scope

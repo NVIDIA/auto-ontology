@@ -420,3 +420,43 @@ def _embedding(
         ) as get_vdb,
     ):
         yield get_vdb
+
+
+@pytest.mark.parametrize("records", [["r0"], []])
+def test_a_guarded_ingest_holds_the_guard_for_writes_only(
+    upserts: list, records: list[str]
+) -> None:
+    """Embedding is a slow model call, and a held guard blocks a takeover."""
+    held: list[bool] = []
+    seen: list[tuple[str, bool]] = []
+
+    @contextlib.contextmanager
+    def guard() -> Iterator[None]:
+        held.append(True)
+        yield
+        held.pop()
+
+    class _Watched(_FakeVdb):
+        def run(self, *args: Any, **kwargs: Any) -> int:
+            seen.append(("write", bool(held)))
+            return super().run(*args, **kwargs)
+
+        def delete_by_conversation(self, *args: Any, **kwargs: Any) -> None:
+            seen.append(("clear", bool(held)))
+            super().delete_by_conversation(*args, **kwargs)
+
+    def embed(*_a: Any, **_k: Any) -> Iterator[pd.DataFrame]:
+        seen.append(("embed", bool(held)))
+        yield pd.DataFrame([{"text": "t"}])
+
+    with (
+        _embedding([], _Watched(), records=records),
+        patch("auto_ontology.conversations.ingest.batch_embed_chunks", embed),
+    ):
+        run_conversation_ingest(
+            _conversation(1), database_name="shared", reset=False, write_guard=guard
+        )
+
+    # Cleared though reset is off and, with no records, nothing was written.
+    writes = [("write", True)] if records else []
+    assert seen == [("embed", False), *writes, ("clear", True)]
