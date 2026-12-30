@@ -3293,6 +3293,11 @@ def _persist_sql_object(
         query_obj = validate_sql(sql, dialects, schemas)
     except SqlParseError as exc:
         raise ModelImportValidationError(f"{node_label} {name!r}: {exc}") from exc
+    if node_label == "SqlAttribute" and query_obj.unresolved_tables:
+        raise ModelImportValidationError(
+            f"SqlAttribute {name!r}: SQL references unknown tables "
+            f"in database {database_name!r}: {', '.join(query_obj.unresolved_tables)}."
+        )
     props: dict[str, Any] = {"name": name, "description": description}
     if extra_props:
         props.update(extra_props)

@@ -2056,6 +2056,49 @@ def test_ambiguous_legacy_sql_attribute_requires_explicit_database(
     assert store().query_read(stored) == [{"database_name": other}]
 
 
+def test_explicit_sql_attribute_database_requires_all_table_bindings(
+    world: World,
+) -> None:
+    from auto_ontology.server.model_interchange.schemas import ModelSqlAttribute
+
+    other = f"{world.prefix}-other"
+    other_db = _add(s.catalog_database, name=other)
+    other_schema = _add(s.catalog_schema, database_id=other_db, name="public")
+    other_orders = _add(s.catalog_table, schema_id=other_schema, name="orders")
+    _add(s.catalog_column, table_id=other_orders, name="id", data_type="integer")
+    document = _document(world)
+    name = f"{world.prefix}-orders-with-customers"
+    attr = ModelSqlAttribute(
+        id=name,
+        name=name,
+        sql="SELECT COUNT(*) FROM public.orders CROSS JOIN public.customers",
+        term_id=world.term,
+        database_name=other,
+    )
+    document.semantic_layer.sql_attributes.manual.append(attr)
+
+    with pytest.raises(
+        mi.ModelImportValidationError, match=r"unknown tables.*customers"
+    ):
+        mi.apply_import_model(document, replace=False)
+
+    stored = select(s.sql_attribute.c.database_name).where(
+        s.sql_attribute.c.name == name
+    )
+    assert not store().query_read(stored)
+    assert not store().query_read(
+        select(s.sql_query.c.id).where(
+            s.sql_query.c.database_name == other,
+            s.sql_query.c.sql_full_query == attr.sql,
+        )
+    )
+
+    attr.database_name = world.prefix
+    summary = mi.apply_import_model(document, replace=False)
+    assert summary["created"]["sql_attributes"] == 1
+    assert store().query_read(stored) == [{"database_name": world.prefix}]
+
+
 def test_a_term_moved_to_another_database_is_rebuilt_there(world: World) -> None:
     """The vectors follow the representation the import commits, not the one
     the Term had when its description changed."""
