@@ -148,6 +148,43 @@ def test_a_failed_model_call_yields_a_placeholder_that_says_why(monkeypatch) -> 
     assert result.fallback_reason == "the model returned no structured result"
 
 
+def test_supplement_notes_reach_the_term_prompt(monkeypatch) -> None:
+    prompts: list[str] = []
+
+    def invoke(_llm, messages, _schema):
+        prompts.append(messages[1].content)
+        return None
+
+    monkeypatch.setattr(term_extractor, "get_llm_client", lambda **_: object())
+    monkeypatch.setattr(term_extractor, "invoke_with_structured_output", invoke)
+    ctx = {
+        "notes": [
+            {"column_id": None, "column_name": None, "text": "One row per zone."},
+            {"column_id": "c1", "column_name": "ddlotsize", "text": "In units."},
+        ]
+    }
+
+    term_extractor.extract_term({"name": "ibp_location_product"}, ctx, _specs())
+
+    assert "Definitions from the data owner" in prompts[0]
+    assert "- One row per zone.\n- ddlotsize: In units." in prompts[0]
+
+
+def test_a_term_prompt_without_notes_has_no_definitions_section(monkeypatch) -> None:
+    prompts: list[str] = []
+
+    def invoke(_llm, messages, _schema):
+        prompts.append(messages[1].content)
+        return None
+
+    monkeypatch.setattr(term_extractor, "get_llm_client", lambda **_: object())
+    monkeypatch.setattr(term_extractor, "invoke_with_structured_output", invoke)
+
+    term_extractor.extract_term({"name": "ibp_location_product"}, {}, _specs())
+
+    assert "Definitions from the data owner" not in prompts[0]
+
+
 def test_a_proposal_with_no_terms_yields_a_placeholder() -> None:
     """A proposed Term with a bad name is renamed after the table, not dropped,
     so only an empty proposal reaches this fallback."""
@@ -307,6 +344,21 @@ def test_columns_past_the_first_batch_are_labelled_by_follow_up_calls(
     assert "source_column=c3" in second and "source_column=c4" in second
     assert "source_column=c5" not in second and "source_column=c5" in third
     assert "Sales Order" in second and "Sold To Party" in second
+
+
+def test_supplement_notes_reach_the_follow_up_prompts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake = _FakeModel([RawColumnAssignments(assignments=[])] * 4)
+    monkeypatch.setattr(term_extractor, "TERM_COLUMN_BATCH_SIZE", 2)
+    monkeypatch.setattr(term_extractor, "get_llm_client", fake.client)
+    monkeypatch.setattr(term_extractor, "invoke_with_structured_output", fake.invoke)
+    ctx = {"notes": [{"column_id": "c5", "column_name": "c5", "text": "In EUR."}]}
+
+    term_extractor.extract_term({"name": "vbak"}, ctx, _wide_specs(5))
+
+    follow_ups = [p for name, p, _ in fake.calls if name == "RawColumnAssignments"]
+    assert follow_ups and all("- c5: In EUR." in p for p in follow_ups)
 
 
 def test_a_failed_follow_up_keeps_column_names_and_is_not_a_placeholder(

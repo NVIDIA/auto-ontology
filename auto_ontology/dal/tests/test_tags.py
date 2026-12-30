@@ -1101,6 +1101,42 @@ def test_clear_values_of_pii_columns_clears_tagged_columns_once(
     assert clear_values_of_pii_columns() == 0
 
 
+def test_clear_values_of_pii_columns_clears_notes_quoting_them(
+    tagged, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        "auto_ontology.dal.pii.get_tag_by_name", lambda _name: {"id": tagged.tag}
+    )
+    country = _add(
+        s.catalog_column, table_id=tagged.table, name="country", sample_values="[1]"
+    )
+    region = _add(
+        s.catalog_column,
+        table_id=tagged.table,
+        name="region",
+        value_notes="codes by country — WE: France",
+    )
+    kind = _add(
+        s.catalog_column,
+        table_id=tagged.table,
+        name="kind",
+        value_notes="codes by label — A: Active",
+    )
+    tagged.label(column_id=country)
+
+    clear_values_of_pii_columns()
+
+    notes = {
+        row["id"]: row["value_notes"]
+        for row in store().query_read(
+            select(s.catalog_column.c.id, s.catalog_column.c.value_notes).where(
+                s.catalog_column.c.id.in_([region, kind])
+            )
+        )
+    }
+    assert notes == {region: None, kind: "codes by label — A: Active"}
+
+
 def test_clear_values_of_pii_columns_keeps_to_the_given_ids(
     tagged, monkeypatch: pytest.MonkeyPatch
 ) -> None:
