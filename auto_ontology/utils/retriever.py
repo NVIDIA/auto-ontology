@@ -13,6 +13,7 @@ from typing import Any
 
 from openai import APIConnectionError, APIStatusError
 
+from auto_ontology.infra import deadline
 from auto_ontology.utils.embedding import EmbedParams, embed_texts, get_embed_params
 from auto_ontology.vdb import get_data_vdb, get_semantic_vdb
 from auto_ontology.vdb.postgres import PostgresVDB, dispose_engine
@@ -104,6 +105,7 @@ def embed_query(text: str, params: EmbedParams | None = None) -> list[float] | N
     """
     params = params or get_embed_params()
     for attempt in range(1, _QUERY_ATTEMPTS + 1):
+        deadline.check()
         try:
             return embed_texts(
                 [text],
@@ -113,9 +115,13 @@ def embed_query(text: str, params: EmbedParams | None = None) -> list[float] | N
                 retries=0,
             )[0]
         except Exception as exc:
-            if attempt == _QUERY_ATTEMPTS or not _is_transient(exc):
-                raise
             wait = 2**attempt + random.uniform(0, 1)
+            if (
+                attempt == _QUERY_ATTEMPTS
+                or not _is_transient(exc)
+                or not deadline.fits(wait)
+            ):
+                raise
             logger.warning(
                 "Embedding the query failed on attempt %d/%d, retrying in %.1fs: %s",
                 attempt,

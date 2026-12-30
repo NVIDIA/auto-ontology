@@ -345,6 +345,81 @@ def test_forwards_evidence_separately_from_question() -> None:
     }
 
 
+@pytest.mark.parametrize(
+    ("arguments", "chat_timeout_s", "sent", "waits_s"),
+    [
+        ({"deadline_s": 60}, 900.0, {"deadline_s": 60}, 900.0),
+        # The client outwaits the server, so the server's outcome arrives.
+        ({"deadline_s": 60}, 5.0, {"deadline_s": 60}, 90.0),
+        ({"deadline_s": 0.5}, 900.0, {"deadline_s": 0.5}, 900.0),
+        ({"deadline_s": 3600}, 900.0, {"deadline_s": 3600}, 3630.0),
+        # Without a deadline, the payload and the wait are unchanged.
+        ({"deadline_s": None}, 5.0, {}, 5.0),
+        ({}, 5.0, {}, 5.0),
+    ],
+)
+def test_forwards_a_deadline_only_when_given(
+    arguments: dict[str, Any],
+    chat_timeout_s: float,
+    sent: dict[str, Any],
+    waits_s: float,
+) -> None:
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(
+            200,
+            content=_sse({"type": "result", "answer": _ANSWER}).encode(),
+            headers={"content-type": "text/event-stream"},
+        )
+
+    _call(_server(handler, chat_timeout_s), {"question": "q", **arguments})
+
+    assert json.loads(requests[0].content) == {"question": "q", **sent}
+    assert requests[0].extensions["timeout"]["read"] == waits_s
+
+
+@pytest.mark.parametrize("deadline_s", [0, -1, 3600.5, "nan", "inf"])
+def test_rejects_an_invalid_deadline_before_sending(deadline_s: Any) -> None:
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(500)
+
+    with pytest.raises(ToolError, match="deadline_s"):
+        _call(_server(handler), {"question": "q", "deadline_s": deadline_s})
+
+    assert requests == []
+
+
+def test_explains_a_deadline_the_server_enforced() -> None:
+    event = {
+        "type": "error",
+        "code": "deadline_exceeded",
+        "message": "Agent failed: the deadline passed",
+        "deadline_s": 8,
+    }
+
+    with pytest.raises(ToolError, match=r"8s deadline \(deadline_exceeded\)") as caught:
+        _call(_server(_stream(_sse(event))), {"question": "q", "deadline_s": 8})
+
+    # The knob belongs to the client-side timeout and would not help here.
+    assert "AUTO_ONTOLOGY_MCP_CHAT_TIMEOUT_S" not in str(caught.value)
+
+
+def test_a_client_timeout_is_not_reported_as_the_deadline() -> None:
+    # An older server ignores deadline_s, so this client can still give up.
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ReadTimeout("too slow")
+
+    with pytest.raises(ToolError, match="did not answer within 38s") as caught:
+        _call(_server(handler, chat_timeout_s=5.0), {"question": "q", "deadline_s": 8})
+
+    assert "deadline_exceeded" not in str(caught.value)
+
+
 def test_the_database_cannot_be_pinned_by_a_caller() -> None:
     # target_db exists on the API for benchmarking. Exposing it would invite an
     # agent to route around the semantic layer, so the tool has no such

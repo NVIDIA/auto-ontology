@@ -43,7 +43,9 @@ keeps draining the worker and persisting the result independently of any HTTP
 connection, so the agent always finishes and the full answer always lands in
 the conversation, whether or not anyone is still watching. The only things
 that actually kill an in-flight worker are an explicit ``POST /chat/cancel``
-(Stop button) or a genuinely new question preempting an orphaned slot above.
+(Stop button), a genuinely new question preempting an orphaned slot above, or
+the request's own ``deadline_s`` running out, which applies whether or not
+anyone is still connected.
 Reattach with ``/chat/watch`` to see a run that kept going after you left.
 
 The chart/table bubble is guaranteed too
@@ -77,8 +79,9 @@ import logging
 import threading
 import time
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Any, Generator
+from typing import Any, Generator, TypeVar
 from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Request
@@ -86,6 +89,7 @@ from fastapi.responses import StreamingResponse
 
 from auto_ontology.dal import datasources as datasources_dal
 from auto_ontology.dal.terms import semantic_layer_calculated
+from auto_ontology.infra import deadline
 from auto_ontology.infra.feature_flags import is_flag_enabled
 from auto_ontology.retrieval.text_to_sql.visualization import (
     Visualization,
@@ -110,6 +114,8 @@ from auto_ontology.utils.llm_invoke import get_llm_client, get_non_reasoning_llm
 from auto_ontology.server.responses import ChatCancelResponse
 
 logger = logging.getLogger(__name__)
+
+_T = TypeVar("_T")
 
 router = APIRouter()
 
@@ -158,6 +164,10 @@ _SEMANTIC_MISSING_MSG = (
 # a navigate-away → come-back-and-ask flow always finds the slot free.
 _DISCONNECT_POLL_S = 0.1
 
+# What loading or saving the conversation gets at least, however little time the
+# question has left. It takes milliseconds unless the database is stuck.
+_LATE_SAVE_S = 1.0
+
 # How often `_stream_slot` re-checks `slot.buffer` for new events when it
 # has caught up to the live tail. Also the SSE heartbeat cadence.
 _BUFFER_POLL_S = 0.25
@@ -204,7 +214,8 @@ class _Slot:
     """In-flight stream descriptor stored in ``_active_slots``."""
 
     key: str
-    worker: PrewarmedWorker
+    # ``None`` when the deadline passed before a worker was ready.
+    worker: PrewarmedWorker | None
     user_id: str | None
     conversation_id: UUID | None
     analytics_id: str | None
@@ -244,6 +255,30 @@ class _Slot:
     # replaced rather than returned to the pool: whatever failed may have left
     # it in a state the next question, possibly another user's, would inherit.
     worker_failed: bool = False
+    # The caller's ``deadline_s``, and the ``time.monotonic()`` it ends at.
+    deadline_s: float | None = None
+    deadline_at: float | None = None
+    # Cleared when the deadline passed before the worker was given the question.
+    submitted: bool = True
+
+    def time_left(self) -> float | None:
+        """Seconds until the deadline, zero or less once past it."""
+        return None if self.deadline_at is None else self.deadline_at - time.monotonic()
+
+    def out_of_time(self) -> bool:
+        left = self.time_left()
+        return left is not None and left <= 0
+
+    def storage_until(self) -> float | None:
+        """``until`` for loading or saving the conversation.
+
+        That is the deadline, because the client waits for both and a stuck database
+        must not hold it up. But it is always a moment away, or an answer that came
+        just in time could not be saved any more.
+        """
+        if self.deadline_at is None:
+            return None
+        return max(self.deadline_at, time.monotonic() + _LATE_SAVE_S)
 
 
 # Keyed by authenticated user + conversation_id (or a per-request unique key
@@ -275,6 +310,13 @@ def _try_claim_slot(new_slot: _Slot) -> _Slot | None:
         return prev
 
 
+def _free_slot(slot: _Slot) -> None:
+    """Let the next question in this conversation in."""
+    with _slot_lock:
+        if _active_slots.get(slot.key) is slot:
+            del _active_slots[slot.key]
+
+
 def _release(slot: _Slot) -> None:
     """Free the slot and hand the worker back to the pool.
 
@@ -283,15 +325,15 @@ def _release(slot: _Slot) -> None:
     a no-op via ``slot.released``.
     """
 
-    if slot.released.is_set():
-        return
-    slot.released.set()
-    slot.client_alive.clear()
-
     with _slot_lock:
-        if _active_slots.get(slot.key) is slot:
-            del _active_slots[slot.key]
+        if slot.released.is_set():
+            return
+        slot.released.set()
+    slot.client_alive.clear()
+    _free_slot(slot)
 
+    if slot.worker is None:
+        return
     pool = get_pool()
     if slot.cancelled.is_set() or slot.worker_failed:
         pool.replace(slot.worker)
@@ -331,6 +373,63 @@ async def _watch_disconnect(http_request: Request, slot: _Slot) -> None:
         await asyncio.sleep(_DISCONNECT_POLL_S)
 
 
+def _wait_until(until: float | None, what: str, work: Callable[[], None]) -> None:
+    """Run *work* and wait for it, but go on without it at *until*.
+
+    That is a reading of ``time.monotonic()``. What runs in this process cannot be
+    killed the way a worker is, whether it is a model call or a database that has
+    stopped answering. So *work* gets a thread of its own, which is left behind when
+    time is up. ``None`` runs it here, for as long as it takes.
+    """
+    if until is None:
+        work()
+        return
+    thread = threading.Thread(target=work, daemon=True)
+    thread.start()
+    thread.join(max(0.0, until - time.monotonic()))
+    if thread.is_alive():
+        logger.warning("Out of time: went on without %s", what)
+
+
+async def _in_thread(until: float | None, work: Callable[..., _T], **kwargs: Any) -> _T:
+    """What *work* returns, called on a thread with *until* as one more argument.
+
+    The request waits for it no longer than that either, for the same reason as in
+    :func:`_wait_until`.
+
+    Raises:
+        TimeoutError: it was not done by then.
+    """
+    left = None if until is None else until - time.monotonic()
+    return await asyncio.wait_for(asyncio.to_thread(work, **kwargs, until=until), left)
+
+
+def _charts_before_deadline(slot: _Slot, **kwargs: Any) -> Visualization:
+    """``analyze_and_visualize``, if charts are on and there is time for it.
+
+    Otherwise an empty ``Visualization``. A model call that is under way when time
+    is up may still finish, but no other starts.
+    """
+    visualization = Visualization()
+    if slot.out_of_time():
+        return visualization
+
+    def run() -> None:
+        nonlocal visualization
+        # Not the seconds left: they would count from whenever this thread runs.
+        deadline.start_at(slot.deadline_at)
+        try:
+            if is_flag_enabled("visualization_enabled"):
+                visualization = analyze_and_visualize(**kwargs)
+        except deadline.DeadlineExceeded:
+            pass
+        except Exception:  # noqa: BLE001 — charts are best-effort
+            logger.exception("Chart generation failed")
+
+    _wait_until(slot.deadline_at, "the chart", run)
+    return visualization
+
+
 def _build_charts_event(slot: _Slot, answer: dict[str, Any]) -> dict[str, Any] | None:
     """Compute and persist Message 2 (chart, or the raw result table) for ``answer``.
 
@@ -355,17 +454,13 @@ def _build_charts_event(slot: _Slot, answer: dict[str, Any]) -> dict[str, Any] |
     visualization = Visualization()
     llm = _non_reasoning_llm or _reasoning_llm
     if llm is not None:
-        try:
-            is_visualization_enabled = is_flag_enabled("visualization_enabled")
-            if is_visualization_enabled:
-                visualization = analyze_and_visualize(
-                    llm=llm,
-                    question=slot.question,
-                    sql=str(answer.get("sql_code") or ""),
-                    sql_response_from_db=sql_response_from_db,
-                )
-        except Exception:  # noqa: BLE001 — charts are best-effort
-            logger.exception("Chart generation failed")
+        visualization = _charts_before_deadline(
+            slot,
+            llm=llm,
+            question=slot.question,
+            sql=str(answer.get("sql_code") or ""),
+            sql_response_from_db=sql_response_from_db,
+        )
 
     if slot.cancelled.is_set():
         return None
@@ -380,16 +475,21 @@ def _build_charts_event(slot: _Slot, answer: dict[str, Any]) -> dict[str, Any] |
     if slot.cancelled.is_set():
         return None
 
-    try:
-        persist_result_message(
-            conversation_id=slot.conversation_id,
-            user_id=slot.user_id,
-            content=content,
-            sql_response=sql_response,
-        )
-    except Exception:  # noqa: BLE001 — persistence must not break SSE
-        logger.exception("Failed to persist chart/result message")
+    until = slot.storage_until()
 
+    def save() -> None:
+        try:
+            persist_result_message(
+                conversation_id=slot.conversation_id,
+                user_id=slot.user_id,
+                content=content,
+                sql_response=sql_response,
+                until=until,
+            )
+        except Exception:  # noqa: BLE001 — persistence must not break SSE
+            logger.exception("Failed to persist chart/result message")
+
+    _wait_until(until, "saving the chart or table", save)
     return {"type": "charts", "content": content, "sql_response": sql_response}
 
 
@@ -405,6 +505,9 @@ def _pump(slot: _Slot) -> None:
     """
 
     persisted = False
+    # A result or an error has gone out. A run has one outcome, so nothing that
+    # happens after it can time the question out.
+    settled = False
 
     def persist_event(event: dict) -> None:
         nonlocal persisted
@@ -430,30 +533,78 @@ def _pump(slot: _Slot) -> None:
         if not response and not sql_code:
             return
 
-        try:
-            if slot.conversation_id is not None:
-                persist_assistant_result(
-                    conversation_id=slot.conversation_id,
-                    user_id=slot.user_id,
-                    analytics_id=slot.analytics_id,
-                    response=response,
-                    sql_code=sql_code,
-                    target_db=target_db,
-                )
-            else:
-                persist_analytics_result(
-                    analytics_id=slot.analytics_id,
-                    user_id=slot.user_id,
-                    response=response,
-                    sql_code=sql_code,
-                    target_db=target_db,
-                )
-            persisted = True
-        except Exception:  # noqa: BLE001 — persistence must not break SSE
-            logger.exception("Failed to persist assistant conversation turn")
+        until = slot.storage_until()
+        # Before it is done, so that one left behind is not followed by another.
+        persisted = True
+
+        def save() -> None:
+            nonlocal persisted
+            try:
+                if slot.conversation_id is not None:
+                    persist_assistant_result(
+                        conversation_id=slot.conversation_id,
+                        user_id=slot.user_id,
+                        analytics_id=slot.analytics_id,
+                        response=response,
+                        sql_code=sql_code,
+                        target_db=target_db,
+                        until=until,
+                    )
+                else:
+                    persist_analytics_result(
+                        analytics_id=slot.analytics_id,
+                        user_id=slot.user_id,
+                        response=response,
+                        sql_code=sql_code,
+                        target_db=target_db,
+                        until=until,
+                    )
+            except Exception:  # noqa: BLE001 — persistence must not break SSE
+                persisted = False
+                logger.exception("Failed to persist assistant conversation turn")
+
+        _wait_until(until, "saving the turn", save)
+
+    def time_out() -> None:
+        if slot.cancelled.is_set():
+            return
+        event = {
+            "type": "error",
+            "code": deadline.DEADLINE_EXCEEDED,
+            # ``conversation_dal`` keeps failed turns out of the next question's
+            # context by this prefix.
+            "message": (
+                "Agent failed: the question was not answered within its "
+                f"{slot.deadline_s:g}s deadline."
+            ),
+            "deadline_s": slot.deadline_s,
+        }
+        persist_event(event)
+        with slot.buffer_lock:
+            slot.buffer.append(event)
+
+    def end_stream() -> None:
+        # The slot first: a client that has read ``[DONE]`` may ask its next
+        # question at once and must not get a 409 from this one.
+        _free_slot(slot)
+        slot.finished.set()
 
     try:
+        if slot.worker is None or not slot.submitted:
+            time_out()
+            return
         for item in slot.worker.events():
+            if not settled and (
+                slot.out_of_time()
+                or (item is not None and item.get("code") == deadline.DEADLINE_EXCEEDED)
+            ):
+                # Whatever was just read came too late, a result included.
+                slot.worker_failed = True
+                time_out()
+                end_stream()
+                # Nothing below reaches the client or the conversation any more.
+                slot.worker.wind_down()
+                return
             if item is None:
                 # Just a queue-poll heartbeat from the worker side; the
                 # heartbeat clients actually see is generated per-consumer
@@ -467,6 +618,8 @@ def _pump(slot: _Slot) -> None:
                 # Streamed straight through for the live view; remembered so
                 # the failure paths above have something to persist.
                 slot.last_sql = str(event.get("sql") or "") or None
+            elif event.get("type") in ("result", "error"):
+                settled = True
             persist_event(event)
             with slot.buffer_lock:
                 slot.buffer.append(event)
@@ -479,15 +632,22 @@ def _pump(slot: _Slot) -> None:
                 if charts_event is not None:
                     with slot.buffer_lock:
                         slot.buffer.append(charts_event)
+        if not settled and slot.out_of_time():
+            # The worker ended without a word, and too late to matter.
+            slot.worker_failed = True
+            time_out()
     except RuntimeError as exc:
         logger.exception("Agent stream failed")
         slot.worker_failed = True
+        if not settled and slot.out_of_time():
+            time_out()
+            return
         error_event = {"type": "error", "message": f"Agent stream failed: {exc}"}
         persist_event(error_event)
         with slot.buffer_lock:
             slot.buffer.append(error_event)
     finally:
-        slot.finished.set()
+        end_stream()
         _release(slot)
 
 
@@ -572,6 +732,12 @@ async def chat_completions(
     persistence happen server-side regardless of whether anyone keeps
     listening (see ``_build_charts_event``).
 
+    ``deadline_s`` limits how long the server works on the question. When it runs
+    out the stream ends with one ``error`` event whose ``code`` is
+    ``deadline_exceeded``, never with a partial answer, and the run is stopped;
+    the conversation can take its next question right away. A result that arrives in
+    time is delivered, with the plain table when no time is left for a chart.
+
     Requires a compiled semantic layer; without one the request is rejected with
     409 rather than run against a bare schema. ``conversation_id`` persists the
     turn and claims that conversation's single run slot — a second concurrent
@@ -579,6 +745,9 @@ async def chat_completions(
     runs the question statelessly: no history, no persisted turn, and no chart
     step (``_build_charts_event`` needs a conversation to save into).
     """
+    deadline_at = (
+        None if request.deadline_s is None else time.monotonic() + request.deadline_s
+    )
     logger.info("Chat completions request: %s", request.model_dump())
 
     # Block chat when the semantic layer hasn't been built — no connectors/graph
@@ -602,7 +771,7 @@ async def chat_completions(
     subject_token = _subject_token(http_request)
 
     pool = get_pool()
-    worker = await asyncio.to_thread(pool.acquire)
+    worker = await asyncio.to_thread(pool.acquire, deadline_at)
     slot = _Slot(
         key=key,
         worker=worker,
@@ -613,6 +782,8 @@ async def chat_completions(
         client_alive=threading.Event(),
         cancelled=threading.Event(),
         released=threading.Event(),
+        deadline_s=request.deadline_s,
+        deadline_at=deadline_at,
     )
     slot.client_alive.set()
 
@@ -621,7 +792,8 @@ async def chat_completions(
     except HTTPException:
         # Lost the race against a still-connected sibling — return the
         # acquired worker to the pool so we don't waste its warm state.
-        pool.return_alive(worker)
+        if worker is not None:
+            pool.return_alive(worker)
         raise
 
     if displaced is not None:
@@ -633,7 +805,8 @@ async def chat_completions(
     conversation_history: list[dict[str, str | None]] = []
     if request.conversation_id is not None and user_id is not None:
         try:
-            prepared = await asyncio.to_thread(
+            prepared = await _in_thread(
+                slot.storage_until(),
                 prepare_conversation,
                 conversation_id=request.conversation_id,
                 user_id=user_id,
@@ -663,7 +836,8 @@ async def chat_completions(
         ]
     elif user_id is not None:
         try:
-            slot.analytics_id = await asyncio.to_thread(
+            slot.analytics_id = await _in_thread(
+                slot.storage_until(),
                 create_stateless_analytics,
                 user_id=user_id,
                 question=request.question,
@@ -672,15 +846,20 @@ async def chat_completions(
         except Exception:  # noqa: BLE001 — analytics is best-effort
             logger.exception("Failed to create stateless conversation analytics")
 
-    worker.submit(
-        request.question,
-        prediction=request.prediction,
-        target_db=target_db,
-        subject_token=subject_token,
-        conversation_history=conversation_history,
-        evidence=request.evidence,
-        user_id=user_id,
-    )
+    left = slot.time_left()
+    if worker is None or (left is not None and left <= 0):
+        slot.submitted = False
+    else:
+        worker.submit(
+            request.question,
+            prediction=request.prediction,
+            target_db=target_db,
+            subject_token=subject_token,
+            conversation_history=conversation_history,
+            evidence=request.evidence,
+            user_id=user_id,
+            deadline_s=left,
+        )
     threading.Thread(target=_pump, args=(slot,), daemon=True).start()
     asyncio.create_task(_watch_disconnect(http_request, slot))
 

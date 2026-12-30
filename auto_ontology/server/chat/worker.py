@@ -27,6 +27,7 @@ no more than one pre-warmed spare at a time.
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import multiprocessing as mp
 import threading
@@ -56,6 +57,11 @@ _QUEUE_POLL_S = 0.25
 # Grace window between SIGTERM and SIGKILL.
 _TERMINATE_GRACE_S = 1.0
 
+# How long a worker past its question's deadline may take to wind down. Some
+# connectors can only stop a statement by sending the cancel themselves, and
+# some round its cap up to the next whole second first.
+_WIND_DOWN_S = 1.5
+
 
 def _worker_loop(
     in_q: "mp.Queue[tuple[str, Any]]",
@@ -83,7 +89,7 @@ def _worker_loop(
         from auto_ontology.retrieval.text_to_sql.follow_up import resolve_follow_up
 
         from auto_ontology.connectors import get_connectors
-        from auto_ontology.infra import feature_flags
+        from auto_ontology.infra import deadline, feature_flags
         from auto_ontology.utils.llm_invoke import (
             get_llm_client,
             get_non_reasoning_llm_client,
@@ -144,8 +150,10 @@ def _worker_loop(
             conversation_history,
             evidence,
             user_id,
+            deadline_s,
         ) = payload
         try:
+            deadline.start(deadline_s)
             # Connections are resolved once at worker init. If that
             # lookup came back empty — the store not yet reachable when this
             # subprocess booted, or the first connection created afterwards —
@@ -218,6 +226,11 @@ def _worker_loop(
                 agent_payload["user_id"] = user_id
             for event in stream_agent_response(agent_payload):
                 out_q.put((_TAG_EVENT, event))
+        except deadline.DeadlineExceeded:
+            # Not an answer and not a failure: the router reports the timeout.
+            out_q.put(
+                (_TAG_EVENT, {"type": "error", "code": deadline.DEADLINE_EXCEEDED})
+            )
         except BaseException as exc:  # noqa: BLE001 — surface to parent
             logger.exception("Agent run failed")
             try:
@@ -253,6 +266,8 @@ class PrewarmedWorker:
             args=(self._in_q, self._out_q),
             daemon=True,
         )
+        # Set by ``drain_until_ready`` once the subprocess reports READY.
+        self._ready = False
         # Set by ``drain_until_ready`` when the subprocess reports an init
         # error or exits before sending READY; ``events()`` raises it.
         self._startup_error: str | None = None
@@ -260,6 +275,11 @@ class PrewarmedWorker:
 
     def is_alive(self) -> bool:
         return self._proc.is_alive()
+
+    @property
+    def ready(self) -> bool:
+        """Whether the subprocess has been seen to finish its start-up."""
+        return self._ready
 
     @property
     def startup_error(self) -> str | None:
@@ -275,6 +295,7 @@ class PrewarmedWorker:
         conversation_history: list[dict[str, str | None]] | None = None,
         evidence: str | None = None,
         user_id: str | None = None,
+        deadline_s: float | None = None,
     ) -> None:
         """Ask *question*, optionally forcing the prediction/SQL branch.
 
@@ -288,6 +309,8 @@ class PrewarmedWorker:
         the question.
         *user_id* is who is asking: conversation memory is read from their
         transcripts alone, and not at all without one.
+        *deadline_s* is how many seconds the question has left. A duration
+        rather than a time of day, so a clock change cannot move it.
 
         A worker whose startup failed has no child reading the input pipe, so
         nothing is queued. ``events()`` then reports the startup error.
@@ -305,6 +328,7 @@ class PrewarmedWorker:
                     conversation_history or [],
                     evidence,
                     user_id,
+                    deadline_s,
                 ),
             )
         )
@@ -347,6 +371,19 @@ class PrewarmedWorker:
         if error is not None:
             raise RuntimeError(error)
 
+    def wind_down(self, seconds: float = _WIND_DOWN_S) -> None:
+        """Wait up to *seconds* for the current question to end, dropping its output.
+
+        For a question past its deadline: the worker starts nothing new by then,
+        but it may still have to cancel the statement it was running, which it
+        cannot do once killed.
+        """
+        end = time.monotonic() + seconds
+        with contextlib.suppress(RuntimeError):
+            for _ in self.events():
+                if time.monotonic() >= end:
+                    return
+
     def drain_until_ready(self, timeout: float | None = None) -> bool:
         """Block until the subprocess has finished its imports.
 
@@ -358,6 +395,8 @@ class PrewarmedWorker:
         blocking it forever.
         """
 
+        if self._ready:
+            return True
         deadline = None if timeout is None else time.monotonic() + timeout
         while True:
             wait = _QUEUE_POLL_S
@@ -381,6 +420,7 @@ class PrewarmedWorker:
                 else:
                     continue
             if tag == _TAG_READY:
+                self._ready = True
                 return True
             if tag == _TAG_ERROR:
                 self._startup_error = str(value)
@@ -437,22 +477,40 @@ class WarmPool:
             )
             worker.kill()
             return
-        with self._lock:
-            if self._standby is None:
-                self._standby = worker
-                return
-        # A concurrent return_alive filled the slot first; drop the spare.
-        worker.kill()
+        self._keep_or_kill(worker)
 
-    def acquire(self) -> PrewarmedWorker:
+    def _keep_or_kill(self, worker: PrewarmedWorker) -> None:
+        """Make *worker* the standby, unless there is one at least as ready.
+
+        A standby can still be starting (see ``acquire``); a ready worker takes
+        its place.
+        """
+        spare: PrewarmedWorker | None = worker
+        with self._lock:
+            standby = self._standby
+            if standby is None or (worker.ready and not standby.ready):
+                self._standby, spare = worker, standby
+        if spare is not None:
+            spare.kill()
+
+    def acquire(self, deadline: float | None = None) -> PrewarmedWorker | None:
+        """Take a ready worker, or ``None`` if *deadline* passes first.
+
+        *deadline* is a ``time.monotonic()`` reading. A worker still starting
+        when it passes becomes the standby, so the next request waits only for
+        the rest of its start-up instead of starting another.
+        """
         with self._lock:
             w = self._standby
             self._standby = None
-        if w is not None and w.is_alive():
-            return w
-        # Standby missing/dead — pay cold start synchronously this once.
-        w = PrewarmedWorker()
-        if not w.drain_until_ready():
+        if w is None or not w.is_alive():
+            # Standby missing/dead — pay cold start synchronously this once.
+            w = PrewarmedWorker()
+        timeout = None if deadline is None else deadline - time.monotonic()
+        if not w.drain_until_ready(timeout):
+            if w.startup_error is None:
+                self.return_alive(w)
+                return None
             # Hand the failed worker back anyway: its ``events()`` raises the
             # startup error, which the router streams as an error event, and
             # releasing it spawns a replacement standby.
@@ -464,11 +522,7 @@ class WarmPool:
         if not worker.is_alive():
             self._spawn_async()
             return
-        with self._lock:
-            if self._standby is None:
-                self._standby = worker
-                return
-        worker.kill()
+        self._keep_or_kill(worker)
 
     def replace(self, worker: PrewarmedWorker) -> None:
         worker.kill()

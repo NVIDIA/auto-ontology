@@ -38,6 +38,7 @@ import pandas as pd
 from langchain_core.language_models import BaseChatModel
 
 from auto_ontology.connectors.base import SQLDatabase
+from auto_ontology.infra import deadline
 from auto_ontology.retrieval.kumo.budget import RefusedForCapacity
 from auto_ontology.retrieval.kumo.prompts import build_pql_prompt
 from auto_ontology.utils.llm_invoke import invoke_text
@@ -502,13 +503,15 @@ def aggregate_prediction_by(
         dim = connector.execute(
             f"SELECT {quote_ident(pk)}, {quote_ident(group_by)} "
             f"FROM {_sql_table(table, table_names)} "
-            f"WHERE {quote_ident(pk)} IS NOT NULL"
+            f"WHERE {quote_ident(pk)} IS NOT NULL",
+            **deadline.statement_cap(connector),
         )
     except Exception as exc:  # noqa: BLE001 - turn an opaque warehouse error into an actionable group-by error
         try:
             valid = list(
                 connector.execute(
-                    f"SELECT * FROM {_sql_table(table, table_names)} LIMIT 1"
+                    f"SELECT * FROM {_sql_table(table, table_names)} LIMIT 1",
+                    **deadline.statement_cap(connector),
                 ).columns
             )
         except Exception:  # noqa: BLE001 - best-effort column listing for the message
@@ -746,6 +749,10 @@ def _predict_with_retry(
     intermittent-capacity one is retried as-is rather than discarding a valid query. ``retryable`` selects
     which errors to retry (default: transient + capacity); callers that want to react to capacity errors
     differently (e.g. explain, which steps down hops) pass a narrower predicate.
+
+    Raises :class:`~auto_ontology.infra.deadline.DeadlineExceeded` instead of starting a wait that would
+    outlast the question's deadline. A capacity error is re-raised even then: the caller answers it with a
+    smaller neighbourhood, which needs no wait.
     """
     last_exc: Exception | None = None
     for i in range(retries + 1):
@@ -755,6 +762,13 @@ def _predict_with_retry(
             last_exc = exc
             if i == retries or not retryable(str(exc)):
                 raise
+            wait = backoff * (i + 1)
+            if not deadline.fits(wait):
+                if _is_context_capacity_error(str(exc)):
+                    raise
+                raise deadline.DeadlineExceeded(
+                    f"The prediction needs a retry that would outlast the question's deadline: {exc}"
+                ) from exc
             logger.info(
                 "Predict error (retry %d/%d, same query): %s",
                 i + 1,
@@ -765,7 +779,7 @@ def _predict_with_retry(
                 _emit_retry_note(
                     "A prediction attempt failed (transient model or capacity error). Retrying."
                 )
-            time.sleep(backoff * (i + 1))
+            time.sleep(wait)
     raise last_exc  # pragma: no cover - loop always returns or raises
 
 
@@ -1157,7 +1171,8 @@ def _count_entities(connector: SQLDatabase, source: str, pk: str) -> int:
     try:
         df = connector.execute(
             f"SELECT COUNT(DISTINCT {quote_ident(pk)}) FROM {source} "
-            f"WHERE {quote_ident(pk)} IS NOT NULL"
+            f"WHERE {quote_ident(pk)} IS NOT NULL",
+            **deadline.statement_cap(connector),
         )
         return int(df.iloc[0, 0]) if not df.empty else 0
     except Exception:
@@ -1231,7 +1246,8 @@ def _resolve_indices(
         source = _sql_table(table, table_names)
         df = connector.execute(
             f"SELECT DISTINCT {quote_ident(pk)} FROM {source} "
-            f"WHERE {quote_ident(pk)} IS NOT NULL LIMIT {int(max_entities)}"
+            f"WHERE {quote_ident(pk)} IS NOT NULL LIMIT {int(max_entities)}",
+            **deadline.statement_cap(connector),
         )
         ids = df.iloc[:, 0].dropna().tolist() if not df.empty else []
         if len(ids) >= max_entities:
@@ -1333,7 +1349,8 @@ def _forecast_anchor(
 
         df = connector.execute(
             f"SELECT MAX({quote_ident(time_col)}) AS m "
-            f"FROM {_sql_table(anchor_table, table_names)}"
+            f"FROM {_sql_table(anchor_table, table_names)}",
+            **deadline.statement_cap(connector),
         )
         data_max = (
             pd.Timestamp(df.iloc[0, 0])
@@ -1493,7 +1510,8 @@ def _resolve_single_index(
     string_type = "VARCHAR"
     df = connector.execute(
         f"SELECT {quote_ident(pk)} FROM {_sql_table(table, table_names)} "
-        f"WHERE CAST({quote_ident(pk)} AS {string_type}) = '{safe}' LIMIT 1"
+        f"WHERE CAST({quote_ident(pk)} AS {string_type}) = '{safe}' LIMIT 1",
+        **deadline.statement_cap(connector),
     )
     return df.iloc[:, 0].tolist() if not df.empty else []
 

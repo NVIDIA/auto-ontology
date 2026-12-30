@@ -450,6 +450,38 @@ def _records(caplog: Any) -> list[dict[str, Any]]:
     ]
 
 
+def test_a_prediction_with_no_time_left_to_retry_records_what_failed(
+    monkeypatch: pytest.MonkeyPatch, caplog: Any
+) -> None:
+    """The client only hears about the deadline, so nothing else names the failure."""
+    import dataclasses
+    import logging
+
+    from auto_ontology.infra import deadline
+
+    class Unavailable(_KumoModel):
+        def predict(self, *args: Any, **kwargs: Any) -> pd.DataFrame:
+            raise RuntimeError("503 Service Unavailable")
+
+    predictor._GRAPH_CACHE.clear()
+    context = dataclasses.replace(_build(_Warehouse(), []), kumo_model=Unavailable())
+    monkeypatch.setattr(deadline, "remaining", lambda: 1.0)
+
+    with caplog.at_level(logging.INFO, logger="auto_ontology.retrieval.kumo.telemetry"):
+        with pytest.raises(deadline.DeadlineExceeded):
+            predictor.run_prediction(
+                "how much will each customer spend?",
+                _llm(
+                    "PREDICT SUM(orders.amount, 0, 30) FOR EACH customers.customer_id"
+                ),
+                context,
+            )
+
+    (record,) = _records(caplog)
+    assert record["outcome"] == "failed"
+    assert "503 Service Unavailable" in record["error"]
+
+
 def test_a_request_refused_before_predicting_still_leaves_a_record(
     monkeypatch: pytest.MonkeyPatch, caplog: Any
 ) -> None:

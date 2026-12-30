@@ -4,16 +4,24 @@
 
 import itertools
 import json
+import os
+import uuid
 from collections.abc import Callable
 from datetime import date
 
 import pytest
 from langchain_core.messages import AIMessage, ToolMessage
 
+from auto_ontology.infra import deadline
 from auto_ontology.retrieval.conversation.cutoff import RecordedCutoff
 from auto_ontology.retrieval.evidence import Reference
 from auto_ontology.retrieval.text_to_sql.prompts import format_dialect_rules
-from auto_ontology.retrieval.text_to_sql.react import config, loop, prompts
+from auto_ontology.retrieval.text_to_sql.react import (
+    config,
+    empty_result,
+    loop,
+    prompts,
+)
 from auto_ontology.retrieval.text_to_sql.react import run_sql as run_sql_module
 from auto_ontology.retrieval.text_to_sql.react.context import ToolContext
 from auto_ontology.retrieval.text_to_sql.react.conversation import TURNS
@@ -2191,3 +2199,135 @@ def test_the_notes_are_refused_under_a_cutoff(
 
     assert observation.startswith("Not available while this question is limited")
     assert conversation_ctx.conversation_retrieved is False
+
+
+def test_nothing_new_starts_once_the_question_is_out_of_time(
+    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Not the reply's second query, not another turn, and no result either."""
+    connector = ctx.connectors[0]
+    run = connector.execute
+
+    def last_query(sql: str, **kwargs: object) -> object:
+        frame = run(sql, **kwargs)
+        deadline.start(0)
+        return frame
+
+    monkeypatch.setattr(connector, "execute", last_query)
+    model = ScriptedModel(
+        [
+            _reply(
+                call("run_sql", "1", sql="SELECT DISTINCT status FROM customers"),
+                call("run_sql", "2", sql="SELECT amount FROM orders"),
+            ),
+            _reply(call("submit", "3", sql=FINAL_SQL)),
+        ]
+    )
+    deadline.start(60)
+    try:
+        with pytest.raises(deadline.DeadlineExceeded):
+            loop.run_episode(model, ctx, "q")
+    finally:
+        deadline.start(None)
+
+    assert connector.executed == ["SELECT DISTINCT status FROM customers"]
+    assert len(model.seen) == 1
+
+
+@pytest.mark.parametrize(
+    "asked",
+    [
+        call("retrieve", "1", query="revenue"),
+        call("run_sql", "1", sql=FINAL_SQL),
+        call("submit", "1", sql=FINAL_SQL),
+        call("predict", "1"),
+    ],
+    ids=lambda asked: asked["name"],
+)
+def test_a_reply_that_arrives_after_the_deadline_is_not_acted_on(
+    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch, asked: dict
+) -> None:
+    """The worker lives a moment longer, to cancel a statement it was running."""
+    retrieved: list[str] = []
+    monkeypatch.setattr(loop, "retrieve", lambda *args: retrieved.append(args[1]))
+    monkeypatch.setattr(loop, "predict", lambda *_args: retrieved.append("predict"))
+    model = ScriptedModel([_reply(asked)])
+    answer = model.invoke
+
+    def slow_answer(messages: list) -> AIMessage:
+        reply = answer(messages)
+        deadline.start(0)
+        return reply
+
+    monkeypatch.setattr(model, "invoke", slow_answer)
+    deadline.start(60)
+    try:
+        with pytest.raises(deadline.DeadlineExceeded):
+            loop.run_episode(model, ctx, "q", mode=EpisodeMode.AUTO)
+    finally:
+        deadline.start(None)
+
+    assert ctx.connectors[0].executed == []
+    assert retrieved == []
+
+
+@pytest.mark.skipif(not os.environ.get("POSTGRES_USER"), reason="POSTGRES_* not set")
+def test_a_question_recovers_from_an_empty_result_within_its_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """On Postgres, where every model call and statement sees the time left."""
+    import psycopg
+
+    from auto_ontology.connectors.postgres import PostgresDatabase
+    from auto_ontology.infra.postgres import get_postgres_connection_string
+
+    url = get_postgres_connection_string()
+    table = f"deadline_{uuid.uuid4().hex}"
+    catalog = FakeCatalog({table: ["order_id", "status"]})
+    monkeypatch.setattr(run_sql_module, "catalog_for", lambda *_: catalog)
+    monkeypatch.setattr(empty_result, "catalog_for", lambda *_: catalog)
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_EMPTY_RESULT_CHECK", "true")
+    query = f"SELECT order_id FROM {table} WHERE status = "
+    model = ScriptedModel(
+        [
+            _reply(call("submit", "1", sql=f"{query}'open'")),
+            _reply(call("submit", "2", sql=f"{query}'OPEN'")),
+        ]
+    )
+    connector = PostgresDatabase(url)
+    ask, run = model.invoke, connector.execute
+    left_at_model: list[float | None] = []
+    caps: list[tuple[float | None, float | None]] = []
+
+    def invoke(messages: list) -> AIMessage:
+        left_at_model.append(deadline.remaining())
+        return ask(messages)
+
+    def execute(sql: str, **kwargs: object) -> object:
+        caps.append((kwargs["timeout_s"], deadline.remaining()))
+        return run(sql, **kwargs)
+
+    monkeypatch.setattr(model, "invoke", invoke)
+    monkeypatch.setattr(connector, "execute", execute)
+    with psycopg.connect(url, autocommit=True) as conn:
+        conn.execute(f"CREATE TABLE {table} (order_id int, status text)")
+        try:
+            conn.execute(f"INSERT INTO {table} VALUES (7, 'OPEN'), (8, 'SHIPPED')")
+            context = ToolContext(connectors=[connector])
+            context.show_table(None, table)
+            deadline.start(20)
+            result = loop.run_episode(model, context, "Which orders are open?")
+        finally:
+            deadline.start(None)
+            connector.close()
+            conn.execute(f"DROP TABLE {table}")
+
+    first, second = [t["content"] for t in result.trajectory if t["role"] == "tool"]
+    assert "Stored values equal to it as text, ignoring case: 'OPEN'." in first
+    assert second == "Accepted."
+    assert json.loads(result.submission.db_response.result[0]) == [{"order_id": 7}]
+    # The query, the probes of its filter, then the corrected query: each capped
+    # by the 20s deadline rather than the 30s statement timeout.
+    assert len(caps) >= 3
+    assert all(left is not None and left <= cap < 20 for cap, left in caps)
+    assert len(left_at_model) == 2 and None not in left_at_model
