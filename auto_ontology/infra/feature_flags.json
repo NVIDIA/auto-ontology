@@ -199,6 +199,22 @@
       "category": "Conversations - retrieval",
       "default": true,
       "description": "A list of a set number of things in the order they came up covers the whole conversation and stops at the number asked for."
+    },
+    {
+      "key": "conversation_contradiction_ask_enabled",
+      "name": "Conversation Contradiction Ask",
+      "group": "Conversation Memory",
+      "category": "Conversations - retrieval",
+      "default": false,
+      "description": "When the user both claimed and denied doing something in past conversations, the answer quotes both statements and asks which is correct instead of choosing one."
+    },
+    {
+      "key": "conversation_answer_detail_enabled",
+      "name": "Conversation Answer Detail",
+      "group": "Conversation Memory",
+      "category": "Conversations - retrieval",
+      "default": false,
+      "description": "Answers about past conversations give every relevant name, figure, date, step and reason found, instead of a short summary. Without a setting it is on when the reader model is gpt-4.1-mini."
     }
   ]
 }

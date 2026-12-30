@@ -35,6 +35,7 @@ from auto_ontology.conversations.store import (
     turn_anchors,
 )
 from auto_ontology.retrieval.conversation import SemanticHits, TurnHit, search_semantic
+from auto_ontology.retrieval.conversation.search import search_turns
 from auto_ontology.retrieval.conversation.cutoff import (
     RecordedCutoff,
     read_recorded,
@@ -351,6 +352,43 @@ def conversation(ctx: ToolContext, query: str) -> str:
     read = rendered.removeprefix(f"{limited}\n\n") if limited else rendered
     _remember(ctx, hits, full, read, note)
     return rendered
+
+
+#: Turns the write-up reads beside what the episode found, as many as a
+#: retrieve-then-answer memory hands its reader.
+WRITE_UP_TURNS = 20
+
+
+def write_up_turns(ctx: ToolContext, question: str) -> str:
+    """The turns nearest *question*, in the order said, for the write-up.
+
+    The episode's own searches are the reader's choice of words, and a reader
+    that searched three times may never have searched the words the question
+    used. Every turn gets an equal share of the observation ceiling rather
+    than the first ones the whole of it, so a late session is not dropped
+    for an early one. Empty under a cutoff, which only the episode's own
+    searches apply, or when nothing matches.
+    """
+    if ctx.memory_scope == "" or ctx.recorded_cutoff is not None:
+        return ""
+    hits = search_turns(
+        question,
+        database_name=ctx.memory_scope,
+        owner=ctx.memory_owner,
+        top_k=WRITE_UP_TURNS,
+    )
+    if not hits:
+        return ""
+    room = max(config.max_conversation_observation_chars() // len(hits) - 2, 1)
+    return "\n\n".join(
+        _fence(
+            "turn",
+            _turn_attributes(hit),
+            f"ASKED: {hit.question}\nANSWERED: {hit.answer}",
+            room,
+        )
+        for hit in hits
+    )
 
 
 def _remember(

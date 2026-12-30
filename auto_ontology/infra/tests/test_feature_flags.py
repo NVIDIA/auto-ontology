@@ -481,3 +481,47 @@ def test_every_flag_has_a_category() -> None:
     assert all(c.strip() for c in categories)
     # The sheet's Flow values, as the registry uses them.
     assert {"Structured - population", "Structured - Retrieval"} <= categories
+
+
+def test_conversation_contradiction_ask_is_registered_and_off_by_default(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("CONVERSATION_CONTRADICTION_ASK_ENABLED", raising=False)
+    with _patched(monkeypatch, None) as cursor:
+        assert feature_flags.is_conversation_contradiction_ask_enabled() is False
+    assert (
+        feature_flags.get_flag("conversation_contradiction_ask_enabled").default
+        is False
+    )
+    assert cursor.executed[0][1] == ("conversation_contradiction_ask_enabled",)
+
+
+@pytest.mark.parametrize(
+    ("reader", "expected"),
+    [
+        ("azure/openai/gpt-4.1-mini", True),
+        ("gpt-4.1-mini-2025-04-14", True),
+        ("azure/anthropic/claude-opus-5-5", False),
+        ("azure/openai/gpt-4.1", False),
+    ],
+)
+def test_conversation_answer_detail_follows_the_reader_without_a_decision(
+    monkeypatch: pytest.MonkeyPatch, reader: str, expected: bool
+) -> None:
+    monkeypatch.delenv("CONVERSATION_ANSWER_DETAIL_ENABLED", raising=False)
+    monkeypatch.setenv("REASONING_MODEL", reader)
+    with _patched(monkeypatch, None):
+        assert feature_flags.is_conversation_answer_detail_enabled() is expected
+
+
+@pytest.mark.parametrize(("stored", "env"), [(("false",), None), (None, "false")])
+def test_a_conversation_answer_detail_decision_overrides_the_reader(
+    monkeypatch: pytest.MonkeyPatch, stored: tuple[str, ...] | None, env: str | None
+) -> None:
+    monkeypatch.setenv("REASONING_MODEL", "azure/openai/gpt-4.1-mini")
+    if env is None:
+        monkeypatch.delenv("CONVERSATION_ANSWER_DETAIL_ENABLED", raising=False)
+    else:
+        monkeypatch.setenv("CONVERSATION_ANSWER_DETAIL_ENABLED", env)
+    with _patched(monkeypatch, stored):
+        assert feature_flags.is_conversation_answer_detail_enabled() is False

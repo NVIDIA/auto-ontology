@@ -9,6 +9,7 @@ from datetime import date
 
 import pytest
 
+from auto_ontology.retrieval.conversation import TurnHit
 from auto_ontology.retrieval.conversation.cutoff import RecordedCutoff
 from auto_ontology.retrieval.text_to_sql.react import config
 from auto_ontology.retrieval.text_to_sql.react import conversation as conv_module
@@ -1312,3 +1313,50 @@ def test_a_note_cited_beside_the_slack_memory_names_both() -> None:
     assert conv_module._cited_reference(ctx, "note") == Reference(
         conv_module.NOTE, "shop,slack", ""
     )
+
+
+def _hit(index: int, answer: str, anchor: str | None = "March-01-2024") -> TurnHit:
+    return TurnHit(
+        conversation_id="c1",
+        turn_index=index,
+        session_index=0,
+        time_anchor=anchor,
+        question=f"q{index}",
+        answer=answer,
+        distance=0.1,
+    )
+
+
+def test_write_up_turns_keep_the_order_said_and_share_the_ceiling(
+    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asked: list[tuple[str, int]] = []
+
+    def search(
+        query: str, *, database_name: str, owner: str | None, top_k: int
+    ) -> list[TurnHit]:
+        asked.append((query, top_k))
+        assert owner == ctx.memory_owner
+        return [_hit(1, "a" * 5000), _hit(7, "late session")]
+
+    monkeypatch.setattr(conv_module, "search_turns", search)
+    monkeypatch.setattr(config, "max_conversation_observation_chars", lambda: 1000)
+
+    turns = conv_module.write_up_turns(ctx, "What did I plan?")
+
+    assert asked == [("What did I plan?", conv_module.WRITE_UP_TURNS)]
+    assert turns.index('n="1"') < turns.index('n="7"')
+    assert "late session" in turns
+    assert 'said_on="March-01-2024"' in turns
+    assert len(turns) <= 1000
+
+
+def test_write_up_turns_are_empty_under_a_cutoff_or_without_a_match(
+    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(conv_module, "search_turns", lambda *a, **k: [])
+    assert conv_module.write_up_turns(ctx, "q") == ""
+
+    monkeypatch.setattr(conv_module, "search_turns", lambda *a, **k: [_hit(1, "x")])
+    ctx.recorded_cutoff = RecordedCutoff(date(2024, 5, 19), inclusive=True)
+    assert conv_module.write_up_turns(ctx, "q") == ""

@@ -33,8 +33,10 @@ from auto_ontology.connectors.base import SQLDatabase
 from auto_ontology.conversations.semantic.digest import HEADINGS_ONLY, digest_listing
 from auto_ontology.conversations.store import turn_anchors
 from auto_ontology.infra.feature_flags import (
+    is_conversation_answer_detail_enabled,
     is_conversation_answer_shape_enabled,
     is_conversation_briefing_enabled,
+    is_conversation_contradiction_ask_enabled,
     is_conversation_standing_requests_enabled,
     is_conversation_summary_coverage_enabled,
 )
@@ -68,6 +70,7 @@ from auto_ontology.retrieval.text_to_sql.react.conversation import (
     cutoff_refusal,
     read_turn,
     unread_refusal,
+    write_up_turns,
 )
 from auto_ontology.retrieval.text_to_sql.react.empty_result import (
     empty_result_rejection,
@@ -739,6 +742,48 @@ def _dispatch(
         return f"{name} failed: {error}", None
 
 
+def _written_up(
+    llm: BaseChatModel,
+    ctx: ToolContext,
+    question: str,
+    messages: list[BaseMessage],
+    draft: str,
+    trajectory: list[dict[str, Any]],
+) -> str:
+    """*draft* rewritten in full from everything the episode retrieved.
+
+    One call with no tools over the episode's own messages, so the rewrite
+    reads the same rules, requests and results the draft was written under,
+    plus the turns a search for *question* itself returns. The draft is kept
+    when the call fails or returns nothing: a write-up only adds detail, and
+    its absence must not cost the answer.
+    """
+    try:
+        turns = write_up_turns(ctx, question)
+    except Exception as error:  # noqa: BLE001
+        logger.warning(
+            "Write-up search failed, writing from the episode alone: %s", error
+        )
+        turns = ""
+    request = prompts.WRITE_UP_REQUEST.format(
+        draft=draft,
+        turns=f"{prompts.WRITE_UP_TURNS_HEADING}{turns}\n" if turns else "",
+    )
+    try:
+        reply = invoke_with_retry(
+            llm,
+            [*messages, HumanMessage(content=request)],
+            max_attempts=config.model_retries(),
+        )
+    except Exception as error:  # noqa: BLE001
+        logger.warning("Write-up failed, keeping the submitted answer: %s", error)
+        return draft
+    text = str(reply.content or "").strip()
+    trajectory.append({"role": "human", "content": request})
+    trajectory.append({"role": "ai", "content": _clip(text, _TRAJECTORY_TEXT_CHARS)})
+    return text or draft
+
+
 def run_episode(
     llm: BaseChatModel,
     ctx: ToolContext,
@@ -799,6 +844,9 @@ def run_episode(
     # Read here rather than inside ``prompts``, which stays a pure function of
     # its arguments so a prompt can be asserted without a database.
     briefing = ctx.conversation_answers and is_conversation_briefing_enabled()
+    answer_detail = briefing and is_conversation_answer_detail_enabled()
+    write_up = answer_detail and not ctx.calculation_answers
+    contradiction_ask = briefing and is_conversation_contradiction_ask_enabled()
     summary_coverage = briefing and is_conversation_summary_coverage_enabled()
     cover_notes = summary_coverage and not ctx.calculation_answers
     system_prompt = prompts.system_prompt_for(
@@ -808,7 +856,9 @@ def run_episode(
         information_answers=ctx.information_answers,
         conversation_answers=ctx.conversation_answers,
         conversation_briefing=briefing,
+        contradiction_ask=contradiction_ask,
         answer_shape=briefing and is_conversation_answer_shape_enabled(),
+        answer_detail=answer_detail,
         summary_coverage=summary_coverage,
     )
     if custom_prompts:
@@ -1035,6 +1085,10 @@ def run_episode(
             )
             trajectory.append({"role": "tool", "name": name, "content": observation})
             if isinstance(answer, Submission):
+                if write_up and not answer.sql and answer.response:
+                    answer.response = _written_up(
+                        llm, ctx, question, messages, answer.response, trajectory
+                    )
                 return EpisodeResult(answer, "submitted", calls, trajectory)
             if isinstance(answer, Prediction):
                 return EpisodeResult(

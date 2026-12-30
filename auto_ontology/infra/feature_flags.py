@@ -27,6 +27,7 @@ from pathlib import Path
 import psycopg
 
 from auto_ontology.infra.postgres import FRONTEND_SCHEMA, get_postgres_connection_string
+from auto_ontology.utils.model_config import resolve
 
 logger = logging.getLogger(__name__)
 
@@ -148,6 +149,8 @@ CONVERSATION_BRIEFING_ENABLED_KEY = "conversation_briefing_enabled"
 CONVERSATION_STANDING_REQUESTS_ENABLED_KEY = "conversation_standing_requests_enabled"
 CONVERSATION_SUMMARY_COVERAGE_ENABLED_KEY = "conversation_summary_coverage_enabled"
 CONVERSATION_ANSWER_SHAPE_ENABLED_KEY = "conversation_answer_shape_enabled"
+CONVERSATION_CONTRADICTION_ASK_ENABLED_KEY = "conversation_contradiction_ask_enabled"
+CONVERSATION_ANSWER_DETAIL_ENABLED_KEY = "conversation_answer_detail_enabled"
 
 # Whether the chat agent searches conversation memory, and whether graph
 # building checks its edges back against the turns they came from.
@@ -274,6 +277,46 @@ def is_conversation_answer_shape_enabled() -> bool:
     falling beyond what a second answer run moves on its own.
     """
     return is_flag_enabled(CONVERSATION_ANSWER_SHAPE_ENABLED_KEY)
+
+
+def is_conversation_contradiction_ask_enabled() -> bool:
+    """Whether a contradiction in past conversations ends with a question.
+
+    On, an answer to whether the user ever did something they both claimed
+    and denied quotes both and asks which is correct; off, it answers as it
+    otherwise would. Off by its registry default: judges disagree on which
+    of the two a contradiction question is owed.
+    """
+    return is_flag_enabled(CONVERSATION_CONTRADICTION_ASK_ENABLED_KEY)
+
+
+#: Readers that, given the same tools and finding as much, write a fraction of
+#: what they found: gpt-4.1-mini's median answer on BEAM 100K was 78 words to
+#: Claude Opus's 221. Matched on the end of the model name, so a provider prefix
+#: such as ``azure/openai/`` or a dated version suffix does not hide it.
+_BRIEF_READERS = ("gpt-4.1-mini",)
+
+
+def is_conversation_answer_detail_enabled() -> bool:
+    """Whether answers about past conversations give every detail found.
+
+    On, an answer spells out each relevant name, figure, date, step and
+    reason the search returned instead of summarizing them. A stored or
+    environment decision wins; without one it follows the reader model, on
+    for one in :data:`_BRIEF_READERS` and otherwise the registry default,
+    off, because a reader that already writes everything out gains nothing.
+    """
+    key = CONVERSATION_ANSWER_DETAIL_ENABLED_KEY
+    stored = _read_stored_flag(key)
+    if stored is not None:
+        return stored
+    from_env = _read_env_flag(get_flag(key).env)
+    if from_env is not None:
+        return from_env
+    reader = resolve("REASONING", "MODEL").lower()
+    if any(reader.rsplit("/", 1)[-1].startswith(name) for name in _BRIEF_READERS):
+        return True
+    return get_flag(key).default
 
 
 def read_configuration_int(

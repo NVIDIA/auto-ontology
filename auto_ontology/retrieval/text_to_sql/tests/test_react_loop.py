@@ -2425,3 +2425,180 @@ def test_the_notes_are_refused_under_a_cutoff(
 
     assert observation.startswith("Not available while this question is limited")
     assert conversation_ctx.conversation_retrieved is False
+
+
+def test_an_unsettled_contradiction_asks_the_user_only_when_asked_to() -> None:
+    def reading(**flags: bool) -> str:
+        return prompts.no_sql_system_prompt(False, True, **flags)
+
+    on = reading(conversation_briefing=True, contradiction_ask=True)
+
+    assert "which statement is correct" in on
+    assert "which statement is correct" not in reading(conversation_briefing=True)
+    assert "which statement is correct" not in reading(contradiction_ask=True)
+    # The rule sits inside the reading section, before its closing caveat.
+    assert on.index("which statement is correct") < on.index("None of this changes")
+
+
+def test_an_unrecorded_detail_is_answered_briefly_only_when_asked_to() -> None:
+    def reading(**flags: bool) -> str:
+        return prompts.no_sql_system_prompt(
+            False, True, conversation_briefing=True, **flags
+        )
+
+    rule = "not state that detail itself, say first that it is not recorded"
+    assert rule in reading(contradiction_ask=True)
+    assert rule not in reading()
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_the_contradiction_ask_flag_reaches_the_system_prompt(
+    conversation_ctx: ToolContext, monkeypatch: pytest.MonkeyPatch, enabled: bool
+) -> None:
+    monkeypatch.setattr(loop, "is_conversation_briefing_enabled", lambda: True)
+    monkeypatch.setattr(
+        loop, "is_conversation_contradiction_ask_enabled", lambda: enabled
+    )
+    conversation_ctx.calculation_answers = False
+    model = ScriptedModel([_reply(call("submit", "1", sql="", response="x"))])
+
+    loop.run_episode(model, conversation_ctx, "Have I ever used Excel?")
+
+    system = model.seen[0][0].content
+    assert ("which statement is correct" in system) is enabled
+
+
+def test_the_answer_shape_rules_sit_beside_the_contradiction_ask() -> None:
+    both = prompts.no_sql_system_prompt(
+        False,
+        True,
+        conversation_briefing=True,
+        contradiction_ask=True,
+        answer_shape=True,
+    )
+
+    assert "which statement is correct" in both
+    assert _SHAPE_RULE in both
+    assert both.count("None of this changes") == 1
+
+
+_DETAIL_RULE = "Write the answer out in full from what you found"
+
+
+def test_the_answer_detail_rule_comes_only_when_asked_for() -> None:
+    def reading(**flags: bool) -> str:
+        return prompts.no_sql_system_prompt(False, True, **flags)
+
+    on = reading(conversation_briefing=True, answer_shape=True, answer_detail=True)
+
+    assert _DETAIL_RULE in on
+    assert _SHAPE_RULE in on
+    assert _DETAIL_RULE not in reading(conversation_briefing=True, answer_shape=True)
+    assert _DETAIL_RULE not in reading(answer_detail=True)
+    assert on.index(_DETAIL_RULE) < on.index("None of this changes")
+    assert on.count("None of this changes") == 1
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_the_answer_detail_flag_reaches_the_system_prompt(
+    conversation_ctx: ToolContext, monkeypatch: pytest.MonkeyPatch, enabled: bool
+) -> None:
+    monkeypatch.setattr(loop, "is_conversation_briefing_enabled", lambda: True)
+    monkeypatch.setattr(loop, "is_conversation_answer_detail_enabled", lambda: enabled)
+    conversation_ctx.calculation_answers = False
+    model = ScriptedModel([_reply(call("submit", "1", sql="", response="x"))])
+
+    loop.run_episode(model, conversation_ctx, "What did I decide about the budget?")
+
+    assert (_DETAIL_RULE in model.seen[0][0].content) is enabled
+
+
+def _detail_episode(
+    conversation_ctx: ToolContext,
+    monkeypatch: pytest.MonkeyPatch,
+    enabled: bool,
+    write_up: AIMessage | Exception,
+) -> tuple[ScriptedModel, loop.EpisodeResult]:
+    monkeypatch.setattr(loop, "is_conversation_briefing_enabled", lambda: True)
+    monkeypatch.setattr(loop, "is_conversation_answer_detail_enabled", lambda: enabled)
+    monkeypatch.setattr(
+        loop, "write_up_turns", lambda _ctx, _q: '<turn n="3">MORE</turn>'
+    )
+    conversation_ctx.calculation_answers = False
+    model = ScriptedModel(
+        [
+            _reply(call("retrieve", "1", query="budget", purpose="conversation")),
+            _reply(call("submit", "2", sql="", response="Short answer.")),
+            write_up,
+        ]
+    )
+    result = loop.run_episode(
+        model, conversation_ctx, "What did I decide about the budget?"
+    )
+    return model, result
+
+
+def test_the_answer_detail_flag_writes_the_answer_up_in_a_call_of_its_own(
+    conversation_ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    model, result = _detail_episode(
+        conversation_ctx, monkeypatch, True, AIMessage(content="The full answer.")
+    )
+
+    assert result.reason == "submitted"
+    assert result.submission is not None
+    assert result.submission.response == "The full answer."
+    request = model.seen[2][-1].content
+    assert "<submitted>\nShort answer.\n</submitted>" in request
+    assert prompts.WRITE_UP_TURNS_HEADING + '<turn n="3">MORE</turn>' in request
+    assert model.seen[2][0].content == model.seen[0][0].content
+
+
+def test_a_failed_write_up_search_still_writes_from_the_episode(
+    conversation_ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def broken(_ctx: ToolContext, _q: str) -> str:
+        raise RuntimeError("vdb down")
+
+    monkeypatch.setattr(loop, "is_conversation_briefing_enabled", lambda: True)
+    monkeypatch.setattr(loop, "is_conversation_answer_detail_enabled", lambda: True)
+    monkeypatch.setattr(loop, "write_up_turns", broken)
+    conversation_ctx.calculation_answers = False
+    model = ScriptedModel(
+        [
+            _reply(call("retrieve", "1", query="budget", purpose="conversation")),
+            _reply(call("submit", "2", sql="", response="Short answer.")),
+            AIMessage(content="The full answer."),
+        ]
+    )
+
+    result = loop.run_episode(model, conversation_ctx, "What did I decide?")
+
+    assert result.submission is not None
+    assert result.submission.response == "The full answer."
+    assert prompts.WRITE_UP_TURNS_HEADING not in model.seen[2][-1].content
+
+
+def test_without_the_answer_detail_flag_the_submitted_answer_stands(
+    conversation_ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    model, result = _detail_episode(
+        conversation_ctx, monkeypatch, False, AIMessage(content="The full answer.")
+    )
+
+    assert result.submission is not None
+    assert result.submission.response == "Short answer."
+    assert len(model.seen) == 2
+
+
+@pytest.mark.parametrize("write_up", [RuntimeError("down"), AIMessage(content="  ")])
+def test_a_failed_write_up_keeps_the_submitted_answer(
+    conversation_ctx: ToolContext,
+    monkeypatch: pytest.MonkeyPatch,
+    write_up: AIMessage | Exception,
+) -> None:
+    monkeypatch.setattr(config, "model_retries", lambda: 1)
+    _, result = _detail_episode(conversation_ctx, monkeypatch, True, write_up)
+
+    assert result.submission is not None
+    assert result.submission.response == "Short answer."
