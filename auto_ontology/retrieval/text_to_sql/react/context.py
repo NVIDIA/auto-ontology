@@ -35,6 +35,7 @@ class SqlRun:
     sql: str
     connector: SQLDatabase
     frame: Any
+    catalog_mismatch: bool = False
 
 
 class SubmitStatus:

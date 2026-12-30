@@ -498,6 +498,44 @@ def _clip(text: str, reserve: int = 0) -> str:
     return text if len(text) <= limit else text[: max(limit - 1, 0)] + "…"
 
 
+def _preview_mismatch(
+    ctx: ToolContext,
+    connector: SQLDatabase,
+    statement: exp.Expression | None,
+    frame: Any,
+) -> bool:
+    """Check for a possible rename in a plain SELECT * preview.
+
+    Compare only a single physical table, never names supplied by the query.
+    A projection, a hidden column or an extra column alone is inconclusive.
+    """
+    if not isinstance(statement, exp.Select) or statement.expressions != [exp.Star()]:
+        return False
+    if any(
+        value
+        for key, value in statement.args.items()
+        if key not in {"expressions", "from_", "limit"}
+    ):
+        return False
+    source = statement.args.get("from_")
+    table = source.this if source else None
+    if not isinstance(table, exp.Table) or not isinstance(table.this, exp.Identifier):
+        return False
+    # A historical snapshot or an alias with its own column list can
+    # legitimately differ from the current table.
+    if any(value for key, value in table.args.items() if key not in {"this", "db"}):
+        return False
+    catalog = catalog_for(ctx, connector)
+    if not table.db and len(catalog.schemas_with(table.name)) > 1:
+        return False
+    columns = catalog.columns(table.name, table.db or None)
+    if not columns:
+        return False
+    expected = {c.casefold() for c in columns}
+    observed = {str(c).casefold() for c in frame.columns}
+    return bool(expected - observed and observed - expected)
+
+
 def run_sql(ctx: ToolContext, sql: str) -> str:
     """Check *sql* against the catalog and, if it passes, run it."""
     sql = (sql or "").strip().rstrip(";")
@@ -536,7 +574,12 @@ def run_sql(ctx: ToolContext, sql: str) -> str:
         and replayable.reads_data(check.statement) is True
     ):
         ctx.saw_empty_source_probe = True
-    ctx.last_run = SqlRun(sql, connector, frame)
+    ctx.last_run = SqlRun(
+        sql,
+        connector,
+        frame,
+        catalog_mismatch=_preview_mismatch(ctx, connector, check.statement, frame),
+    )
     frame = _deduplicate_result_columns(frame)
     hint = fanout.run_sql_hint(
         join_fanouts(ctx, connector, check.statement),

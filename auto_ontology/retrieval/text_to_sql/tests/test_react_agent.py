@@ -453,6 +453,59 @@ def test_no_answer_is_reported_as_unconstructable(
     assert pipeline.route_react(result) == "unconstructable_sql_response"
 
 
+@pytest.mark.parametrize(
+    "previews, mismatch",
+    [
+        (["SELECT * FROM orders LIMIT 3"], True),
+        (["SELECT order_id AS id FROM orders"], False),
+        (["SELECT * FROM orders", "SELECT * FROM customers"], False),
+        (["SELECT * FROM orders JOIN customers ON cust_ref = customer_id"], False),
+        (["WITH orders AS (SELECT 1 AS other) SELECT * FROM orders"], False),
+    ],
+)
+def test_unanswered_after_a_column_rename(
+    monkeypatch: pytest.MonkeyPatch, previews: list[str], mismatch: bool
+) -> None:
+    from contextlib import closing
+
+    from auto_ontology.retrieval.text_to_sql.react import run_sql as tool
+    from auto_ontology.retrieval.text_to_sql.tests.react_fakes import (
+        SHOP_CATALOG,
+        SHOP_SCRIPT,
+        FakeCatalog,
+        SQLiteConnector,
+        show_shop_tables,
+    )
+
+    db = SQLiteConnector(
+        SHOP_SCRIPT + "ALTER TABLE orders RENAME COLUMN amount TO amount_paid;"
+    )
+    monkeypatch.setattr(tool, "catalog_for", lambda *_: FakeCatalog(SHOP_CATALOG))
+    monkeypatch.setattr(agent_module, "incompatible_reviewed_sql", lambda *_: [])
+
+    def episode(_llm: object, ctx: ToolContext, **_kwargs: object) -> EpisodeResult:
+        show_shop_tables(ctx)
+        old = "SELECT SUM(amount) FROM orders"
+        assert "Error from the database" in tool.run_sql(ctx, old)
+        for sql in previews:
+            tool.run_sql(ctx, sql)
+            assert ctx.last_run is not None and ctx.last_run.sql == sql
+        # A preview must never authorize an uncataloged column.
+        assert "Unknown column" in tool.run_sql(
+            ctx, "SELECT SUM(amount_paid) FROM orders"
+        )
+        assert db.executed == [old, *previews]
+        return _episode(None, "budget_exhausted")
+
+    monkeypatch.setattr(agent_module, "run_episode", episode)
+    with closing(db._conn):
+        result = agent_module.ReactSQLAgent().execute({**_state(), "connectors": [db]})
+    message = result["path_state"]["unconstructable_explanation"]
+    assert ("refresh" in message) is mismatch
+    assert ("rephrasing" in message) is not mismatch
+    assert "amount_paid" not in message
+
+
 def test_the_pipeline_has_only_the_agent_and_its_two_outcomes() -> None:
     assert set(pipeline.create_steps()) == {
         "react_sql_agent",
