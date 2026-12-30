@@ -31,6 +31,7 @@ import psycopg
 from psycopg import sql
 from langchain_core.embeddings import Embeddings
 from langchain_postgres import Column, PGEngine, PGVectorStore
+from sqlalchemy import bindparam, column, func, select, table
 
 logger = logging.getLogger(__name__)
 
@@ -1255,10 +1256,10 @@ class PostgresVDB:
 
         ``kwargs["where"]`` is a langchain-postgres filter dict
         (e.g. ``{"label": "CustomAnalysis", "database_name": "prod"}``)
-        applied to the declared metadata columns; passed straight through to
-        ``PGVectorStore.similarity_search_with_score_by_vector``.
-
-        Requires an ``embeddings`` instance from the constructor.
+        passed to ``PGVectorStore.similarity_search_with_score_by_vector``.
+        If the first pass returns fewer than ``top_k`` rows, retry once with
+        exact distances for equality on ``database_name`` and optionally
+        ``label``. A full result stays approximate.
         """
         store = self._get_store()
         if store is None:
@@ -1271,14 +1272,32 @@ class PostgresVDB:
         # level. The attributable number is the per-statement `vdb.sql` line.
         _started = time.perf_counter()
 
+        where = kwargs.get("where")
+        # Never drop a predicate the exact query cannot express.
+        can_retry = (
+            isinstance(where, dict)
+            and where.keys() <= {_DATABASE_METADATA_COLUMN, _LABEL_METADATA_COLUMN}
+            and all(isinstance(value, str) for value in where.values())
+            and bool(where.get(_DATABASE_METADATA_COLUMN))
+        )
         results: list[list[dict]] = []
         for query in queries:
             try:
                 hits = store.similarity_search_with_score_by_vector(
                     embedding=query,
-                    filter=kwargs.get("where", None),
+                    filter=where,
                     k=top_k,
                 )
+                if can_retry and len(hits) < top_k:
+                    try:
+                        # The retry has its own snapshot. Never merge the two.
+                        results.append(self._exact_database_hits(query, where, top_k))
+                        continue
+                    except Exception as exc:
+                        logger.warning(
+                            "Exact vector retry failed (%s), keeping initial hits",
+                            type(exc).__name__,
+                        )
                 results.append(
                     [
                         {
@@ -1300,6 +1319,47 @@ class PostgresVDB:
             _pool_status(self._get_engine()),
         )
         return results
+
+    def _exact_database_hits(
+        self, query: list[float], where: dict[str, str], top_k: int
+    ) -> list[dict]:
+        """Recover rows lost when HNSW filters its candidates after the scan."""
+        # Order by the same function langchain-postgres uses for scoring.
+        # Only the distance operator (<=>) can drive an HNSW index scan.
+        t = table(
+            self.collection_name,
+            column("content"),
+            column("langchain_metadata"),
+            column(_DATABASE_METADATA_COLUMN),
+            column(_LABEL_METADATA_COLUMN),
+            column("embedding"),
+            column("langchain_id"),
+            schema=self.schema_name,
+        )
+        distance = func.cosine_distance(t.c.embedding, bindparam("query_vector"))
+        statement = (
+            select(
+                t.c.content,
+                t.c.langchain_metadata,
+                t.c.database_name,
+                t.c.label,
+                distance,
+            )
+            .where(t.c.embedding.is_not(None), *(t.c[k] == v for k, v in where.items()))
+            .order_by(distance, t.c.langchain_id)
+            .limit(top_k)
+        )
+        vector = "[" + ",".join(str(float(x)) for x in query) + "]"
+        engine = self._get_engine()
+
+        async def fetch() -> list[dict]:
+            # Count both checkout and execution against the retry budget.
+            # The original search has already returned its connection.
+            async with asyncio.timeout(1), engine._pool.connect() as conn:
+                result = await conn.execute(statement, {"query_vector": vector})
+                return self._format_hits(result.tuples())
+
+        return engine._run_as_sync(fetch())
 
     def retrieval_within(
         self,
@@ -1368,6 +1428,10 @@ class PostgresVDB:
             logger.error(f"Error in retrieval_within: {e}")
             return []
 
+        return self._format_hits(rows)
+
+    @staticmethod
+    def _format_hits(rows: Iterable[tuple]) -> list[dict]:
         return [
             {
                 "text": content,
