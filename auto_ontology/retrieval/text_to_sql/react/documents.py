@@ -43,6 +43,17 @@ _LIST = "document_list"
 _TAG = re.compile(rf"<(?=\s*/?\s*(?:{_PASSAGE}|{_NOTE}|{_LIST})\b)", re.IGNORECASE)
 
 
+#: Most of a passage's label its tag carries: a heading can be a whole paragraph.
+_MAX_SOURCE_CHARS = 500
+
+#: Said under a passage that was cut, so the model does not spend a submission
+#: on citing it. There is no tool that opens the rest.
+_CUT = (
+    "That passage was cut, so it cannot be cited. Do not answer from it: use "
+    "another passage, or say the documents could not be read in full."
+)
+
+
 def _fence(tag: str, attributes: str, body: str, room: int) -> str:
     """*body* inside ``<tag>``, cut so that the whole block fits in *room*."""
     head, tail = f"<{tag}{attributes}>\n", f"\n</{tag}>"
@@ -122,20 +133,27 @@ def documents(ctx: ToolContext, query: str) -> str:
         passage_id = _passage_id(ctx, reference)
         # A file name is the uploader's text too.
         source = html.escape(" ".join(hit.label.split()), quote=True)
+        source = source[:_MAX_SOURCE_CHARS]
         attributes = f' id="{passage_id}" source="{source}"'
         whole = _fence(_PASSAGE, attributes, hit.content, 10**9)
-        if len(whole) > room:
+        cut = len(whole) > room
+        if cut:
             if shown:
                 break
             # The first is shown whatever its length: a narrower query would
             # find the same passage and could not make it shorter.
-            whole = _fence(_PASSAGE, attributes, hit.content, room)
+            whole = _fence(_PASSAGE, attributes, hit.content, room - len(_CUT) - 2)
         blocks.append(whole)
         room -= len(whole) + 2
         shown += 1
         ctx.document_passages[passage_id] = DocumentPassage(reference, hit.label)
         ctx.shown.add(reference)
-        ctx.received.add(reference)
+        if cut:
+            # Shown, but not read: what an answer needs may be in the rest.
+            blocks.append(_CUT)
+            room = 0
+        else:
+            ctx.received.add(reference)
     if rest := len(found.passages) - shown:
         blocks.append(
             f"… {rest} more passages not shown; narrow the query to see them."

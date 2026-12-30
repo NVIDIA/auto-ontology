@@ -327,7 +327,7 @@ The ReAct agent doesn't ask clarifying questions.
 | `TEXT_TO_SQL_REACT_MAX_PREDICT_CALLS` | 2 | `predict` calls per question |
 | `TEXT_TO_SQL_REACT_MODEL_RETRIES` | 6 | Attempts per model call |
 | `TEXT_TO_SQL_REACT_MAX_OBSERVATION_CHARS` | 8000 | Characters of one tool result |
-| `TEXT_TO_SQL_REACT_MAX_DOCUMENT_OBSERVATION_CHARS` | 24000 | Characters of one document search |
+| `TEXT_TO_SQL_REACT_MAX_DOCUMENT_OBSERVATION_CHARS` | 24000 | Characters of one document search. At least 19000, so that one whole passage fits; a smaller value here, or taken from the general limit, is raised to it |
 | `TEXT_TO_SQL_REACT_MAX_RESULT_ROWS` | 100 | Rows `run_sql` shows |
 | `TEXT_TO_SQL_REACT_MAX_TABLES_PER_RETRIEVE` | 6 | Tables one `retrieve` introduces |
 | `TEXT_TO_SQL_REACT_MAX_COLUMNS_PER_TABLE` | 25 | Columns shown for a wide table |

@@ -6,12 +6,16 @@
 
 from __future__ import annotations
 
+from datetime import date
+
 import pytest
 
+from auto_ontology.documents.embedding_rows import MAX_BYTES
 from auto_ontology.documents.search import DocumentAnswer, DocumentHit
+from auto_ontology.retrieval.conversation.cutoff import RecordedCutoff
 from auto_ontology.retrieval.evidence import Reference
 from auto_ontology.retrieval.text_to_sql.react import documents as view
-from auto_ontology.retrieval.text_to_sql.react import loop, prompts
+from auto_ontology.retrieval.text_to_sql.react import config, loop, prompts
 from auto_ontology.retrieval.text_to_sql.react.context import ToolContext
 from auto_ontology.retrieval.text_to_sql.react.mode import EpisodeMode
 from auto_ontology.retrieval.text_to_sql.tests.test_react_loop import (
@@ -99,26 +103,65 @@ def test_a_document_cannot_close_its_fence_or_open_another(
 def test_only_a_passage_there_was_room_for_can_be_cited(
     ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("TEXT_TO_SQL_REACT_MAX_DOCUMENT_OBSERVATION_CHARS", "1500")
-    _found(monkeypatch, _hit(0, "a" * 900), _hit(1, "b" * 900))
+    _found(monkeypatch, _hit(0, "a" * 15000), _hit(1, "b" * 15000))
 
     shown = view.documents(ctx, "q")
 
     assert list(ctx.document_passages) == ["d1"]
     assert "1 more passages not shown" in shown
-    assert len(shown) <= 1500
+    assert len(shown) <= 24000
 
 
-def test_a_first_passage_too_long_to_show_is_cut_inside_its_fence(
+def test_a_first_passage_too_long_to_show_is_cut_and_not_counted_as_read(
     ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("TEXT_TO_SQL_REACT_MAX_DOCUMENT_OBSERVATION_CHARS", "1000")
-    _found(monkeypatch, _hit(0, "a" * 5000))
+    _found(monkeypatch, _hit(0, "a" * 30000), _hit(1))
 
     shown = view.documents(ctx, "q")
 
-    assert len(shown) <= 1000
-    assert shown.endswith("</document_passage>")
+    assert len(shown) <= 24000
+    assert shown.count("</document_passage>") == 1
+    assert "it cannot be cited" in shown
+    assert ctx.shown == {Reference("document", "k1", "0", "h0")}
+    assert ctx.received == set()
+
+
+def test_citing_a_cut_passage_is_not_answered_with_read_turn(
+    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """read_turn opens a conversation's turn; nothing opens the rest of a passage."""
+    _found(monkeypatch, _hit(0, "a" * 30000))
+    view.documents(ctx, "q")
+
+    refusal, submission = loop.submit(ctx, response="Thirty days.", cited=["D1"])
+
+    assert submission is None
+    assert "D1, a document passage that was cut" in refusal
+    assert "read_turn" not in refusal
+    assert view.document_citations(ctx) == []
+
+
+@pytest.mark.parametrize(
+    "setting",
+    [
+        "TEXT_TO_SQL_REACT_MAX_DOCUMENT_OBSERVATION_CHARS",
+        "TEXT_TO_SQL_REACT_MAX_OBSERVATION_CHARS",
+    ],
+)
+def test_the_longest_passage_fits_under_any_ceiling(
+    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch, setting: str
+) -> None:
+    """Text, tag, label, escaping, note and date line, each at its largest."""
+    monkeypatch.setenv(setting, "1000")
+    ctx.recorded_cutoff = RecordedCutoff(date(2025, 1, 15), True)
+    content = ("<document_list" * MAX_BYTES)[:MAX_BYTES]
+    _found(monkeypatch, _hit(0, content, label="&" * 5000), note="n" * 50000)
+
+    shown = view.documents(ctx, "q")
+
+    assert len(shown) <= config.MIN_DOCUMENT_OBSERVATION_CHARS
+    assert "cannot be cited" not in shown
+    assert ctx.received == {Reference("document", "k1", "0", "h0")}
 
 
 def test_a_note_leads_the_passages(
@@ -279,13 +322,12 @@ def test_an_empty_query_lists_the_documents(
 def test_a_long_list_of_documents_says_how_many_are_left_out(
     ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("TEXT_TO_SQL_REACT_MAX_DOCUMENT_OBSERVATION_CHARS", "1000")
     monkeypatch.setattr(
-        view, "ready_document_names", lambda: [f"file-{i:04}.md" for i in range(500)]
+        view, "ready_document_names", lambda: [f"file-{i:04}.md" for i in range(5000)]
     )
 
     shown = view.documents(ctx, "")
 
     listed = shown.count("- file-")
-    assert 0 < listed < 500
-    assert f"… {500 - listed} more not shown." in shown
+    assert 0 < listed < 5000
+    assert f"… {5000 - listed} more not shown." in shown

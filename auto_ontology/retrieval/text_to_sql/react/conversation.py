@@ -735,13 +735,26 @@ def unread_refusal(ctx: ToolContext) -> str | None:
     if not unopened:
         return None
     ctx.unread_refused = unopened
-    previewed = [text for text in unopened if text in record.unread]
+    # A document passage is unread only when it was cut, and no tool opens the
+    # rest: read_turn takes a conversation's turn.
+    cut = [
+        text
+        for text in unopened
+        if text in record.unread and text.strip().lower() in ctx.document_passages
+    ]
+    previewed = [text for text in unopened if text in record.unread and text not in cut]
     unshown = [text for text in unopened if text not in record.unread]
     reasons = []
     if previewed:
         reasons.append(
             f"You cite {', '.join(previewed)} without having read the whole "
             "turn. Read each with read_turn, or take it out of cited"
+        )
+    if cut:
+        reasons.append(
+            f"You cite {', '.join(cut)}, a document passage that was cut before "
+            "its end. The rest cannot be read, so take it out of cited and "
+            "answer only from what you were shown whole"
         )
     if unshown:
         reasons.append(
