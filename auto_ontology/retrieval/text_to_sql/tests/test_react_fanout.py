@@ -543,17 +543,35 @@ def test_outer_predicate_keeps_inner_unique_filter(
     assert _fanouts(sql, profiles) == []
 
 
+def test_aggregate_filter_keeps_select_unique_filter(
+    profiles: dict[str, KeyProfile],
+) -> None:
+    sql = (
+        "WITH p AS (SELECT id, supplier_id, qty FROM asn) "
+        "SELECT SUM(s.rate) FILTER (WHERE p.id = (SELECT p.qty)) "
+        "FROM suppliers s JOIN p ON p.supplier_id = s.id WHERE p.id = 2"
+    )
+
+    assert _fanouts(sql, profiles) == []
+
+
 def test_nested_outer_predicate_keeps_inner_unique_filter(
     profiles: dict[str, KeyProfile],
 ) -> None:
     sql = (
         "WITH q AS (SELECT id, supplier_id, qty FROM asn WHERE id = 2), "
-        "p AS (SELECT id, supplier_id, qty FROM q WHERE id = "
-        "(SELECT MAX(qq.qty) FROM asn qq WHERE qq.id = q.id)) "
+        "p AS (SELECT id, supplier_id, qty FROM q WHERE id = (SELECT q.qty)) "
         "SELECT SUM(s.rate) FROM suppliers s JOIN p ON p.supplier_id = s.id"
     )
+    without_inner_filter = sql.replace(" WHERE id = 2", "")
 
     assert _fanouts(sql, profiles) == []
+    # Without the inner filter the same CTE chain reports a fanout, so this
+    # regression proves p is resolved to asn rather than left opaque.
+    assert [
+        (f.detail, f.detail_alias, f.key)
+        for f in _fanouts(without_inner_filter, profiles)
+    ] == [("asn", "p", "supplier_id")]
 
 
 # -- accepted: owner-grain and pre-aggregated queries ------------------------

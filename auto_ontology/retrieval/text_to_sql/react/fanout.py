@@ -388,7 +388,7 @@ class _ScopeCheck:
         self,
         alias: str,
         source: _Source,
-        filtered: dict[str, frozenset[str]] | None = None,
+        filtered: dict[str, set[frozenset[str]]] | None = None,
     ) -> str | None:
         """The join column through which *alias* repeats the other rows, if proven.
 
@@ -418,10 +418,13 @@ class _ScopeCheck:
         fixed: dict[str, set[frozenset[str]]] = {
             column: set(constraints) for column, constraints in source.fixed.items()
         }
-        for column, constraints in {
-            **self.fixed[alias],
-            **(filtered or {}),
-        }.items():
+        conditions: dict[str, set[frozenset[str]]] = {
+            column: set(constraints)
+            for column, constraints in self.fixed[alias].items()
+        }
+        for column, constraints in (filtered or {}).items():
+            conditions.setdefault(column, set()).update(constraints)
+        for column, constraints in conditions.items():
             base_column = _mapped_column(source, column)
             if base_column is None:
                 continue
