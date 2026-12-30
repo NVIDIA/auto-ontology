@@ -5,6 +5,7 @@
 import type { FeatureFlagKey } from '@/lib/featureFlags';
 import { requests } from './requests';
 import type { ResponseWithError } from './types';
+import type { SupplementNote } from '@/types/terms';
 
 export type Prompt = {
 	id: string;
@@ -92,6 +93,19 @@ export type SupplementEnrichment = {
 export const supplementsApi = {
 	getEnrichments: () =>
 		json<{ data: SupplementEnrichment[]; count: number }>('/api/supplements/enrichments'),
+
+	/** The notes on one catalog table (its own, not its columns') or one column. */
+	getNotes: (on: { tableId: string } | { columnId: string }) =>
+		json<{ data: SupplementNote[]; count: number }>(
+			'tableId' in on
+				? `/api/supplements/notes?table_id=${encodeURIComponent(on.tableId)}`
+				: `/api/supplements/notes?column_id=${encodeURIComponent(on.columnId)}`,
+		),
+
+	removeNote: (id: string) =>
+		json<{ data: { id: string } }>(`/api/supplements/notes/${encodeURIComponent(id)}`, {
+			method: 'DELETE',
+		}),
 };
 
 export const semanticCompilationApi = {

@@ -63,6 +63,8 @@ export type TermTable = {
  * are on its tables.
  */
 export type SupplementNote = {
+	/** What removing the note names. */
+	id: string;
 	supplement_id: string;
 	supplement_name: string | null;
 	table_name?: string | null;
@@ -129,6 +131,11 @@ export type SqlAttribute = {
 	review_status?: 'pending' | 'untracked' | 'current' | 'incompatible' | null;
 	/** A user id or a group id. Null when the attribute is unassigned. */
 	owner_id?: string | null;
+	/**
+	 * The Supplement whose digest drafted the attribute, on the single read;
+	 * none once a person certifies or edits it. `name` is null once it is deleted.
+	 */
+	supplement?: { id: string; name: string | null } | null;
 } & GlossaryActivity;
 
 export type RelatedTerm = {

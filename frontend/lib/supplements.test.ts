@@ -4,7 +4,13 @@
 
 import { describe, expect, it } from 'vitest';
 import type { SupplementEnrichment } from '@/api/settings';
-import { enrichmentLinks, supplementEdit, supplementNoteItems } from './supplements';
+import {
+	SUPPLEMENTS_PAGE,
+	enrichmentLinks,
+	sqlAttributeOriginItems,
+	supplementEdit,
+	supplementNoteItems,
+} from './supplements';
 
 const current = { name: 'High', description: 'A paid tier.' };
 
@@ -37,17 +43,51 @@ describe('supplementNoteItems', () => {
 		expect(
 			supplementNoteItems([
 				{
+					id: 'n1',
 					supplement_id: 's1',
 					supplement_name: 'High',
 					table_name: 'zones',
 					text: 'Paid.',
 				},
-				{ supplement_id: 's2', supplement_name: null, text: 'Gone.' },
+				{ id: 'n2', supplement_id: 's2', supplement_name: null, text: 'Gone.' },
 			]),
 		).toEqual([
 			{ label: 'High · zones', text: 'Paid.' },
 			{ label: 'Deleted Supplement', text: 'Gone.' },
 		]);
+	});
+
+	it('removes a note by its id', async () => {
+		const removed: string[] = [];
+		const [item] = supplementNoteItems(
+			[{ id: 'n1', supplement_id: 's1', supplement_name: 'High', text: 'Paid.' }],
+			async (noteId) => {
+				removed.push(noteId);
+				return null;
+			},
+		);
+
+		expect(await item.onRemove?.()).toBeNull();
+		expect(removed).toEqual(['n1']);
+	});
+});
+
+describe('sqlAttributeOriginItems', () => {
+	it('links the Supplement a SQL attribute was drafted from', () => {
+		expect(sqlAttributeOriginItems({ id: 's1', name: 'Tiers' })).toEqual([
+			{ label: 'Supplement', text: 'Tiers', href: SUPPLEMENTS_PAGE },
+		]);
+	});
+
+	it('names a deleted Supplement without a link', () => {
+		expect(sqlAttributeOriginItems({ id: 's1', name: null })).toEqual([
+			{ label: 'Supplement', text: 'Deleted Supplement' },
+		]);
+	});
+
+	it('has nothing for an attribute no Supplement drafted', () => {
+		expect(sqlAttributeOriginItems(null)).toEqual([]);
+		expect(sqlAttributeOriginItems(undefined)).toEqual([]);
 	});
 });
 

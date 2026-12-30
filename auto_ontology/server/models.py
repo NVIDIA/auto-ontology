@@ -668,13 +668,21 @@ class SupplementNote(ApiModel):
 
     ``supplement_name`` is null once the Supplement is deleted and before the
     next compile removes its notes. ``table_name`` is set on a Term's notes,
-    which are on its tables.
+    which are on its tables. ``id`` is what removing the note names.
     """
 
+    id: str
     supplement_id: str
     supplement_name: str | None = None
     table_name: str | None = None
     text: str
+
+
+class SupplementRef(ApiModel):
+    """The Supplement a SqlAttribute was drafted from; ``name`` is null once it is deleted."""
+
+    id: str
+    name: str | None = None
 
 
 class EnrichedNode(ApiModel):
@@ -804,8 +812,10 @@ class ColumnAttribute(ApiModel):
 class SqlAttribute(ApiModel):
     """A SqlAttribute with its owning Term and the SQL text behind it.
 
-    ``zones`` is resolved only by the single-attribute read; ``sql_id`` and
-    ``database_name`` only by the create/update writes.
+    ``zones`` and ``supplement`` are resolved only by the single-attribute
+    read; ``sql_id`` and ``database_name`` only by the create/update writes.
+    ``supplement`` is the Supplement whose digest wrote the attribute, until a
+    person certifies or edits it.
     """
 
     id: str
@@ -826,6 +836,7 @@ class SqlAttribute(ApiModel):
     owner_id: str | None = None
     zones: list[ZoneChip] | None = None
     tags: list[TagChip] | None = None
+    supplement: SupplementRef | None = None
     created: datetime | None = None
     modified: datetime | None = None
     created_by: str | None = None

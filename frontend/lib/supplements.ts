@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import type { SupplementEnrichment } from '@/api/settings';
+import type { TextCardItem } from '@/types/composer-section';
 import type { SupplementNote } from '@/types/terms';
 
 type SupplementText = { name: string; description: string };
@@ -27,15 +28,37 @@ export const supplementEdit = (
 
 /**
  * The notes as a "Notes from Supplements" card shows them: each headed by its
- * Supplement, and by the table it is on when it is a Term's note.
+ * Supplement, and by the table it is on when it is a Term's note. With
+ * *remove*, each offers to be removed by id.
  */
-export const supplementNoteItems = (notes: SupplementNote[]): { label: string; text: string }[] =>
+export const supplementNoteItems = (
+	notes: SupplementNote[],
+	remove?: (noteId: string) => Promise<string | null>,
+): TextCardItem[] =>
 	notes.map((note) => ({
 		label: [note.supplement_name ?? 'Deleted Supplement', note.table_name]
 			.filter(Boolean)
 			.join(' · '),
 		text: note.text,
+		...(remove ? { onRemove: () => remove(note.id) } : {}),
 	}));
+
+/** Where a Supplement is read and edited. */
+export const SUPPLEMENTS_PAGE = '/settings/semantic-input';
+
+/** The SQL attribute's "Drafted from Supplement" item, or none when no Supplement drafted it. */
+export const sqlAttributeOriginItems = (
+	supplement: { id: string; name: string | null } | null | undefined,
+): TextCardItem[] =>
+	supplement == null
+		? []
+		: [
+				{
+					label: 'Supplement',
+					text: supplement.name ?? 'Deleted Supplement',
+					...(supplement.name != null ? { href: SUPPLEMENTS_PAGE } : {}),
+				},
+			];
 
 export type EnrichmentLink = { label: string; href: string };
 export type EnrichmentGroup = { title: string; links: EnrichmentLink[] };

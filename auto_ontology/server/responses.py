@@ -54,6 +54,7 @@ from auto_ontology.server.models import (
     SqlValidationResult,
     SsoFederationState,
     SupplementEnrichment,
+    SupplementNote,
     TableColumns,
     TableExplorationDetails,
     TableSummary,
@@ -134,6 +135,7 @@ __all__ = [
     "SsoFederationResponse",
     "StatusResponse",
     "SupplementEnrichmentListResponse",
+    "SupplementNoteListResponse",
     "TableColumnsPageResponse",
     "TableExplorationDetailsResponse",
     "TableListResponse",
@@ -386,6 +388,7 @@ SqlExpressionValidationResponse = DataResponse[SqlExpressionValidationResult]
 
 # Supplements
 SupplementEnrichmentListResponse = ListResponse[SupplementEnrichment]
+SupplementNoteListResponse = ListResponse[SupplementNote]
 
 # Exploration
 ExplorationEdgeListResponse = ListResponse[ExplorationEdge]

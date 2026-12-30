@@ -55,7 +55,11 @@ import { CertificationStatus } from '@/enums/certification';
 import { TermSortKey, TermsViewMode } from '@/enums/termsListing';
 import { CERTIFICATION_LABEL } from '@/common/CertificationBadge';
 import { EMPTY_TERM_FILTERS, hasActiveFilters } from '@/lib/termsListing';
-import { supplementNoteItems } from '@/lib/supplements';
+import {
+	removeSupplementNote,
+	sqlAttributeOriginSections,
+	supplementNotesSections,
+} from '@/lib/supplement-sections';
 import { tagQueries } from '@/lib/queries/tags';
 import type { TermDraft, TermFilters, TermsEditing } from '@/types/termsListing';
 import { TermCard } from './TermCard';
@@ -67,14 +71,7 @@ import type { TermFilterOptions } from '@/types/termsListing';
 import { SinglePageView, type SinglePageFormat } from '@/common/SinglePageView';
 import { SqlEditor } from '@/common/SqlBlock';
 import { Toast } from '@/common/Toast';
-import type {
-	ColumnAttribute,
-	SqlAttribute,
-	SupplementNote,
-	Term,
-	TermCount,
-	TermDetail,
-} from '@/types/terms';
+import type { ColumnAttribute, SqlAttribute, Term, TermCount, TermDetail } from '@/types/terms';
 
 const termFocusTrail = ({
 	focusId,
@@ -195,20 +192,6 @@ const withCounts = (held: Map<string, number>, rows: TermCount[] | undefined) =>
 };
 
 const FIELD_LABEL_CLASSNAME = 'mb-1.5 block text-sm font-semibold text-heading';
-
-/** The read-only "Notes from Supplements" card, or none when there are no notes. */
-const supplementNotesSections = (notes: SupplementNote[] | undefined) =>
-	notes && notes.length > 0
-		? [
-				{
-					type: ComposerSectionKind.TEXT_CARD as const,
-					id: 'supplement_notes',
-					title: 'Notes from Supplements',
-					body: '',
-					items: supplementNoteItems(notes),
-				},
-			]
-		: [];
 
 export const TermsView = () => {
 	const router = useRouter();
@@ -1105,7 +1088,10 @@ export const TermsView = () => {
 								},
 							]
 						: []),
-					...supplementNotesSections(attr.supplement_notes),
+					...supplementNotesSections(
+						attr.supplement_notes,
+						removeSupplementNote(() => setColumnAttrsEpoch((prev) => prev + 1)),
+					),
 					{
 						type: ComposerSectionKind.TAG_LIST,
 						id: 'sample_values',
@@ -1232,6 +1218,7 @@ export const TermsView = () => {
 								},
 							]
 						: []),
+					...sqlAttributeOriginSections(attr.supplement),
 					{
 						type: ComposerSectionKind.SQL_BLOCK,
 						id: 'sql',
@@ -1330,7 +1317,10 @@ export const TermsView = () => {
 							],
 						},
 					},
-					...supplementNotesSections(term.supplement_notes),
+					...supplementNotesSections(
+						term.supplement_notes,
+						removeSupplementNote(() => setSqlAttrsEpoch((prev) => prev + 1)),
+					),
 					{
 						type: ComposerSectionKind.TAG_LIST,
 						id: 'synonyms',

@@ -410,20 +410,32 @@ def test_the_pages_read_notes_with_their_supplement(world, supplements) -> None:
         ],
     )
 
-    assert sup.fetch_supplement_notes_of_term(term) == [
+    (term_note,) = sup.fetch_supplement_notes_of_term(term)
+    assert term_note == {
+        "id": term_note["id"],
+        "supplement_id": pid,
+        "supplement_name": "Tiers",
+        "table_name": "balance_v",
+        "text": "One row per zone.",
+    }
+    assert sup.fetch_supplement_notes_of_table(table) == [
         {
+            "id": term_note["id"],
             "supplement_id": pid,
             "supplement_name": "Tiers",
-            "table_name": "balance_v",
             "text": "One row per zone.",
         }
     ]
-    assert sup.fetch_supplement_notes_of_columns(
+    notes = sup.fetch_supplement_notes_of_columns(
         [column, world.columns["balance_v.zone"], None]
-    ) == {
-        column: [
-            {"supplement_id": pid, "supplement_name": "Tiers", "text": "High is paid."}
-        ]
+    )
+    (column_note,) = notes.pop(column)
+    assert notes == {}
+    assert column_note == {
+        "id": column_note["id"],
+        "supplement_id": pid,
+        "supplement_name": "Tiers",
+        "text": "High is paid.",
     }
 
     store().query_write(
@@ -431,6 +443,28 @@ def test_the_pages_read_notes_with_their_supplement(world, supplements) -> None:
     )
     (note,) = sup.fetch_supplement_notes_of_term(term)
     assert note["supplement_name"] is None
+
+
+def test_a_removed_note_is_gone_and_names_its_table(world, supplements) -> None:
+    table = world.tables["balance_v"]
+    column = world.columns["balance_v.High_SeatsDesired"]
+    pid = _supplement("Tiers: High is paid.")
+    sup.replace_supplement_notes(
+        pid,
+        [table],
+        [
+            {"table_id": table, "column_id": None, "text": "One row per zone."},
+            {"table_id": table, "column_id": column, "text": "High is paid."},
+        ],
+    )
+    (column_note,) = sup.fetch_supplement_notes_of_columns([column])[column]
+
+    assert sup.delete_supplement_note(column_note["id"]) == table
+    assert sup.fetch_supplement_notes_of_columns([column]) == {}
+    assert [n["text"] for n in sup.fetch_supplement_notes_of_table(table)] == [
+        "One row per zone."
+    ]
+    assert sup.delete_supplement_note(column_note["id"]) is None
 
 
 @pytest.fixture
@@ -469,6 +503,27 @@ def test_sql_attributes_are_linked_per_database_and_orphans_found(
 
     assert sup.fetch_supplement_sql_attributes(kept, "gfn") == [mine]
     assert sup.fetch_orphan_supplement_sql_attributes() == [gone]
+
+
+def test_a_sql_attribute_names_the_supplement_it_came_from(
+    supplements, sql_attributes
+) -> None:
+    pid = _supplement("Tiers: High is paid.")
+    drafted, written = (
+        sql_attributes(f"supp_origin_{uuid.uuid4().hex}") for _ in range(2)
+    )
+    sup.link_supplement_sql_attribute(pid, "gfn", drafted)
+
+    assert sup.fetch_supplement_of_sql_attribute(drafted) == {
+        "id": pid,
+        "name": "Tiers",
+    }
+    assert sup.fetch_supplement_of_sql_attribute(written) is None
+
+    store().query_write(
+        text("DELETE FROM frontend.acronyms WHERE id = CAST(:id AS uuid)"), {"id": pid}
+    )
+    assert sup.fetch_supplement_of_sql_attribute(drafted) == {"id": pid, "name": None}
 
 
 def test_enrichments_name_the_pages_each_supplement_enriched(

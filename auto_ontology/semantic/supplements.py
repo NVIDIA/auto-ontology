@@ -67,6 +67,7 @@ from auto_ontology.dal.sql_attributes import delete_sql_attribute_node
 from auto_ontology.dal.supplements import (
     clear_supplement_digest,
     delete_orphan_supplement_notes,
+    delete_supplement_note,
     fetch_attribute_terms,
     fetch_curated_attributes_of_columns,
     fetch_digested_supplements_with_missing_tables,
@@ -445,13 +446,25 @@ def remove_stale_supplements(database_name: str) -> None:
     touched: set[str] = set()
     for prompt_id in stale:
         touched |= replace_supplement_notes(prompt_id, tables, [])
-    _reembed_tables(touched)
+    reembed_tables(touched)
     logger.info(
         "Supplements: cleared the notes of %d edited Supplement(s) in %r until "
         "their digest",
         len(stale),
         database_name,
     )
+
+
+def remove_supplement_note(note_id: str) -> str | None:
+    """Delete a note a person rejected; returns the id of its table, or ``None`` when it was gone.
+
+    The Terms of that table embed its notes: :func:`reembed_tables` brings
+    them up to date.
+    """
+    table_id = delete_supplement_note(note_id)
+    if table_id is not None:
+        logger.info("Supplements: removed note %s on table %s", note_id, table_id)
+    return table_id
 
 
 def remove_deleted_supplements() -> None:
@@ -470,7 +483,7 @@ def remove_deleted_supplements() -> None:
         logger.info(
             "Supplements: removed %d note(s) of deleted Supplements", len(removed)
         )
-        _reembed_tables(removed)
+        reembed_tables(removed)
     orphans = fetch_orphan_supplement_sql_attributes()
     if removed := len(orphans) - len(_delete_sql_attributes(orphans)):
         logger.info(
@@ -558,7 +571,7 @@ def digest_supplements(database_name: str) -> SupplementDigestCounts:
                 "Supplements: checking the notes of %s failed", pending.prompt_id
             )
             # The notes of an earlier text must not stay shown meanwhile.
-            _reembed_tables(
+            reembed_tables(
                 replace_supplement_notes(
                     pending.prompt_id, catalog.tables, [], pending.content
                 )
@@ -578,7 +591,7 @@ def digest_supplements(database_name: str) -> SupplementDigestCounts:
         touched |= replace_supplement_notes(
             pending.prompt_id, catalog.tables, pending.notes, pending.content
         )
-    _reembed_tables(touched)
+    reembed_tables(touched)
     if not pendings or is_cancelled():
         return counts
 
@@ -1123,7 +1136,7 @@ def _drop_contradictions(pending: _Pending, catalog: _Catalog) -> _Pending:
     return dataclasses.replace(pending, notes=notes, dropped=dropped, checked=True)
 
 
-def _reembed_tables(table_ids: Iterable[str]) -> None:
+def reembed_tables(table_ids: Iterable[str]) -> None:
     """Re-embed the Terms of *table_ids* with their attributes: their text shows the tables' notes.
 
     The new rows are written before the old ones go, and only the old copies

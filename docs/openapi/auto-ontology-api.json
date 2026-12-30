@@ -8139,6 +8139,147 @@
         "x-auto-ontology-proxied": true
       }
     },
+    "/api/supplements/notes": {
+      "get": {
+        "description": "The Supplements' notes on one catalog table or column, for its page.",
+        "operationId": "get_api_supplements_notes",
+        "parameters": [
+          {
+            "description": "A table's own notes.",
+            "in": "query",
+            "name": "table_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "A table's own notes.",
+              "title": "Table Id"
+            }
+          },
+          {
+            "description": "A column's notes.",
+            "in": "query",
+            "name": "column_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "A column's notes.",
+              "title": "Column Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListResponse_SupplementNote_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "description": "No authenticated caller could be resolved"
+          },
+          "403": {
+            "description": "The caller lacks the required permission"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Supplement Notes",
+        "tags": ["supplements"],
+        "security": [
+          {
+            "ApiToken": []
+          }
+        ],
+        "x-auto-ontology-source": "frontend/app/api/supplements/notes/route.ts",
+        "x-auto-ontology-permissions": {
+          "acronym": ["read"]
+        },
+        "x-auto-ontology-proxied": true
+      }
+    },
+    "/api/supplements/notes/{note_id}": {
+      "delete": {
+        "description": "Removing a note edits what a Supplement contributed, so it takes what editing one does.",
+        "operationId": "delete_api_supplements_notes_note_id_",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "note_id",
+            "required": true,
+            "schema": {
+              "title": "Note Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DataResponse_IdRef_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "description": "No authenticated caller could be resolved"
+          },
+          "403": {
+            "description": "The caller lacks the required permission"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Delete Supplement Note",
+        "tags": ["supplements"],
+        "security": [
+          {
+            "ApiToken": []
+          }
+        ],
+        "x-auto-ontology-source": "frontend/app/api/supplements/notes/[note_id]/route.ts",
+        "x-auto-ontology-permissions": {
+          "acronym": ["update"]
+        },
+        "x-auto-ontology-proxied": true
+      }
+    },
     "/api/tables/{schema_id}": {
       "get": {
         "description": "datasources.getTablesForSchema — list tables for one schema.",
@@ -13191,6 +13332,25 @@
         "title": "ListResponse[SupplementEnrichment]",
         "type": "object"
       },
+      "ListResponse_SupplementNote_": {
+        "additionalProperties": true,
+        "properties": {
+          "count": {
+            "title": "Count",
+            "type": "integer"
+          },
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/SupplementNote"
+            },
+            "title": "Data",
+            "type": "array"
+          }
+        },
+        "required": ["data", "count"],
+        "title": "ListResponse[SupplementNote]",
+        "type": "object"
+      },
       "ListResponse_TableSummary_": {
         "additionalProperties": true,
         "properties": {
@@ -14491,7 +14651,7 @@
       },
       "SqlAttribute": {
         "additionalProperties": true,
-        "description": "A SqlAttribute with its owning Term and the SQL text behind it.\n\n``zones`` is resolved only by the single-attribute read; ``sql_id`` and\n``database_name`` only by the create/update writes.",
+        "description": "A SqlAttribute with its owning Term and the SQL text behind it.\n\n``zones`` and ``supplement`` are resolved only by the single-attribute\nread; ``sql_id`` and ``database_name`` only by the create/update writes.\n``supplement`` is the Supplement whose digest wrote the attribute, until a\nperson certifies or edits it.",
         "properties": {
           "certified": {
             "anyOf": [
@@ -14664,6 +14824,16 @@
               }
             ],
             "title": "Sql Id"
+          },
+          "supplement": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SupplementRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "tags": {
             "anyOf": [
@@ -15398,8 +15568,12 @@
       },
       "SupplementNote": {
         "additionalProperties": true,
-        "description": "A note the digest of a Supplement put on a table or a column.\n\n``supplement_name`` is null once the Supplement is deleted and before the\nnext compile removes its notes. ``table_name`` is set on a Term's notes,\nwhich are on its tables.",
+        "description": "A note the digest of a Supplement put on a table or a column.\n\n``supplement_name`` is null once the Supplement is deleted and before the\nnext compile removes its notes. ``table_name`` is set on a Term's notes,\nwhich are on its tables. ``id`` is what removing the note names.",
         "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
           "supplement_id": {
             "title": "Supplement Id",
             "type": "string"
@@ -15431,8 +15605,32 @@
             "type": "string"
           }
         },
-        "required": ["supplement_id", "text"],
+        "required": ["id", "supplement_id", "text"],
         "title": "SupplementNote",
+        "type": "object"
+      },
+      "SupplementRef": {
+        "additionalProperties": true,
+        "description": "The Supplement a SqlAttribute was drafted from; ``name`` is null once it is deleted.",
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          }
+        },
+        "required": ["id"],
+        "title": "SupplementRef",
         "type": "object"
       },
       "TableColumns": {

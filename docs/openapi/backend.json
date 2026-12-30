@@ -3615,6 +3615,28 @@
         "title": "ListResponse[SupplementEnrichment]",
         "type": "object"
       },
+      "ListResponse_SupplementNote_": {
+        "additionalProperties": true,
+        "properties": {
+          "count": {
+            "title": "Count",
+            "type": "integer"
+          },
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/SupplementNote"
+            },
+            "title": "Data",
+            "type": "array"
+          }
+        },
+        "required": [
+          "data",
+          "count"
+        ],
+        "title": "ListResponse[SupplementNote]",
+        "type": "object"
+      },
       "ListResponse_TableSummary_": {
         "additionalProperties": true,
         "properties": {
@@ -5032,7 +5054,7 @@
       },
       "SqlAttribute": {
         "additionalProperties": true,
-        "description": "A SqlAttribute with its owning Term and the SQL text behind it.\n\n``zones`` is resolved only by the single-attribute read; ``sql_id`` and\n``database_name`` only by the create/update writes.",
+        "description": "A SqlAttribute with its owning Term and the SQL text behind it.\n\n``zones`` and ``supplement`` are resolved only by the single-attribute\nread; ``sql_id`` and ``database_name`` only by the create/update writes.\n``supplement`` is the Supplement whose digest wrote the attribute, until a\nperson certifies or edits it.",
         "properties": {
           "certified": {
             "anyOf": [
@@ -5210,6 +5232,16 @@
               }
             ],
             "title": "Sql Id"
+          },
+          "supplement": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SupplementRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "tags": {
             "anyOf": [
@@ -5986,8 +6018,12 @@
       },
       "SupplementNote": {
         "additionalProperties": true,
-        "description": "A note the digest of a Supplement put on a table or a column.\n\n``supplement_name`` is null once the Supplement is deleted and before the\nnext compile removes its notes. ``table_name`` is set on a Term's notes,\nwhich are on its tables.",
+        "description": "A note the digest of a Supplement put on a table or a column.\n\n``supplement_name`` is null once the Supplement is deleted and before the\nnext compile removes its notes. ``table_name`` is set on a Term's notes,\nwhich are on its tables. ``id`` is what removing the note names.",
         "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
           "supplement_id": {
             "title": "Supplement Id",
             "type": "string"
@@ -6020,10 +6056,37 @@
           }
         },
         "required": [
+          "id",
           "supplement_id",
           "text"
         ],
         "title": "SupplementNote",
+        "type": "object"
+      },
+      "SupplementRef": {
+        "additionalProperties": true,
+        "description": "The Supplement a SqlAttribute was drafted from; ``name`` is null once it is deleted.",
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "title": "SupplementRef",
         "type": "object"
       },
       "TableColumns": {
@@ -11614,7 +11677,7 @@
         ]
       },
       "get": {
-        "description": "One SqlAttribute by id, including its resolved zones.",
+        "description": "One SqlAttribute by id, including its resolved zones and the Supplement it came from.",
         "operationId": "get_sql_attribute_api_sql_attributes__attr_id__get",
         "parameters": [
           {
@@ -11817,6 +11880,119 @@
           }
         },
         "summary": "List Supplement Enrichments",
+        "tags": [
+          "supplements"
+        ]
+      }
+    },
+    "/api/supplements/notes": {
+      "get": {
+        "description": "Return the Supplements' notes on one catalog table or column.\n\nExactly one of *table_id* and *column_id* is given. A table's notes are\nthose on the table itself; the notes on its columns are on their pages.",
+        "operationId": "list_supplement_notes_api_supplements_notes_get",
+        "parameters": [
+          {
+            "description": "A table's own notes.",
+            "in": "query",
+            "name": "table_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "A table's own notes.",
+              "title": "Table Id"
+            }
+          },
+          {
+            "description": "A column's notes.",
+            "in": "query",
+            "name": "column_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "A column's notes.",
+              "title": "Column Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListResponse_SupplementNote_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Supplement Notes",
+        "tags": [
+          "supplements"
+        ]
+      }
+    },
+    "/api/supplements/notes/{note_id}": {
+      "delete": {
+        "description": "Remove one note from the table or column it is on.\n\nThe note stays removed until its Supplement's text changes and is\ndigested again. The Terms that embed the table's notes are re-embedded\nafter the answer. 404 when there is no such note.",
+        "operationId": "delete_supplement_note_api_supplements_notes__note_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "note_id",
+            "required": true,
+            "schema": {
+              "title": "Note Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DataResponse_IdRef_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Delete Supplement Note",
         "tags": [
           "supplements"
         ]

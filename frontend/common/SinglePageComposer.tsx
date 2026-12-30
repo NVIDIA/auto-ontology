@@ -33,7 +33,7 @@ import {
 	type ComposerRelatedTermsSection,
 	type ComposerDataTableSection,
 	type ComposerCertification,
-	type ComposerTextCardSection,
+	type TextCardItem,
 } from '@/types/composer-section';
 import { CertificationStatus } from '@/enums/certification';
 import { fieldStatus } from '@/lib/certification';
@@ -988,19 +988,76 @@ const ZonesSection = ({ section }: { section: ComposerZonesSection }) => {
 	);
 };
 
-const TextCardItems = ({
-	items,
-	className,
-}: {
-	items: NonNullable<ComposerTextCardSection['items']>;
-	className?: string;
-}) => (
+const TextCardItemRow = ({ item }: { item: TextCardItem }) => {
+	const [confirming, setConfirming] = useState(false);
+	const [removing, setRemoving] = useState(false);
+	const [error, setError] = useState<string | null>(null);
+	const { onRemove } = item;
+
+	const remove = async () => {
+		if (onRemove == null) return;
+		setRemoving(true);
+		const message = await onRemove();
+		setRemoving(false);
+		setConfirming(false);
+		setError(message);
+	};
+
+	return (
+		<li className="group flex flex-col gap-0.5">
+			<div className="flex items-center justify-between gap-2">
+				<span className="text-xs font-semibold text-secondary">{item.label}</span>
+				{onRemove != null && !confirming ? (
+					<button
+						type="button"
+						aria-label={`Remove note from ${item.label}`}
+						title="Remove note"
+						onClick={() => setConfirming(true)}
+						className="inline-flex h-6 w-6 items-center justify-center rounded text-secondary opacity-0 transition-opacity hover:bg-action-light-hover hover:text-error-text focus:opacity-100 group-hover:opacity-100"
+					>
+						<Icon name={IconName.Trash} className="h-4 w-4" />
+					</button>
+				) : null}
+			</div>
+			{item.href != null ? (
+				<Link href={item.href} className="text-action-text hover:underline">
+					{item.text}
+				</Link>
+			) : (
+				<p className="whitespace-pre-line text-body">{item.text}</p>
+			)}
+			{confirming ? (
+				<div className="mt-1 flex items-center gap-2">
+					<span className="text-xs text-secondary">Remove this note?</span>
+					<Button
+						theme={ButtonTheme.DangerSubtle}
+						size={Size.SMALL}
+						type="button"
+						disabled={removing}
+						onClick={() => void remove()}
+					>
+						{removing ? 'Removing…' : 'Remove'}
+					</Button>
+					<Button
+						theme={ButtonTheme.SecondaryClear}
+						size={Size.SMALL}
+						type="button"
+						disabled={removing}
+						onClick={() => setConfirming(false)}
+					>
+						Cancel
+					</Button>
+				</div>
+			) : null}
+			{error != null ? <p className="text-xs text-error-text">{error}</p> : null}
+		</li>
+	);
+};
+
+const TextCardItems = ({ items, className }: { items: TextCardItem[]; className?: string }) => (
 	<ul className={`flex flex-col gap-3 text-sm ${className ?? ''}`}>
 		{items.map((item, index) => (
-			<li key={index} className="flex flex-col gap-0.5">
-				<span className="text-xs font-semibold text-secondary">{item.label}</span>
-				<p className="whitespace-pre-line text-body">{item.text}</p>
-			</li>
+			<TextCardItemRow key={index} item={item} />
 		))}
 	</ul>
 );

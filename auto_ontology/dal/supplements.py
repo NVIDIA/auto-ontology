@@ -728,12 +728,14 @@ def _named(notes: list[dict[str, Any]]) -> list[dict[str, Any]]:
 def fetch_supplement_notes_of_term(term_id: str) -> list[dict[str, Any]]:
     """The table notes on the tables of the Term, as its page shows them.
 
-    Rows carry ``supplement_id``, ``supplement_name``, ``table_name`` and
-    ``text``, ordered by table. They are the notes :func:`fetch_notes_for_terms`
-    puts beside the Term's description wherever it is embedded.
+    Rows carry ``id``, ``supplement_id``, ``supplement_name``, ``table_name``
+    and ``text``, ordered by table. They are the notes
+    :func:`fetch_notes_for_terms` puts beside the Term's description wherever
+    it is embedded.
     """
     rows = store().query_read(
         select(
+            s.supplement_note.c.id,
             s.supplement_note.c.prompt_id.label("supplement_id"),
             s.catalog_table.c.name.label("table_name"),
             s.supplement_note.c.text,
@@ -754,7 +756,7 @@ def fetch_supplement_notes_of_columns(
 ) -> dict[str, list[dict[str, Any]]]:
     """The notes on *column_ids*, by column id, as an attribute's page shows them.
 
-    Each carries ``supplement_id``, ``supplement_name`` and ``text``.
+    Each carries ``id``, ``supplement_id``, ``supplement_name`` and ``text``.
     """
     ids = [str(column_id) for column_id in column_ids if column_id]
     if not ids:
@@ -762,6 +764,7 @@ def fetch_supplement_notes_of_columns(
     rows = store().query_read(
         select(
             s.supplement_note.c.column_id,
+            s.supplement_note.c.id,
             s.supplement_note.c.prompt_id.label("supplement_id"),
             s.supplement_note.c.text,
         )
@@ -773,6 +776,61 @@ def fetch_supplement_notes_of_columns(
         column_id = row.pop("column_id")
         notes[column_id].append(row)
     return dict(notes)
+
+
+def fetch_supplement_notes_of_table(table_id: str) -> list[dict[str, Any]]:
+    """The table notes on *table_id*, as its catalog page shows them.
+
+    Rows carry ``id``, ``supplement_id``, ``supplement_name`` and ``text``;
+    the notes on its columns are on their own pages.
+    """
+    rows = store().query_read(
+        select(
+            s.supplement_note.c.id,
+            s.supplement_note.c.prompt_id.label("supplement_id"),
+            s.supplement_note.c.text,
+        )
+        .where(
+            s.supplement_note.c.table_id == table_id,
+            s.supplement_note.c.column_id.is_(None),
+        )
+        .order_by(s.supplement_note.c.id)
+    )
+    return _named(rows)
+
+
+def delete_supplement_note(note_id: str) -> str | None:
+    """Delete one note; returns the id of the table it was on, or ``None`` when there was none.
+
+    The note stays deleted until its Supplement's text changes: only a new
+    digest of that text writes its notes again.
+    """
+    rows = store().query_write(
+        delete(s.supplement_note)
+        .where(s.supplement_note.c.id == note_id)
+        .returning(s.supplement_note.c.table_id)
+    )
+    return rows[0]["table_id"] if rows else None
+
+
+def fetch_supplement_of_sql_attribute(attribute_id: str) -> dict[str, Any] | None:
+    """The Supplement whose digest wrote the SqlAttribute, or ``None``.
+
+    Carries ``id`` and ``name``, ``None`` once the Supplement is deleted. A
+    SqlAttribute a person certified or edited is released from its Supplement
+    (:func:`unlink_curated_supplement_sql_attributes`) and so has none.
+    """
+    link = s.supplement_sql_attribute
+    rows = store().query_read(
+        select(link.c.prompt_id).where(link.c.attribute_id == attribute_id).limit(1)
+    )
+    if not rows:
+        return None
+    supplement_id = rows[0]["prompt_id"]
+    return {
+        "id": supplement_id,
+        "name": _supplement_names([supplement_id]).get(supplement_id),
+    }
 
 
 def fetch_supplement_enrichments() -> list[dict[str, Any]]:
