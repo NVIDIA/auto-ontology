@@ -129,3 +129,12 @@ def test_is_date_type(declared: str | None, expected: bool) -> None:
 def test_compact_months_at_year_end_keep_six_digit_format() -> None:
     assert infer_date_format(["202311", "202312"]) == "YYYYMM"
     assert infer_date_format(["20231101", "20231201"]) == "YYYYMMDD"
+
+
+def test_long_non_date_prose_disqualifies_column() -> None:
+    assert (
+        infer_date_format(
+            ["2012-08-24", "Order delayed due to supplier shortage in warehouse B"]
+        )
+        is None
+    )
