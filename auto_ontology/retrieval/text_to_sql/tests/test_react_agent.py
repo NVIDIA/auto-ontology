@@ -139,6 +139,22 @@ def test_a_replayable_answer_clears_an_earlier_snapshot_flag(
     )
 
 
+def test_a_clean_answer_clears_an_earlier_unresolved_flag(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    db_response = QueryResponse(result=['[{"total": 160.0}]'], sliced=False)
+    submission = Submission("SELECT SUM(amount) FROM orders", "160.", "", db_response)
+    monkeypatch.setattr(
+        agent_module, "run_episode", lambda *a, **k: _episode(submission, "submitted")
+    )
+    state = _state()
+    state["path_state"]["window_population_unresolved"] = True
+
+    result = agent_module.ReactSQLAgent().execute(state)
+
+    assert result["path_state"]["window_population_unresolved"] is False
+
+
 def test_synthesis_is_given_the_tables_and_analyses_of_the_episode(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
