@@ -73,7 +73,7 @@ from auto_ontology.dal.supplements import fetch_notes_for_tables
 from auto_ontology.dal.terms import fetch_semantic_coverage, fetch_term_table_pairs
 from auto_ontology.infra.feature_flags import is_flag_enabled
 from auto_ontology.retrieval.data_access.candidates import _get_candidates_information
-from auto_ontology.retrieval.text_to_sql.react import config, jsonb_render
+from auto_ontology.retrieval.text_to_sql.react import config, grounding, jsonb_render
 from auto_ontology.retrieval.text_to_sql.react.context import ToolContext
 from auto_ontology.retrieval.text_to_sql.react.siblings import sibling_lines
 from auto_ontology.semantic.supplement_notes import with_notes
@@ -372,6 +372,19 @@ def _resolve_tables(
     A term stands for the tables it represents, not the ones that merely
     reference it, and an attribute for the column that owns it.
     """
+    table_ids: list[str] = []
+    matched: dict[str, set[str]] = {}
+    for _hit, ids, column in _hit_targets(ctx, hits):
+        if ids and column:
+            matched.setdefault(ids[0], set()).add(column)
+        table_ids += [tid for tid in ids if tid not in table_ids]
+    return table_ids, matched
+
+
+def _hit_targets(
+    ctx: ToolContext, hits: list[dict]
+) -> list[tuple[dict, list[str], str | None]]:
+    """Each hit with the tables it stands for and the column it names, if one."""
     attr_ids = [str(h["id"]) for h in hits if h.get("label") == LABEL_COLUMN_ATTRIBUTE]
     attr_contexts = (
         fetch_attr_column_contexts(attr_ids, database_name=ctx.database_name)
@@ -390,26 +403,25 @@ def _resolve_tables(
             if len(tables) < _TERM_TABLE_LIMIT and str(pair["table_id"]) not in tables:
                 tables.append(str(pair["table_id"]))
 
-    table_ids: list[str] = []
-    matched: dict[str, set[str]] = {}
+    targets: list[tuple[dict, list[str], str | None]] = []
     for hit in hits:
         label = hit.get("label")
         hit_id = str(hit["id"])
+        column: str | None = None
         if label == Labels.TABLE:
             ids = [hit_id]
         elif label == LABEL_COLUMN_ATTRIBUTE:
             context = attr_contexts.get(hit_id) or {}
             ids = [str(context["table_id"])] if context.get("table_id") else []
-            if ids and context.get("col_name"):
-                matched.setdefault(ids[0], set()).add(context["col_name"])
+            column = context.get("col_name") or None
         elif label == LABEL_TERM:
             ids = term_tables.get(hit_id, [])
         else:
             ids = _hit_table_ids(hit)
-            if label == Labels.COLUMN and ids and hit.get("name"):
-                matched.setdefault(ids[0], set()).add(str(hit["name"]))
-        table_ids += [tid for tid in ids if tid not in table_ids]
-    return table_ids, matched
+            if label == Labels.COLUMN and hit.get("name"):
+                column = str(hit["name"])
+        targets.append((hit, ids, column))
+    return targets
 
 
 def _in_database(ctx: ToolContext, table: dict) -> bool:
@@ -1190,6 +1202,271 @@ def _missed_line(missed: list[str], unnamed: int) -> str:
     return ""
 
 
+#: A second column whose match scores within this factor of the best one makes
+#: a phrase ambiguous. Scores are distances: lower is closer.
+_AMBIGUOUS_MARGIN = 1.05
+
+_DEFINITION_LABELS = {LABEL_SQL_ATTRIBUTE, Labels.CUSTOM_ANALYSIS}
+
+
+class _GroundingBlock(NamedTuple):
+    rendered: grounding.Rendered
+    tables: set[tuple[str | None, str | None]]
+    join_keys: list[tuple[frozenset[str], list[dict]]]
+
+
+class _Option(NamedTuple):
+    candidate: grounding.Candidate
+    table_id: str
+    score: float | None
+    preferred: bool
+
+
+def _phrase_hits(
+    ctx: ToolContext, phrase: str
+) -> tuple[list[dict], set[tuple[str, str]]]:
+    """The hits for *phrase*, as ``retrieve`` searches a query, and which came by name."""
+    labels = resolve_kinds(None)
+    searched = ctx.quoted_names_searched
+    # The names the question quotes are searched on the model's own first
+    # call; grounding the question's phrases must not use that search up.
+    ctx.quoted_names_searched = True
+    try:
+        by_name = _name_hits(ctx, phrase, labels)
+    finally:
+        ctx.quoted_names_searched = searched
+    hits = _merge_hits(
+        _meaning_hits(ctx, phrase, labels),
+        _uncovered_physical_hits(ctx, phrase, labels),
+        by_name,
+    )
+    names = {(str(h.get("label")), str(h["id"])) for h in by_name if h.get("id")}
+    return hits, names
+
+
+def _match_source(
+    hit: dict, by_name: set[tuple[str, str]], phrase: str, column: str | None
+) -> str:
+    """What backs a hit: a certification, its name, its description, or similarity."""
+    if hit.get("certified"):
+        return "certified"
+    if (str(hit.get("label")), str(hit.get("id"))) not in by_name:
+        return "inferred"
+    names = grounding.normalized(f"{hit.get('name') or ''} {column or ''}")
+    words = grounding.normalized(phrase).split()
+    return "name" if all(word in names for word in words) else "description"
+
+
+def _score(hit: dict) -> float | None:
+    try:
+        return float(hit["score"]) if hit.get("score") is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _resolve_phrase(
+    phrase: grounding.QuestionPhrase,
+    targets: list[tuple[dict, list[str], str | None]],
+    tables: dict[str, dict],
+    by_name: set[tuple[str, str]],
+) -> tuple[grounding.Resolution, list[str]]:
+    """What a non-value phrase names, and the tables that holds, best first.
+
+    An entity names a table, so a term or table hit leads; any other phrase
+    names a column. A second column scoring nearly as well as the first is
+    kept beside it, and the phrase reads as ambiguous.
+    """
+    resolution = grounding.Resolution(phrase.phrase, phrase.role)
+    options: list[_Option] = []
+    for hit, ids, column in targets:
+        if hit.get("label") in _DEFINITION_LABELS:
+            block = _definition_block(hit)
+            if block and phrase.role in ("measure", "condition"):
+                if not resolution.definitions:
+                    resolution.definitions.append(" ".join(block.split()))
+            continue
+        for table_id in ids[:1]:
+            table = tables.get(table_id)
+            if table is None:
+                continue
+            column_name = None if phrase.role == "entity" else column
+            source = _match_source(hit, by_name, phrase.phrase, column)
+            options.append(
+                _Option(
+                    grounding.Candidate(
+                        grounding.qualified(table), column_name, None, source
+                    ),
+                    table_id,
+                    _score(hit),
+                    (column is None) == (phrase.role == "entity"),
+                )
+            )
+    if not options:
+        return resolution, []
+    ranked = [o for o in options if o.preferred] + [
+        o for o in options if not o.preferred
+    ]
+    best = ranked[0]
+    picked = [best]
+    for other in ranked[1:]:
+        if other.preferred != best.preferred:
+            break
+        same = (other.candidate.table, other.candidate.column) == (
+            best.candidate.table,
+            best.candidate.column,
+        )
+        if same:
+            continue
+        if (
+            best.score is not None
+            and other.score is not None
+            and other.score <= best.score * _AMBIGUOUS_MARGIN
+        ):
+            picked.append(other)
+        break
+    resolution.candidates = [o.candidate for o in picked]
+    return resolution, [o.table_id for o in picked]
+
+
+def _resolve_value(
+    ctx: ToolContext,
+    phrase: grounding.QuestionPhrase,
+    targets: list[tuple[dict, list[str], str | None]],
+    tables: dict[str, dict],
+    grounded: list[str],
+    by_name: set[tuple[str, str]],
+) -> tuple[grounding.Resolution, list[str]]:
+    """Where *phrase* is stored: the phrase's own tables first, then the rest grounded.
+
+    A value seldom matches its column by meaning -- "RESEARCH CENTER" is a
+    label, not a description -- so the tables the other phrases resolved to
+    are searched too, then any other table a phrase's search found. With no
+    stored value found, the column the phrase matched best is named, saying so.
+    """
+    own = [tid for _, ids, _ in targets for tid in ids[:1] if tid in tables]
+    order = list(dict.fromkeys(own + grounded + list(tables)))[
+        : config.max_tables_per_retrieve()
+    ]
+    candidates = grounding.catalog_values(phrase.phrase, [tables[t] for t in order])
+    if not candidates:
+        candidates = grounding.probe_values(
+            ctx, phrase.phrase, [tables[t] for t in order]
+        )
+    resolution = grounding.Resolution(phrase.phrase, phrase.role, candidates)
+    if candidates:
+        by_qualified = {grounding.qualified(tables[t]): t for t in order}
+        return resolution, [by_qualified[c.table] for c in candidates]
+    for hit, ids, column in targets:
+        if column and ids and ids[0] in tables:
+            source = _match_source(hit, by_name, phrase.phrase, column)
+            resolution.candidates = [
+                grounding.Candidate(
+                    grounding.qualified(tables[ids[0]]),
+                    column,
+                    None,
+                    source,
+                    "stored value not found",
+                )
+            ]
+            return resolution, [ids[0]]
+    return resolution, []
+
+
+def _ground(ctx: ToolContext) -> grounding.Grounding:
+    """Resolve the question's phrases against the catalog; once per episode."""
+    phrases = grounding.extract_phrases(ctx.prediction_llm, ctx.question)
+    if not phrases:
+        return grounding.Grounding()
+    searched = [(p, *_phrase_hits(ctx, p.phrase)) for p in phrases]
+    targets = [_hit_targets(ctx, hits) for _, hits, _ in searched]
+    ids = list(
+        dict.fromkeys(tid for found in targets for _, tids, _ in found for tid in tids)
+    )
+    tables = {
+        str(t["id"]): _without_flagged_columns(t)
+        for t in (fetch_tables_by_ids(ids) if ids else [])
+        if _in_database(ctx, t)
+    }
+    for table_id, notes in (
+        fetch_notes_for_tables(list(tables)) if tables else {}
+    ).items():
+        if str(table_id) in tables:
+            tables[str(table_id)] = _with_notes(tables[str(table_id)], notes)
+
+    resolutions: dict[int, grounding.Resolution] = {}
+    grounded: list[str] = []
+    for index, (phrase, _hits, by_name) in enumerate(searched):
+        if phrase.role == "value":
+            continue
+        resolutions[index], used = _resolve_phrase(
+            phrase, targets[index], tables, by_name
+        )
+        grounded += [t for t in used if t not in grounded]
+    for index, (phrase, _hits, by_name) in enumerate(searched):
+        if phrase.role != "value":
+            continue
+        resolutions[index], used = _resolve_value(
+            ctx, phrase, targets[index], tables, grounded, by_name
+        )
+        grounded += [t for t in used if t not in grounded]
+
+    grounded = grounded[: config.max_tables_per_retrieve()]
+    dialect = _dialect(ctx, ctx.database_name)
+    join_keys: list[tuple[frozenset[str], str, list[dict]]] = []
+    lines: set[str] = set()
+    pairs = [
+        (a, b)
+        for i, a in enumerate(grounded)
+        for b in grounded[i + 1 :]
+        if frozenset((a, b)) not in ctx.joined_pairs
+    ]
+    for a, b in pairs[:_JOIN_PAIRS_PER_CALL]:
+        anchor = _anchor_column_id(tables[a])
+        dest = _anchor_column_id(tables[b])
+        hops = find_join_path(anchor, dest) if anchor and dest else []
+        if not hops:
+            continue
+        line = " → ".join(_hop_text(h, dialect) for h in hops)
+        if line not in lines:
+            lines.add(line)
+            join_keys.append((frozenset((a, b)), line, hops))
+    return grounding.Grounding(
+        resolutions=[resolutions[i] for i in sorted(resolutions)],
+        tables=[
+            (tables[t].get("schema_name"), str(tables[t].get("name"))) for t in grounded
+        ],
+        join_keys=join_keys,
+        dialect=dialect,
+    )
+
+
+def _grounding_block(ctx: ToolContext, query: str) -> _GroundingBlock | None:
+    """The GROUNDING lines this ``retrieve`` call has not shown yet; ``None`` if none."""
+    if not (
+        config.grounding_enabled()
+        and ctx.calculation_answers
+        and (ctx.question or "").strip()
+    ):
+        return None
+    if ctx.grounding is None:
+        try:
+            ctx.grounding = _ground(ctx)
+        except Exception:  # noqa: BLE001 — grounding must not cost the search its result
+            logger.warning(
+                "ReAct grounding failed; retrieve goes on without it", exc_info=True
+            )
+            ctx.grounding = grounding.Grounding()
+    rendered = grounding.render(ctx.grounding, ctx.grounding_shown, query)
+    if not rendered.full:
+        return None
+    join_keys = [
+        (pair, hops)
+        for pair, line, hops in ctx.grounding.join_keys
+        if f"Join keys: {line}" in rendered.full_keys
+    ]
+    return _GroundingBlock(rendered, set(ctx.grounding.tables), join_keys)
+
+
 def retrieve(ctx: ToolContext, query: str, kinds: list[str] | None = None) -> str:
     """Search the ontology for *query* and render what was found."""
     query = (query or "").strip()
@@ -1267,9 +1544,19 @@ def retrieve(ctx: ToolContext, query: str, kinds: list[str] | None = None) -> st
         if (block := _definition_block(hit)) is not None:
             entry = (block, _tables_in_view(hit.get("sql")))
             (certified if hit.get("certified") else definitions).append(entry)
-    named: list[tuple[str, set[tuple[str | None, str | None]]]] = list(certified)
+    # The question's grounding leads everything: it is what the rest is for.
+    ground = _grounding_block(ctx, query)
+    named: list[tuple[str, set[tuple[str | None, str | None]]]] = (
+        [(ground.rendered.full, ground.tables)] if ground else []
+    )
+    named += certified
     named += [(new_blocks[str(t["id"])], own(t)) for t in new_tables]
-    join_routes = _join_lines(ctx, new_tables, table_ids)
+    grounded_pairs = {pair for pair, _ in ground.join_keys} if ground else set()
+    join_routes = [
+        route
+        for route in _join_lines(ctx, new_tables, table_ids)
+        if route.pair not in grounded_pairs
+    ]
     named += [(route.line, _hop_tables(route.hops)) for route in join_routes]
     sibling_warnings = (
         sibling_lines(
@@ -1313,13 +1600,30 @@ def retrieve(ctx: ToolContext, query: str, kinds: list[str] | None = None) -> st
         )
         for t in new_tables
     }
+    if ground and ground.rendered.short:
+        short_blocks[ground.rendered.full] = ground.rendered.short
+    quiet = {block for block, _ in earlier}
+    if ground:
+        quiet.add(ground.rendered.full)
     result, kept = _cap(
         [block for block, _ in named],
         short_blocks,
         block_names,
         past_limit,
-        quiet={block for block, _ in earlier},
+        quiet=quiet,
     )
+    if ground:
+        written = kept.get(ground.rendered.full)
+        if written == ground.rendered.full:
+            ctx.grounding_shown |= ground.rendered.full_keys
+            for pair, hops in ground.join_keys:
+                ctx.joined_pairs.add(pair)
+                ctx.deferred_join_pairs.pop(pair, None)
+                ctx.join_paths.append({"path": hops})
+                for schema, name in _hop_tables(hops):
+                    ctx.show_table(schema, name)
+        elif written:
+            ctx.grounding_shown |= ground.rendered.short_keys
     # Only a table shown in full counts as seen; one the limit cut or shortened
     # must come back in full when a later search finds it again.
     ctx.seen_tables.update(

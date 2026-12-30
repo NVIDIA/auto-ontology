@@ -245,6 +245,14 @@ class ToolContext:
     ``slack_memory`` is whether learning from Slack is on, so the Slack memory
     is read beside the chosen database. Its transcripts are still only the
     ones ``memory_owner`` may read: of the channels they are a member of.
+
+    ``grounding`` is what the question's phrases resolved to
+    (:mod:`.grounding`), built on the first ``retrieve`` under
+    :func:`config.grounding_enabled` and ``None`` until then;
+    ``grounding_shown`` holds its lines a ``retrieve`` result has already
+    printed. ``probes_left`` is how many more columns grounding may search
+    for a stored value (``None`` until the first search), and ``probed``
+    caches what each (phrase, column) search found.
     """
 
     connectors: list[SQLDatabase]
@@ -321,6 +329,10 @@ class ToolContext:
     cutoff_admits_nothing: str = ""
     cutoff_refused: tuple[str, ...] = ()
     note_within_cutoff: bool = False
+    grounding: Any = None
+    grounding_shown: set[str] = field(default_factory=set)
+    probes_left: int | None = None
+    probed: dict[tuple[str, str], list[str]] = field(default_factory=dict)
 
     @property
     def memory_scope(self) -> str | tuple[str, ...] | None:

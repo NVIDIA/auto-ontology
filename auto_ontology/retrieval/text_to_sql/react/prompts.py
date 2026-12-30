@@ -503,13 +503,41 @@ _ASK_LINES = (
 )
 
 
-def interactive_rules(can_ask: bool, lookups: tuple[str, ...] = ()) -> str:
-    """:data:`_INTERACTIVE_RULES` for the lookups and asking this episode offers."""
+_GROUNDING_ASK_LINE = (
+    "- Start from the GROUNDING lines retrieve opens with: a phrase marked "
+    "AMBIGUOUS or listed as Unresolved is what to ask about first, naming the "
+    "candidates it lists by what they mean.\n"
+)
+
+
+def interactive_rules(
+    can_ask: bool, lookups: tuple[str, ...] = (), grounding: bool = False
+) -> str:
+    """:data:`_INTERACTIVE_RULES` for the lookups and asking this episode offers.
+
+    *grounding* is whether ``retrieve`` opens with the question's GROUNDING
+    block, whose open phrases are then what a question should settle.
+    """
     lines = "".join(_LOOKUP_LINES[name] for name in LOOKUP_PURPOSES if name in lookups)
     lines += "- retrieve with purpose=sql for the tables and columns to query.\n"
-    return _INTERACTIVE_RULES.format(
-        lookups=lines, ask_lines=_ASK_LINES if can_ask else ""
-    )
+    ask_lines = _ASK_LINES if can_ask else ""
+    if can_ask and grounding:
+        ask_lines = _GROUNDING_ASK_LINE + ask_lines
+    return _INTERACTIVE_RULES.format(lookups=lines, ask_lines=ask_lines)
+
+
+GROUNDING_RULES = """\
+GROUNDING
+retrieve opens with a GROUNDING block: what each phrase of the question \
+resolved to in this database, each marked with what backs it. It is a starting \
+point, not an answer:
+- certified, name and sample values lines are reliable; check an inferred, \
+description or probe line against the table it names before relying on it.
+- A phrase marked AMBIGUOUS has more than one candidate; settle which one the \
+question means with retrieve or run_sql before using either.
+- An Unresolved phrase matched nothing; search for it in other words, or look \
+its values up, rather than guessing a column or a literal.
+- Copy a stored value's spelling exactly as GROUNDING shows it."""
 
 
 USER_TEMPLATE = """\

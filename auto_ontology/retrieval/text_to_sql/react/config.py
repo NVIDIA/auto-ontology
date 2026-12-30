@@ -165,6 +165,37 @@ def sibling_count_timeout_s() -> int:
     return _int_env("TEXT_TO_SQL_REACT_SIBLING_COUNT_TIMEOUT_S", 5)
 
 
+def grounding_enabled() -> bool:
+    """Whether ``retrieve`` opens with what the question's phrases map to.
+
+    Off by default. ``TEXT_TO_SQL_REACT_GROUNDING=true`` reads the question's
+    phrases with one model call per episode and shows, before the tables, the
+    column, stored value or definition each one resolved to, and the ones
+    that resolved to nothing or to more than one candidate.
+    """
+    return _bool_env("TEXT_TO_SQL_REACT_GROUNDING", False)
+
+
+def grounding_probe_enabled() -> bool:
+    """Whether grounding looks a value phrase up in the data itself.
+
+    Off by default. ``TEXT_TO_SQL_REACT_GROUNDING_PROBE=true`` lets a value
+    phrase that no profiled sample matched be searched for in the candidate
+    tables' text columns. Takes effect only under :func:`grounding_enabled`.
+    """
+    return grounding_enabled() and _bool_env("TEXT_TO_SQL_REACT_GROUNDING_PROBE", False)
+
+
+def max_grounding_probe_columns() -> int:
+    """Columns grounding may search for stored values, per episode."""
+    return _int_env("TEXT_TO_SQL_REACT_MAX_GROUNDING_PROBE_COLUMNS", 8)
+
+
+def grounding_probe_timeout_s() -> int:
+    """Seconds one grounding value lookup may run before it is dropped."""
+    return _int_env("TEXT_TO_SQL_REACT_GROUNDING_PROBE_TIMEOUT_S", 5)
+
+
 def submit_tool_enabled() -> bool:
     """Whether the model answers SQL with a separate ``submit`` tool.
 

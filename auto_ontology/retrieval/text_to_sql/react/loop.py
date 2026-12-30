@@ -799,8 +799,13 @@ def run_episode(
     can_ask = ctx.ask_user is not None and (
         ctx.submit_sql is not None or config.ask_user_enabled()
     )
+    grounded = bool(writes_sql) and config.grounding_enabled()
+    if grounded:
+        system_prompt = f"{system_prompt}\n\n{prompts.GROUNDING_RULES}"
     if ctx.submit_sql is not None and writes_sql:
-        rules = prompts.interactive_rules(can_ask=can_ask, lookups=_lookups(ctx))
+        rules = prompts.interactive_rules(
+            can_ask=can_ask, lookups=_lookups(ctx), grounding=grounded
+        )
         system_prompt = f"{system_prompt}\n\n{rules}"
     # Anchored, a phrase's stored spelling is already in the message; a column's
     # sample values beside it would only compete with it as the value to filter on.

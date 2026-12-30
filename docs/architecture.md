@@ -333,6 +333,10 @@ The ReAct agent doesn't ask clarifying questions.
 | `TEXT_TO_SQL_REACT_MAX_SIBLING_COUNTS` | 4 | Row counts one `retrieve` runs for near-copy tables |
 | `TEXT_TO_SQL_REACT_SIBLING_COUNT_TIMEOUT_S` | 5 | Seconds one of those row counts may run |
 | `TEXT_TO_SQL_REACT_SIBLINGS` | on | `false` stops `retrieve` from showing near-copy tables and their row counts |
+| `TEXT_TO_SQL_REACT_GROUNDING` | off | `true` makes `retrieve` open with a GROUNDING block: the question's phrases (read by one model call per episode) and the column, stored value or definition each resolved to, the join keys between those tables, and the phrases that were ambiguous or unresolved |
+| `TEXT_TO_SQL_REACT_GROUNDING_PROBE` | off | With grounding on, `true` searches the candidate tables' text columns for a value phrase no profiled sample matched |
+| `TEXT_TO_SQL_REACT_MAX_GROUNDING_PROBE_COLUMNS` | 8 | Columns those value searches may read per question |
+| `TEXT_TO_SQL_REACT_GROUNDING_PROBE_TIMEOUT_S` | 5 | Seconds one of those value searches may run |
 | `TEXT_TO_SQL_REACT_CLIP_CATALOG` | on | `retrieve` clips descriptions to `TEXT_TO_SQL_REACT_MAX_DESCRIPTION_CHARS` characters (160 by default), definition SQL to 500 and sample values to 5; `false` shows them whole |
 | `TEXT_TO_SQL_REACT_MAX_DESCRIPTION_CHARS` | 160 | Characters of one description in `retrieve` |
 | `TEXT_TO_SQL_REACT_MAX_INFORMATION_DESCRIPTION_CHARS` | 200 | Characters of one description in `retrieve(purpose="information")`; sample values there stay at 200 |
