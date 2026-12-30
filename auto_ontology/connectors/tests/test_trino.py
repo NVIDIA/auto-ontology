@@ -553,7 +553,7 @@ def test_trino_reingest_preserves_curated_descriptions(
     from auto_ontology.catalog.tests.catalog_inspector import wipe
     from auto_ontology.dal.session import store
 
-    def read():
+    def read() -> dict[str, Any]:
         return store().query_read(
             """SELECT t.id AS tid, c.id AS cid, t.description AS td, c.description AS cd
                FROM catalog_column c JOIN catalog_table t ON t.id = c.table_id
