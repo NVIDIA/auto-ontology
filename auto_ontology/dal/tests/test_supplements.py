@@ -542,6 +542,10 @@ def test_enrichments_name_the_pages_each_supplement_enriched(
     )
     unlinked = sql_attributes(f"supp_enrich_{uuid.uuid4().hex}")
     pid, quiet = _supplement("Tiers: High is paid."), _supplement("Quiet: nothing")
+    emptied = _supplement(
+        "Emptied: its notes were removed",
+        '{"gfn": {"digested_at": "2026-12-30T00:00:00+00:00", "result": {}}}',
+    )
     sup.replace_supplement_notes(
         pid,
         [table],
@@ -556,6 +560,14 @@ def test_enrichments_name_the_pages_each_supplement_enriched(
     enrichments = {e["supplement_id"]: e for e in sup.fetch_supplement_enrichments()}
 
     assert quiet not in enrichments
+    assert enrichments[emptied] == {
+        "supplement_id": emptied,
+        "terms": [],
+        "column_attributes": [],
+        "sql_attributes": [],
+        "tables": [],
+        "columns": [],
+    }
     mine = enrichments[pid]
     assert mine["terms"] == [{"id": term, "name": f"{world.prefix}-Seats"}]
     assert mine["column_attributes"] == [

@@ -18,13 +18,38 @@ const countLabel = (count: number): string => `${count} ${count === 1 ? 'page' :
  * The pages a Supplement's digest enriched, behind a button on its row.
  *
  * A panel rather than a tooltip because it holds links, which a tooltip cannot
- * be relied on to keep open long enough to reach. Nothing is shown for a
- * Supplement no compile has digested into the layer.
+ * be relied on to keep open long enough to reach. With no pages, the row says
+ * whether a compile digested the Supplement: if so, it added nothing, or a
+ * person removed all it added.
  */
-export const SupplementLinks = ({ name, groups }: { name: string; groups: EnrichmentGroup[] }) => {
+export const SupplementLinks = ({
+	name,
+	groups,
+	digested,
+}: {
+	name: string;
+	groups: EnrichmentGroup[];
+	/** Undefined while that is not known. */
+	digested: boolean | undefined;
+}) => {
 	const count = groups.reduce((sum, group) => sum + group.links.length, 0);
 	if (count === 0) {
-		return <span className="text-sm text-secondary">—</span>;
+		if (digested == null) return <span className="text-sm text-secondary">—</span>;
+		return digested ? (
+			<span
+				className="text-sm text-secondary"
+				title="Digested, but nothing it added is left: it added nothing, or its notes were removed"
+			>
+				No pages
+			</span>
+		) : (
+			<span
+				className="text-sm text-secondary"
+				title="No semantic compile has digested this text yet"
+			>
+				Not digested yet
+			</span>
+		);
 	}
 	return (
 		<Popover

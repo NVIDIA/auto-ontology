@@ -833,11 +833,31 @@ def fetch_supplement_of_sql_attribute(attribute_id: str) -> dict[str, Any] | Non
     }
 
 
+def _digested_supplement_ids() -> list[str]:
+    """The Supplements some database digested in their current text."""
+    try:
+        rows = store().query_read(
+            select(cast(_SUPPLEMENTS.c.id, Text).label("id"), _SUPPLEMENTS.c.digests)
+        )
+    except ProgrammingError:
+        return []
+    return [
+        row["id"]
+        for row in rows
+        if any(
+            isinstance(entry, dict) and "digested_at" in entry
+            for entry in (row["digests"] or {}).values()
+        )
+    ]
+
+
 def fetch_supplement_enrichments() -> list[dict[str, Any]]:
     """What each Supplement's digest added to the layer, for links to those pages.
 
-    One row per Supplement with notes or SQL attributes, carrying
-    ``supplement_id`` and, each ordered by name:
+    One row per Supplement with notes or SQL attributes, or digested in its
+    current text — whose lists are empty when the digest added nothing or a
+    person removed all it added — carrying ``supplement_id`` and, each ordered
+    by name:
 
     - ``tables`` and ``columns`` it noted, with the catalog ids their pages
       are addressed by (``database_id``, ``schema_id``, and ``table_id`` and
@@ -951,6 +971,9 @@ def fetch_supplement_enrichments() -> list[dict[str, Any]]:
             "name": row["name"],
             "term_id": row["term_id"],
         }
+
+    for supplement_id in _digested_supplement_ids():
+        found.setdefault(supplement_id, defaultdict(dict))
 
     def by_name(items: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
         return sorted(items.values(), key=lambda item: (item["name"] or "", item["id"]))

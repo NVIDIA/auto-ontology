@@ -90,7 +90,10 @@ const group = (
 	return links.length > 0 ? [{ title, links }] : [];
 };
 
-/** The pages a Supplement's digest enriched, grouped by kind; empty groups are left out. */
+/**
+ * The pages a Supplement's digest enriched, grouped by kind; empty groups are
+ * left out. A digested Supplement with nothing left has an enrichment and no groups.
+ */
 export const enrichmentLinks = (enrichment: SupplementEnrichment | undefined): EnrichmentGroup[] =>
 	enrichment == null
 		? []

@@ -11865,7 +11865,7 @@
     },
     "/api/supplements/enrichments": {
       "get": {
-        "description": "Return, per digested Supplement, the pages its digest enriched.\n\nA Supplement appears once its digest left a note or wrote a SQL attribute\nin some database; the lists name the Terms, ColumnAttributes and\nSqlAttributes that show or are that output, and the catalog tables and\ncolumns it noted, with the ids each page is addressed by.",
+        "description": "Return, per digested Supplement, the pages its digest enriched.\n\nA Supplement appears once some database digested it, with empty lists\nwhen nothing it added is left, or while a note or SQL attribute of an\nearlier digest remains; the lists name the Terms, ColumnAttributes and\nSqlAttributes that show or are that output, and the catalog tables and\ncolumns it noted, with the ids each page is addressed by.",
         "operationId": "list_supplement_enrichments_api_supplements_enrichments_get",
         "responses": {
           "200": {

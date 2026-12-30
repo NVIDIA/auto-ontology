@@ -49,7 +49,8 @@ type CustomPromptsSectionProps = {
 const acronymColumns = (
 	onEdit: (a: Acronym) => void,
 	onDelete: (a: Acronym) => void,
-	enrichments: Map<string, SupplementEnrichment>,
+	/** Null until they are read, or when they cannot be. */
+	enrichments: Map<string, SupplementEnrichment> | null,
 ): TableColumn<Acronym>[] => [
 	{
 		key: 'name',
@@ -71,7 +72,8 @@ const acronymColumns = (
 		cell: (acronym) => (
 			<SupplementLinks
 				name={acronym.name}
-				groups={enrichmentLinks(enrichments.get(acronym.id))}
+				groups={enrichmentLinks(enrichments?.get(acronym.id))}
+				digested={enrichments?.has(acronym.id)}
 			/>
 		),
 	},
@@ -134,7 +136,8 @@ const AcronymsSection = ({ onLoaded }: { onLoaded: () => void }) => {
 		queryFn: supplementsApi.getEnrichments,
 	});
 	const enrichmentsById = useMemo(
-		() => new Map((enrichments?.data ?? []).map((e) => [e.supplement_id, e])),
+		() =>
+			enrichments == null ? null : new Map(enrichments.data.map((e) => [e.supplement_id, e])),
 		[enrichments],
 	);
 

@@ -28,8 +28,9 @@ router = APIRouter()
 def list_supplement_enrichments() -> dict:
     """Return, per digested Supplement, the pages its digest enriched.
 
-    A Supplement appears once its digest left a note or wrote a SQL attribute
-    in some database; the lists name the Terms, ColumnAttributes and
+    A Supplement appears once some database digested it, with empty lists
+    when nothing it added is left, or while a note or SQL attribute of an
+    earlier digest remains; the lists name the Terms, ColumnAttributes and
     SqlAttributes that show or are that output, and the catalog tables and
     columns it noted, with the ids each page is addressed by.
     """
