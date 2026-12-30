@@ -580,7 +580,8 @@ def fetch_notes_for_terms(term_ids: Iterable[str]) -> dict[str, list[dict[str, A
     """The table notes on the tables of *term_ids*, by Term id.
 
     Each note carries ``column_id`` and ``column_name`` (both ``None``) and
-    ``text``. A Term on several tables has the notes of each.
+    ``text``. A Term on several tables has the notes of each, but not one a
+    person removed from the Term's page.
     """
     ids = [str(term_id) for term_id in term_ids if term_id]
     if not ids:
@@ -597,6 +598,7 @@ def fetch_notes_for_terms(term_ids: Iterable[str]) -> dict[str, list[dict[str, A
         .where(
             s.table__term.c.term_id.in_(ids),
             s.supplement_note.c.column_id.is_(None),
+            _shown_on(s.table__term.c.term_id),
         )
         .order_by(s.table__term.c.term_id, s.supplement_note.c.id)
     )
@@ -725,13 +727,26 @@ def _named(notes: list[dict[str, Any]]) -> list[dict[str, Any]]:
     ]
 
 
+def _shown_on(page_id: Any) -> Any:
+    """The notes not removed from the page of *page_id* (a column or a literal)."""
+    hidden = s.supplement_note_hidden
+    return not_(
+        select(hidden.c.note_id)
+        .where(
+            hidden.c.note_id == s.supplement_note.c.id,
+            hidden.c.page_id == page_id,
+        )
+        .exists()
+    )
+
+
 def fetch_supplement_notes_of_term(term_id: str) -> list[dict[str, Any]]:
     """The table notes on the tables of the Term, as its page shows them.
 
     Rows carry ``id``, ``supplement_id``, ``supplement_name``, ``table_name``
-    and ``text``, ordered by table. They are the notes
-    :func:`fetch_notes_for_terms` puts beside the Term's description wherever
-    it is embedded.
+    and ``text``, ordered by table; a note removed from the Term's page is
+    left out. They are the notes :func:`fetch_notes_for_terms` puts beside
+    the Term's description wherever it is embedded.
     """
     rows = store().query_read(
         select(
@@ -745,21 +760,24 @@ def fetch_supplement_notes_of_term(term_id: str) -> list[dict[str, Any]]:
         .where(
             s.table__term.c.term_id == term_id,
             s.supplement_note.c.column_id.is_(None),
+            _shown_on(literal(term_id, Text)),
         )
         .order_by(s.catalog_table.c.name, s.supplement_note.c.id)
     )
     return _named(rows)
 
 
-def fetch_supplement_notes_of_columns(
-    column_ids: Iterable[str],
+def fetch_supplement_notes_of_attributes(
+    attribute_columns: dict[str, str | None],
 ) -> dict[str, list[dict[str, Any]]]:
-    """The notes on *column_ids*, by column id, as an attribute's page shows them.
+    """The notes on each attribute's column, by attribute id, as its page shows them.
 
-    Each carries ``id``, ``supplement_id``, ``supplement_name`` and ``text``.
+    *attribute_columns* maps a ColumnAttribute's id to its primary column's.
+    Each note carries ``id``, ``supplement_id``, ``supplement_name`` and
+    ``text``; a note removed from the attribute's page is left out.
     """
-    ids = [str(column_id) for column_id in column_ids if column_id]
-    if not ids:
+    column_ids = {c for c in attribute_columns.values() if c}
+    if not column_ids:
         return {}
     rows = store().query_read(
         select(
@@ -768,21 +786,29 @@ def fetch_supplement_notes_of_columns(
             s.supplement_note.c.prompt_id.label("supplement_id"),
             s.supplement_note.c.text,
         )
-        .where(s.supplement_note.c.column_id.in_(ids))
+        .where(s.supplement_note.c.column_id.in_(column_ids))
         .order_by(s.supplement_note.c.column_id, s.supplement_note.c.id)
     )
-    notes: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    hidden = _hidden_pages(row["id"] for row in rows)
+    by_column: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for row in _named(rows):
-        column_id = row.pop("column_id")
-        notes[column_id].append(row)
-    return dict(notes)
+        by_column[row.pop("column_id")].append(row)
+    notes = {
+        attribute_id: [
+            note
+            for note in by_column.get(column_id or "", [])
+            if attribute_id not in hidden.get(note["id"], set())
+        ]
+        for attribute_id, column_id in attribute_columns.items()
+    }
+    return {attribute_id: found for attribute_id, found in notes.items() if found}
 
 
-def fetch_supplement_notes_of_table(table_id: str) -> list[dict[str, Any]]:
-    """The table notes on *table_id*, as its catalog page shows them.
+def fetch_supplement_notes_of_column(column_id: str) -> list[dict[str, Any]]:
+    """The notes on *column_id*, as its catalog page shows them.
 
     Rows carry ``id``, ``supplement_id``, ``supplement_name`` and ``text``;
-    the notes on its columns are on their own pages.
+    a note removed from the column's page is left out.
     """
     rows = store().query_read(
         select(
@@ -791,20 +817,125 @@ def fetch_supplement_notes_of_table(table_id: str) -> list[dict[str, Any]]:
             s.supplement_note.c.text,
         )
         .where(
-            s.supplement_note.c.table_id == table_id,
-            s.supplement_note.c.column_id.is_(None),
+            s.supplement_note.c.column_id == column_id,
+            _shown_on(literal(column_id, Text)),
         )
         .order_by(s.supplement_note.c.id)
     )
     return _named(rows)
 
 
-def delete_supplement_note(note_id: str) -> str | None:
-    """Delete one note; returns the id of the table it was on, or ``None`` when there was none.
+def fetch_supplement_notes_of_table(table_id: str) -> list[dict[str, Any]]:
+    """The notes on *table_id* and its columns, as its catalog page shows them.
 
-    The note stays deleted until its Supplement's text changes: only a new
-    digest of that text writes its notes again.
+    Rows carry ``id``, ``supplement_id``, ``supplement_name``,
+    ``column_name`` (``None`` for a note on the table itself) and ``text``;
+    the table's own notes come first, then its columns' in column order. A
+    note removed from the table's page is left out.
     """
+    rows = store().query_read(
+        select(
+            s.supplement_note.c.id,
+            s.supplement_note.c.prompt_id.label("supplement_id"),
+            s.catalog_column.c.name.label("column_name"),
+            s.supplement_note.c.text,
+        )
+        .select_from(
+            s.supplement_note.outerjoin(
+                s.catalog_column,
+                s.catalog_column.c.id == s.supplement_note.c.column_id,
+            )
+        )
+        .where(
+            s.supplement_note.c.table_id == table_id,
+            _shown_on(literal(table_id, Text)),
+        )
+        .order_by(
+            s.supplement_note.c.column_id.is_not(None),
+            s.catalog_column.c.ordinal_position,
+            s.supplement_note.c.id,
+        )
+    )
+    return _named(rows)
+
+
+def _hidden_pages(note_ids: Iterable[str]) -> dict[str, set[str]]:
+    """``{note_id: page ids}`` of the pages each of *note_ids* was removed from."""
+    ids = list(set(note_ids))
+    if not ids:
+        return {}
+    hidden: dict[str, set[str]] = defaultdict(set)
+    for row in store().query_read(
+        select(
+            s.supplement_note_hidden.c.note_id, s.supplement_note_hidden.c.page_id
+        ).where(s.supplement_note_hidden.c.note_id.in_(ids))
+    ):
+        hidden[row["note_id"]].add(row["page_id"])
+    return dict(hidden)
+
+
+def _note_pages(table_id: str, column_id: str | None) -> set[str]:
+    """The pages a note shows on, by the id of the node each shows.
+
+    A table note: its table's and those of the table's Terms. A column note:
+    its table's, its column's and those of the column's ColumnAttributes that
+    belong to a Term, the only ones with a page.
+    """
+    if column_id is None:
+        rows = store().query_read(
+            select(s.table__term.c.term_id.label("id")).where(
+                s.table__term.c.table_id == table_id
+            )
+        )
+        return {table_id} | {row["id"] for row in rows}
+    rows = store().query_read(
+        select(s.column__has_attribute.c.attribute_id.label("id"))
+        .join(
+            s.column_attribute__term,
+            s.column_attribute__term.c.attribute_id
+            == s.column__has_attribute.c.attribute_id,
+        )
+        .where(s.column__has_attribute.c.column_id == column_id)
+    )
+    return {table_id, column_id} | {row["id"] for row in rows}
+
+
+def hide_supplement_note(note_id: str, page_id: str) -> dict[str, Any] | None:
+    """Remove a note from the page of *page_id*, leaving it on its other pages.
+
+    Removed from the last of its pages, the note is deleted. Returns
+    ``table_id`` (the table it is on) and ``deleted``, or ``None`` when there
+    is no such note. Raises ``ValueError`` when the note does not show on
+    that page. Either way it stays removed until its Supplement's text
+    changes: only a new digest of that text writes its notes again.
+    """
+    with write_transaction():
+        rows = store().query_write(
+            select(s.supplement_note.c.table_id, s.supplement_note.c.column_id)
+            .where(s.supplement_note.c.id == note_id)
+            .with_for_update()
+        )
+        if not rows:
+            return None
+        table_id, column_id = rows[0]["table_id"], rows[0]["column_id"]
+        pages = _note_pages(table_id, column_id)
+        if page_id not in pages:
+            raise ValueError(f"Note {note_id!r} does not show on page {page_id!r}")
+        hidden = _hidden_pages([note_id]).get(note_id, set())
+        if pages <= hidden | {page_id}:
+            delete_supplement_note(note_id)
+            return {"table_id": table_id, "deleted": True}
+        if page_id not in hidden:
+            store().query_write(
+                insert(s.supplement_note_hidden).values(
+                    note_id=note_id, page_id=page_id
+                )
+            )
+    return {"table_id": table_id, "deleted": False}
+
+
+def delete_supplement_note(note_id: str) -> str | None:
+    """Delete one note; returns the id of the table it was on, or ``None`` when there was none."""
     rows = store().query_write(
         delete(s.supplement_note)
         .where(s.supplement_note.c.id == note_id)
@@ -861,17 +992,20 @@ def fetch_supplement_enrichments() -> list[dict[str, Any]]:
 
     - ``tables`` and ``columns`` it noted, with the catalog ids their pages
       are addressed by (``database_id``, ``schema_id``, and ``table_id`` and
-      ``table_name`` for a column);
+      ``table_name`` for a column); a table's page shows its columns' notes
+      too;
     - ``terms``: the Terms of the tables it gave a table note, whose pages
       show that note;
     - ``column_attributes``: those of the columns it noted, whose pages show
       the note, with their ``term_id``;
     - ``sql_attributes``: those its digests wrote, with their ``term_id``.
 
-    An attribute that belongs to no Term has no page and is left out.
+    An attribute that belongs to no Term has no page and is left out, and so
+    is a page a person removed the note from.
     """
     note_rows = store().query_read(
         select(
+            s.supplement_note.c.id,
             s.supplement_note.c.prompt_id.label("supplement_id"),
             s.supplement_note.c.table_id,
             s.catalog_table.c.name.label("table_name"),
@@ -940,31 +1074,38 @@ def fetch_supplement_enrichments() -> list[dict[str, Any]]:
         )
     )
 
+    hidden = _hidden_pages(row["id"] for row in note_rows)
+
     found: dict[str, dict[str, dict[str, dict[str, Any]]]] = defaultdict(
         lambda: defaultdict(dict)
     )
     for row in note_rows:
         kinds = found[row["supplement_id"]]
-        kinds["tables"][row["table_id"]] = {
-            "id": row["table_id"],
-            "name": row["table_name"],
-            "schema_id": row["schema_id"],
-            "database_id": row["database_id"],
-        }
+        removed_from = hidden.get(row["id"], set())
+        if row["table_id"] not in removed_from:
+            kinds["tables"][row["table_id"]] = {
+                "id": row["table_id"],
+                "name": row["table_name"],
+                "schema_id": row["schema_id"],
+                "database_id": row["database_id"],
+            }
         if row["column_id"] is None:
             for term in terms_of_table[row["table_id"]]:
-                kinds["terms"][term["id"]] = term
+                if term["id"] not in removed_from:
+                    kinds["terms"][term["id"]] = term
             continue
-        kinds["columns"][row["column_id"]] = {
-            "id": row["column_id"],
-            "name": row["column_name"],
-            "table_id": row["table_id"],
-            "table_name": row["table_name"],
-            "schema_id": row["schema_id"],
-            "database_id": row["database_id"],
-        }
+        if row["column_id"] not in removed_from:
+            kinds["columns"][row["column_id"]] = {
+                "id": row["column_id"],
+                "name": row["column_name"],
+                "table_id": row["table_id"],
+                "table_name": row["table_name"],
+                "schema_id": row["schema_id"],
+                "database_id": row["database_id"],
+            }
         for attribute in attributes_of_column[row["column_id"]]:
-            kinds["column_attributes"][attribute["id"]] = attribute
+            if attribute["id"] not in removed_from:
+                kinds["column_attributes"][attribute["id"]] = attribute
     for row in sql_rows:
         found[row["supplement_id"]]["sql_attributes"][row["id"]] = {
             "id": row["id"],

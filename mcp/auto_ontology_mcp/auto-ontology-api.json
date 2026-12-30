@@ -8236,6 +8236,17 @@
               "title": "Note Id",
               "type": "string"
             }
+          },
+          {
+            "description": "The node whose page the note is removed from: its table, or one of the table's Terms for a table note, or its column or one of the column's ColumnAttributes for a column note.",
+            "in": "query",
+            "name": "page_id",
+            "required": true,
+            "schema": {
+              "description": "The node whose page the note is removed from: its table, or one of the table's Terms for a table note, or its column or one of the column's ColumnAttributes for a column note.",
+              "title": "Page Id",
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -15568,8 +15579,19 @@
       },
       "SupplementNote": {
         "additionalProperties": true,
-        "description": "A note the digest of a Supplement put on a table or a column.\n\n``supplement_name`` is null once the Supplement is deleted and before the\nnext compile removes its notes. ``table_name`` is set on a Term's notes,\nwhich are on its tables. ``id`` is what removing the note names.",
+        "description": "A note the digest of a Supplement put on a table or a column.\n\n``supplement_name`` is null once the Supplement is deleted and before the\nnext compile removes its notes. ``table_name`` is set on a Term's notes,\nwhich are on its tables, and ``column_name`` on a table's notes that are\non one of its columns. ``id`` is what removing the note names.",
         "properties": {
+          "column_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Column Name"
+          },
           "id": {
             "title": "Id",
             "type": "string"

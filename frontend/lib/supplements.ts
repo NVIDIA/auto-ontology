@@ -28,15 +28,16 @@ export const supplementEdit = (
 
 /**
  * The notes as a "Notes from Supplements" card shows them: each headed by its
- * Supplement, and by the table it is on when it is a Term's note. With
- * *remove*, each offers to be removed by id.
+ * Supplement, and by the table it is on when it is a Term's note, or the
+ * column when it is a table's note on one of its columns. With *remove*, each
+ * offers to be removed by id.
  */
 export const supplementNoteItems = (
 	notes: SupplementNote[],
 	remove?: (noteId: string) => Promise<string | null>,
 ): TextCardItem[] =>
 	notes.map((note) => ({
-		label: [note.supplement_name ?? 'Deleted Supplement', note.table_name]
+		label: [note.supplement_name ?? 'Deleted Supplement', note.table_name, note.column_name]
 			.filter(Boolean)
 			.join(' · '),
 		text: note.text,

@@ -668,13 +668,15 @@ class SupplementNote(ApiModel):
 
     ``supplement_name`` is null once the Supplement is deleted and before the
     next compile removes its notes. ``table_name`` is set on a Term's notes,
-    which are on its tables. ``id`` is what removing the note names.
+    which are on its tables, and ``column_name`` on a table's notes that are
+    on one of its columns. ``id`` is what removing the note names.
     """
 
     id: str
     supplement_id: str
     supplement_name: str | None = None
     table_name: str | None = None
+    column_name: str | None = None
     text: str
 
 

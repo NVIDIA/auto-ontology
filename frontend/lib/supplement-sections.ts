@@ -9,14 +9,15 @@ import type { ComposerTextCardSection } from '@/types/composer-section';
 import type { SupplementNote } from '@/types/terms';
 
 /**
- * Removes a note, then *reload*s the page that showed it. Resolves to the
- * error message, or null once removed.
+ * Removes a note from the page of *pageId* — the table, column, Term or
+ * ColumnAttribute it shows — then *reload*s that page; the note stays on its
+ * other pages. Resolves to the error message, or null once removed.
  */
 export const removeSupplementNote =
-	(reload: () => void) =>
+	(pageId: string, reload: () => void) =>
 	async (noteId: string): Promise<string | null> => {
 		try {
-			await supplementsApi.removeNote(noteId);
+			await supplementsApi.removeNote(noteId, pageId);
 		} catch (error) {
 			return error instanceof Error && error.message.includes('403')
 				? 'You may not remove notes from Supplements.'

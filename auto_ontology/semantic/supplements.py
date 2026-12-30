@@ -67,7 +67,6 @@ from auto_ontology.dal.sql_attributes import delete_sql_attribute_node
 from auto_ontology.dal.supplements import (
     clear_supplement_digest,
     delete_orphan_supplement_notes,
-    delete_supplement_note,
     fetch_attribute_terms,
     fetch_curated_attributes_of_columns,
     fetch_digested_supplements_with_missing_tables,
@@ -77,6 +76,7 @@ from auto_ontology.dal.supplements import (
     fetch_supplement_sql_attributes,
     fetch_table_terms,
     fetch_undigested_supplements,
+    hide_supplement_note,
     link_supplement_sql_attribute,
     lock_uncurated_sql_attribute,
     mark_supplement_digested,
@@ -455,16 +455,23 @@ def remove_stale_supplements(database_name: str) -> None:
     )
 
 
-def remove_supplement_note(note_id: str) -> str | None:
-    """Delete a note a person rejected; returns the id of its table, or ``None`` when it was gone.
+def remove_supplement_note(note_id: str, page_id: str) -> dict[str, Any] | None:
+    """Remove a note a person rejected from one page; ``None`` when there is no such note.
 
-    The Terms of that table embed its notes: :func:`reembed_tables` brings
-    them up to date.
+    Returns ``table_id`` and ``deleted``: removed from the last of its pages,
+    the note is deleted, and the Terms of its table, which embed its notes,
+    need :func:`reembed_tables`. Raises ``ValueError`` when the note does not
+    show on that page.
     """
-    table_id = delete_supplement_note(note_id)
-    if table_id is not None:
-        logger.info("Supplements: removed note %s on table %s", note_id, table_id)
-    return table_id
+    removed = hide_supplement_note(note_id, page_id)
+    if removed is not None:
+        logger.info(
+            "Supplements: removed note %s from page %s%s",
+            note_id,
+            page_id,
+            ", its last; deleted it" if removed["deleted"] else "",
+        )
+    return removed
 
 
 def remove_deleted_supplements() -> None:

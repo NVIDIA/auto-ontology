@@ -169,10 +169,11 @@ def list_term_column_attributes_by_id(
         if skip or limit is not None
         else len(attrs)
     )
-    column_ids = [(a.get("primary_column") or {}).get("id") for a in attrs]
-    notes = supplements_dal.fetch_supplement_notes_of_columns(column_ids)
-    for attr, column_id in zip(attrs, column_ids, strict=True):
-        attr["supplement_notes"] = notes.get(column_id, [])
+    notes = supplements_dal.fetch_supplement_notes_of_attributes(
+        {a["id"]: (a.get("primary_column") or {}).get("id") for a in attrs}
+    )
+    for attr in attrs:
+        attr["supplement_notes"] = notes.get(attr["id"], [])
     return {"data": attrs, "count": len(attrs), "total": total}
 
 

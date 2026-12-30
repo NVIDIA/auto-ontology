@@ -68,6 +68,8 @@ export type SupplementNote = {
 	supplement_id: string;
 	supplement_name: string | null;
 	table_name?: string | null;
+	/** Set on a table page's notes that are on one of its columns. */
+	column_name?: string | null;
 	text: string;
 };
 

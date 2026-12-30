@@ -102,10 +102,12 @@ export const supplementsApi = {
 				: `/api/supplements/notes?column_id=${encodeURIComponent(on.columnId)}`,
 		),
 
-	removeNote: (id: string) =>
-		json<{ data: { id: string } }>(`/api/supplements/notes/${encodeURIComponent(id)}`, {
-			method: 'DELETE',
-		}),
+	/** Removes the note from the page of *pageId*, the node that page shows; it stays on its others. */
+	removeNote: (id: string, pageId: string) =>
+		json<{ data: { id: string } }>(
+			`/api/supplements/notes/${encodeURIComponent(id)}?page_id=${encodeURIComponent(pageId)}`,
+			{ method: 'DELETE' },
+		),
 };
 
 export const semanticCompilationApi = {

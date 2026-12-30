@@ -1011,7 +1011,7 @@ const TextCardItemRow = ({ item }: { item: TextCardItem }) => {
 					<button
 						type="button"
 						aria-label={`Remove note from ${item.label}`}
-						title="Remove note"
+						title="Remove note from this page"
 						onClick={() => setConfirming(true)}
 						className="inline-flex h-6 w-6 items-center justify-center rounded text-secondary opacity-0 transition-opacity hover:bg-action-light-hover hover:text-error-text focus:opacity-100 group-hover:opacity-100"
 					>
@@ -1028,7 +1028,7 @@ const TextCardItemRow = ({ item }: { item: TextCardItem }) => {
 			)}
 			{confirming ? (
 				<div className="mt-1 flex items-center gap-2">
-					<span className="text-xs text-secondary">Remove this note?</span>
+					<span className="text-xs text-secondary">Remove this note from this page?</span>
 					<Button
 						theme={ButtonTheme.DangerSubtle}
 						size={Size.SMALL}

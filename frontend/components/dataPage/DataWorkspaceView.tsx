@@ -117,16 +117,20 @@ const focusedTagType = (focusId: string | null): TagItemType | null => {
 	return null;
 };
 
+/** The id of the catalog node the focus path ends at. */
+const focusedNodeId = (focusId: string | null): string | undefined =>
+	focusId
+		?.split('|')
+		.filter((segment) => segment.length > 0)
+		.at(-1);
+
 /**
  * The Supplements' notes on the focused table or column; none for the other
  * kinds, or when they cannot be read, which leaves the rest of the page as it is.
  */
 const fetchFocusedSupplementNotes = async (focusId: string | null): Promise<SupplementNote[]> => {
 	const tagType = focusedTagType(focusId);
-	const nodeId = focusId
-		?.split('|')
-		.filter((segment) => segment.length > 0)
-		.at(-1);
+	const nodeId = focusedNodeId(focusId);
 	if (nodeId == null) return [];
 	try {
 		if (tagType === TagItemType.Table) {
@@ -300,7 +304,9 @@ export function DataWorkspaceView() {
 				tagOptions,
 				ownerDirectory,
 				supplementNotes,
-				removeSupplementNote(() => setTreeDataEpoch((n) => n + 1)),
+				removeSupplementNote(focusedNodeId(treeFocus) ?? '', () =>
+					setTreeDataEpoch((n) => n + 1),
+				),
 			);
 		},
 		[hydrateBranchForFocus, queryClient],

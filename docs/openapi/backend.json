@@ -6018,8 +6018,19 @@
       },
       "SupplementNote": {
         "additionalProperties": true,
-        "description": "A note the digest of a Supplement put on a table or a column.\n\n``supplement_name`` is null once the Supplement is deleted and before the\nnext compile removes its notes. ``table_name`` is set on a Term's notes,\nwhich are on its tables. ``id`` is what removing the note names.",
+        "description": "A note the digest of a Supplement put on a table or a column.\n\n``supplement_name`` is null once the Supplement is deleted and before the\nnext compile removes its notes. ``table_name`` is set on a Term's notes,\nwhich are on its tables, and ``column_name`` on a table's notes that are\non one of its columns. ``id`` is what removing the note names.",
         "properties": {
+          "column_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Column Name"
+          },
           "id": {
             "title": "Id",
             "type": "string"
@@ -11887,7 +11898,7 @@
     },
     "/api/supplements/notes": {
       "get": {
-        "description": "Return the Supplements' notes on one catalog table or column.\n\nExactly one of *table_id* and *column_id* is given. A table's notes are\nthose on the table itself; the notes on its columns are on their pages.",
+        "description": "Return the Supplements' notes on one catalog table or column.\n\nExactly one of *table_id* and *column_id* is given. A table's notes are\nthose on the table and on its columns, these with ``column_name``.",
         "operationId": "list_supplement_notes_api_supplements_notes_get",
         "parameters": [
           {
@@ -11957,7 +11968,7 @@
     },
     "/api/supplements/notes/{note_id}": {
       "delete": {
-        "description": "Remove one note from the table or column it is on.\n\nThe note stays removed until its Supplement's text changes and is\ndigested again. The Terms that embed the table's notes are re-embedded\nafter the answer. 404 when there is no such note.",
+        "description": "Remove one note from one page, leaving it on its other pages.\n\nRemoved from the last of its pages, the note is deleted. Either way it\nstays removed until its Supplement's text changes and is digested again.\nThe Terms that embed the table's notes are re-embedded after the answer.\n404 when there is no such note, 422 when it does not show on that page.",
         "operationId": "delete_supplement_note_api_supplements_notes__note_id__delete",
         "parameters": [
           {
@@ -11966,6 +11977,17 @@
             "required": true,
             "schema": {
               "title": "Note Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "The node whose page the note is removed from: its table, or one of the table's Terms for a table note, or its column or one of the column's ColumnAttributes for a column note.",
+            "in": "query",
+            "name": "page_id",
+            "required": true,
+            "schema": {
+              "description": "The node whose page the note is removed from: its table, or one of the table's Terms for a table note, or its column or one of the column's ColumnAttributes for a column note.",
+              "title": "Page Id",
               "type": "string"
             }
           }

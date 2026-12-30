@@ -418,25 +418,33 @@ def test_the_pages_read_notes_with_their_supplement(world, supplements) -> None:
         "table_name": "balance_v",
         "text": "One row per zone.",
     }
+    (column_note,) = sup.fetch_supplement_notes_of_column(column)
     assert sup.fetch_supplement_notes_of_table(table) == [
         {
             "id": term_note["id"],
             "supplement_id": pid,
             "supplement_name": "Tiers",
+            "column_name": None,
             "text": "One row per zone.",
-        }
+        },
+        {
+            "id": column_note["id"],
+            "supplement_id": pid,
+            "supplement_name": "Tiers",
+            "column_name": "High_SeatsDesired",
+            "text": "High is paid.",
+        },
     ]
-    notes = sup.fetch_supplement_notes_of_columns(
-        [column, world.columns["balance_v.zone"], None]
-    )
-    (column_note,) = notes.pop(column)
-    assert notes == {}
     assert column_note == {
         "id": column_note["id"],
         "supplement_id": pid,
         "supplement_name": "Tiers",
         "text": "High is paid.",
     }
+    assert sup.fetch_supplement_notes_of_column(world.columns["balance_v.zone"]) == []
+    assert sup.fetch_supplement_notes_of_attributes(
+        {"a1": column, "a2": world.columns["balance_v.zone"], "a3": None}
+    ) == {"a1": [column_note]}
 
     store().query_write(
         text("DELETE FROM frontend.acronyms WHERE id = CAST(:id AS uuid)"), {"id": pid}
@@ -445,9 +453,15 @@ def test_the_pages_read_notes_with_their_supplement(world, supplements) -> None:
     assert note["supplement_name"] is None
 
 
-def test_a_removed_note_is_gone_and_names_its_table(world, supplements) -> None:
+def _note_on_each_page(world) -> tuple[dict[str, str], str, str]:
+    """A table note on two pages and a column note on three; returns the page ids, and the notes' ids."""
     table = world.tables["balance_v"]
     column = world.columns["balance_v.High_SeatsDesired"]
+    term = world.term("balance_v", "Seats")
+    attribute = world.attribute("balance_v.High_SeatsDesired")
+    store().query_write(
+        s.column_attribute__term.insert().values(attribute_id=attribute, term_id=term)
+    )
     pid = _supplement("Tiers: High is paid.")
     sup.replace_supplement_notes(
         pid,
@@ -457,14 +471,63 @@ def test_a_removed_note_is_gone_and_names_its_table(world, supplements) -> None:
             {"table_id": table, "column_id": column, "text": "High is paid."},
         ],
     )
-    (column_note,) = sup.fetch_supplement_notes_of_columns([column])[column]
+    pages = {"table": table, "column": column, "term": term, "attribute": attribute}
+    (table_note,) = sup.fetch_supplement_notes_of_term(term)
+    (column_note,) = sup.fetch_supplement_notes_of_column(column)
+    return pages, table_note["id"], column_note["id"]
 
-    assert sup.delete_supplement_note(column_note["id"]) == table
-    assert sup.fetch_supplement_notes_of_columns([column]) == {}
-    assert [n["text"] for n in sup.fetch_supplement_notes_of_table(table)] == [
-        "One row per zone."
+
+def test_a_note_removed_from_one_page_stays_on_the_others(world, supplements) -> None:
+    pages, table_note, column_note = _note_on_each_page(world)
+
+    assert sup.hide_supplement_note(column_note, pages["attribute"]) == {
+        "table_id": pages["table"],
+        "deleted": False,
+    }
+    assert (
+        sup.fetch_supplement_notes_of_attributes({pages["attribute"]: pages["column"]})
+        == {}
+    )
+    assert [n["id"] for n in sup.fetch_supplement_notes_of_column(pages["column"])] == [
+        column_note
     ]
-    assert sup.delete_supplement_note(column_note["id"]) is None
+
+    sup.hide_supplement_note(table_note, pages["term"])
+    assert sup.fetch_supplement_notes_of_term(pages["term"]) == []
+    assert sup.fetch_notes_for_terms([pages["term"]]) == {}
+    assert [n["id"] for n in sup.fetch_supplement_notes_of_table(pages["table"])] == [
+        table_note,
+        column_note,
+    ]
+
+    sup.hide_supplement_note(column_note, pages["table"])
+    assert [n["id"] for n in sup.fetch_supplement_notes_of_table(pages["table"])] == [
+        table_note
+    ]
+
+    (enrichment,) = [
+        e
+        for e in sup.fetch_supplement_enrichments()
+        if any(t["id"] == pages["table"] for t in e["tables"])
+    ]
+    assert enrichment["terms"] == [] and enrichment["column_attributes"] == []
+    assert [c["id"] for c in enrichment["columns"]] == [pages["column"]]
+
+
+def test_a_note_removed_from_its_last_page_is_deleted(world, supplements) -> None:
+    pages, table_note, column_note = _note_on_each_page(world)
+
+    sup.hide_supplement_note(column_note, pages["column"])
+    assert sup.hide_supplement_note(column_note, pages["column"])["deleted"] is False
+    assert sup.hide_supplement_note(column_note, pages["table"])["deleted"] is False
+    assert sup.hide_supplement_note(column_note, pages["attribute"]) == {
+        "table_id": pages["table"],
+        "deleted": True,
+    }
+    assert sup.hide_supplement_note(column_note, pages["column"]) is None
+    with pytest.raises(ValueError):
+        sup.hide_supplement_note(table_note, pages["column"])
+    assert len(sup.fetch_supplement_notes_of_table(pages["table"])) == 1
 
 
 @pytest.fixture

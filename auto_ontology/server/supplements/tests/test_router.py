@@ -62,21 +62,23 @@ def test_each_column_attribute_carries_the_notes_on_its_column(
         "fetch_column_attributes_by_term_id",
         lambda *_args, **_kwargs: attrs,
     )
-    asked: list[list] = []
+    asked: list[dict] = []
 
-    def notes(column_ids):
-        asked.append(list(column_ids))
-        return {"c1": [note]}
+    def notes(attribute_columns):
+        asked.append(attribute_columns)
+        return {"a1": [note]}
 
     monkeypatch.setattr(
-        terms_router.supplements_dal, "fetch_supplement_notes_of_columns", notes
+        terms_router.supplements_dal, "fetch_supplement_notes_of_attributes", notes
     )
 
     response = client.get("/api/terms/t1/column-attributes")
 
-    assert asked == [["c1", None]]
+    assert asked == [{"a1": "c1", "a2": None}]
     data = response.json()["data"]
-    assert data[0]["supplement_notes"] == [{**note, "table_name": None}]
+    assert data[0]["supplement_notes"] == [
+        {**note, "table_name": None, "column_name": None}
+    ]
     assert data[1]["supplement_notes"] == []
 
 
@@ -96,8 +98,8 @@ def test_notes_are_read_for_a_table_or_a_column(
     )
     monkeypatch.setattr(
         supplements_router.dal,
-        "fetch_supplement_notes_of_columns",
-        lambda column_ids: {"c1": [note]} if column_ids == ["c1"] else {},
+        "fetch_supplement_notes_of_column",
+        lambda column_id: [note] if column_id == "c1" else [],
     )
 
     by_table = client.get("/api/supplements/notes", params={"table_id": "tb"})
@@ -114,18 +116,31 @@ def test_notes_are_read_for_a_table_or_a_column(
     )
 
 
-def test_a_removed_note_reembeds_its_table(client: TestClient, monkeypatch) -> None:
+def test_a_note_is_removed_from_one_page_and_its_table_reembedded(
+    client: TestClient, monkeypatch
+) -> None:
     reembedded: list[set[str]] = []
-    monkeypatch.setattr(
-        supplements_router,
-        "remove_supplement_note",
-        lambda note_id: "tb" if note_id == "n1" else None,
-    )
+    removals: list[tuple[str, str]] = []
+
+    def remove(note_id: str, page_id: str):
+        removals.append((note_id, page_id))
+        if note_id != "n1":
+            return None
+        if page_id != "t1":
+            raise ValueError("not on that page")
+        return {"table_id": "tb", "deleted": False}
+
+    monkeypatch.setattr(supplements_router, "remove_supplement_note", remove)
     monkeypatch.setattr(supplements_router, "reembed_tables", reembedded.append)
 
-    removed = client.delete("/api/supplements/notes/n1")
-    missing = client.delete("/api/supplements/notes/n2")
+    removed = client.delete("/api/supplements/notes/n1", params={"page_id": "t1"})
+    elsewhere = client.delete("/api/supplements/notes/n1", params={"page_id": "x"})
+    missing = client.delete("/api/supplements/notes/n2", params={"page_id": "t1"})
+    unnamed = client.delete("/api/supplements/notes/n1")
 
     assert removed.json() == {"data": {"id": "n1"}}
     assert reembedded == [{"tb"}]
+    assert elsewhere.status_code == 422
     assert missing.status_code == 404
+    assert unnamed.status_code == 422
+    assert removals == [("n1", "t1"), ("n1", "x"), ("n2", "t1")]

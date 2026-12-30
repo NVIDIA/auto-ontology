@@ -1090,7 +1090,9 @@ export const TermsView = () => {
 						: []),
 					...supplementNotesSections(
 						attr.supplement_notes,
-						removeSupplementNote(() => setColumnAttrsEpoch((prev) => prev + 1)),
+						removeSupplementNote(attr.id, () =>
+							setColumnAttrsEpoch((prev) => prev + 1),
+						),
 					),
 					{
 						type: ComposerSectionKind.TAG_LIST,
@@ -1319,7 +1321,7 @@ export const TermsView = () => {
 					},
 					...supplementNotesSections(
 						term.supplement_notes,
-						removeSupplementNote(() => setSqlAttrsEpoch((prev) => prev + 1)),
+						removeSupplementNote(term.id, () => setSqlAttrsEpoch((prev) => prev + 1)),
 					),
 					{
 						type: ComposerSectionKind.TAG_LIST,

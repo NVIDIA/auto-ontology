@@ -50,10 +50,18 @@ describe('supplementNoteItems', () => {
 					text: 'Paid.',
 				},
 				{ id: 'n2', supplement_id: 's2', supplement_name: null, text: 'Gone.' },
+				{
+					id: 'n3',
+					supplement_id: 's1',
+					supplement_name: 'High',
+					column_name: 'SeatsDesired',
+					text: 'Per tier.',
+				},
 			]),
 		).toEqual([
 			{ label: 'High · zones', text: 'Paid.' },
 			{ label: 'Deleted Supplement', text: 'Gone.' },
+			{ label: 'High · SeatsDesired', text: 'Per tier.' },
 		]);
 	});
 
