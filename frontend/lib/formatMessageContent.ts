@@ -185,12 +185,13 @@ export const firstMarkdownTable = (
 /**
  * An answer's text cut around its first markdown table: the prose before and after it, and
  * the table's own markdown. Fenced code blocks are skipped, never cut into, and stay in the
- * prose. Null when there is no table outside a fence.
+ * prose. Null when there is no table outside a fence, or more than one.
  */
 export const splitAtMarkdownTable = (input: string): { prose: string; table: string } | null => {
 	const lines = input.split('\n');
 	let inFence = false;
 	let start = -1;
+	let end = -1;
 	for (let i = 0; i < lines.length; i++) {
 		if (/^\s*```/.test(lines[i])) {
 			inFence = !inFence;
@@ -202,13 +203,15 @@ export const splitAtMarkdownTable = (input: string): { prose: string; table: str
 			i + 1 < lines.length &&
 			TABLE_SEPARATOR_RE.test(lines[i + 1])
 		) {
+			// A second table would be pulled out of its place among the prose: leave such answers whole.
+			if (start >= 0) return null;
 			start = i;
-			break;
+			end = i + 2;
+			while (end < lines.length && TABLE_ROW_RE.test(lines[end])) end++;
+			i = end - 1;
 		}
 	}
 	if (start < 0) return null;
-	let end = start + 2;
-	while (end < lines.length && TABLE_ROW_RE.test(lines[end])) end++;
 	const prose = [...lines.slice(0, start), ...lines.slice(end)].join('\n').trim();
 	return { prose, table: lines.slice(start, end).join('\n') };
 };
