@@ -498,7 +498,11 @@ def _notes(ctx: ToolContext, start: str = "", end: str = "") -> str:
         start=start,
         end=end,
     )
-    if not listing.startswith(("No notes", "Error:")) and HEADINGS_ONLY not in listing:
+    if (
+        not listing.startswith(("No notes", "Error:"))
+        and HEADINGS_ONLY not in listing
+        and not HEADINGS_ONLY.startswith(listing)  # Even the notice was clipped.
+    ):
         ctx.conversation_retrieved = True
     return listing
 

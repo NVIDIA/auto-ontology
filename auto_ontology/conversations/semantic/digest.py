@@ -598,14 +598,20 @@ _CONDENSED = (
 )
 
 
+def _note_prefix(note: str, room: int) -> str:
+    """Keep complete events only. A partial line can reverse a claim."""
+    if len(note) <= room:
+        return note
+    end = note.rfind("\n", 0, room - len(_CUT) + 1)
+    return (note[:end] if end > 0 else "") + _CUT
+
+
 def format_digests(digests: Sequence[Digest], limit: int) -> str:
     """*digests* as one observation of at most *limit* characters.
 
-    Over the limit, every note is shortened by the same share rather than the
-    late ones dropped: a question about how something ended needs the end as
-    much as one about how it began needs the start. When that would leave a
-    note under :data:`MIN_NOTE_CHARS`, the listing gives the headings alone,
-    as many as fit, and says so.
+    Reserve space for short notes before dividing the remaining room among
+    longer ones. A one-line correction matters just as much as the session it
+    corrects. Show only complete lines, or headings if none would fit.
     """
     if not digests:
         return (
@@ -620,14 +626,38 @@ def format_digests(digests: Sequence[Digest], limit: int) -> str:
     text = _join(heading, blocks)
     if len(text) <= limit:
         return text
-    fixed = len(heading) + sum(len(h) + 3 + len(_CUT) for h, _ in blocks)
-    notes = sum(len(n) for _, n in blocks)
-    room = (limit - fixed) / len(blocks)
-    if notes and room >= min(MIN_NOTE_CHARS, notes / len(blocks)):
-        share = (limit - fixed) / notes
-        cut = [n[: int(len(n) * share)].rsplit("\n", 1)[0] for _, n in blocks]
-        if any(cut):
-            return _join(heading, [(h, n + _CUT) for (h, _), n in zip(blocks, cut)])
+    room = limit - len(heading) - sum(len(h) + 3 for h, _ in blocks)
+    # Reserve the omission marker only for notes we actually shorten.
+    extra = sum(max(0, len(n) - MIN_NOTE_CHARS) for _, n in blocks)
+    spare = room - sum(
+        len(n) if len(n) <= MIN_NOTE_CHARS else MIN_NOTE_CHARS + len(_CUT)
+        for _, n in blocks
+    )
+    if extra and spare >= 0:
+        cut = []
+        # Carry unused space forward so even a series of long, single-line
+        # entries can show some complete events instead of only headings.
+        carry = 0
+        for h, note in blocks:
+            if len(note) > MIN_NOTE_CHARS:
+                share = (len(note) - MIN_NOTE_CHARS) * spare // extra
+                size = MIN_NOTE_CHARS + len(_CUT) + share + carry
+                note = _note_prefix(note, size)
+                carry = size - len(note)
+            cut.append((h, note))
+        # A late session can leave room for a qualification in an earlier
+        # one. Use only unspent space, never displace another session's text.
+        left = room - sum(len(n) for _, n in cut)
+        for i, (h, note) in enumerate(blocks):
+            if not left:
+                break
+            used = len(cut[i][1])
+            if used < len(note):
+                extended = _note_prefix(note, used + left)
+                left -= len(extended) - used
+                cut[i] = (h, extended)
+        if any(n != _CUT and n.strip() for _, n in cut):
+            return _join(heading, cut)
     return _headings_only(heading, [h for h, _ in blocks], limit)
 
 
@@ -643,6 +673,10 @@ def _headings_only(heading: str, headings: Sequence[str], limit: int) -> str:
         return f"{HEADINGS_ONLY}{more} to fit; ask for a range of dates to read them.]"
 
     reserve = 2 + len(omitted(len(headings)))
+    # A truncated introduction is not a note. Preserve the omission notice
+    # first when the two cannot fit together.
+    if len(heading) + reserve > limit:
+        return omitted(len(headings))[:limit]
     size, count = len(heading), 0
     while count < len(headings) and size + 2 + len(headings[count]) + reserve <= limit:
         size += 2 + len(headings[count])
