@@ -5,6 +5,8 @@
 """Tests for LLM invocation helpers."""
 
 import contextlib
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
 import threading
 import time
 import warnings
@@ -12,8 +14,15 @@ from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
-from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
-from pydantic import BaseModel
+import requests as _requests
+from langchain_core.messages import (
+    AIMessage,
+    BaseMessage,
+    HumanMessage,
+    SystemMessage,
+    ToolMessage,
+)
+from pydantic import BaseModel, ValidationError
 
 from auto_ontology.utils import llm_invoke
 from auto_ontology.utils.llm_invoke import (
@@ -27,6 +36,8 @@ def _isolate_fallback_state(monkeypatch: pytest.MonkeyPatch) -> None:
     """Prevent client identities and cached fallback clients leaking across tests."""
     monkeypatch.setattr(llm_invoke, "_NON_REASONING_IDS", set())
     monkeypatch.setattr(llm_invoke, "_NON_REASONING_STRONG_REFS", {})
+    monkeypatch.setattr(llm_invoke, "_OLLAMA_CONFIGS", {})
+    monkeypatch.setattr(llm_invoke, "_OLLAMA_STRONG_REFS", {})
     monkeypatch.setattr(llm_invoke, "_REASONING_FALLBACK_CLIENT", None)
 
 
@@ -745,3 +756,646 @@ def test_failure_log_reports_the_attempts_made(
     assert len(payloads) == attempts
     assert f"on attempt {attempts}/3" in caplog.text
     assert "after 3 attempts" not in caplog.text
+
+
+# ---------------------------------------------------------------------------
+# Ollama detection, client construction, and native /api/chat structured calls
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("model", "base_url", "expected"),
+    [
+        ("ollama/llama3.1:8b", "https://proxy.corp/ollama/v1", True),
+        ("ollama/deepseek-r1:cloud", "https://custom.internal/llm", True),
+        ("qwen3:8b", "http://localhost:11434/v1", True),
+        ("qwen3:8b", "http://localhost:11434", True),
+        ("llama3.1:8b", "http://127.0.0.1:11434/v1", True),
+        ("llama3.1:8b", "http://host.docker.internal:11434/v1", True),
+        ("llama3.1:8b", "http://ollama:11434/v1", True),
+        ("llama3.1:8b", "http://ollama/v1", True),
+        ("deepseek-r1:cloud", "https://ollama.com/v1", True),
+        ("deepseek-r1:cloud", "https://ollama.com/api", True),
+        ("deepseek-r1:cloud", "https://api.ollama.com/v1", True),
+        # Non-Ollama endpoints with plain model names stay on ChatNVIDIA
+        ("llama3.1:8b", "http://localhost:8000/v1", False),
+        (
+            "nvidia/nemotron-3.5-lightning-30b-a3b",
+            "https://integrate.api.nvidia.com/v1",
+            False,
+        ),
+        ("qwen3:8b", "https://myollama.com/v1", False),
+        # Explicit OpenAI-gateway prefixes always win over URL heuristics
+        ("openai/gpt-5", "http://localhost:11434/v1", False),
+        ("azure/gpt-5", "https://ollama.com/v1", False),
+        ("aws/anthropic/bedrock-claude-opus-4-8", "http://ollama:11434/v1", False),
+        # Malformed port does not crash detection
+        ("qwen3:8b", "http://localhost:notaport/v1", False),
+    ],
+)
+def test_is_ollama_target(model: str, base_url: str, expected: bool) -> None:
+    assert llm_invoke._is_ollama_target(model, base_url) is expected
+
+
+@pytest.mark.parametrize(
+    ("raw_url", "expected"),
+    [
+        ("http://localhost:11434/v1", "http://localhost:11434"),
+        ("http://localhost:11434/v1/", "http://localhost:11434"),
+        ("http://localhost:11434", "http://localhost:11434"),
+        ("http://localhost:11434/", "http://localhost:11434"),
+        ("https://ollama.com/v1", "https://ollama.com"),
+        ("https://ollama.com/api", "https://ollama.com"),
+        ("https://ollama.com/api/", "https://ollama.com"),
+        ("https://ollama.com/api/chat", "https://ollama.com"),
+        ("https://ollama.com/api/chat/", "https://ollama.com"),
+        ("https://proxy.corp/ollama/v1", "https://proxy.corp/ollama"),
+        ("https://proxy.corp/ollama/api/chat", "https://proxy.corp/ollama"),
+        ("https://proxy.corp/my-api", "https://proxy.corp/my-api"),
+    ],
+)
+def test_ollama_native_base_url(raw_url: str, expected: str) -> None:
+    assert llm_invoke._ollama_native_base_url(raw_url) == expected
+
+
+def test_build_client_for_ollama_uses_chat_openai_and_registers_config() -> None:
+    from langchain_openai import ChatOpenAI
+
+    client = llm_invoke._build_client(
+        model="ollama/llama3.1:8b",
+        api_key="",
+        base_url="https://proxy.corp/ollama/v1",
+        temperature=0.2,
+        max_tokens=2048,
+    )
+
+    assert isinstance(client, ChatOpenAI)
+    assert client.model_name == "llama3.1:8b"
+    assert client.openai_api_base == "https://proxy.corp/ollama/v1"
+    binding = llm_invoke._ollama_config_for(client)
+    assert binding is not None
+    config, bound_kwargs = binding
+    assert config == llm_invoke._OllamaConfig(
+        native_base_url="https://proxy.corp/ollama",
+        model="llama3.1:8b",
+        api_key="",
+        temperature=0.2,
+        max_tokens=2048,
+    )
+    assert bound_kwargs == {}
+
+
+def test_build_client_for_non_ollama_still_uses_chat_nvidia() -> None:
+    from langchain_nvidia_ai_endpoints import ChatNVIDIA
+
+    client = llm_invoke._build_client(
+        model="llama3.1:8b",
+        api_key="nvapi-test",
+        base_url="http://localhost:8000/v1",
+        temperature=0.0,
+        max_tokens=512,
+    )
+
+    assert isinstance(client, ChatNVIDIA)
+    assert llm_invoke._ollama_config_for(client) is None
+
+
+def test_ollama_clients_allow_empty_api_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    from langchain_openai import ChatOpenAI
+
+    monkeypatch.setattr(llm_invoke, "_API_KEY", "")
+    monkeypatch.setattr(llm_invoke, "_BASE_URL", "http://localhost:11434/v1")
+    monkeypatch.setattr(llm_invoke, "_MODEL_NAME", "qwen3:8b")
+    monkeypatch.setattr(llm_invoke, "_NON_REASONING_API_KEY", "")
+    monkeypatch.setattr(
+        llm_invoke, "_NON_REASONING_BASE_URL", "https://proxy.corp/ollama/v1"
+    )
+    monkeypatch.setattr(llm_invoke, "_NON_REASONING_MODEL_NAME", "ollama/llama3.1:8b")
+
+    reasoning = llm_invoke.get_llm_client()
+    non_reasoning = llm_invoke.get_non_reasoning_llm_client()
+
+    assert isinstance(reasoning, ChatOpenAI)
+    assert isinstance(non_reasoning, ChatOpenAI)
+    assert llm_invoke._ollama_config_for(reasoning) is not None
+    assert llm_invoke._ollama_config_for(non_reasoning) is not None
+    assert llm_invoke._is_non_reasoning_client(non_reasoning)
+
+
+def test_non_ollama_clients_still_require_api_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(llm_invoke, "_API_KEY", "")
+    monkeypatch.setattr(llm_invoke, "_BASE_URL", "https://integrate.api.nvidia.com/v1")
+    monkeypatch.setattr(
+        llm_invoke, "_MODEL_NAME", "nvidia/nemotron-3.5-lightning-30b-a3b"
+    )
+    monkeypatch.setattr(llm_invoke, "_NON_REASONING_API_KEY", "")
+    monkeypatch.setattr(
+        llm_invoke, "_NON_REASONING_BASE_URL", "http://localhost:8000/v1"
+    )
+    monkeypatch.setattr(llm_invoke, "_NON_REASONING_MODEL_NAME", "llama3.1:8b")
+
+    with pytest.raises(EnvironmentError, match="REASONING_API_KEY"):
+        llm_invoke.get_llm_client()
+    with pytest.raises(EnvironmentError, match="NON_REASONING_API_KEY"):
+        llm_invoke.get_non_reasoning_llm_client()
+
+
+class _FakeOllamaHTTPResponse:
+    def __init__(
+        self,
+        status_code: int = 200,
+        json_body: Any = None,
+        text: str = "",
+    ) -> None:
+        self.status_code = status_code
+        self._json_body = json_body
+        self.text = text
+
+    def json(self) -> Any:
+        if isinstance(self._json_body, Exception):
+            raise self._json_body
+        return self._json_body
+
+
+def _ollama_client_with_fake_http(
+    monkeypatch: pytest.MonkeyPatch,
+    responses: list[_FakeOllamaHTTPResponse | Exception],
+    *,
+    model: str = "qwen3:8b",
+    base_url: str = "http://localhost:11434/v1",
+    api_key: str = "",
+    temperature: float = 0.0,
+    max_tokens: int = 1024,
+) -> tuple[Any, list[dict[str, Any]]]:
+    """Build a real Ollama-backed client with ``_TimeoutSession.post`` mocked."""
+    client = llm_invoke._build_client(
+        model=model,
+        api_key=api_key,
+        base_url=base_url,
+        temperature=temperature,
+        max_tokens=max_tokens,
+    )
+    recorded: list[dict[str, Any]] = []
+    reply_iter = iter(responses)
+
+    def fake_post(
+        _self: object,
+        url: str,
+        *,
+        json: dict[str, Any] | None = None,
+        headers: dict[str, str] | None = None,
+        **_kwargs: Any,
+    ) -> _FakeOllamaHTTPResponse:
+        recorded.append({"url": url, "json": json, "headers": headers or {}})
+        reply = next(reply_iter)
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+
+    monkeypatch.setattr(llm_invoke._TimeoutSession, "post", fake_post)
+    monkeypatch.setattr(llm_invoke.time, "sleep", lambda _s: None)
+    return client, recorded
+
+
+def test_ollama_structured_sends_native_api_chat_payload(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, calls = _ollama_client_with_fake_http(
+        monkeypatch,
+        [
+            _FakeOllamaHTTPResponse(
+                200, {"message": {"role": "assistant", "content": '{"name": "orders"}'}}
+            )
+        ],
+        model="ollama/qwen3:8b",
+        base_url="http://localhost:11434/v1",
+        api_key="",
+        temperature=0.1,
+        max_tokens=2048,
+    )
+
+    result = llm_invoke.safe_invoke_with_structured_output(
+        client,
+        [
+            SystemMessage(content="extract"),
+            HumanMessage(content="table orders"),
+            AIMessage(content="thinking"),
+            ToolMessage(content="tool out", tool_call_id="call_1"),
+        ],
+        _GuidedAnswer,
+    )
+
+    assert result == _GuidedAnswer(name="orders")
+    assert len(calls) == 1
+    assert calls[0]["url"] == "http://localhost:11434/api/chat"
+    assert "Authorization" not in calls[0]["headers"]
+    payload = calls[0]["json"]
+    assert payload == {
+        "model": "qwen3:8b",
+        "messages": [
+            {"role": "system", "content": "extract"},
+            {"role": "user", "content": "table orders"},
+            {"role": "assistant", "content": "thinking"},
+            {"role": "tool", "content": "tool out"},
+        ],
+        "format": _GuidedAnswer.model_json_schema(),
+        "stream": False,
+        "options": {"temperature": 0.1, "num_predict": 2048},
+    }
+    assert "think" not in payload
+
+
+def test_ollama_cloud_sends_bearer_authorization_header(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, calls = _ollama_client_with_fake_http(
+        monkeypatch,
+        [
+            _FakeOllamaHTTPResponse(
+                200, {"message": {"content": '{"name": "cloud_ok"}'}}
+            )
+        ],
+        model="deepseek-r1:cloud",
+        base_url="https://ollama.com/v1",
+        api_key="ollama-cloud-secret",
+    )
+
+    result = llm_invoke.safe_invoke_with_structured_output(
+        client, [HumanMessage(content="hi")], _GuidedAnswer
+    )
+
+    assert result == _GuidedAnswer(name="cloud_ok")
+    assert calls[0]["url"] == "https://ollama.com/api/chat"
+    assert calls[0]["headers"]["Authorization"] == "Bearer ollama-cloud-secret"
+
+
+def test_bound_ollama_client_overrides_options(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, calls = _ollama_client_with_fake_http(
+        monkeypatch,
+        [_FakeOllamaHTTPResponse(200, {"message": {"content": '{"name": "bound"}'}})],
+        temperature=0.0,
+        max_tokens=1024,
+    )
+
+    bound = client.bind(max_tokens=50, temperature=0.3).bind(max_tokens=7)
+    result = llm_invoke.safe_invoke_with_structured_output(
+        bound, [HumanMessage(content="q")], _GuidedAnswer
+    )
+
+    assert result == _GuidedAnswer(name="bound")
+    assert calls[0]["json"]["options"] == {"temperature": 0.3, "num_predict": 7}
+
+
+def test_ollama_strips_markdown_code_fences(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, calls = _ollama_client_with_fake_http(
+        monkeypatch,
+        [
+            _FakeOllamaHTTPResponse(
+                200, {"message": {"content": '```json\n{"name": "fenced"}\n```'}}
+            )
+        ],
+    )
+
+    result = llm_invoke.safe_invoke_with_structured_output(
+        client, [HumanMessage(content="q")], _GuidedAnswer
+    )
+
+    assert result == _GuidedAnswer(name="fenced")
+    assert len(calls) == 1
+
+
+def test_ollama_malformed_json_triggers_self_correcting_validation_retry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, calls = _ollama_client_with_fake_http(
+        monkeypatch,
+        [
+            _FakeOllamaHTTPResponse(
+                200, {"message": {"content": '{"name": "x", "extra": 1}'}}
+            ),
+            _FakeOllamaHTTPResponse(200, {"message": {"content": '{"name": "fixed"}'}}),
+        ],
+    )
+
+    result = llm_invoke.safe_invoke_with_structured_output(
+        client, [HumanMessage(content="q")], _GuidedAnswer
+    )
+
+    assert result == _GuidedAnswer(name="fixed")
+    assert len(calls) == 2
+    assert calls[1]["json"]["messages"][-1]["role"] == "system"
+    assert "did not validate" in calls[1]["json"]["messages"][-1]["content"]
+
+
+def test_ollama_invalid_json_raises_validation_error_after_retries(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, calls = _ollama_client_with_fake_http(
+        monkeypatch,
+        [_FakeOllamaHTTPResponse(200, {"message": {"content": "not json at all"}})] * 3,
+    )
+
+    with pytest.raises(ValidationError):
+        llm_invoke.safe_invoke_with_structured_output(
+            client, [HumanMessage(content="q")], _GuidedAnswer
+        )
+    assert len(calls) == 3
+
+
+@pytest.mark.parametrize("empty_content", ["", "   ", None])
+def test_ollama_empty_or_null_content_is_retried(
+    monkeypatch: pytest.MonkeyPatch,
+    empty_content: str | None,
+) -> None:
+    client, calls = _ollama_client_with_fake_http(
+        monkeypatch,
+        [
+            _FakeOllamaHTTPResponse(200, {"message": {"content": empty_content}}),
+            _FakeOllamaHTTPResponse(200, {"message": {"content": '{"name": "ok"}'}}),
+        ],
+    )
+
+    result = llm_invoke.safe_invoke_with_structured_output(
+        client, [HumanMessage(content="q")], _GuidedAnswer
+    )
+
+    assert result == _GuidedAnswer(name="ok")
+    assert len(calls) == 2
+
+
+def test_exhausted_none_raises_runtime_error_and_triggers_reasoning_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    primary, primary_calls = _ollama_client_with_fake_http(
+        monkeypatch,
+        [_FakeOllamaHTTPResponse(200, {"message": {"content": ""}})] * 3,
+    )
+    llm_invoke._remember_non_reasoning(primary)
+
+    with pytest.raises(
+        RuntimeError, match="LLM returned None for _GuidedAnswer after 3"
+    ):
+        llm_invoke.safe_invoke_with_structured_output(
+            primary, [HumanMessage(content="q")], _GuidedAnswer
+        )
+    assert len(primary_calls) == 3
+
+    # Through invoke_with_structured_output, the RuntimeError triggers reasoning fallback.
+    reasoning_client = MagicMock()
+    reasoning_client.model_name = "openai/gpt-5"
+    reasoning_client.with_structured_output.return_value.invoke.return_value = (
+        _GuidedAnswer(name="from-reasoning")
+    )
+    primary2, calls2 = _ollama_client_with_fake_http(
+        monkeypatch,
+        [_FakeOllamaHTTPResponse(200, {"message": {"content": ""}})] * 3,
+    )
+    llm_invoke._remember_non_reasoning(primary2)
+    monkeypatch.setattr(
+        llm_invoke, "get_llm_client", lambda **_kwargs: reasoning_client
+    )
+
+    result = llm_invoke.invoke_with_structured_output(
+        primary2, [HumanMessage(content="q")], _GuidedAnswer
+    )
+
+    assert result == _GuidedAnswer(name="from-reasoning")
+    assert len(calls2) == 3
+    reasoning_client.with_structured_output.assert_called_once()
+
+
+@pytest.mark.parametrize("status_code", [429, 502, 503, 504])
+def test_ollama_transient_http_errors_are_retried(
+    monkeypatch: pytest.MonkeyPatch, status_code: int
+) -> None:
+    client, calls = _ollama_client_with_fake_http(
+        monkeypatch,
+        [
+            _FakeOllamaHTTPResponse(status_code, {"error": "temporary overload"}),
+            _FakeOllamaHTTPResponse(200, {"message": {"content": '{"name": "ok"}'}}),
+        ],
+    )
+
+    result = llm_invoke.safe_invoke_with_structured_output(
+        client, [HumanMessage(content="q")], _GuidedAnswer
+    )
+
+    assert result == _GuidedAnswer(name="ok")
+    assert len(calls) == 2
+
+
+@pytest.mark.parametrize(
+    "exc",
+    [
+        _requests.exceptions.ReadTimeout("timed out"),
+        _requests.exceptions.ConnectionError("connection refused"),
+    ],
+)
+def test_ollama_timeout_and_connection_error_are_retried(
+    monkeypatch: pytest.MonkeyPatch, exc: Exception
+) -> None:
+    client, calls = _ollama_client_with_fake_http(
+        monkeypatch,
+        [
+            exc,
+            _FakeOllamaHTTPResponse(200, {"message": {"content": '{"name": "ok"}'}}),
+        ],
+    )
+
+    result = llm_invoke.safe_invoke_with_structured_output(
+        client, [HumanMessage(content="q")], _GuidedAnswer
+    )
+
+    assert result == _GuidedAnswer(name="ok")
+    assert len(calls) == 2
+
+
+@pytest.mark.parametrize("status_code", [400, 401, 404])
+def test_ollama_client_errors_fail_fast_without_retrying(
+    monkeypatch: pytest.MonkeyPatch, status_code: int
+) -> None:
+    client, calls = _ollama_client_with_fake_http(
+        monkeypatch,
+        [
+            _FakeOllamaHTTPResponse(status_code, {"error": "model not found"}),
+            _FakeOllamaHTTPResponse(200, {"message": {"content": '{"name": "ok"}'}}),
+        ],
+    )
+
+    with pytest.raises(RuntimeError, match=rf"\[{status_code}\]"):
+        llm_invoke.safe_invoke_with_structured_output(
+            client, [HumanMessage(content="q")], _GuidedAnswer
+        )
+    assert len(calls) == 1
+
+
+def test_ollama_endless_bound_chain_does_not_loop() -> None:
+    assert llm_invoke._ollama_config_for(MagicMock()) is None
+
+
+def test_ollama_loopback_http_structured_and_v1_chat(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """End-to-end over real loopback HTTP: /api/chat for structured, /v1 for text."""
+    seen: list[tuple[str, dict[str, Any], str | None]] = []
+
+    class _FakeOllamaHandler(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: Any) -> None:
+            return
+
+        def do_POST(self) -> None:
+            length = int(self.headers.get("Content-Length", "0"))
+            body = json.loads(self.rfile.read(length).decode("utf-8"))
+            seen.append((self.path, body, self.headers.get("Authorization")))
+
+            if self.path == "/api/chat":
+                payload = {
+                    "model": body["model"],
+                    "message": {
+                        "role": "assistant",
+                        "content": '{"name": "customer_orders"}',
+                    },
+                    "done": True,
+                }
+            elif self.path == "/v1/chat/completions":
+                if body.get("tools"):
+                    message_payload: dict[str, Any] = {
+                        "role": "assistant",
+                        "content": "",
+                        "tool_calls": [
+                            {
+                                "id": "call_1",
+                                "type": "function",
+                                "function": {
+                                    "name": "run_sql",
+                                    "arguments": '{"query": "SELECT 1"}',
+                                },
+                            }
+                        ],
+                    }
+                    finish_reason = "tool_calls"
+                else:
+                    message_payload = {
+                        "role": "assistant",
+                        "content": "SELECT 1;",
+                    }
+                    finish_reason = "stop"
+                payload = {
+                    "id": "chatcmpl-test",
+                    "object": "chat.completion",
+                    "created": 1700000000,
+                    "model": body["model"],
+                    "choices": [
+                        {
+                            "index": 0,
+                            "message": message_payload,
+                            "finish_reason": finish_reason,
+                        }
+                    ],
+                }
+            else:
+                self.send_response(404)
+                self.end_headers()
+                return
+
+            encoded = json.dumps(payload).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(encoded)))
+            self.end_headers()
+            self.wfile.write(encoded)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _FakeOllamaHandler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        monkeypatch.setattr(llm_invoke, "_API_KEY", "")
+        monkeypatch.setattr(llm_invoke, "_BASE_URL", f"http://127.0.0.1:{port}/v1")
+        monkeypatch.setattr(llm_invoke, "_MODEL_NAME", "ollama/qwen3:8b")
+
+        client = llm_invoke.get_llm_client(temperature=0.0, max_tokens=256)
+
+        structured = llm_invoke.invoke_with_structured_output(
+            client, [SystemMessage(content="Describe table")], _GuidedAnswer
+        )
+        free_text = llm_invoke.invoke_text(client, "Write a trivial SQL query")
+        tool_reply = client.bind_tools(
+            [
+                {
+                    "type": "function",
+                    "function": {
+                        "name": "run_sql",
+                        "description": "Execute SQL",
+                        "parameters": {
+                            "type": "object",
+                            "properties": {"query": {"type": "string"}},
+                            "required": ["query"],
+                        },
+                    },
+                }
+            ]
+        ).invoke([HumanMessage(content="run a query")])
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+    assert structured == _GuidedAnswer(name="customer_orders")
+    assert free_text == "SELECT 1;"
+    assert tool_reply.tool_calls == [
+        {
+            "name": "run_sql",
+            "args": {"query": "SELECT 1"},
+            "id": "call_1",
+            "type": "tool_call",
+        }
+    ]
+    assert [path for path, _, _ in seen] == [
+        "/api/chat",
+        "/v1/chat/completions",
+        "/v1/chat/completions",
+    ]
+    # /api/chat received bare model, schema format, promoted user role, no auth header
+    assert seen[0][1]["model"] == "qwen3:8b"
+    assert seen[0][1]["format"] == _GuidedAnswer.model_json_schema()
+    assert seen[0][1]["messages"] == [{"role": "user", "content": "Describe table"}]
+    assert seen[0][2] is None
+    # /v1/chat/completions received bare model via ChatOpenAI for text and tool calls
+    assert seen[1][1]["model"] == "qwen3:8b"
+    assert seen[2][1]["model"] == "qwen3:8b"
+    assert seen[2][1]["tools"][0]["function"]["name"] == "run_sql"
+
+
+def test_ollama_non_json_and_body_error_responses_fail_cleanly(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    bad_json_client, bad_json_calls = _ollama_client_with_fake_http(
+        monkeypatch,
+        [
+            _FakeOllamaHTTPResponse(
+                200, ValueError("not json"), text="<html>oops</html>"
+            )
+        ],
+    )
+    with pytest.raises(RuntimeError, match="non-JSON response"):
+        llm_invoke.safe_invoke_with_structured_output(
+            bad_json_client, [HumanMessage(content="q")], _GuidedAnswer
+        )
+    assert len(bad_json_calls) == 1
+
+    body_err_client, body_err_calls = _ollama_client_with_fake_http(
+        monkeypatch,
+        [_FakeOllamaHTTPResponse(200, {"error": "context length exceeded"})],
+    )
+    with pytest.raises(RuntimeError, match="context length exceeded"):
+        llm_invoke.safe_invoke_with_structured_output(
+            body_err_client, [HumanMessage(content="q")], _GuidedAnswer
+        )
+    assert len(body_err_calls) == 1
