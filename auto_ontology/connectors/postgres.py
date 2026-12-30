@@ -28,6 +28,12 @@ from auto_ontology.connectors.base import SQLDatabase, StatementTimeout
 # end of ``conkey`` is NULL, so the join drops it.
 _KEY_POSITIONS = "current_setting('max_index_keys')::int"
 
+# Schemas PostgreSQL and compatible servers reserve for their catalogs.
+_POSTGRES_SYSTEM_SCHEMAS = ("pg_catalog", "information_schema")
+# KingbaseES exposes its catalog as ``sys_catalog`` and also keeps ``sys``
+# and ``sysmac`` visible to read-only roles.
+_KINGBASE_SYSTEM_SCHEMAS = ("sys_catalog", "sys", "sysmac")
+
 
 _INTEGER_TYPES = {postgres_types.get(name).oid for name in ("int2", "int4", "int8")}
 
@@ -153,7 +159,9 @@ class PostgresDatabase(SQLDatabase):
         # stalls shutdown ~5s per thread when a caller forgets to close(). Binding
         # ``self._pool.close`` (not ``self``) keeps the connector GC-eligible.
         self._finalizer = weakref.finalize(self, self._pool.close)
-        self._database_name: str = self.execute("SELECT current_database()").iloc[0, 0]
+        row = self.execute("SELECT current_database(), version()").iloc[0]
+        self._database_name: str = row.iloc[0]
+        self._is_kingbase: bool = str(row.iloc[1]).startswith("KingbaseES")
 
     @property
     def dialect(self) -> str:
@@ -177,6 +185,22 @@ class PostgresDatabase(SQLDatabase):
         if not schemas:
             return "", None
         return f"AND {column} = ANY(%s)", [schemas]
+
+    def _system_schema_clause(self, column: str) -> str:
+        """Return the SQL predicate excluding server-owned schemas.
+
+        PostgreSQL excludes ``pg_catalog``, ``information_schema`` and
+        ``pg_*``. KingbaseES exposes its catalog as ``sys_catalog`` and also
+        keeps ``sys`` and ``sysmac`` visible to read-only roles, so those three
+        are excluded only when the server reports itself as KingbaseES. The
+        Kingbase names are matched exactly rather than with a ``sys%`` prefix
+        so a user schema such as ``system`` is not dropped.
+        """
+        excluded = _POSTGRES_SYSTEM_SCHEMAS
+        if self._is_kingbase:
+            excluded += _KINGBASE_SYSTEM_SCHEMAS
+        quoted = ", ".join(f"'{schema}'" for schema in excluded)
+        return f"{column} NOT IN ({quoted}) AND left({column}, 3) <> 'pg_'"
 
     # ------------------------------------------------------------------
     # Execution
@@ -233,16 +257,17 @@ class PostgresDatabase(SQLDatabase):
     # ------------------------------------------------------------------
 
     def get_schemas(self) -> list[str]:
-        """List accessible user schemas (excluding ``pg_*`` and ``information_schema``).
+        """List accessible user schemas, excluding server-owned schemas.
 
-        Used by the connection UI to let the user pick which schemas to ingest,
-        and by the connection test as a live connectivity probe.
+        Excludes ``pg_catalog``, ``information_schema`` and ``pg_*``; on
+        KingbaseES also ``sys_catalog``, ``sys`` and ``sysmac``. Used by the
+        connection UI to let the user pick which schemas to ingest, and by the
+        connection test as a live connectivity probe.
         """
-        frame = self.execute("""
+        frame = self.execute(f"""
             SELECT nspname AS schema_name
             FROM pg_namespace
-            WHERE nspname NOT IN ('pg_catalog', 'information_schema')
-              AND left(nspname, 3) <> 'pg_'
+            WHERE {self._system_schema_clause("nspname")}
               AND has_schema_privilege(oid, 'USAGE')
             ORDER BY nspname
         """)
@@ -296,8 +321,7 @@ class PostgresDatabase(SQLDatabase):
                 pg_catalog.obj_description(c.oid, 'pg_class') AS description
             FROM pg_class c
             JOIN pg_namespace n ON n.oid = c.relnamespace
-            WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')
-              AND left(n.nspname, 3) <> 'pg_'
+            WHERE {self._system_schema_clause("n.nspname")}
               AND c.relispartition = false
               AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
               -- Restores what information_schema filtered for free: a relation
@@ -373,8 +397,7 @@ class PostgresDatabase(SQLDatabase):
             FROM pg_attribute a
             JOIN pg_class c ON c.oid = a.attrelid
             JOIN pg_namespace n ON n.oid = c.relnamespace
-            WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')
-              AND left(n.nspname, 3) <> 'pg_'
+            WHERE {self._system_schema_clause("n.nspname")}
               AND c.relispartition = false
               AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
               AND has_table_privilege(c.oid, 'SELECT')
@@ -436,7 +459,7 @@ class PostgresDatabase(SQLDatabase):
             FROM information_schema.views v
             JOIN pg_namespace n ON n.nspname = v.table_schema
             JOIN pg_class c ON c.relnamespace = n.oid AND c.relname = v.table_name
-            WHERE v.table_schema NOT IN ('pg_catalog', 'information_schema')
+            WHERE {self._system_schema_clause("v.table_schema")}
               -- Skip views an extension owns (see get_tables).
               AND NOT EXISTS (
                   SELECT 1 FROM pg_depend d
@@ -480,7 +503,7 @@ class PostgresDatabase(SQLDatabase):
             JOIN pg_attribute col ON col.attrelid = con.conrelid
                                  AND col.attnum = con.conkey[key.i]
             WHERE con.contype = 'p'
-              AND ns.nspname NOT IN ('pg_catalog', 'information_schema')
+              AND {self._system_schema_clause("ns.nspname")}
               {schema_cond}
             ORDER BY table_schema, table_name, ordinal_position
         """,
@@ -531,7 +554,7 @@ class PostgresDatabase(SQLDatabase):
             JOIN pg_attribute ref_col ON ref_col.attrelid = con.confrelid
                                      AND ref_col.attnum = con.confkey[key.i]
             WHERE con.contype = 'f'
-              AND src_ns.nspname NOT IN ('pg_catalog', 'information_schema')
+              AND {self._system_schema_clause("src_ns.nspname")}
               {schema_cond}
             ORDER BY table_schema, table_name, column_name,
                      referenced_schema, referenced_table, referenced_column
