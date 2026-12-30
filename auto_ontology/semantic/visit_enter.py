@@ -67,6 +67,7 @@ from auto_ontology.semantic.fk_suggester import (
     declared_pk_column_names,
     suggest_potential_foreign_keys,
 )
+from auto_ontology.semantic.fk_values import looks_like_codes
 from auto_ontology.semantic.models import ColumnAttributeSpec, ProcessTableResult
 from auto_ontology.semantic.sql_attribute_extractor import extract_sql_attributes
 from auto_ontology.semantic.value_notes import TEXT_TYPES, value_notes
@@ -1178,6 +1179,26 @@ def _store_key_distinct_values(
         )
 
 
+def _code_column_names(
+    columns: Sequence[dict[str, Any]], profiling: dict[str, dict[str, Any]]
+) -> set[str]:
+    """Repeating text columns whose sampled values are all codes.
+
+    FK detection takes them for attributes when their names do not read as
+    references; their values are what
+    semantic FK resolution checks them by.
+    """
+    return {
+        name
+        for col in columns
+        if (name := col.get("name"))
+        and _is_text_sample_type(col.get("data_type"))
+        and (profile := profiling.get(name))
+        and profile.get("is_unique") is False
+        and looks_like_codes(profile.get("sample_values"))
+    }
+
+
 def _catalog_names_by_label(
     labels: Sequence[Any], catalog_names: Sequence[str]
 ) -> dict[Any, str]:
@@ -2051,7 +2072,9 @@ def process_table(
 
     ``probe_key_values`` mirrors the ``semantic_fk_validation_enabled`` flag:
     whether the suspected FK and PK columns get their ascending distinct values
-    probed for semantic FK resolution.
+    probed for semantic FK resolution, along with the repeating text columns
+    whose samples are codes (:func:`_code_column_names`), so resolution can
+    check them as references although they become attributes.
 
     ``extract_table_sql_attributes`` mirrors the ``table_sql_attributes_enabled`` flag:
     whether each Term with at least two mapped columns gets LLM-proposed
@@ -2246,6 +2269,7 @@ def process_table(
         | declared_pk_column_names(table)
         | set(fk_suggestions.pk_column_names)
     ) & column_names
+    key_names |= _code_column_names(ctx.get("columns", []), columns_profiling_samples)
     key_names -= pii_columns or set()
     key_names -= not_useful_names
     if (

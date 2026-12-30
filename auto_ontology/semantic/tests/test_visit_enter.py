@@ -25,6 +25,7 @@ import pytest
 from auto_ontology.semantic.cancellation import clear_cancel, request_cancel
 from auto_ontology.semantic.visit_enter import (
     _EMPTY_COLUMN_COUNT_BATCH,
+    _code_column_names,
     _MAX_CONSECUTIVE_SAMPLE_FAILURES,
     _MAX_PROBE_TIMEOUTS,
     _distinct_values_if_low_cardinality,
@@ -43,6 +44,26 @@ from auto_ontology.semantic.visit_enter import (
     reset_sampling_breaker,
 )
 from auto_ontology.utils.sql_identifiers import qualified_name
+
+
+def test_code_column_names_are_repeating_text_codes() -> None:
+    codes = ["D_ARCH", "D_BIO", "D_CHEM"]
+    columns = [
+        {"name": "dept_codes", "data_type": "VARCHAR(20)"},
+        {"name": "dept_key", "data_type": "VARCHAR(20)"},
+        {"name": "dept_title", "data_type": "VARCHAR(80)"},
+        {"name": "dept_id", "data_type": "INTEGER"},
+        {"name": "unprofiled", "data_type": "TEXT"},
+    ]
+    profiling = {
+        "dept_codes": {"sample_values": codes, "is_unique": False},
+        "dept_key": {"sample_values": codes, "is_unique": True},
+        "dept_title": {"sample_values": ["Architecture", "Biology", "Chemistry"]},
+        "dept_id": {"sample_values": [1, 2, 3], "is_unique": False},
+        "unprofiled": {},
+    }
+
+    assert _code_column_names(columns, profiling) == {"dept_codes"}
 
 
 @pytest.fixture(autouse=True)

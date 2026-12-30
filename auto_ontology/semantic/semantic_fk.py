@@ -7,7 +7,10 @@
 Algorithm
 ---------
 1. Find every Column node that has no SEMANTIC_FK edge and no HAS_ATTRIBUTE
-   edge (i.e. a FK column that the taxonomy pass skipped).
+   edge (i.e. a FK column that the taxonomy pass skipped), and the attributed
+   text columns whose probed values are all codes: they keep their attribute, and get a SEMANTIC_FK beside it only when a
+   key's values hold theirs (step b's containment, not the LLM's pick alone
+   nor a share that only beats chance).
 2. For each such column:
    a. **Declared FK fast path** — if a FOREIGN_KEY edge already exists in the
       graph, look up the ColumnAttribute attached to the target Column and
@@ -92,6 +95,7 @@ from auto_ontology.semantic.fk_values import (
     containment,
     is_padded,
     is_value_search_ambiguous,
+    looks_like_codes,
 )
 from auto_ontology.semantic.models import (
     FkHitSelection,
@@ -241,9 +245,15 @@ def _resolve_semantic_fks(
     deferred_column_ids: set[str] | None = None,
 ) -> int:
     """Create missing semantic FK edges before default selection."""
-    candidates = find_unlinked_fk_columns(
-        database_name, excluded_table_ids=excluded_table_ids
-    )
+    candidates = [
+        col
+        for col in find_unlinked_fk_columns(
+            database_name,
+            excluded_table_ids=excluded_table_ids,
+            with_attributed=is_flag_enabled("semantic_fk_validation_enabled"),
+        )
+        if not col.get("is_attributed") or _is_code_column(col)
+    ]
     if not candidates:
         logger.info("resolve_semantic_fks: no unlinked FK columns found")
         return 0
@@ -371,6 +381,12 @@ def _resolve_semantic_fks(
                 probe=not is_flag_enabled("description_sample_values_enabled"),
             )
 
+    if keys is None:
+        # An attributed column is linked only on values this run can compare.
+        llm_queue = [(i, col) for i, col in llm_queue if not col.get("is_attributed")]
+        if not llm_queue:
+            return declared_written
+
     families = _Families(fetch_table_families(database_name))
     inferred_written = 0
 
@@ -381,6 +397,15 @@ def _resolve_semantic_fks(
             attr_id = _resolve_via_vdb(
                 col, retriever, database_name, keys, families, trace=trace
             )
+            if attr_id and col.get("is_attributed") and not _values_hold(trace):
+                logger.info(
+                    "resolve_semantic_fks [code column]: %s.%s → attr %s not "
+                    "confirmed by its values; keeping the attribute alone",
+                    col.get("table_name"),
+                    col.get("name"),
+                    attr_id,
+                )
+                return False
             if attr_id and keys is not None:
                 if not _passes_coincidence_guard(keys, col, attr_id, trace=trace):
                     return None if trace.unchecked else False
@@ -453,6 +478,26 @@ def _resolve_semantic_fks(
         total,
     )
     return total
+
+
+def _is_code_column(col: dict[str, Any]) -> bool:
+    """Whether an attributed column holds codes worth checking as a reference."""
+    return is_string_type(col.get("data_type")) and looks_like_codes(
+        parse_sample_values(col.get("distinct_values"))
+    )
+
+
+def _values_hold(trace: _Trace) -> bool:
+    """Whether the target's values held the column's, not just enough of them.
+
+    A column that already has an attribute was not taken for a reference, so
+    neither the model's pick nor a share that only beats chance is enough.
+    """
+    return (
+        trace.method in {"value_confirmed", "value_match"}
+        and trace.containment is not None
+        and trace.containment >= MIN_CONTAINMENT
+    )
 
 
 def _merge_inference(

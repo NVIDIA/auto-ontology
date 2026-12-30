@@ -2165,8 +2165,11 @@ def _run_inferred_resolution(
     guard_ok: bool = True,
     resolve: Callable[..., str] | None = None,
     deferred: set[str] | None = None,
+    candidate: dict[str, Any] | None = None,
 ) -> tuple[int, MagicMock, MagicMock, MagicMock]:
-    candidates = [{"id": "col-1", "name": "customer_ref", "table_name": "orders"}]
+    candidates = [
+        candidate or {"id": "col-1", "name": "customer_ref", "table_name": "orders"}
+    ]
     with (
         patch(
             "auto_ontology.semantic.semantic_fk.find_unlinked_fk_columns",
@@ -2225,6 +2228,84 @@ def test_inferred_fk_is_stored_when_the_join_returns_rows() -> None:
     assert created == 1
     join.assert_called_once()
     merge.assert_called_once_with("col-1", "attr", None)
+
+
+def _code_column(**overrides: Any) -> dict[str, Any]:
+    return {
+        "id": "col-1",
+        "name": "dept_names",
+        "table_name": "usage",
+        "data_type": "VARCHAR",
+        "distinct_values": '["D_ARCH", "D_BIO", "D_CHEM"]',
+        "is_attributed": True,
+        **overrides,
+    }
+
+
+def _resolved_by(method: str, share: float | None) -> Callable[..., str]:
+    def resolve(*_args: Any, trace: semantic_fk._Trace, **_kwargs: Any) -> str:
+        trace.method = method
+        trace.containment = share
+        return "attr"
+
+    return resolve
+
+
+@pytest.mark.parametrize("method", ["value_confirmed", "value_match"])
+def test_attributed_code_column_gets_a_fk_its_values_confirm(method: str) -> None:
+    created, _connector, join, merge = _run_inferred_resolution(
+        join_ok=True, candidate=_code_column(), resolve=_resolved_by(method, 1.0)
+    )
+
+    assert created == 1
+    join.assert_called_once()
+    merge.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    ("method", "share"),
+    [("llm_pick", None), ("value_confirmed", 0.2), ("value_confirmed", None)],
+    ids=["pick-alone", "beats-chance", "capped-count"],
+)
+def test_attributed_code_column_needs_its_values_held(
+    method: str, share: float | None
+) -> None:
+    created, _connector, join, merge = _run_inferred_resolution(
+        join_ok=True, candidate=_code_column(), resolve=_resolved_by(method, share)
+    )
+
+    assert created == 0
+    join.assert_not_called()
+    merge.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"distinct_values": '["Architecture", "Biology", "Chemistry"]'},
+        {"distinct_values": '["101", "102", "103"]'},
+        {"data_type": "INTEGER"},
+    ],
+    ids=["words", "numbers", "not-text"],
+)
+def test_attributed_column_without_codes_is_not_resolved(
+    overrides: dict[str, Any],
+) -> None:
+    created, _connector, _join, merge = _run_inferred_resolution(
+        join_ok=True, candidate=_code_column(**overrides)
+    )
+
+    assert created == 0
+    merge.assert_not_called()
+
+
+def test_attributed_code_column_waits_for_a_warehouse_to_compare() -> None:
+    created, _connector, _join, merge = _run_inferred_resolution(
+        join_ok=False, prevented=True, candidate=_code_column()
+    )
+
+    assert created == 0
+    merge.assert_not_called()
 
 
 def test_inferred_fk_is_dropped_when_the_join_returns_nothing() -> None:

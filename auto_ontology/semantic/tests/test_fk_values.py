@@ -13,9 +13,54 @@ from auto_ontology.semantic.fk_values import (
     contains,
     is_padded,
     is_value_search_ambiguous,
+    looks_like_codes,
 )
 
 _LIMIT = 5
+
+
+@pytest.mark.parametrize(
+    "values",
+    [
+        ["D_ARCH", "D_BIO", "D_CHEM"],
+        ["CS-101", "MA-201", "PH-301"],
+        ["D_B&CS", "D_DSL:HQ", "D_MIT.NANO"],
+        ["ACTIVE", "CLOSED", "PENDING"],
+        [" D_ARCH", "D_BIO", None, "D_CHEM"],
+    ],
+    ids=["underscore", "digits", "punctuation", "capitals", "padded-and-null"],
+)
+def test_codes_are_recognized(values: list) -> None:
+    assert looks_like_codes(values)
+
+
+@pytest.mark.parametrize(
+    "values",
+    [
+        None,
+        ["D_ARCH", "D_BIO"],
+        ["Architecture", "Biology", "Chemistry"],
+        ["active", "closed", "pending"],
+        ["D_ARCH", "D_BIO", "Main Campus"],
+        ["101", "102", "103"],
+        [101, 102, 103],
+        ["2024-01-01", "2024-01-02", "2024-01-03"],
+        ["D_" + "X" * 40, "D_BIO", "D_CHEM"],
+    ],
+    ids=[
+        "none",
+        "too-few",
+        "words",
+        "lower-case",
+        "with-spaces",
+        "numeric-text",
+        "numbers",
+        "dates",
+        "too-long",
+    ],
+)
+def test_non_codes_are_rejected(values: list | None) -> None:
+    assert not looks_like_codes(values)
 
 
 def test_complete_key_list_must_hold_every_fk_value() -> None:

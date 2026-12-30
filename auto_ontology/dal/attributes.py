@@ -534,11 +534,16 @@ def find_unlinked_fk_columns(
     database_name: str | None = None,
     *,
     excluded_table_ids: frozenset[str] = frozenset(),
+    with_attributed: bool = False,
 ) -> list[dict[str, Any]]:
     """Columns carrying neither a SEMANTIC_FK nor a HAS_ATTRIBUTE link.
 
     A column flagged ``is_not_useful`` never has an attribute by design, so it
     is left out rather than offered as an FK source or attached later.
+
+    *with_attributed* adds the columns with a HAS_ATTRIBUTE link but no
+    SEMANTIC_FK whose values repeat and were probed (``distinct_values``):
+    code columns that may still reference a key. ``is_attributed`` marks them.
 
     The work list for FK resolution. Scoped to one database when asked, for the
     same reason as ``fetch_all_tables_without_term``: several databases share a
@@ -556,6 +561,17 @@ def find_unlinked_fk_columns(
     foreign key still appears with ``None`` — those are exactly the ones the
     semantic resolver is for.
     """
+    attributed = (
+        select(s.column__has_attribute.c.attribute_id)
+        .where(s.column__has_attribute.c.column_id == s.catalog_column.c.id)
+        .exists()
+    )
+    unattributed = ~attributed
+    if with_attributed:
+        unattributed = unattributed | (
+            ~s.catalog_column.c.is_unique
+            & s.catalog_column.c.distinct_values.isnot(None)
+        )
     statement = (
         select(
             s.catalog_column.c.id,
@@ -569,6 +585,7 @@ def find_unlinked_fk_columns(
             s.catalog_table.c.name.label("table_name"),
             s.catalog_schema.c.name.label("schema_name"),
             s.column__foreign_key.c.target_column_id.label("fk_target_col_id"),
+            attributed.label("is_attributed"),
         )
         .select_from(
             s.catalog_column.join(
@@ -588,9 +605,7 @@ def find_unlinked_fk_columns(
             ~select(s.column__semantic_fk.c.attribute_id)
             .where(s.column__semantic_fk.c.column_id == s.catalog_column.c.id)
             .exists(),
-            ~select(s.column__has_attribute.c.attribute_id)
-            .where(s.column__has_attribute.c.column_id == s.catalog_column.c.id)
-            .exists(),
+            unattributed,
         )
     )
     if database_name is not None:

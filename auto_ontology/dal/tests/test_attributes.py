@@ -1458,6 +1458,30 @@ def test_unlinked_excludes_columns_with_either_link(world) -> None:
     assert names == {"name", "plain"}
 
 
+def test_unlinked_with_attributed_adds_probed_repeating_columns(world) -> None:
+    codes = '["D_ARCH", "D_BIO", "D_CHEM"]'
+    world.table("depts")
+    world.column("depts", "code", 1, is_unique=True, distinct_values=codes)
+    world.table("usage")
+    world.column("usage", "dept_codes", 1, is_unique=False, distinct_values=codes)
+    world.column("usage", "unprobed", 2, is_unique=False)
+    world.column("usage", "linked", 3, is_unique=False, distinct_values=codes)
+    world.column("usage", "spare", 4)
+    world.attribute("dept-code", owner="depts.code")
+    for name in ("dept_codes", "unprobed", "linked"):
+        world.attribute(f"usage-{name}", owner=f"usage.{name}")
+    world.references("usage.linked", "dept-code")
+    database = f"{world.prefix}-shopdb"
+
+    rows = {
+        r["name"]: r["is_attributed"]
+        for r in a.find_unlinked_fk_columns(database, with_attributed=True)
+    }
+
+    assert rows == {"dept_codes": True, "spare": False}
+    assert {r["name"] for r in a.find_unlinked_fk_columns(database)} == {"spare"}
+
+
 def test_dual_role_column_does_not_get_an_unmatched_attribute(world: World) -> None:
     from auto_ontology.semantic.unmatched_fks import attach_unmatched_fk_columns
 

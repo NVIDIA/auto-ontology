@@ -34,6 +34,14 @@ _LABEL_TOKENS = frozenset(
 )
 _TOKEN_SPLIT = re.compile(r"[^a-z0-9]+")
 _CAMEL_BOUNDARY = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
+# One token of letters with digits or code punctuation, or of capitals alone;
+# never a word written in lower or title case, nor a bare number.
+_CODE = re.compile(
+    r"(?=[^a-zA-Z]*[a-zA-Z])"
+    r"(?:(?=.*[0-9_\-:.&/])[A-Za-z0-9_\-:.&/]{2,32}|[A-Z0-9]{2,32})"
+)
+# Fewer values than this read as codes by accident.
+_MIN_CODE_VALUES = 3
 
 
 def _is_number(value: Any) -> bool:
@@ -135,3 +143,17 @@ def is_value_search_ambiguous(column_name: str, fk_values: list[Any] | None) -> 
     if set(_TOKEN_SPLIT.split(words)) & _LABEL_TOKENS:
         return True
     return all(len(render_sample_value(v)) < _MIN_VALUE_LENGTH for v in fk_values)
+
+
+def looks_like_codes(values: list[Any] | None) -> bool:
+    """Whether every value is a code that may name a row of another table.
+
+    Picks out the text columns worth checking as references although they
+    were not taken for foreign keys.
+    Numbers are left out: they match some surrogate key whatever they mean.
+    """
+    present = [v for v in values or () if v is not None]
+    if len(present) < _MIN_CODE_VALUES or not all(isinstance(v, str) for v in present):
+        return False
+    texts = [v.strip(_PADDING) for v in present]
+    return all(_CODE.fullmatch(text) for text in texts)
