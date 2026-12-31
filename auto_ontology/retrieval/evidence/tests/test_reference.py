@@ -14,7 +14,14 @@ from __future__ import annotations
 
 import pytest
 
-from auto_ontology.retrieval.evidence import READERS, Excerpt, Reference, resolve
+from auto_ontology.retrieval.evidence import (
+    READERS,
+    Citations,
+    Excerpt,
+    Reference,
+    resolve,
+    serialize_citations,
+)
 
 RECORDS = {
     "order-91": {
@@ -122,3 +129,144 @@ def test_a_reference_another_user_owns_returns_nothing(records: None) -> None:
 
     assert resolve(reference, SCOPE, "someone_else") is None
     assert resolve(reference, SCOPE, None) is None
+
+
+def test_serialize_citations_distinguishes_all_checked_buckets() -> None:
+    record = Citations(
+        cited=("c1#14", "c1#33", "note", "c1#15", "c1#99"),
+        read=("c1#14", "note"),
+        unread=("c1#15",),
+        unseen=("c1#99",),
+        noted=("c1#33",),
+    )
+
+    assert serialize_citations(record) == {
+        "cited": ["c1#14", "c1#33", "note", "c1#15", "c1#99"],
+        "read": ["c1#14", "note"],
+        "noted": ["c1#33"],
+        "unread": ["c1#15"],
+        "unseen": ["c1#99"],
+    }
+
+
+def test_receipt_filters_prose_without_rewriting_or_merging_locators() -> None:
+    prose = "The fictional booking moved to Elm."
+    turn = "東京 予約/Été#A#01"
+    assert serialize_citations(
+        Citations(
+            cited=(turn, prose, "note", turn, "unknown#404"),
+            read=(prose, "note", turn, turn),
+            unseen=(prose, turn),
+        )
+    ) == {
+        "cited": [turn, "note", turn, "unknown#404"],
+        "read": ["note", turn],
+        "noted": [],
+        "unread": [],
+        "unseen": [turn, "unknown#404"],
+    }
+
+
+def test_checked_locator_whitespace_matches_the_episode() -> None:
+    cited = ["  note ", "  booking#1  ", "  unknown#7 ", " unverified prose "]
+    raw = {"cited": cited, "read": cited[:2], "unseen": cited[2:]}
+    receipt = serialize_citations(raw)
+    assert receipt is not None
+    assert receipt["read"] == ["note", "booking#1"]
+    assert receipt["unseen"] == ["unknown#7"]
+
+
+def test_receipt_rejects_malformed_or_disguised_locators() -> None:
+    class Disguised(str):
+        def __str__(self) -> str:
+            return "private prose"
+
+    invalid = [
+        Disguised("booking#1"),
+        "#1",
+        "   #1",
+        "booking#",
+        "booking#1 private prose",
+        "private\nbooking#1",
+        "private\u202ebooking#1",
+        "booking#²",
+        "x" * 512 + "#1",
+    ]
+    assert serialize_citations({"cited": invalid, "unseen": invalid}) is None
+
+
+def test_serialize_citations_strips_transcript_fields_and_non_strings() -> None:
+    payload = {
+        "cited": ["c1#14", {"text": "SECRET TRANSCRIPT"}, 42, None],
+        "read": ["c1#14", {"excerpt": "SECRET"}],
+        "noted": [],
+        "unread": [],
+        "unseen": [],
+        "text": "TOP SECRET TURN BODY",
+        "excerpt": "ASKED: secret ANSWERED: secret",
+        "transcript": "do not expose",
+    }
+
+    serialized = serialize_citations(payload)
+
+    assert serialized == {
+        "cited": ["c1#14"],
+        "read": ["c1#14"],
+        "noted": [],
+        "unread": [],
+        "unseen": [],
+    }
+    assert "SECRET" not in str(serialized)
+
+
+def test_serialize_citations_never_promotes_unclassified_or_conflicting_locators() -> (
+    None
+):
+    # Unclassified cited locator lands in unseen, never read/noted.
+    assert serialize_citations({"cited": ["c1#99"]}) == {
+        "cited": ["c1#99"],
+        "read": [],
+        "noted": [],
+        "unread": [],
+        "unseen": ["c1#99"],
+    }
+
+    # Contradictory buckets fail closed toward lower-trust status, and fabricated
+    # entries absent from cited are dropped.
+    assert serialize_citations(
+        {
+            "cited": ["c1#99", "c1#15"],
+            "read": ["c1#99", "c1#15", "c1#fabricated"],
+            "noted": ["c1#15"],
+            "unread": ["c1#15"],
+            "unseen": ["c1#99"],
+        }
+    ) == {
+        "cited": ["c1#99", "c1#15"],
+        "read": [],
+        "noted": [],
+        "unread": ["c1#15"],
+        "unseen": ["c1#99"],
+    }
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        None,
+        Citations(),
+        Citations,
+        {},
+        {"cited": [], "read": ["c1#14"]},
+        {"read": ["c1#14"]},
+        {"cited": "c1#14", "read": "c1#14"},
+        "c1#14",
+        ["c1#14"],
+        123,
+        True,
+    ],
+)
+def test_serialize_citations_returns_none_for_empty_or_invalid_inputs(
+    raw: object,
+) -> None:
+    assert serialize_citations(raw) is None  # type: ignore[arg-type]

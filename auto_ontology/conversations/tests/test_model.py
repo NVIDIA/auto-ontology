@@ -17,7 +17,7 @@ from auto_ontology.conversations.model import (
 )
 
 
-def _msg(role: str, content: str, **extra: object) -> dict[str, object]:
+def _msg(role: str, content: object, **extra: object) -> dict[str, object]:
     return {"role": role, "content": content, **extra}
 
 
@@ -92,6 +92,33 @@ def test_skips_system_and_tool_messages() -> None:
     assert len(turns) == 1
     assert turns[0].question == "hello"
     assert turns[0].answer == "hi"
+
+
+def test_reads_the_text_of_content_given_as_parts() -> None:
+    """OpenAI and Anthropic messages may hold a list of typed parts."""
+    turns = turns_from_messages(
+        [
+            _msg(
+                "user",
+                [
+                    {"type": "text", "text": "What does this chart show?"},
+                    {"type": "image_url", "image_url": {"url": "data:image/png,AA"}},
+                ],
+            ),
+            _msg(
+                "assistant",
+                [
+                    {"type": "text", "text": "Let me check."},
+                    {"type": "tool_use", "name": "read", "input": {"id": 1}},
+                    {"type": "text", "text": "Sales by month."},
+                ],
+            ),
+        ]
+    )
+
+    assert [(t.question, t.answer) for t in turns] == [
+        ("What does this chart show?", "Let me check.\n\nSales by month.")
+    ]
 
 
 def test_accepts_alternative_role_spellings() -> None:

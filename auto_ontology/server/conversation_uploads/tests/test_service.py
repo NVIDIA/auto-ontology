@@ -121,6 +121,10 @@ def test_a_byte_order_mark_does_not_make_a_file_unreadable() -> None:
             ),
             "Every user and assistant message is empty",
         ),
+        (
+            _raw([{"role": "user", "content": [{"type": "image_url"}]}]),
+            "Every user and assistant message is empty",
+        ),
         (b"[" * 100_000 + b"]" * 100_000, "nested too deeply"),
         (b'{"n": ' + b"9" * 5000 + b"}", "nested too deeply"),
     ],
