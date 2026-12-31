@@ -13,6 +13,7 @@ import threading
 import time
 import weakref
 from typing import Any, Callable, Iterator, Type, TypeVar
+from urllib.parse import urlsplit
 
 import requests as _requests
 from langchain_core.language_models import BaseChatModel
@@ -595,7 +596,16 @@ def _with_thinking_off(
         except Exception as exc:
             if not _rejects_thinking(exc):
                 raise
-            support.supported = False
+            with _THINKING_LOCK:
+                warn = support.supported is not False
+                support.supported = False
+            if warn:
+                logger.warning(
+                    "Endpoint %s rejected chat_template_kwargs for model %s. "
+                    "Structured calls will omit the automatic thinking switch.",
+                    urlsplit(endpoint).netloc.rsplit("@", 1)[-1],
+                    model,
+                )
             return send(body)
         if support.supported is None:
             support.supported = True

@@ -517,6 +517,7 @@ def _hosted_chat_nvidia(
     monkeypatch: pytest.MonkeyPatch,
     contents: list[str | Exception],
     base_url: str = "https://integrate.api.nvidia.com/v1",
+    model: str = "nvidia/nemotron-3.5-lightning-30b-a3b",
 ) -> tuple[Any, list[dict]]:
     """A real ``ChatNVIDIA`` whose HTTP call returns *contents* in turn.
 
@@ -532,7 +533,7 @@ def _hosted_chat_nvidia(
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         client = ChatNVIDIA(
-            model="nvidia/nemotron-3.5-lightning-30b-a3b",
+            model=model,
             api_key="nvapi-test",
             base_url=base_url,
         )
@@ -737,9 +738,7 @@ def test_bound_thinking_choice_wins_and_plain_calls_stay_unchanged(
     assert "chat_template_kwargs" not in payloads[1]
 
 
-def test_an_unrelated_field_error_echoing_the_payload_does_not_trigger_a_retry() -> (
-    None
-):
+def test_an_echoed_request_does_not_trigger_a_thinking_retry() -> None:
     import requests
 
     response = requests.Response()
@@ -759,7 +758,9 @@ def test_an_unrelated_field_error_echoing_the_payload_does_not_trigger_a_retry()
     assert not llm_invoke._rejects_thinking(error)
 
 
-def test_concurrent_first_calls_share_the_rejection() -> None:
+def test_concurrent_first_calls_share_the_rejection(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     start = threading.Barrier(4, timeout=5)
     attempted = []
 
@@ -771,23 +772,93 @@ def test_concurrent_first_calls_share_the_rejection() -> None:
 
     def invoke() -> str:
         start.wait()
-        return llm_invoke._with_thinking_off("https://strict.test", "plain", {}, send)
+        return llm_invoke._with_thinking_off(
+            "https://user:secret@strict.test:8443/v1?key=hidden", "plain", {}, send
+        )
 
     with ThreadPoolExecutor(max_workers=4) as pool:
         results = [pool.submit(invoke) for _ in range(4)]
         assert [result.result(timeout=5) for result in results] == ["ok"] * 4
     assert len(attempted) == 5
     assert sum("chat_template_kwargs" in body for body in attempted) == 1
+    warnings = [
+        record.message
+        for record in caplog.records
+        if "chat_template_kwargs" in record.message
+    ]
+    assert len(warnings) == 1
+    assert "strict.test:8443" in warnings[0] and "plain" in warnings[0]
+    assert "secret" not in warnings[0] and "hidden" not in warnings[0]
 
 
-def test_structured_thinking_skips_claude() -> None:
-    llm = MagicMock(model_name="aws/anthropic/claude")
-    llm.with_structured_output.return_value.invoke.return_value = _GuidedAnswer(
-        name="x"
-    )
+def test_structured_thinking_skips_claude(monkeypatch: pytest.MonkeyPatch) -> None:
+    import httpx
+    from langchain_openai import ChatOpenAI
+
+    model = "aws/anthropic/claude"
     messages = [HumanMessage(content="q")]
-    llm_invoke.safe_invoke_with_structured_output(llm, messages, _GuidedAnswer)
-    llm.with_structured_output.return_value.invoke.assert_called_once_with(messages)
+    nvidia, payloads = _hosted_chat_nvidia(monkeypatch, ['{"name":"x"}'], model=model)
+    assert (
+        llm_invoke.safe_invoke_with_structured_output(
+            nvidia, messages, _GuidedAnswer
+        ).name
+        == "x"
+    )
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        payloads.append(json.loads(request.content))
+        reply = _FakeResponse("").json()
+        reply["choices"][0]["message"]["tool_calls"] = [
+            {
+                "id": "call_1",
+                "type": "function",
+                "function": {"name": "_GuidedAnswer", "arguments": '{"name":"x"}'},
+            }
+        ]
+        return httpx.Response(200, json=reply)
+
+    with httpx.Client(transport=httpx.MockTransport(respond)) as http:
+        openai = ChatOpenAI(
+            model=model,
+            api_key="test",
+            base_url="https://claude.test/v1",
+            http_client=http,
+        )
+        assert (
+            llm_invoke.safe_invoke_with_structured_output(
+                openai, messages, _GuidedAnswer
+            ).name
+            == "x"
+        )
+    assert len(payloads) == 2
+    assert all("chat_template_kwargs" not in payload for payload in payloads)
+
+
+@pytest.mark.parametrize("choice", [None, True, False])
+@pytest.mark.parametrize("shape", ["guided_json", "nvext", "response_format"])
+def test_explicit_thinking_survives_format_selection(
+    monkeypatch: pytest.MonkeyPatch, choice: bool | None, shape: str
+) -> None:
+    client, payloads = _hosted_chat_nvidia(
+        monkeypatch, ['{"name":"x"}'], base_url="http://local.test/v1"
+    )
+    if choice is not None:
+        client.model_kwargs = {"chat_template_kwargs": {"enable_thinking": choice}}
+    schema = _GuidedAnswer.model_json_schema()
+    formats = {
+        "guided_json": schema,
+        "nvext": {"guided_json": schema},
+        "response_format": {
+            "type": "json_schema",
+            "json_schema": {"name": "Answer", "schema": schema, "strict": True},
+        },
+    }
+    llm_invoke._structured_nvidia(client).bind(**{shape: formats[shape]}).invoke(
+        [HumanMessage(content="q")]
+    )
+    assert len(payloads) == 1
+    assert payloads[0][shape] == formats[shape]
+    assert payloads[0]["chat_template_kwargs"] == {"enable_thinking": choice is True}
 
 
 def test_bound_chat_nvidia_keeps_its_bound_arguments(

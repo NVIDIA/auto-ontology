@@ -367,8 +367,10 @@ asks NVIDIA and OpenAI-compatible endpoints to disable thinking via
 `chat_template_kwargs.enable_thinking=false`. Claude and explicit client
 settings are left alone. If an endpoint rejects the field with HTTP 400 or
 422, the same request is retried once without it. The process remembers that
-choice for the endpoint and model. A server that silently ignores the field
-can still spend tokens on reasoning.
+choice for the endpoint and model and logs the rejection once. There is no
+environment override for structured calls. An explicit client value of
+`enable_thinking` takes precedence across all three NVIDIA request formats.
+A server that silently ignores the field can still spend tokens on reasoning.
 
 ### Predictions
 
