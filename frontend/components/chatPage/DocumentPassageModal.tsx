@@ -10,6 +10,7 @@ import { Button } from '@/common/Button';
 import { Icon, IconName } from '@/common/icons';
 import { Modal } from '@/common/modal';
 import { ButtonTheme, Size } from '@/enums/button';
+import { passageBlocks } from '@/lib/passageBlocks';
 import type { DocumentCitation } from '@/types/chat';
 
 const CHANGED =
@@ -18,6 +19,38 @@ const UNAVAILABLE = 'This document is no longer available.';
 const DISABLED = 'Sources cannot be opened while Documents in Chat is off.';
 const NOT_SHOWN = { changed: CHANGED, unavailable: UNAVAILABLE, disabled: DISABLED };
 const FAILED = 'The passage could not be opened. Please try again.';
+
+const PassageTable = ({ header, rows }: { header: string[]; rows: string[][] }) => (
+	<div className="overflow-x-auto rounded-lg border border-divider">
+		{/* The columns run in the direction of the table's own text. */}
+		<table dir="auto" className="w-full border-collapse text-start text-sm">
+			<thead className="bg-surface-system">
+				<tr>
+					{header.map((cell, index) => (
+						<th
+							key={index}
+							scope="col"
+							className="px-3 py-2 text-start font-semibold text-heading"
+						>
+							{cell}
+						</th>
+					))}
+				</tr>
+			</thead>
+			<tbody>
+				{rows.map((row, rowIndex) => (
+					<tr key={rowIndex} className="border-t border-divider">
+						{row.map((cell, index) => (
+							<td key={index} className="px-3 py-2 align-top text-body">
+								{cell}
+							</td>
+						))}
+					</tr>
+				))}
+			</tbody>
+		</table>
+	</div>
+);
 
 const PassageBody = ({ citation }: { citation: DocumentCitation }) => {
 	// Never served from an earlier open: the document may have changed since.
@@ -32,10 +65,21 @@ const PassageBody = ({ citation }: { citation: DocumentCitation }) => {
 	if (!passage) return <p className="text-sm text-body">{FAILED}</p>;
 	if (passage.status === 'current') {
 		return (
-			// Each paragraph runs in its own direction, for Hebrew and Arabic text.
-			<p className="text-start text-sm whitespace-pre-wrap wrap-anywhere text-body [unicode-bidi:plaintext]">
-				{passage.text}
-			</p>
+			<div className="flex flex-col gap-3">
+				{passageBlocks(passage.text ?? '').map((block, index) =>
+					block.type === 'table' ? (
+						<PassageTable key={index} header={block.header} rows={block.rows} />
+					) : (
+						// Each paragraph runs in its own direction, for Hebrew and Arabic text.
+						<p
+							key={index}
+							className="text-start text-sm whitespace-pre-wrap wrap-anywhere text-body [unicode-bidi:plaintext]"
+						>
+							{block.text}
+						</p>
+					),
+				)}
+			</div>
 		);
 	}
 	return <p className="text-sm text-body">{NOT_SHOWN[passage.status]}</p>;

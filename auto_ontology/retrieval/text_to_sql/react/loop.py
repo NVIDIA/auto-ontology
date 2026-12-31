@@ -68,6 +68,7 @@ from auto_ontology.retrieval.text_to_sql.react.conversation import (
 from auto_ontology.retrieval.text_to_sql.react.documents import (
     UNVERIFIED,
     documents,
+    named_citations,
     uncited_refusal,
     unsourced_answer,
 )
@@ -184,7 +185,7 @@ def submit(
     sql = (sql or "").strip().rstrip(";")
     unsourced = False
     if prompts.citations_offered(ctx.conversation_answers, ctx.document_answers):
-        ctx.citations = citations(ctx, cited) if cited else None
+        ctx.citations = citations(ctx, named_citations(cited)) if cited else None
         unsourced = not sql and unsourced_answer(ctx)
         # One retry in all: an answer sent back for a made-up id is not sent
         # back again for naming none.

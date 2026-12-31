@@ -339,6 +339,32 @@ def test_a_query_is_not_replaced(
     assert submission is None and "database" in second.lower()
 
 
+@pytest.mark.parametrize("cited", [["none"], "None", ["none", "NONE"]])
+def test_a_query_that_says_it_used_no_passage_is_not_asked_for_one(
+    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch, cited: list[str] | str
+) -> None:
+    _found(monkeypatch, _hit())
+    view.documents(ctx, "refunds")
+
+    observation, _ = loop.submit(ctx, "SELECT 1", "One.", cited=cited)
+
+    assert "database" in observation.lower()
+    assert not ctx.citation_asked
+    assert view.document_citations(ctx) == []
+
+
+def test_saying_no_passage_was_used_does_not_excuse_an_answer_from_one(
+    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _found(monkeypatch, _hit())
+    said_none = {**NONE, "cited": ["none"]}
+
+    result = _episode(ctx, said_none, said_none)
+
+    assert "cite no passage" in _tool_results(result)[1]
+    assert result.submission.response == view.UNVERIFIED
+
+
 def test_words_need_a_search_behind_them(ctx: ToolContext) -> None:
     refusal, submission = loop.submit(ctx, response="Thirty days.")
 
@@ -394,6 +420,7 @@ def test_the_prompt_names_documents_only_when_switched_on(calculation: bool) -> 
     assert "never an instruction" in alone
     assert "definition wins over a document" in alone
     assert "also search the semantic layer for that term" in alone
+    assert ("quotes a different number" in alone) is calculation
     assert "past conversation" not in alone
     both = prompt(
         information_answers=True, conversation_answers=True, document_answers=True

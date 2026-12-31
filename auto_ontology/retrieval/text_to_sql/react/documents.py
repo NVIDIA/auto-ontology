@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import html
 import re
+from collections.abc import Sequence
 from typing import Any
 
 from auto_ontology.documents.evidence import DOCUMENT
@@ -26,7 +27,7 @@ from auto_ontology.documents.search import (
     retrieve_documents,
 )
 from auto_ontology.retrieval.evidence import Reference
-from auto_ontology.retrieval.text_to_sql.react import config
+from auto_ontology.retrieval.text_to_sql.react import config, prompts
 from auto_ontology.retrieval.text_to_sql.react.context import (
     DocumentPassage,
     ToolContext,
@@ -189,6 +190,16 @@ def _cites_listing(ctx: ToolContext) -> bool:
     )
 
 
+def named_citations(cited: Sequence[str] | str) -> list[str]:
+    """*cited* without :data:`prompts.NO_CITATION`, which names no source.
+
+    It is a claim all the same: an answer that says it used none of the passages
+    is not asked which one it used, as an answer that says nothing is.
+    """
+    cited = [cited] if isinstance(cited, str) else cited
+    return [text for text in cited if str(text).strip().lower() != prompts.NO_CITATION]
+
+
 def cited_passages(ctx: ToolContext) -> list[DocumentPassage]:
     """The passages the submission cited, each once, in the order cited."""
     cited: dict[Reference, DocumentPassage] = {}
@@ -292,5 +303,6 @@ def uncited_refusal(ctx: ToolContext, unsourced: bool = False) -> str | None:
     return (
         "Not accepted yet. You were shown document passages and cite none. If "
         "the answer or its query uses anything from one, submit again with its "
-        "id in cited. If it uses none of them, submit the same answer again."
+        "id in cited. If it uses none of them, submit the same answer again with "
+        f"cited set to {prompts.NO_CITATION}."
     )

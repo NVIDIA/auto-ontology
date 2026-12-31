@@ -177,8 +177,14 @@ a question in words: submit with sql empty and the answer in response.
 A question can need both: a value a document sets, such as a threshold, a \
 target or which cases a policy covers, and a count computed from the data. \
 Search the documents for the value, then write the SQL with it, and say in \
-response which value you used and which document sets it. A question that \
-names only stored values and measures needs no document search.
+response which value you used and which document sets it.
+
+A question that names only stored values and measures is answered from the \
+data, but a report may quote a different number for the same thing. Search the \
+documents for it once, in the same turn as your first other search. If a \
+passage quotes a different number for exactly what was asked, the same measure \
+with the same scope and period, say so in response, name the document and cite \
+the passage. Otherwise do not mention the documents, and set cited to none.
 
 {check}
 
@@ -1068,12 +1074,16 @@ _DOCUMENT_CITED = (
     "that says only which documents there are"
 )
 
+#: What the model writes to say it was shown passages and used none of them.
+NO_CITATION = "none"
+
+
 _DOCUMENT_CITED_PARAMETER = {
     "type": "array",
     "items": {"type": "string"},
     "description": (
-        f"What this answer or its query rests on: {_DOCUMENT_CITED}. Omit it "
-        "when neither uses a passage."
+        f"What this answer or its query rests on: {_DOCUMENT_CITED}. Write "
+        f"{NO_CITATION} when neither uses a passage you were shown."
     ),
 }
 
@@ -1090,8 +1100,8 @@ def _cited_parameter(conversation: bool, document: bool) -> dict:
     return {
         **_CITED_PARAMETER,
         "description": (
-            f"{described} Or {_DOCUMENT_CITED}. Omit it when the answer rests "
-            "on none of these."
+            f"{described} Or {_DOCUMENT_CITED}. Write {NO_CITATION} when the "
+            "answer rests on none of these."
         ),
     }
 
@@ -1141,7 +1151,7 @@ _PURPOSE_HELP = {
     "document": (
         "document searches the files this organization uploaded, for a policy, "
         "an official definition, how a process works, or a value one of them "
-        "sets. An empty query lists the documents by name, for a question "
+        "sets or quotes. An empty query lists the documents by name, for a question "
         "about which documents there are."
     ),
     "knowledge": (

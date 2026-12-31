@@ -270,12 +270,6 @@ export const FileUploadModal = ({
 								variant={TextVariant.Note}
 								text={formatsNote(unavailableTypes, MAX_FILES)}
 							/>
-							{/* Not a Text, which clips: the whole notice has to be readable. */}
-							<p className="max-w-full text-xs text-body">
-								Documents are shared: with Documents in Chat on, everyone who uses
-								chat can get answers from them. They are not checked for personal
-								data.
-							</p>
 						</div>
 					</div>
 				) : (
@@ -349,6 +343,13 @@ export const FileUploadModal = ({
 					className="hidden"
 				/>
 			</div>
+
+			{/* Outside the drop area, so it is still there when Upload is pressed. Not a Text,
+			    which clips: the whole notice has to be readable. */}
+			<p className="px-4 py-3 text-xs text-body">
+				Documents are shared: with Documents in Chat on, everyone who uses chat can get
+				answers from them. They are not checked for personal data.
+			</p>
 
 			<div className="flex items-center justify-between gap-4 border-t border-divider px-4 py-3">
 				{footerMessage != null ? (
