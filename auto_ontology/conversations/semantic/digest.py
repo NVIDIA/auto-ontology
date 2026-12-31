@@ -47,6 +47,7 @@ from auto_ontology.conversations.store import (
     transcript_column,
 )
 from auto_ontology.dal import schema as s
+from auto_ontology.dal.schema import ConversationOrigin
 from auto_ontology.dal.session import store, write_transaction
 
 logger = logging.getLogger(__name__)
@@ -387,8 +388,8 @@ def build_digests(
     Returns the number of notes written, the levels above included. Without
     *conversation_ids* every note of the database is replaced, a transcript
     that has no turns left included; with them, only theirs, and their levels
-    are sized against the stored top notes of the rest, which they are listed
-    beside. All the notes are written in one
+    are sized against the stored top notes of the same owner's others, which
+    they are listed beside. All the notes are written in one
     transaction after every one of them is back, so a failed call leaves the
     previous notes in place rather than half of a new set.
 
@@ -404,8 +405,17 @@ def build_digests(
     spans = spans_of(fetch_turns(database_name, owner=EVERYONE, spans=windows))
     with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
         digests = list(pool.map(_write_note, spans))
-    others = 0 if conversation_ids is None else _others_size(database_name, windows)
-    digests += levels_above(digests, workers=workers, others=others)
+    rebuilt = set(conversation_ids or ())
+    beside = (
+        []
+        if conversation_ids is None
+        else [
+            d
+            for d in fetch_digests(database_name, owner=EVERYONE)
+            if d.conversation_id not in rebuilt
+        ]
+    )
+    digests += _levels_per_owner(database_id, digests, beside, workers=workers)
     written = _store(
         database_id,
         database_name,
@@ -420,15 +430,55 @@ def build_digests(
     return 0
 
 
-def _others_size(
-    database_name: str, rebuilt: Sequence[tuple[str, int, int]] | None
-) -> int:
-    """The listing size of the stored top notes of conversations not in *rebuilt*."""
-    skip = {c for c, _, _ in rebuilt or ()}
+def _levels_per_owner(
+    database_id: str,
+    digests: Sequence[Digest],
+    beside: Sequence[Digest] = (),
+    *,
+    workers: int,
+) -> list[Digest]:
+    """:func:`levels_above` for each owner's *digests* on their own.
+
+    A listing holds one reader's conversations, so only those share its budget.
+    *beside* is the stored notes of conversations not being rebuilt.
+    """
+    owners = _owners(database_id)
+    mine: dict[str | None, list[Digest]] = {}
+    for d in digests:
+        mine.setdefault(owners.get(d.conversation_id), []).append(d)
+    return [
+        note
+        for owner, notes in mine.items()
+        for note in levels_above(
+            notes,
+            workers=workers,
+            others=_top_size(
+                [d for d in beside if owners.get(d.conversation_id) == owner]
+            ),
+        )
+    ]
+
+
+def _owners(database_id: str) -> dict[str, str | None]:
+    """Whose each conversation is, for those read by their uploader alone.
+
+    A Slack channel's is left out: its members read it, whoever chose it. So
+    all of those count as listed together, as does one with no upload row.
+    """
+    upload = s.conversation_upload.c
+    rows = store().query_read(
+        select(upload.conversation_id, upload.uploaded_by).where(
+            upload.database_id == database_id,
+            upload.origin != ConversationOrigin.SLACK.value,
+        )
+    )
+    return {str(row["conversation_id"]): row["uploaded_by"] for row in rows}
+
+
+def _top_size(digests: Sequence[Digest]) -> int:
+    """The listing size of the top notes of each conversation in *digests*."""
     tops: dict[str, list[Digest]] = {}
-    for d in fetch_digests(database_name, owner=EVERYONE):
-        if d.conversation_id in skip:
-            continue
+    for d in digests:
         top = tops.get(d.conversation_id)
         if top is None or d.level > top[0].level:
             tops[d.conversation_id] = [d]
@@ -444,7 +494,7 @@ def build_levels(database_name: str, *, workers: int = 4) -> int:
     """
     database_id = _database_id(database_name)
     turns = [d for d in fetch_digests(database_name, owner=EVERYONE) if d.level == 0]
-    above = levels_above(turns, workers=workers)
+    above = _levels_per_owner(database_id, turns, workers=workers)
     _store(database_id, database_name, above, from_level=1, everything=True)
     logger.info("Wrote %d notes above the turns for %s", len(above), database_name)
     return len(above)

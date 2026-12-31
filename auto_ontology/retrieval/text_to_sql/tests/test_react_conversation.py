@@ -9,7 +9,10 @@ from datetime import date
 
 import pytest
 
+from auto_ontology.dal.uploaded_files import UPLOADS_SCOPE
+from auto_ontology.retrieval.conversation import SemanticHits
 from auto_ontology.retrieval.conversation.cutoff import RecordedCutoff
+from auto_ontology.retrieval.text_to_sql.react import agent as agent_module
 from auto_ontology.retrieval.text_to_sql.react import config
 from auto_ontology.retrieval.text_to_sql.react import conversation as conv_module
 from auto_ontology.retrieval.text_to_sql.react.context import ToolContext
@@ -1312,3 +1315,74 @@ def test_a_note_cited_beside_the_slack_memory_names_both() -> None:
     assert conv_module._cited_reference(ctx, "note") == Reference(
         conv_module.NOTE, "shop,slack", ""
     )
+
+
+@pytest.mark.parametrize(
+    ("database_name", "chosen", "slack", "scope"),
+    [
+        ("shop", True, False, ("shop", UPLOADS_SCOPE)),
+        ("shop", True, True, ("shop", UPLOADS_SCOPE, "slack")),
+        ("", True, False, (UPLOADS_SCOPE,)),
+        (UPLOADS_SCOPE, True, False, UPLOADS_SCOPE),
+        (None, False, True, None),
+    ],
+)
+def test_uploaded_transcripts_are_read_beside_the_chosen_database(
+    database_name: str | None, chosen: bool, slack: bool, scope: object
+) -> None:
+    ctx = ToolContext(
+        connectors=[],
+        memory_owner=OWNER,
+        database_name=database_name,
+        database_chosen=chosen,
+        slack_memory=slack,
+        uploaded_memory=True,
+    )
+    assert ctx.memory_scope == scope
+
+
+def test_finding_nothing_does_not_name_the_uploads_memory(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        conv_module, "search_semantic", lambda *_a, **_k: SemanticHits()
+    )
+    ctx = ToolContext(
+        connectors=[], memory_owner=OWNER, database_name="shop", uploaded_memory=True
+    )
+
+    said = conv_module.conversation(ctx, "refunds")
+
+    assert "the past conversations of shop and uploaded files" in said
+    assert UPLOADS_SCOPE not in said
+
+
+@pytest.mark.parametrize("conversation", [True, False])
+def test_the_agent_reads_uploads_only_with_conversation_memory(
+    monkeypatch: pytest.MonkeyPatch, conversation: bool
+) -> None:
+    class Stop(Exception):
+        """Ends the run once the context is built."""
+
+    seen: list[ToolContext] = []
+
+    def episode(_llm: object, ctx: ToolContext, **_kwargs: object) -> None:
+        seen.append(ctx)
+        raise Stop
+
+    monkeypatch.setattr(agent_module, "run_episode", episode)
+    monkeypatch.setattr(agent_module, "connector_for", lambda _ctx: None)
+    monkeypatch.setattr(agent_module, "is_flag_enabled", lambda _key: False)
+
+    with pytest.raises(Stop):
+        agent_module.ReactSQLAgent().execute(
+            {
+                "initial_question": "what did we agree?",
+                "llm": None,
+                "conversation": conversation,
+                "memory_owner": OWNER,
+                "path_state": {"target_db": "shop", "target_db_chosen": True},
+            }
+        )
+
+    assert seen[0].memory_scope == (("shop", UPLOADS_SCOPE) if conversation else "shop")
