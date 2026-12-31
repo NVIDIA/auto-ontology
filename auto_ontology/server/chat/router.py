@@ -84,7 +84,7 @@ from uuid import UUID
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import StreamingResponse
 
-from auto_ontology.conversations.store import owned_transcripts
+from auto_ontology.conversations.store import SelectedUploads, owned_transcripts
 from auto_ontology.dal import datasources as datasources_dal
 from auto_ontology.dal.terms import semantic_layer_calculated
 from auto_ontology.infra.feature_flags import CONVERSATION_ENABLED_KEY, is_flag_enabled
@@ -585,7 +585,7 @@ async def chat_completions(
     runs the question statelessly: no history, no persisted turn, and no chart
     step (``_build_charts_event`` needs a conversation to save into).
     """
-    return await _start_chat(request, http_request, conversation_scope=None)
+    return await _start_chat(request, http_request, conversation_ids=None)
 
 
 @router.post(
@@ -596,44 +596,51 @@ async def chat_completions(
 async def transcript_completions(
     request: TranscriptQuestion, http_request: Request
 ) -> StreamingResponse:
-    """Answer from the signed-in caller's readable transcripts in one upload scope.
+    """Answer from the signed-in caller's selected uploaded conversations.
 
     Streams the same events as chat, without SQL, an evidence override, or persisted chat history.
     """
     return await _start_chat(
         ChatRequest(question=request.question),
         http_request,
-        conversation_scope=request.conversation_scope,
+        conversation_ids=request.conversation_ids,
     )
 
 
 async def _start_chat(
-    request: ChatRequest, http_request: Request, *, conversation_scope: str | None
+    request: ChatRequest, http_request: Request, *, conversation_ids: list[str] | None
 ) -> StreamingResponse:
     logger.info("Chat completions request: %s", request.model_dump())
 
     # An explicit transcript request uses its own source and readiness check.
     user_id = resolve_internal_user(
         http_request,
-        required=request.conversation_id is not None or conversation_scope is not None,
+        required=request.conversation_id is not None or conversation_ids is not None,
     )
-    if conversation_scope is not None:
-        target_db = conversation_scope
+    if conversation_ids is not None:
         if not await asyncio.to_thread(is_flag_enabled, CONVERSATION_ENABLED_KEY):
             raise HTTPException(
                 status_code=409, detail="Conversation memory is disabled."
             )
         try:
-            readable = await asyncio.to_thread(owned_transcripts, user_id, target_db)
+            selection = SelectedUploads(user_id, tuple(conversation_ids))
+            readable = await asyncio.to_thread(owned_transcripts, selection, None)
         except Exception as exc:
             logger.exception("Could not read the requested conversation scope")
             raise HTTPException(
                 status_code=503, detail="Conversation storage unavailable."
             ) from exc
-        if not readable:
+        if not readable or {ident for _, ident in readable} != set(conversation_ids):
             raise HTTPException(
-                status_code=404, detail="No readable transcripts in that scope."
+                status_code=404, detail="A selected conversation is unavailable."
             )
+        scopes = {scope for scope, _ in readable}
+        if len(scopes) != 1:
+            raise HTTPException(
+                status_code=409,
+                detail="Selected conversation IDs must identify one upload scope unambiguously.",
+            )
+        target_db = scopes.pop()
     else:
         if not await asyncio.to_thread(semantic_layer_calculated):
             raise HTTPException(status_code=409, detail=_SEMANTIC_MISSING_MSG)
@@ -725,7 +732,7 @@ async def _start_chat(
         conversation_history=conversation_history,
         evidence=request.evidence,
         user_id=user_id,
-        transcript_only=conversation_scope is not None,
+        transcript_ids=conversation_ids,
     )
     threading.Thread(target=_pump, args=(slot,), daemon=True).start()
     asyncio.create_task(_watch_disconnect(http_request, slot))

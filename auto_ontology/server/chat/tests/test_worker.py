@@ -88,7 +88,12 @@ def _run_loop(
                 worker_module._MSG_TRANSCRIPT
                 if transcript_scope
                 else worker_module._MSG_ASK,
-                ("q", None, transcript_scope, None, [], evidence, user_id),
+                (
+                    ("q", None, transcript_scope, None, [], evidence, user_id),
+                    ["host", "room"],
+                )
+                if transcript_scope
+                else ("q", None, None, None, [], evidence, user_id),
             )
         ]
     )
@@ -119,6 +124,7 @@ def test_explicit_transcript_question_uses_only_named_memory(
     payload = _run_loop(monkeypatch, [["unused"]], transcript_scope="sessions")
     assert payload["target_db"] == "sessions" and payload["user_id"] == "u1"
     assert payload["conversation"] and payload["path_state"]["only_selected_memory"]
+    assert payload["path_state"]["selected_transcript_ids"] == ["host", "room"]
     assert (
         not payload["connectors"]
         and not payload["information"]

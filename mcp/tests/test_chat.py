@@ -303,7 +303,7 @@ def test_forwards_an_explicit_transcript_scope() -> None:
         assert request.url.path == "/api/chat/transcript-completions"
         assert json.loads(request.content) == {
             "question": "when?",
-            "conversation_scope": "meetings",
+            "conversation_ids": ["host", "room"],
         }
         return httpx.Response(
             200,
@@ -311,7 +311,7 @@ def test_forwards_an_explicit_transcript_scope() -> None:
             headers={"content-type": "text/event-stream"},
         )
 
-    _call(_server(handler), {"question": "when?", "conversation_scope": "meetings"})
+    _call(_server(handler), {"question": "when?", "conversation_ids": ["host", "room"]})
 
 
 def test_missing_transcript_endpoint_does_not_retry_as_a_database_question() -> None:
@@ -322,7 +322,7 @@ def test_missing_transcript_endpoint_does_not_retry_as_a_database_question() -> 
         return httpx.Response(404, json={"detail": "Not Found"})
 
     with pytest.raises(ToolError, match="HTTP 404"):
-        _call(_server(handler), {"question": "when?", "conversation_scope": "meetings"})
+        _call(_server(handler), {"question": "when?", "conversation_ids": ["host"]})
     assert paths == ["/api/chat/transcript-completions"]
 
 

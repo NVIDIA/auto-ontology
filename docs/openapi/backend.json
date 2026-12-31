@@ -7408,13 +7408,18 @@
       },
       "TranscriptQuestion": {
         "additionalProperties": false,
-        "description": "One-shot question about a named upload scope; no SQL or prior chat history.",
+        "description": "One-shot question about selected uploaded conversations; no SQL or prior chat history.",
         "properties": {
-          "conversation_scope": {
-            "description": "The exact database_name returned by the conversation upload.",
-            "minLength": 1,
-            "title": "Conversation Scope",
-            "type": "string"
+          "conversation_ids": {
+            "description": "The conversation.conversation_id values returned by transcript uploads.",
+            "items": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 64,
+            "minItems": 1,
+            "title": "Conversation Ids",
+            "type": "array"
           },
           "question": {
             "minLength": 1,
@@ -7424,7 +7429,7 @@
         },
         "required": [
           "question",
-          "conversation_scope"
+          "conversation_ids"
         ],
         "title": "TranscriptQuestion",
         "type": "object"
@@ -8134,7 +8139,7 @@
     },
     "/api/chat/transcript-completions": {
       "post": {
-        "description": "Answer from the signed-in caller's readable transcripts in one upload scope.\n\nStreams the same events as chat, without SQL, an evidence override, or persisted chat history.",
+        "description": "Answer from the signed-in caller's selected uploaded conversations.\n\nStreams the same events as chat, without SQL, an evidence override, or persisted chat history.",
         "operationId": "transcript_completions_api_chat_transcript_completions_post",
         "requestBody": {
           "content": {

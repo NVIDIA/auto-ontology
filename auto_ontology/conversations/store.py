@@ -31,6 +31,7 @@ for a question being answered.
 from __future__ import annotations
 
 from collections.abc import Sequence
+from dataclasses import dataclass
 from typing import Any, Final
 
 from sqlalchemy import (
@@ -61,6 +62,7 @@ __all__ = [
     "Memory",
     "Owner",
     "SLACK_MEMORY",
+    "SelectedUploads",
     "fetch_turns",
     "in_memory",
     "is_one_memory",
@@ -85,9 +87,18 @@ class _Everyone:
 #: transcript it is building, never for a question being answered.
 EVERYONE: Final = _Everyone()
 
+
+@dataclass(frozen=True)
+class SelectedUploads:
+    """Only these uploaded conversation IDs belonging to this caller."""
+
+    user_id: str
+    ids: tuple[str, ...]
+
+
 #: Whose transcripts a read returns: a user id, :data:`EVERYONE`, or ``None``
 #: for no one's.
-Owner = str | _Everyone | None
+Owner = str | SelectedUploads | _Everyone | None
 
 #: Which memories a read covers: one by name, several, or ``None`` for every
 #: one. A read of several names its transcripts as a read of every one does.
@@ -200,7 +211,7 @@ def owned_by(owner: Owner, table: Table) -> ColumnElement[bool]:
     )
 
 
-def _reads(owner: str) -> ColumnElement[bool]:
+def _reads(owner: str | SelectedUploads) -> ColumnElement[bool]:
     """Whether *owner* may read the transcript of a ``conversation_upload`` row.
 
     A Slack channel's is read by the channel's readers, its members as of the
@@ -210,6 +221,12 @@ def _reads(owner: str) -> ColumnElement[bool]:
     """
     upload = s.conversation_upload
     slack = upload.c.origin == ConversationOrigin.SLACK.value
+    if isinstance(owner, SelectedUploads):
+        return and_(
+            ~slack,
+            upload.c.uploaded_by == owner.user_id,
+            upload.c.conversation_id.in_(owner.ids),
+        )
     mine = and_(~slack, upload.c.uploaded_by == owner)
     if not is_memory_source_enabled(SLACK_CONVERSATION_ENABLED_KEY):
         return mine

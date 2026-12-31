@@ -64,9 +64,9 @@ check your assumptions after. A productive sequence is usually:
 2. `ask_question` to get the answer.
 
 `check_readiness` checks readiness for database questions. For a one-shot
-question about uploaded conversations, pass their exact `database_name` as
-`conversation_scope` to `ask_question`. This uses the signed-in caller's
-readable transcripts in that scope and does not require a SQL connection.
+question about uploaded conversations, pass their `conversation.conversation_id` values as
+`conversation_ids` to `ask_question`. This uses the signed-in caller's
+selected uploads and does not require a SQL connection.
 
 Work through the semantic layer, not around it. `get_term_columns` tells you
 which physical columns a term stands for, `get_term_sql_attributes` and

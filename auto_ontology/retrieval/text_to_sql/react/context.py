@@ -17,7 +17,7 @@ from datetime import date
 from typing import TYPE_CHECKING, Any
 
 from auto_ontology.connectors.base import SQLDatabase
-from auto_ontology.conversations.store import SLACK_MEMORY
+from auto_ontology.conversations.store import SLACK_MEMORY, SelectedUploads
 from auto_ontology.dal.uploaded_files import UPLOADS_SCOPE
 from auto_ontology.retrieval.conversation.cutoff import RecordedCutoff
 from auto_ontology.retrieval.evidence import Citations, Reference
@@ -255,7 +255,7 @@ class ToolContext:
     connectors: list[SQLDatabase]
     database_name: str | None = None
     database_chosen: bool = True
-    memory_owner: str | None = None
+    memory_owner: str | SelectedUploads | None = None
     slack_memory: bool = False
     uploaded_memory: bool = False
     calculation_answers: bool = True

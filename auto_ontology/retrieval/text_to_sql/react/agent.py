@@ -16,6 +16,7 @@ from typing import Any, Dict
 
 from langchain_core.messages import AIMessage
 
+from auto_ontology.conversations.store import SelectedUploads
 from auto_ontology.dal.sql_attribute_reviews import incompatible_reviewed_sql
 from auto_ontology.infra.feature_flags import (
     SLACK_CONVERSATION_ENABLED_KEY,
@@ -121,13 +122,21 @@ class ReactSQLAgent(BaseAgent):
     def execute(self, state: AgentState) -> Dict[str, Any]:
         path_state = self.clean_failure_path_state(dict(state.get("path_state") or {}))
         sources = resolve_sources(state)
+        owner = state.get("memory_owner")
+        selected = path_state.get("selected_transcript_ids")
+        if path_state.get("only_selected_memory"):
+            if not owner or not selected:
+                raise ValueError(
+                    "A transcript-only request requires a caller and conversation IDs."
+                )
+            owner = SelectedUploads(owner, tuple(selected))
         ctx = ToolContext(
             connectors=list(state.get("connectors") or []),
             database_name=path_state.get("target_db"),
             database_chosen=path_state.get(
                 "target_db_chosen", bool(path_state.get("target_db"))
             ),
-            memory_owner=state.get("memory_owner"),
+            memory_owner=owner,
             scoped_transcript=bool(path_state.get("only_selected_memory")),
             slack_memory=sources["conversation"]
             and not path_state.get("only_selected_memory", False)

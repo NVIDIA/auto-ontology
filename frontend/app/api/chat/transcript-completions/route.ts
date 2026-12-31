@@ -9,7 +9,7 @@ const PYTHON_API_URL = process.env.PYTHON_API_URL ?? 'http://127.0.0.1:3001';
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
 
-// Ask one question about one upload scope as the signed-in caller. This route
+// Ask one question about selected uploads as the signed-in caller. This route
 // has neither warehouse credentials nor a persisted chat to finish on disconnect.
 export const POST = withPermission({ chat: ['use'] })(async (req, { user }) => {
 	let upstream: Response;

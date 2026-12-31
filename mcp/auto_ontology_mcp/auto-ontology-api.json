@@ -1111,8 +1111,8 @@
     "/api/chat/transcript-completions": {
       "post": {
         "tags": ["chat"],
-        "summary": "Ask one question about one upload scope as the signed-in caller.",
-        "description": "Ask one question about one upload scope as the signed-in caller. This route\nhas neither warehouse credentials nor a persisted chat to finish on disconnect.",
+        "summary": "Ask one question about selected uploads as the signed-in caller.",
+        "description": "Ask one question about selected uploads as the signed-in caller. This route\nhas neither warehouse credentials nor a persisted chat to finish on disconnect.",
         "operationId": "post_api_chat_transcript_completions",
         "x-auto-ontology-upstream": "/api/chat/transcript-completions",
         "requestBody": {
@@ -1127,12 +1127,17 @@
                     "type": "string",
                     "minLength": 1
                   },
-                  "conversation_scope": {
-                    "type": "string",
-                    "minLength": 1
+                  "conversation_ids": {
+                    "minItems": 1,
+                    "maxItems": 64,
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "minLength": 1
+                    }
                   }
                 },
-                "required": ["question", "conversation_scope"],
+                "required": ["question", "conversation_ids"],
                 "additionalProperties": false
               }
             }

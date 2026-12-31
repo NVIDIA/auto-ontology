@@ -290,7 +290,7 @@ def register(mcp: FastMCP, settings: Settings, client: httpx.AsyncClient) -> Non
         ctx: Context,
         conversation_id: str | None = None,
         evidence: str | None = None,
-        conversation_scope: str | None = None,
+        conversation_ids: list[str] | None = None,
     ) -> DataAnswer:
         """Run one text-to-SQL turn and return its structured result.
 
@@ -305,14 +305,14 @@ def register(mcp: FastMCP, settings: Settings, client: httpx.AsyncClient) -> Non
                 questions resolve against earlier turns. Requires the caller
                 to hold conversation-write permission, and rejects a second
                 question while the first is still running.
-            conversation_scope: Answer only from transcripts in this upload database_name.
+            conversation_ids: Answer only from the selected uploaded conversation IDs.
                 A one-shot question, without SQL, evidence overrides, or chat history.
             evidence: Optional authoritative evidence supplied separately
                 from the question.
         """
         body: dict[str, Any] = {"question": question}
-        if conversation_scope is not None:
-            body["conversation_scope"] = conversation_scope
+        if conversation_ids is not None:
+            body["conversation_ids"] = conversation_ids
         if conversation_id:
             body["conversation_id"] = conversation_id
         if evidence:
@@ -325,7 +325,7 @@ def register(mcp: FastMCP, settings: Settings, client: httpx.AsyncClient) -> Non
             async with client.stream(
                 "POST",
                 "/api/chat/transcript-completions"
-                if conversation_scope is not None
+                if conversation_ids is not None
                 else "/api/chat/completions",
                 json=body,
                 headers={"Accept": "text/event-stream"},

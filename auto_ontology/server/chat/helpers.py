@@ -7,7 +7,7 @@
 from __future__ import annotations
 
 import json
-from typing import Any
+from typing import Annotated, Any
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -67,13 +67,14 @@ class ChatRequest(BaseModel):
 
 
 class TranscriptQuestion(BaseModel):
-    """One-shot question about a named upload scope; no SQL or prior chat history."""
+    """One-shot question about selected uploaded conversations; no SQL or prior chat history."""
 
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     question: str = Field(min_length=1)
-    conversation_scope: str = Field(
+    conversation_ids: list[Annotated[str, Field(min_length=1)]] = Field(
         min_length=1,
-        description="The exact database_name returned by the conversation upload.",
+        max_length=64,
+        description="The conversation.conversation_id values returned by transcript uploads.",
     )
 
 

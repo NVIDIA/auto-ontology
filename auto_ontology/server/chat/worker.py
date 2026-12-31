@@ -137,6 +137,8 @@ def _worker_loop(
         if tag not in (_MSG_ASK, _MSG_TRANSCRIPT):
             continue
 
+        if tag == _MSG_TRANSCRIPT:
+            payload, transcript_ids = payload
         (
             question,
             prediction,
@@ -151,6 +153,7 @@ def _worker_loop(
                 if (
                     not user_id
                     or not target_db
+                    or not transcript_ids
                     or not feature_flags.is_flag_enabled(
                         feature_flags.CONVERSATION_ENABLED_KEY
                     )
@@ -168,7 +171,10 @@ def _worker_loop(
                         "calculation": False,
                         "information": False,
                         "prediction": False,
-                        "path_state": {"only_selected_memory": True},
+                        "path_state": {
+                            "only_selected_memory": True,
+                            "selected_transcript_ids": transcript_ids,
+                        },
                     }
                 ):
                     out_q.put((_TAG_EVENT, event))
@@ -302,7 +308,7 @@ class PrewarmedWorker:
         conversation_history: list[dict[str, str | None]] | None = None,
         evidence: str | None = None,
         user_id: str | None = None,
-        transcript_only: bool = False,
+        transcript_ids: list[str] | None = None,
     ) -> None:
         """Ask *question*, optionally forcing the prediction/SQL branch.
 
@@ -322,20 +328,19 @@ class PrewarmedWorker:
         """
         if self._startup_error is not None:
             return
-        self._in_q.put(
-            (
-                _MSG_TRANSCRIPT if transcript_only else _MSG_ASK,
-                (
-                    question,
-                    prediction,
-                    target_db,
-                    subject_token,
-                    conversation_history or [],
-                    evidence,
-                    user_id,
-                ),
-            )
+        payload = (
+            question,
+            prediction,
+            target_db,
+            subject_token,
+            conversation_history or [],
+            evidence,
+            user_id,
         )
+        if transcript_ids is not None:
+            self._in_q.put((_MSG_TRANSCRIPT, (payload, transcript_ids)))
+        else:
+            self._in_q.put((_MSG_ASK, payload))
 
     def events(self) -> Generator[dict[str, Any] | None, None, None]:
         """Yield agent events for the current question.
