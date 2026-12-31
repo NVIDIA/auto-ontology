@@ -399,7 +399,7 @@ its text, split into chunks, and their embeddings are kept.
   `document_citations`, are saved with the message, and show under **Sources**.
   An answer in words that searched only the documents and cites no passage it was
   shown is sent back once; if it still cites none, the user is told "I couldn't
-  verify an answer from the uploaded documents."
+  find an answer in the uploaded documents that I can verify."
   `GET /api/documents/passage` opens one for anyone who uses chat: it returns the
   text while the document still has it, and otherwise says that it changed or is
   unavailable. Deleting a document does not remove answers already given from it.
