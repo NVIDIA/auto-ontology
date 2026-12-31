@@ -46,7 +46,7 @@ from urllib.parse import urlsplit
 import httpx
 import numpy as np
 from PIL import Image, ImageDraw
-from scipy import ndimage
+from scipy import ndimage, spatial
 
 from auto_ontology.documents.errors import ParseFailedError, ParserUnavailableError
 from auto_ontology.documents.model import Element, ElementKind, Locator
@@ -86,6 +86,9 @@ _BLANK_INK_FRACTION = 0.0001
 # Above the grain of a scanned empty page and below pale grey text on white. Text
 # taken for noise is lost without a trace, so this errs towards sending.
 _INK_CONTRAST = 24
+# How far from the edge the black marks of a scanner reach, as a fraction of the
+# page. On the scans this was tried on, the furthest reached 0.03.
+_EDGE_STRIP = 0.04
 # How bright, of 255, a colour is when it can be lost on a white background, or
 # on a black one.
 _LIGHT = 192
@@ -111,6 +114,12 @@ _MIN_LETTERS = 100
 # than this are dots and dashes, and higher are drawings.
 _LETTER_CONTRAST = 90
 _LETTER_HEIGHTS = (6, 80)
+# The gap between two letters of a word is less than this many letter heights;
+# the gap between two lines is usually more.
+_WORD_GAP = 1.2
+# How far up the page an answer may end from where it began, as a fraction of its
+# height, and still be of a page that is the right way up.
+_MAX_RISE = 0.1
 
 
 class PageReaderDownError(ParseFailedError):
@@ -210,6 +219,33 @@ def is_blank(image: Image.Image) -> bool:
     return not any(
         _has_ink(channel.histogram()) for channel in image.convert("RGB").split()
     )
+
+
+def is_blank_page(image: Image.Image, *, top: bool = True, bottom: bool = True) -> bool:
+    """Whether a page is blank but for the marks a scanner leaves at its edges.
+
+    Only what touches an edge and stays close to it is such a mark. Anything
+    else counts, however near the edge: it can be a page number or a footnote.
+    *top* and *bottom* say whether those sides of *image* are edges of the page
+    or where it was cut.
+    """
+    if is_blank(image):
+        return True
+    ink = _contrast(image) > _INK_CONTRAST
+    enough = ink.size * _BLANK_INK_FRACTION
+    height, width = ink.shape
+    y, x = int(height * _EDGE_STRIP), int(width * _EDGE_STRIP)
+    inside = (
+        slice(y if top else 0, height - y if bottom else height),
+        slice(x, -x or width),
+    )
+    if ink[inside].sum() > enough:
+        return False
+    shapes, _ = ndimage.label(ink, np.ones((3, 3)))
+    sides = [shapes[:, 0], shapes[:, -1]]
+    sides += [shapes[0]] * top + [shapes[-1]] * bottom
+    marks = np.setdiff1d(np.concatenate(sides), shapes[inside])
+    return int((ink & ~np.isin(shapes, marks)).sum()) <= enough
 
 
 def _has_ink(histogram: list[int]) -> bool:
@@ -350,19 +386,8 @@ def _letters_read(regions: list[Region]) -> int:
 
 def _letters(image: Image.Image, pictures: Iterable[Box] = ()) -> int:
     """About how many letters and digits *image* shows outside *pictures*."""
-    ink = _contrast(image) > _LETTER_CONTRAST
-    ink &= ~(_vertical_rules(ink) | _vertical_rules(ink.T).T)
-    height, width = ink.shape
-    for x1, y1, x2, y2 in pictures:
-        ink[
-            int(y1 * height) : int(y2 * height) + 1,
-            int(x1 * width) : int(x2 * width) + 1,
-        ] = False
-    shapes = ndimage.find_objects(ndimage.label(ink, np.ones((3, 3)))[0])
-    if not shapes:
-        return 0
-    heights = np.array([rows.stop - rows.start for rows, _ in shapes])
-    widths = np.array([columns.stop - columns.start for _, columns in shapes])
+    boxes = _shapes(image, pictures)
+    heights, widths = boxes[:, 2] - boxes[:, 0], boxes[:, 3] - boxes[:, 1]
     least, most = _LETTER_HEIGHTS
     sized = (heights >= least) & (heights < most)
     single = sized & (widths * 0.4 <= heights)
@@ -372,6 +397,65 @@ def _letters(image: Image.Image, pictures: Iterable[Box] = ()) -> int:
     # Letters that touch are one shape, as wide as all of them.
     counts = np.maximum(1, np.rint(widths / (usual * 0.8)))
     return int(counts[sized & (heights >= usual * 0.6)].sum())
+
+
+def _shapes(image: Image.Image, pictures: Iterable[Box] = ()) -> np.ndarray:
+    """The top, left, bottom and right of each shape on *image* that is no rule."""
+    ink = _contrast(image) > _LETTER_CONTRAST
+    ink &= ~(_vertical_rules(ink) | _vertical_rules(ink.T).T)
+    height, width = ink.shape
+    for x1, y1, x2, y2 in pictures:
+        ink[
+            int(y1 * height) : int(y2 * height) + 1,
+            int(x1 * width) : int(x2 * width) + 1,
+        ] = False
+    shapes = ndimage.find_objects(ndimage.label(ink, np.ones((3, 3)))[0])
+    boxes = [(y.start, x.start, y.stop, x.stop) for y, x in shapes]
+    return np.array(boxes, dtype=int).reshape(-1, 4)
+
+
+def _is_sideways(image: Image.Image) -> bool:
+    """Whether the text on *image* runs up or down it instead of across.
+
+    The letter closest to another one is next to it in the same word.
+    """
+    boxes = _shapes(image)
+    # The longer side, which is the width of a letter that lies on its side.
+    sizes = (boxes[:, 2:] - boxes[:, :2]).max(axis=1)
+    least, most = _LETTER_HEIGHTS
+    sized = (sizes >= least) & (sizes < most)
+    if not sized.any():
+        return False
+    usual = np.median(sizes[sized])
+    letters = boxes[sized & (sizes >= usual * 0.6)]
+    if len(letters) < _MIN_LETTERS:
+        return False
+    centres = (letters[:, :2] + letters[:, 2:]) / 2
+    distances, nearest = spatial.KDTree(centres).query(centres, k=2)
+    down, across = abs(centres[nearest[:, 1]] - centres).T
+    in_word = distances[:, 1] < usual * _WORD_GAP
+    return bool((down > across)[in_word].sum() * 2 > in_word.sum())
+
+
+def _runs_up(regions: list[Region]) -> bool:
+    """Whether *regions* begin at the bottom, as those of an upside-down page do.
+
+    The model can read such a page in part, and gives it in the order of its text.
+    """
+    boxes = [region.box for region in regions if region.box is not None]
+    if not boxes:
+        return False
+    (_, top, _, bottom), (_, last_top, _, last_bottom) = boxes[0], boxes[-1]
+    return (top + bottom) / 2 - (last_top + last_bottom) / 2 > _MAX_RISE
+
+
+def _turned_back(region: Region, clockwise: bool) -> Region:
+    """*region* of an image turned by 90 degrees, with its box on the original."""
+    if region.box is None:
+        return region
+    x1, y1, x2, y2 = region.box
+    box = (y1, 1 - x2, y2, 1 - x1) if clockwise else (1 - y2, x1, 1 - y1, x2)
+    return replace(region, box=box)
 
 
 class ParseClient:
@@ -461,25 +545,52 @@ class ParseClient:
         too, the whole of it gets one more try, as a loop does not happen every
         time, and then it fails. That makes four requests at most.
 
+        An image with sideways text is first turned upright instead, as halves
+        would divide its columns. That takes two requests more.
+
         Whether text was left out is only an estimate, so that never fails an
         image: the fuller of the two answers is used.
         """
         try:
             content = self._read_whole(image)
         except CutOffError:
-            logger.warning("An answer was cut off; trying the image in two halves")
+            logger.warning("An answer was cut off; trying the image in another way")
         else:
             regions = split_regions(content)
             share = _share_read(regions, content, image)
             if share >= _MIN_LETTERS_READ:
                 return regions
             return self._fuller(image, regions, share)
+        if _is_sideways(image) and (regions := self._read_turned(image)):
+            return regions
         if halves := _halves(image):
             try:
                 return self._read_halves(halves)
             except CutOffError:
                 logger.warning("Half an image was cut off too; trying all of it again")
         return split_regions(self._read_whole(image))
+
+    def _read_turned(self, image: Image.Image) -> list[Region]:
+        """The regions of *image* turned upright, with their boxes as it was.
+
+        Nothing if that is not certain. Which side is the top shows only in the
+        answers, so both ways are read. The model also finishes an upside-down
+        page, with much of it wrong, so one answer alone is not to be trusted.
+        """
+        readings = []
+        for clockwise in (True, False):
+            turn = (
+                Image.Transpose.ROTATE_270 if clockwise else Image.Transpose.ROTATE_90
+            )
+            try:
+                content = self._read_whole(fit_image(image.transpose(turn)))
+            except CutOffError:
+                logger.warning("The image was cut off when turned upright too")
+                return []
+            regions = split_regions(content)
+            if not _runs_up(regions):
+                readings.append([_turned_back(r, clockwise) for r in regions])
+        return max(readings, key=_letters_read, default=[])
 
     def _fuller(
         self, image: Image.Image, regions: list[Region], share: float
@@ -503,7 +614,7 @@ class ParseClient:
         regions: list[Region] = []
         for half, top, height in halves:
             # The model makes up text for an empty image.
-            if is_blank(half):
+            if is_blank_page(half, top=top == 0, bottom=top > 0):
                 continue
             for region in split_regions(self._read_whole(half)):
                 if region.box is not None:

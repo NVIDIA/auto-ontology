@@ -32,6 +32,7 @@ from auto_ontology.documents.parsers.nemotron_parse import (
     Region,
     fit_image,
     is_blank,
+    is_blank_page,
     parsing_available,
     split_regions,
     to_elements,
@@ -384,6 +385,123 @@ def test_a_half_the_reader_does_not_answer_for_is_not_covered_up() -> None:
     with client, pytest.raises(PageReaderDownError):
         client.read(_rows())
     assert len(sent) == 2
+
+
+def test_a_half_with_only_the_marks_of_a_scanner_is_not_sent() -> None:
+    page = _rows()
+    page.paste("white", (0, 0, 800, 520))
+    page.paste("black", (0, 0, 800, 12))
+    client, sent = _reader(CUT_OFF, _hosted("text"))
+    with client:
+        assert [region.text for region in client.read(page)] == ["text"]
+    assert len(sent) == 2
+
+
+# --- sideways pages -----------------------------------------------------------
+
+
+CLOCKWISE = Image.Transpose.ROTATE_270
+COUNTERCLOCKWISE = Image.Transpose.ROTATE_90
+
+
+def _lines() -> Image.Image:
+    """A made-up page, wider than high: lines of words of six letters."""
+    image = Image.new("RGB", (1000, 700), "white")
+    draw = ImageDraw.Draw(image)
+    for y in range(40, 660, 40):
+        for word in range(40, 940, 120):
+            for x in range(word, word + 84, 14):
+                draw.rectangle((x, y, x + 9, y + 15), outline="black", width=3)
+    # Its top left corner, to tell the turns apart.
+    image.paste("red", (0, 0, 30, 30))
+    return image
+
+
+def _is_upright(image: Image.Image) -> bool:
+    return image.getpixel((10, 10)) == (255, 0, 0)
+
+
+def _down(letters: int) -> httpx.Response:
+    """An answer in the order of a page that is the right way up."""
+    return _hosted(
+        "<x_0.1><y_0.0>top<x_0.3><y_0.1><class_Text>"
+        f"<x_0.1><y_0.2>{'a' * letters}<x_0.9><y_1.0><class_Table>"
+    )
+
+
+def _up(letters: int) -> httpx.Response:
+    """An answer in the order of an upside-down page."""
+    return _hosted(
+        "<x_0.7><y_0.9>top<x_0.9><y_1.0><class_Text>"
+        f"<x_0.1><y_0.0>{'a' * letters}<x_0.9><y_0.8><class_Table>"
+    )
+
+
+@pytest.mark.parametrize(
+    ("turn", "box"),
+    [
+        # Printed with the top at the left of the page, and at the right.
+        (COUNTERCLOCKWISE, (0.0, 0.7, 0.1, 0.9)),
+        (CLOCKWISE, (0.9, 0.1, 1.0, 0.3)),
+    ],
+    ids=["top at the left", "top at the right"],
+)
+# The upside-down answer is not used even if it has more text.
+@pytest.mark.parametrize("wrong", [_up(500), _down(50)], ids=["runs up", "less text"])
+def test_a_sideways_page_that_is_cut_off_is_turned_upright(
+    turn: Image.Transpose, box: tuple[float, ...], wrong: httpx.Response
+) -> None:
+    sent = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent.append(_sent(request))
+        if len(sent) == 1:
+            return CUT_OFF
+        return _down(200) if _is_upright(sent[-1]) else wrong
+
+    page = _lines().transpose(turn)
+    with _client(handler) as client:
+        top, table = client.read(page)
+
+    assert [image.size for image in sent] == [(700, 1000), (1000, 700), (1000, 700)]
+    assert table.text == "a" * 200
+    # Where it is on the page as it was given.
+    assert top.box == pytest.approx(box)
+
+
+def test_a_sideways_page_that_is_read_whole_is_not_turned() -> None:
+    client, sent = _reader(_down(2000))
+    with client:
+        client.read(_lines().transpose(CLOCKWISE))
+    assert len(sent) == 1
+
+
+def test_an_upright_page_that_is_cut_off_is_not_turned() -> None:
+    client, sent = _reader(CUT_OFF, _hosted("a"), _hosted("b"))
+    with client:
+        assert [region.text for region in client.read(_lines())] == ["a", "b"]
+    assert [image.width for image in sent] == [1000] * 3
+
+
+@pytest.mark.parametrize(
+    "turned",
+    [[CUT_OFF], [_down(200), CUT_OFF], [_up(200), _up(200)]],
+    ids=["first cut off", "second cut off", "both upside down"],
+)
+def test_a_sideways_page_with_no_certain_turn_is_read_in_halves(
+    turned: list[httpx.Response],
+) -> None:
+    client, sent = _reader(CUT_OFF, *turned, _hosted("a"), _hosted("b"))
+    with client:
+        regions = client.read(_lines().transpose(CLOCKWISE))
+    assert [region.text for region in regions] == ["a", "b"]
+    assert len(sent) == len(turned) + 3
+
+
+def test_a_sideways_page_that_is_always_cut_off_is_a_failure() -> None:
+    client, _ = _reader(*[CUT_OFF] * 6)
+    with client, pytest.raises(ParseFailedError, match="too much"):
+        client.read(_lines().transpose(CLOCKWISE))
 
 
 # --- answers that leave text out ---------------------------------------------
@@ -894,6 +1012,57 @@ def test_faint_text_is_not_blank(
 def test_the_noise_of_a_scanned_empty_page_is_blank() -> None:
     noise = Image.effect_noise((600, 400), 4).convert("RGB")
     assert is_blank(noise)
+
+
+def _scanned() -> Image.Image:
+    """A made-up empty page with the black marks of a scanner on every side."""
+    image = Image.new("RGB", (1500, 2000), "white")
+    draw = ImageDraw.Draw(image)
+    draw.polygon([(0, 0), (1500, 0), (1500, 25), (0, 8)], fill="black")
+    draw.polygon([(200, 2000), (1500, 2000), (1500, 1960), (200, 1990)], fill="black")
+    draw.rectangle((0, 800, 10, 940), fill="black")
+    draw.rectangle((1460, 300, 1500, 2000), fill="black")
+    return image
+
+
+def test_the_marks_of_a_scanner_at_the_edges_are_blank() -> None:
+    page = _scanned()
+    assert not is_blank(page)
+    assert is_blank_page(page)
+
+
+@pytest.mark.parametrize(
+    "ink",
+    [
+        # As small as a page number, a few pixels from the edge.
+        (740, 1965, 765, 1985),
+        (740, 5, 765, 25),
+        (6, 1000, 26, 1025),
+        # A mark that goes on into the page: a photo, say.
+        (0, 0, 300, 100),
+    ],
+    ids=["bottom", "top", "side", "photo"],
+)
+def test_what_is_near_an_edge_is_not_taken_for_a_mark(
+    ink: tuple[int, int, int, int],
+) -> None:
+    page = Image.new("RGB", (1500, 2000), "white")
+    page.paste("black", ink)
+    assert not is_blank_page(page)
+
+
+def test_a_page_number_beside_the_marks_of_a_scanner_is_not_blank() -> None:
+    page = _scanned()
+    page.paste("black", (740, 1945, 765, 1970))
+    assert not is_blank_page(page)
+
+
+def test_a_line_where_a_page_was_cut_is_not_taken_for_a_mark() -> None:
+    half = Image.new("RGB", (1500, 1000), "white")
+    half.paste("black", (100, 980, 600, 1000))
+    assert not is_blank_page(half, bottom=False)
+    half = half.transpose(Image.Transpose.FLIP_TOP_BOTTOM)
+    assert not is_blank_page(half, top=False)
 
 
 @pytest.mark.parametrize("transparency", [None, 20000])

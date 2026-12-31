@@ -211,6 +211,28 @@ def test_a_page_with_only_a_picture_is_sent(
     assert element.text == "scanned words"
 
 
+def test_a_scanned_page_with_only_marks_at_its_edges_is_not_sent(
+    tmp_path: Path, reader: Callable[[Handler], None]
+) -> None:
+    calls = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        return _answer("scanned words")
+
+    reader(handler)
+    pages = [Image.new("RGB", (600, 800), "white") for _ in range(2)]
+    for page in pages:
+        page.paste("black", (0, 790, 600, 800))
+    pages[1].paste("black", (100, 100, 300, 120))
+    path = tmp_path / "scan.pdf"
+    pages[0].save(path, save_all=True, append_images=pages[1:])
+
+    (element,) = PdfParser(FileType.PDF).parse(path).elements
+    assert element.locator.page == 2
+    assert len(calls) == 1
+
+
 def test_a_value_typed_into_a_form_is_drawn(
     tmp_path: Path, reader: Callable[[Handler], None]
 ) -> None:

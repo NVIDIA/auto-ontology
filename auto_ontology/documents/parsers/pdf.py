@@ -41,7 +41,7 @@ from auto_ontology.documents.parsers.nemotron_parse import (
     NoAnswerError,
     ParseClient,
     fit_image,
-    is_blank,
+    is_blank_page,
     parse_model,
     to_elements,
 )
@@ -142,7 +142,7 @@ def _page_images(document: pdfium.PdfDocument) -> Iterator[tuple[int, Image.Imag
             page = document[index]
             try:
                 image = _draw(page)
-                blank = is_blank(image) and not _has_text(page)
+                blank = is_blank_page(image) and not _has_text(page)
             finally:
                 page.close()
         except pdfium.PdfiumError as exc:
@@ -167,7 +167,7 @@ def _stored_text(
             if text is None:
                 page = document[number - 1]
                 try:
-                    blank = is_blank(_draw(page)) and not _has_text(page)
+                    blank = is_blank_page(_draw(page)) and not _has_text(page)
                 finally:
                     page.close()
                 if blank:
