@@ -47,8 +47,8 @@ from auto_ontology.documents.chunking import TOO_LARGE  # noqa: E402
 from auto_ontology.documents.errors import InvalidFileError  # noqa: E402
 from auto_ontology.infra.postgres import get_postgres_connection_string  # noqa: E402
 from auto_ontology.ingestion_service import document_files  # noqa: E402
-from auto_ontology.ingestion_service.document_scheduler import (  # noqa: E402
-    document_schedulers,
+from auto_ontology.ingestion_service.document_worker import (  # noqa: E402
+    document_workers,
 )
 from auto_ontology.ingestion_service.router import router as ingestion_router  # noqa: E402
 from auto_ontology.server import owners  # noqa: E402
@@ -136,12 +136,12 @@ def ingestion(
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-        app.state.document_schedulers = document_schedulers()
-        for scheduler in app.state.document_schedulers:
-            scheduler.start()
+        app.state.document_workers = document_workers()
+        for worker in app.state.document_workers:
+            worker.start()
         yield
-        for scheduler in app.state.document_schedulers:
-            await scheduler.stop()
+        for worker in app.state.document_workers:
+            await worker.stop()
 
     app = FastAPI(lifespan=lifespan)
     app.include_router(ingestion_router)

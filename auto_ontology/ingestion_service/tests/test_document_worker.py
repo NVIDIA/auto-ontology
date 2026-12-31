@@ -15,7 +15,7 @@ import functools
 import threading
 import time
 import uuid
-from collections.abc import Collection, Mapping
+from collections.abc import Callable, Collection, Mapping
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
@@ -23,7 +23,7 @@ from typing import Any
 import pytest
 
 from auto_ontology.documents.model import FileType
-from auto_ontology.ingestion_service import document_scheduler as mod
+from auto_ontology.ingestion_service import document_worker as mod
 from auto_ontology.ingestion_service.document_files import document_path
 
 
@@ -33,6 +33,8 @@ class _Queue:
         self.waiting: list[dict[str, Any]] = []
         self.beats = 0
         self.held = True
+        #: How often a worker found nothing left, and so went to sleep.
+        self.found_empty = 0
 
     def add(self, file_type: str = "txt") -> dict[str, Any]:
         document = {"id": str(uuid.uuid4()), "file_type": file_type}
@@ -49,6 +51,7 @@ class _Queue:
             if file_types is None or document["file_type"] in file_types:
                 self.waiting.remove(document)
                 return document
+        self.found_empty += 1
         return None
 
     def beat(self, _document: Mapping[str, Any]) -> bool:
@@ -72,9 +75,9 @@ def queue(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _Queue:
 
 def _run(ingest: mod.Ingest, **kw: Any) -> None:
     async def once() -> None:
-        scheduler = mod.DocumentScheduler(ingest=ingest, **kw)
-        await scheduler._run_once()
-        await scheduler.stop()
+        worker = mod.DocumentWorker(ingest=ingest, **kw)
+        await worker._drain()
+        await worker.stop()
 
     asyncio.run(once())
 
@@ -220,13 +223,13 @@ def test_stopping_does_not_wait_for_the_document(queue: _Queue) -> None:
         return document
 
     async def scenario() -> tuple[bool, float]:
-        scheduler = mod.DocumentScheduler(ingest=ingest)
-        scheduler.start()
+        worker = mod.DocumentWorker(ingest=ingest)
+        worker.start()
         await asyncio.to_thread(started.wait, 10)
         before = time.monotonic()
-        await scheduler.stop()
+        await worker.stop()
         took = time.monotonic() - before
-        running = scheduler.processing
+        running = worker.processing
         release.set()
         return running, took
 
@@ -236,28 +239,58 @@ def test_stopping_does_not_wait_for_the_document(queue: _Queue) -> None:
     assert took < 5
 
 
-def test_an_upload_during_a_pass_is_taken(queue: _Queue) -> None:
-    async def scenario() -> list[str]:
-        done: list[str] = []
+async def _until(condition: Callable[[], bool]) -> None:
+    async with asyncio.timeout(10):
+        while not condition():
+            await asyncio.sleep(0.005)
 
-        def ingest(document: dict[str, Any], _path: Path) -> dict[str, Any]:
-            done.append(document["id"])
-            return document
 
-        scheduler = mod.DocumentScheduler(ingest=ingest)
-        scheduler.start()
-        await scheduler.wait_first_pass()
+@pytest.mark.parametrize("woken", [True, False])
+def test_a_sleeping_worker_takes_a_document(queue: _Queue, woken: bool) -> None:
+    """At once when an upload wakes it, else when it next looks for lost ones."""
+    done: list[str] = []
+
+    def ingest(document: dict[str, Any], _path: Path) -> dict[str, Any]:
+        done.append(document["id"])
+        return document
+
+    async def scenario() -> None:
+        recovery = timedelta(hours=1) if woken else timedelta(milliseconds=20)
+        worker = mod.DocumentWorker(ingest=ingest, recovery=recovery)
+        worker.start()
+        await _until(lambda: queue.found_empty > 0)
         added = queue.add()
-        scheduler.trigger()
-        for _ in range(500):
-            if done:
-                break
-            await asyncio.sleep(0.01)
-        await scheduler.stop()
+        if woken:
+            worker.wake()
+        await _until(lambda: bool(done))
+        await worker.stop()
         assert done == [added["id"]]
-        return done
 
-    assert asyncio.run(scenario())
+    asyncio.run(scenario())
+
+
+def test_a_queue_that_cannot_be_read_is_tried_again(
+    queue: _Queue, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    document = queue.add()
+    failures = iter([ConnectionError("no database")])
+
+    def claim(**kw: Any) -> dict[str, Any] | None:
+        for error in failures:
+            raise error
+        return queue.claim(**kw)
+
+    monkeypatch.setattr(mod.dal, "claim_next_document", claim)
+
+    async def scenario() -> None:
+        worker = mod.DocumentWorker(
+            ingest=lambda row, _path: row, recovery=timedelta(milliseconds=5)
+        )
+        worker.start()
+        await _until(lambda: not document_path(document).exists())
+        await worker.stop()
+
+    asyncio.run(scenario())
 
 
 def test_a_pdf_that_waits_does_not_hold_up_other_files(
@@ -274,28 +307,23 @@ def test_a_pdf_that_waits_does_not_hold_up_other_files(
 
     monkeypatch.setattr(
         mod,
-        "DocumentScheduler",
-        functools.partial(mod.DocumentScheduler, ingest=ingest),
+        "DocumentWorker",
+        functools.partial(mod.DocumentWorker, ingest=ingest),
     )
     queue.add("pdf")
     others = [str(file_type) for file_type in FileType if file_type is not FileType.PDF]
 
-    async def until(count: int) -> None:
-        async with asyncio.timeout(10):
-            while len(done) < count:
-                await asyncio.sleep(0.005)
-
     async def scenario() -> None:
-        workers = mod.document_schedulers()
+        workers = mod.document_workers()
         for worker in workers:
             worker.start()
         for file_type in others:
             queue.add(file_type)
         for worker in workers:
-            worker.trigger()
-        await until(len(others))
+            worker.wake()
+        await _until(lambda: len(done) == len(others))
         release.set()
-        await until(len(others) + 1)
+        await _until(lambda: len(done) == len(others) + 1)
         for worker in workers:
             await worker.stop()
 

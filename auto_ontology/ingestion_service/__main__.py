@@ -5,7 +5,7 @@
 """Ingestion service.
 
 Serves a FastAPI app exposing ingest and delete-ingest endpoints, and runs its
-background schedulers via the app lifespan:
+background jobs via the app lifespan:
 
 * :class:`DataScheduler` — data ingestion, triggerable via ``POST /ingest``.
 * :class:`SemanticScheduler` — semantic compilation over the catalog that
@@ -16,9 +16,9 @@ background schedulers via the app lifespan:
 * :class:`ConversationGraphScheduler` — builds the graphs of uploaded
   conversations, one at a time, triggerable via
   ``POST /conversations/graph/build``.
-* :class:`DocumentScheduler` — parses, chunks and embeds uploaded documents. One
-  takes the pdf files and one the others, each a file at a time. The API server
-  hands each file over through ``POST /documents``.
+* :class:`DocumentWorker` — parses, chunks and embeds uploaded documents. One
+  takes the pdf files and one the others, each a file at a time. Not a scheduler:
+  the API server hands each file over through ``POST /documents``, which wakes it.
 * :class:`AppChatMemoryScheduler` — remembers the app's quiet chats and
   forgets deleted ones, when ``app_conversation_enabled`` is on. Runs every
   10 minutes and after every :class:`DataScheduler` pass.
@@ -26,7 +26,7 @@ background schedulers via the app lifespan:
   remembers them, when ``slack_conversation_enabled`` is on. Runs every 30
   minutes, and on demand through ``POST /slack/sync``.
 
-Each runs once at startup, then every 24h measured from the previous run —
+Each scheduler runs once at startup, then every 24h measured from the previous run —
 independent of how long each run takes. Connections are reloaded from the
 catalog on every pass so newly added ones are picked up without restarting.
 
@@ -58,8 +58,8 @@ from auto_ontology.ingestion_service.conversation_graph_scheduler import (  # no
     ConversationGraphScheduler,
 )
 from auto_ontology.ingestion_service.data_scheduler import DataScheduler  # noqa: E402
-from auto_ontology.ingestion_service.document_scheduler import (  # noqa: E402
-    document_schedulers,
+from auto_ontology.ingestion_service.document_worker import (  # noqa: E402
+    document_workers,
 )
 from auto_ontology.infra.gateway_auth import (  # noqa: E402
     GatewayAuthMiddleware,
@@ -95,8 +95,8 @@ async def lifespan(app: FastAPI):
     conversation_graph_scheduler = ConversationGraphScheduler()
     app.state.conversation_graph_scheduler = conversation_graph_scheduler
     # Always on, for the same reason.
-    documents = document_schedulers()
-    app.state.document_schedulers = documents
+    documents = document_workers()
+    app.state.document_workers = documents
     # Always started, and idle while its flag is off: it reads the flag on
     # every pass, so turning it on needs no restart. Each ingest also runs it.
     app_chat_memory_scheduler = AppChatMemoryScheduler(
@@ -118,8 +118,8 @@ async def lifespan(app: FastAPI):
 
     data_scheduler.start()
     conversation_graph_scheduler.start()
-    for document_scheduler in documents:
-        document_scheduler.start()
+    for document_worker in documents:
+        document_worker.start()
     app_chat_memory_scheduler.start()
     slack_sync_scheduler.start()
     # Only start semantic compilation if it's enabled in settings. When a user
@@ -141,8 +141,8 @@ async def lifespan(app: FastAPI):
         await app_chat_memory_scheduler.stop()
         await slack_sync_scheduler.stop()
         await conversation_graph_scheduler.stop()
-        for document_scheduler in documents:
-            await document_scheduler.stop()
+        for document_worker in documents:
+            await document_worker.stop()
         await asyncio.to_thread(dispose_engine)
         logger.info("ingestion_service: shutting down")
 
@@ -169,9 +169,9 @@ def main() -> None:
         log_config=None,
     )
     graphs = getattr(app.state, "conversation_graph_scheduler", None)
-    documents = getattr(app.state, "document_schedulers", ())
+    documents = getattr(app.state, "document_workers", ())
     builds = graphs.builds_running if graphs is not None else 0
-    processing = sum(scheduler.processing for scheduler in documents)
+    processing = sum(worker.processing for worker in documents)
     if builds or processing:
         # The interpreter joins every thread before it exits, a build's and its
         # pool's alike, which would hold the restart for the rest of the build.
