@@ -78,7 +78,6 @@ helm repo update
 helm install auto-ontology nvidia/auto-ontology --version 1.5.0 -f auto-ontology-secrets.yaml
 ```
 
-The version-pinned command applies once chart version 1.5.0 is published.
 Configure model-service API credentials, database credentials, and the initial
 administrator in a protected values file or an externally managed Kubernetes
 Secret. Set the application URL to the actual frontend origin. The frontend
