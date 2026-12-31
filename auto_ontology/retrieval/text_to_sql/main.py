@@ -90,9 +90,25 @@ def _resolve_target_database(
     if snapshot.unavailable(target_db):
         if allow_unavailable:
             requested = target_db.strip()
-            for pending in unavailable_connectors:
-                if pending.strip().casefold() == requested.casefold():
-                    return pending.strip()
+            pending_names = [
+                pending.strip() for pending in unavailable_connectors if pending.strip()
+            ]
+            if requested in pending_names:
+                return requested
+            folded = list(
+                dict.fromkeys(
+                    name
+                    for name in pending_names
+                    if name.casefold() == requested.casefold()
+                )
+            )
+            if len(folded) == 1:
+                return folded[0]
+            if len(folded) > 1:
+                raise ValueError(
+                    f"target_db {target_db!r} is ambiguous across configured "
+                    f"databases ({', '.join(folded)})."
+                )
             return requested
         raise ValueError(f"Database {target_db.strip()!r} is currently unavailable.")
     return resolve_target_database_name(target_db, connectors)

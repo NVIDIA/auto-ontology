@@ -342,3 +342,14 @@ def test_build_state_drops_carried_default_target_db_during_partial_outage(
     )
     assert info_only["path_state"]["target_db"] == "hr"
     assert info_only["path_state"]["target_db_chosen"] is True
+
+    # Exact pending database spelling takes precedence over a case-folded sibling.
+    info_exact_pending = _state_with(
+        main_module,
+        connectors=[sales],
+        calculation=False,
+        information=True,
+        unavailable_connectors=["HR", "hr"],
+        path_state={"target_db": "hr", "target_db_chosen": True},
+    )
+    assert info_exact_pending["path_state"]["target_db"] == "hr"
