@@ -20,6 +20,7 @@ from auto_ontology.retrieval.text_to_sql.react import config
 from auto_ontology.retrieval.text_to_sql.react.answer_numbers import (
     contradicted_numbers,
 )
+from auto_ontology.retrieval.text_to_sql.react.context import DocumentPassage
 from auto_ontology.utils.llm_invoke import (
     StrictLLMOutputModel,
     invoke_with_structured_output,
@@ -242,12 +243,15 @@ def _semantic_context(metadata: Any, sql: str) -> Any:
     return parts
 
 
-def _cited_documents(documents: Sequence[tuple[str, str]]) -> list[dict[str, str]]:
+def _cited_documents(documents: Sequence[DocumentPassage]) -> list[dict[str, str]]:
     """Each cited passage's source and text, sharing :data:`_MAX_DOCUMENT_CHARS`."""
     room = _MAX_DOCUMENT_CHARS // max(len(documents), 1)
     return [
-        {"source": _clip(label, _MAX_COLUMN_CHARS), "text": _clip(text, room)}
-        for label, text in documents
+        {
+            "source": _clip(passage.label, _MAX_COLUMN_CHARS),
+            "text": _clip(passage.text, room),
+        }
+        for passage in documents
     ]
 
 
@@ -296,7 +300,7 @@ def synthesize_answer(
     result: list[Any] | None,
     sliced: bool = False,
     semantic_metadata: Any = None,
-    documents: Sequence[tuple[str, str]] = (),
+    documents: Sequence[DocumentPassage] = (),
 ) -> str:
     """Return prose written from executed rows, with a deterministic fallback.
 
@@ -310,9 +314,9 @@ def synthesize_answer(
     part. The draft stands, as it did before synthesis existed, and the rows-only
     answer is used only when there is no draft.
 
-    *documents* is the source and text of each document passage the answer cites.
-    What they state is explained in the answer, and a number they state is not
-    taken for one the rows should hold.
+    *documents* is each document passage the answer cites. What they state is
+    explained in the answer, and a number the answer gives as theirs is not taken
+    for one the rows should hold.
     """
     if not result:
         # ``[]`` is a query that was accepted without running (its budget was
@@ -346,11 +350,10 @@ def synthesize_answer(
         "executed_result": result_payload,
         "reviewed_semantic_metadata": _semantic_context(semantic_metadata, sql),
     }
-    prompt, grounded_in = _SYSTEM_PROMPT, question
+    prompt = _SYSTEM_PROMPT
     if documents:
         payload["cited_documents"] = _cited_documents(documents)
         prompt = f"{_SYSTEM_PROMPT}{_DOCUMENT_RULES}"
-        grounded_in = "\n".join([question, *(text for _, text in documents)])
     messages: list[BaseMessage] = [
         SystemMessage(content=prompt),
         HumanMessage(content=json.dumps(payload, ensure_ascii=False, default=str)),
@@ -363,7 +366,10 @@ def synthesize_answer(
         )
         _outcome("model_failed_fallback", len(rows))
         return fallback
-    contradicted = contradicted_numbers(response, rows, grounded_in, sql, assumptions)
+    quoted = [(passage.file_name, passage.text) for passage in documents]
+    contradicted = contradicted_numbers(
+        response, rows, question, sql, assumptions, quoted
+    )
     if not contradicted:
         _outcome("synthesized", len(rows))
         return response
@@ -371,7 +377,7 @@ def synthesize_answer(
     logger.warning("Synthesized answer contradicts its rows: %s", contradicted)
     retry = _write(llm, messages + _correction(response, contradicted))
     if retry is not None and not contradicted_numbers(
-        retry, rows, grounded_in, sql, assumptions
+        retry, rows, question, sql, assumptions, quoted
     ):
         _outcome("synthesized_after_retry", len(rows))
         return retry

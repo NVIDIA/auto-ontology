@@ -26,7 +26,10 @@ from starlette.datastructures import UploadFile
 from auto_ontology.dal.conversation_uploads import DeletedUpload
 from auto_ontology.dal.documents import DeletedDocument, DocumentInProgressError
 from auto_ontology.dal.uploaded_files import UPLOADS_SCOPE
-from auto_ontology.documents import limits
+from auto_ontology.documents import (
+    evidence,  # noqa: F401 -- registers the reader the tests replace
+    limits,
+)
 from auto_ontology.retrieval.evidence import READERS, Excerpt, Reference
 from auto_ontology.server import owners
 from auto_ontology.server.conversation_uploads import service
@@ -906,7 +909,10 @@ def test_anyone_in_chat_opens_a_cited_passage(
     excerpt: Excerpt | None,
     expected: dict[str, Any],
 ) -> None:
-    monkeypatch.setattr(owners, "enforce_edit", lambda *_a: pytest.fail("admin only"))
+    # Where the router looks it up: it imports the name.
+    monkeypatch.setattr(
+        files_router, "enforce_edit", lambda *_a: pytest.fail("admin only")
+    )
     read = MagicMock(return_value=excerpt)
     monkeypatch.setitem(READERS, "document", read)
 

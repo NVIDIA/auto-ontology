@@ -11,7 +11,9 @@ from types import SimpleNamespace
 
 import pytest
 
+from auto_ontology.retrieval.evidence import Reference
 from auto_ontology.retrieval.text_to_sql.react import answer_synthesis
+from auto_ontology.retrieval.text_to_sql.react.context import DocumentPassage
 
 
 @pytest.fixture(autouse=True)
@@ -607,7 +609,7 @@ def test_synthesis_is_given_the_documents_the_answer_cites(
 
     monkeypatch.setattr(answer_synthesis, "invoke_with_structured_output", invoke)
 
-    def write(documents: list[tuple[str, str]]) -> str:
+    def write(documents: list[DocumentPassage]) -> str:
         calls.clear()
         return answer_synthesis.synthesize_answer(
             StructuredLLM(),
@@ -619,12 +621,17 @@ def test_synthesis_is_given_the_documents_the_answer_cites(
             documents=documents,
         )
 
-    source = ("rental-policy.md, section Late", "A rental is late after 120 hours.")
+    source = DocumentPassage(
+        Reference("document", "k1", "0", "h"),
+        "rental-policy.md, section Late",
+        "rental-policy.md",
+        "A rental is late after 120 hours.",
+    )
     assert write([source]) == answer
     system, human = calls[0]
     assert "name the document by its file name" in system.content
     assert json.loads(human.content)["cited_documents"] == [
-        {"source": source[0], "text": source[1]}
+        {"source": source.label, "text": source.text}
     ]
     assert len(calls) == 1
 

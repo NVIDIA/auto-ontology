@@ -285,7 +285,7 @@ class ReactSQLAgent(BaseAgent):
                     "relevant_tables": path_state["relevant_tables"],
                     "custom_analyses_used": analyses_used,
                 },
-                documents=[(p.label, p.text) for p in cited_passages(ctx)],
+                documents=cited_passages(ctx),
             )
             if note := unnamed_sources_note(ctx, answer):
                 # Its rows-only fallback names no document at all.

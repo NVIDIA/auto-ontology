@@ -28,6 +28,7 @@ from auto_ontology.documents.search import (
 )
 from auto_ontology.retrieval.evidence import Reference
 from auto_ontology.retrieval.text_to_sql.react import config, prompts
+from auto_ontology.retrieval.text_to_sql.react.answer_numbers import names_document
 from auto_ontology.retrieval.text_to_sql.react.context import (
     DocumentPassage,
     ToolContext,
@@ -162,7 +163,7 @@ def documents(ctx: ToolContext, query: str) -> str:
         room -= len(whole) + 2
         shown += 1
         ctx.document_passages[passage_id] = DocumentPassage(
-            reference, hit.label, hit.content
+            reference, hit.label, hit.file_name, hit.content
         )
         ctx.shown.add(reference)
         if cut:
@@ -213,22 +214,10 @@ def cited_passages(ctx: ToolContext) -> list[DocumentPassage]:
 def unnamed_sources_note(ctx: ToolContext, answer: str) -> str:
     """A line naming the cited documents *answer* does not name, or ``""``.
 
-    A document counts as named by its file name or by the words of it:
-    "the rental policy" names ``rental-policy.md``.
+    What counts as naming one is :func:`.answer_numbers.names_document`'s to say.
     """
-
-    def words(text: str) -> str:
-        return " ".join(re.findall(r"\w+", text.replace("_", " ").casefold()))
-
-    said = f" {words(answer)} "
-    files = dict.fromkeys(
-        passage.label.split(", ", 1)[0] for passage in cited_passages(ctx)
-    )
-    missing = [
-        name
-        for name in files
-        if f" {words(name.rpartition('.')[0] or name)} " not in said
-    ]
+    files = dict.fromkeys(passage.file_name for passage in cited_passages(ctx))
+    missing = [name for name in files if not names_document(answer, name)]
     return f"This answer also uses: {', '.join(missing)}." if missing else ""
 
 

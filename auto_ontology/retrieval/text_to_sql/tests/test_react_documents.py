@@ -28,12 +28,13 @@ from auto_ontology.retrieval.text_to_sql.tests.test_react_loop import (
 def _hit(
     ordinal: int = 0, content: str = "Refunds over $500 need approval.", **fields: str
 ) -> DocumentHit:
-    label = fields.get("label", f"Refunds.docx, section {ordinal}")
+    file_name = fields.get("file_name", "Refunds.docx")
+    label = fields.get("label", f"{file_name}, section {ordinal}")
     return DocumentHit(
         document_id="v1",
         document_key="k1",
         name="Refunds",
-        file_name="Refunds.docx",
+        file_name=file_name,
         ordinal=ordinal,
         label=label,
         locator={},
@@ -533,8 +534,24 @@ def test_a_list_that_was_never_shown_cannot_be_cited(
 def test_a_cited_document_the_answer_does_not_name_is_added(
     ctx: ToolContext, monkeypatch: pytest.MonkeyPatch, answer: str, note: str
 ) -> None:
-    _found(monkeypatch, _hit(label="rental-policy.md, section Late"))
+    _found(monkeypatch, _hit(file_name="rental-policy.md"))
     view.documents(ctx, "late")
     ctx.citations = loop.citations(ctx, ["d1"])
 
     assert view.unnamed_sources_note(ctx, answer) == note
+
+
+def test_a_file_name_with_a_comma_is_named_whole(
+    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _found(
+        monkeypatch,
+        _hit(0, file_name="Policy, US.md"),
+        _hit(1, file_name="Policy, EU.md"),
+    )
+    view.documents(ctx, "late")
+    ctx.citations = loop.citations(ctx, ["d1", "d2"])
+
+    note = view.unnamed_sources_note(ctx, "336 rentals, under Policy, EU.md.")
+
+    assert note == "This answer also uses: Policy, US.md."

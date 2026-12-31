@@ -662,6 +662,7 @@ def test_a_synthesized_answer_names_the_document_it_uses(
         ctx.document_passages["d1"] = DocumentPassage(
             Reference("document", "k1", "0", "h"),
             "rental-policy.md, section Late",
+            "rental-policy.md",
             "Late after 5 days.",
         )
         ctx.citations = Citations(("d1",), ("d1",), (), (), ())
@@ -676,7 +677,7 @@ def test_a_synthesized_answer_names_the_document_it_uses(
 
     result = agent_module.ReactSQLAgent().execute(_state())
 
-    assert seen["documents"] == [
-        ("rental-policy.md, section Late", "Late after 5 days.")
+    assert [(p.file_name, p.text) for p in seen["documents"]] == [
+        ("rental-policy.md", "Late after 5 days.")
     ]
     assert result["path_state"]["sql_generation_result"].response == expected

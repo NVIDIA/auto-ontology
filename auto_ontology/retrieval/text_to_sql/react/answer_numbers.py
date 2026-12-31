@@ -37,11 +37,15 @@ identifiers such as ``WWI-321-A`` or ``#587``, ordinals, "top N", and small
 integers such as ranks or the count of items listed. A sign is kept: ``-100`` in
 a question or in ``balance < -100`` covers ``-100``, while ``LIMIT 100`` and
 ``balance - 100`` do not.
+
+Nor is a number a cited document states, where the answer gives it as the
+document's: see :func:`_without_quoted`.
 """
 
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass
 from decimal import Decimal
 from itertools import combinations, permutations
@@ -285,12 +289,70 @@ def _stated(text: str) -> set[float]:
     return {n for q in numbers_in(text or "") for n, _ in q.readings}
 
 
-def _checked(response: str, question: str, sql: str) -> list[Quantity]:
+def _words(text: str) -> str:
+    return f" {' '.join(re.findall(r'\w+', text.replace('_', ' ').casefold()))} "
+
+
+def names_document(text: str, file_name: str) -> bool:
+    """Whether *text* names the document *file_name*, by that or by the words of it.
+
+    "the rental policy" names ``rental-policy.md``.
+    """
+    return _words(file_name.rpartition(".")[0] or file_name) in _words(text)
+
+
+_SENTENCE_END = re.compile(r"(?<=[.!?])\s+|\n+")
+_CLAUSE_START = re.compile(
+    r"[,;:](?=\s)|\s(?=(?:and|as|but|while|whereas|although|though|however|unlike)\b)",
+    re.IGNORECASE,
+)
+_A_DOCUMENT = re.compile(r"\bdocuments?\b", re.IGNORECASE)
+_THE_DATA = re.compile(r"\b(?:database|data|tables?|rows?|records?)\b", re.IGNORECASE)
+
+
+def _without_quoted(
+    prose: str, documents: Sequence[tuple[str, str]]
+) -> tuple[str, set[float]]:
+    """*prose* without the numbers it gives as those of the cited *documents*, and them.
+
+    Each document is its file name and text. A number one of them states counts as
+    given for it in a clause that names a document, or elsewhere in a sentence
+    that does unless that clause speaks of the data: "the database holds 1,000
+    films, as the review says" still has its 1,000 checked against the rows.
+    """
+    given: set[float] = set()
+    if not documents:
+        return prose, given
+    stated = {n for name, text in documents for n in _stated(f"{name}\n{text}")}
+
+    def names_one(text: str) -> bool:
+        return _A_DOCUMENT.search(text) is not None or any(
+            names_document(text, name) for name, _ in documents
+        )
+
+    def drop(match: re.Match[str]) -> str:
+        quoted = _stated(match.group(0)) & stated
+        given.update(quoted)
+        return " " if quoted else match.group(0)
+
+    kept = []
+    for sentence in _SENTENCE_END.split(prose):
+        if not names_one(sentence):
+            kept.append(sentence)
+            continue
+        for clause in _CLAUSE_START.split(sentence):
+            if names_one(clause) or not _THE_DATA.search(clause):
+                clause = _NUMBER.sub(drop, clause)
+            kept.append(clause)
+    return "\n".join(kept), given
+
+
+def _checked(prose: str, question: str, sql: str) -> list[Quantity]:
     """The cited numbers worth checking against the rows."""
     stated = _stated(question) | _sql_numbers(sql)
     return [
         q
-        for q in numbers_in(_prose(response))
+        for q in numbers_in(prose)
         if not q.year
         and not q.after_rank_word
         and not (q.bare_integer and any(abs(n) <= _SMALL for n, _ in q.readings))
@@ -304,6 +366,7 @@ def contradicted_numbers(
     question: str = "",
     sql: str = "",
     unverified: str = "",
+    documents: Sequence[tuple[str, str]] = (),
 ) -> list[str]:
     """The numbers *response* cites that its *rows* do not back.
 
@@ -315,9 +378,12 @@ def contradicted_numbers(
       the response cites none of the rows' own values (even a small one such as
       0): the prose of a different query.
 
-    Otherwise empty, an empty or all-NULL result included.
+    Otherwise empty, an empty or all-NULL result included. *documents* is the file
+    name and text of each passage the response cites: a number it gives as one of
+    theirs is not one the rows should hold.
     """
-    checked = _checked(response, question, sql)
+    prose, quoted = _without_quoted(_prose(response), documents)
+    checked = _checked(prose, question, sql)
     if not checked:
         return []
     cells = _cell_values(rows)
@@ -329,6 +395,8 @@ def contradicted_numbers(
             q
             for q in checked
             if any(_near(q, n, 0) for n in stale)
+            # Given as a document's once, it is that figure when it comes up again.
+            and not any(n in quoted for n, _ in q.readings)
             # Exact here: 640 is not backed by a 634 in the rows, although the
             # 1% that forgives rounding elsewhere would say so.
             and not _supported(q, cells, derived, 0)
