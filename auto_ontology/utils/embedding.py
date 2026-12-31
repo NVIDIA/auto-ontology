@@ -214,14 +214,23 @@ def _no_inline_images(text: str) -> str:
 
 _EXTRA_BODY_REJECTION = re.compile(
     r"\b(?:"
-    r"additional[\s_]?propert(?:y|ies)\b"
-    r"|extra[\s_]?forbidden\b"
-    r"|extra[\s_]+(?:inputs?|fields?|parameters?|propert(?:y|ies)|keys?|arguments?)"
-    r"\s+(?:are\s+)?not\s+(?:permitted|allowed)\b"
-    r"|(?:unrecognized|unknown|unexpected|unsupported)[\s_]+"
-    r"(?:(?:request|body|keyword)[\s_]+)?"
+    r"additional[\s_-]?propert(?:y|ies)\b"
+    r"|extra[\s_-]?forbidden\b"
+    r"|extra[\s_-]+(?:inputs?|fields?|parameters?|propert(?:y|ies)|keys?|arguments?)"
+    r"\s+(?:are\s+)?not\s+(?:permitted|allowed|supported|accepted)\b"
+    r"|(?:unrecognized|unknown|unexpected|unsupported|disallowed|forbidden)[\s_-]+"
+    r"(?:(?:request|body|keyword|json)[\s_-]+)?"
     r"(?:field|propert(?:y|ies)|parameter|param|key|argument|arg|name)"
     r"(?:s\b|\(s\)|\b)"
+    r"|(?:(?:does\s+not|doesn['’]t|did\s+not|failed\s+to)\s+"
+    r"(?:conform\s+to|match|satisfy|pass|validate(?:\s+against)?)"
+    r"|failed\s+validation\s+against)\s+"
+    r"(?:the\s+)?(?:(?:expected|request|body|json|openapi|api)\s+){0,3}schema\b"
+    r"|(?:(?:request|body|json|openapi|api)[\s_-]+)?schema[\s_-]+"
+    r"(?:validation(?:[\s_-]+(?:error|failed|failure))?|error|violation|mismatch|check)\b"
+    r"|(?:failed|invalid|violates?)[\s_-]+(?:the\s+)?"
+    r"(?:(?:request|body|json|openapi|api)[\s_-]+){0,3}schema\b"
+    r"|(?:openapi|json[\s_-]?schema)[\s_-]+validation\b"
     r")",
     re.IGNORECASE,
 )

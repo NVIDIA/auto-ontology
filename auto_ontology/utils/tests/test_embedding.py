@@ -342,6 +342,21 @@ def test_extra_body_fallback_does_not_cache_on_failed_retry(
         (400, {"error": {"message": "json: unknown field"}}),
         (422, {"error": {"message": "Unrecognized key(s) in object"}}),
         (400, {"error": {"message": "Unsupported parameter in request body"}}),
+        (400, {"error": {"message": "Request body does not conform to schema"}}),
+        (400, {"error": {"message": "Payload does not match the OpenAPI schema"}}),
+        (
+            422,
+            {
+                "error": {
+                    "code": "schema_validation_error",
+                    "message": "Schema validation failed",
+                }
+            },
+        ),
+        (400, {"error": {"message": "Invalid request schema"}}),
+        (422, {"error": {"message": "Body failed validation against JSON schema"}}),
+        (400, {"error": {"message": "OpenAPI validation failed for request"}}),
+        (400, {"error": {"message": "Disallowed field in request body"}}),
     ],
 )
 def test_extra_body_fallback_handles_generic_schema_rejections(
@@ -391,6 +406,14 @@ def test_extra_body_fallback_handles_generic_schema_rejections(
         ),
         (400, {"error": {"message": "Unknown model 'missing-model'"}}),
         (422, {"error": {"message": "Input must be a non-empty string"}}),
+        (
+            422,
+            {
+                "error": {
+                    "message": "Input 'public schema orders' was rejected by moderation"
+                }
+            },
+        ),
     ],
 )
 def test_extra_body_fallback_does_not_retry_business_errors(
