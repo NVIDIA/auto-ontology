@@ -62,7 +62,7 @@ def test_create_connection_persists_connection_without_vault() -> None:
     stored = json.loads(insert_connection.call_args.kwargs["connection"])
     assert stored["password"] == "secret"
     assert stored["schemas"] == ["GPU_FLEET"]
-    trigger_ingest.assert_called_once_with(connection)
+    trigger_ingest.assert_called_once_with({"database": "database"})
 
 
 def test_public_connection_payload_redacts_credentials() -> None:
@@ -1737,3 +1737,40 @@ def test_the_session_token_is_withheld_from_the_connection_list() -> None:
     serialized = _serialize_connection(_athena_connection())
 
     assert "session_token" not in serialized["connection"]
+
+
+def test_ingestion_proxy_trigger_ingest_never_sends_credentials() -> None:
+    from auto_ontology.server.ingestion import proxy
+
+    response = MagicMock()
+    with patch.object(proxy.httpx, "post", return_value=response) as post:
+        proxy.trigger_ingest(
+            {
+                **_snowflake_connection(),
+                "database": "Shop",
+                "user": "sa_reader",
+                "password": "top-secret-password",
+            }
+        )
+
+    post.assert_called_once()
+    sent = post.call_args.kwargs["json"]
+    assert sent == {"database": "Shop"}
+    assert "password" not in sent
+    assert "user" not in sent
+
+
+def test_update_connection_triggers_ingest_with_database_name_only() -> None:
+    stored = {**_snowflake_connection(), "schemas": ["OLD"]}
+    updated_input = {**_snowflake_connection(), "schemas": ["NEW"]}
+
+    with (
+        patch.object(service, "_stored_connection", return_value=stored),
+        patch.object(service, "is_vault_configured", return_value=False),
+        patch.object(service, "insert_connection"),
+        patch.object(service, "_refresh_connection_caches"),
+        patch.object(service, "trigger_ingest") as trigger_ingest,
+    ):
+        service.update_connection(database_name="database", connection=updated_input)
+
+    trigger_ingest.assert_called_once_with({"database": "database"})

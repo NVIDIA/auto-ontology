@@ -579,7 +579,7 @@ def create_connection(
 
     _refresh_connection_caches()
 
-    trigger_ingest(connection)
+    trigger_ingest({"database": database_name})
 
     return connection
 
@@ -645,7 +645,7 @@ def update_connection(
     _refresh_connection_caches()
 
     if _ingest_scope(updated) != _ingest_scope(stored):
-        trigger_ingest(updated)
+        trigger_ingest({"database": database_name})
 
     return updated
 
