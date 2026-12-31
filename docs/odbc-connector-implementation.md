@@ -96,7 +96,8 @@ textarea) or as an object, and maps the form's `database` to `metadata_database`
    and `login_timeout` from the URL. A `pyodbc.Error` passes through `_iodbc_hint`
    (section 8). Then `conn.decimal_mode` is set (default `DEFAULT_DECIMAL_MODE`,
    `text`): pyodbc's own default, `binary`, silently reads every Virtuoso decimal as
-   `-0`. A pyodbc without the attribute (< 5.4) already reads text.
+   `-0`. A pyodbc without the attribute (< 5.4) already reads text. On Informix, once the
+   engine is known, `_use_locale_decimals_if_exact` may change it to `locale` for `MONEY`.
 3. Everything from here on runs in `_setup`; if it raises, the connection is closed
    before the error propagates. Read `SQL_DBMS_NAME`, `SQL_DBMS_VER`, `SQL_IDENTIFIER_QUOTE_CHAR` and
    `SQL_CATALOG_NAME_SEPARATOR` and `SQL_CATALOG_LOCATION` with `SQLGetInfo`.
@@ -230,6 +231,15 @@ qualifiers), add one connection per catalog.
   instead of ingesting nothing.
 - The `schemas` allowlist is matched case-insensitively (`_schema_ok`). A schema in the
   allowlist that does not exist is ignored and ingests nothing.
+- With an allowlist, `SQLTables` and `SQLColumns` are called once per allowlisted schema
+  (`_allowlisted_schema_names`, `_list_tables_in`, `_column_rows`), not for the whole
+  catalog. The driver's spelling of each name comes from `SQL_ALL_SCHEMAS`; the names are
+  escaped as patterns, with the literal name tried again when the escaped one finds
+  nothing. The catalog is listed whole and filtered afterwards, as before, whenever listing
+  by schema could miss something, because ingestion removes what a listing leaves out: an
+  engine without schemas, an allowlisted name the driver does not list as a schema, or one
+  that is also a catalog's name (tables without a schema are shown under it). The schema picker (`get_schemas`)
+  always lists the whole catalog; scoped and whole listings are cached apart.
 - `ingest_scope_terms` returns `["catalog=X"]` only when a catalog is set, so changing the
   catalog re-ingests. Going from a named catalog to none still changes the terms.
 
@@ -334,8 +344,11 @@ mapped in `ConnectionTypeStep.tsx`.
   `AUTO_ONTOLOGY_ODBC_TEST_URL` to a reachable `odbc://` URL to run the tests that
   connect, round-trip non-ASCII text and decimals, check that every column belongs to an
   ingested table, and recover after a failed statement. `AUTO_ONTOLOGY_ODBC_TEST_SLOW_SQL`
-  adds a statement that runs for several seconds, to test timeouts. The live tests are
-  written to pass on either driver manager. Without the URL the module skips as a whole, so
+  adds a statement that runs for several seconds, to test timeouts, and
+  `AUTO_ONTOLOGY_ODBC_TEST_SCHEMAS` a schema allowlist. The live tests are written to pass
+  on either driver manager and on every engine tested: `_ENGINE_SQL` gives Oracle and
+  Informix the `FROM` clause and string cast they need, and the decimal tests skip on
+  SQLite. Without the URL the module skips as a whole, so
   it counts as one skip in CI's "Fail if the fixture-backed tests silently skipped" check,
   which allows one per live connector.
 
@@ -362,13 +375,21 @@ one and an iODBC-linked one, with `ODBC_APP_UNICODE_TYPE=utf16`), as described i
 
 ## 13. Known limits
 
-- Verified on macOS (arm64) with unixODBC 2.3.14, iODBC 3.52.16 and pyodbc 5.5.0: the live
-  tests against [OpenLink Virtuoso 8.3](https://virtuoso.openlinksw.com/) on both managers, with identical results
-  across 38 catalogs, and connection, catalog and qualified-name checks against SQLite
-  (OpenLink SQLite driver) and, through OpenLink UDA Multi-Tier on iODBC,
-  [Informix 11](https://www.openlinksw.com/drivers/informix/odbc/), [Oracle 18](https://www.openlinksw.com/drivers/oracle/odbc/),
-  [SQL Server 2017](https://www.openlinksw.com/drivers/sql-server/odbc/), [PostgreSQL 12](https://www.openlinksw.com/drivers/postgresql/odbc/)
-  and [MySQL 8.0](https://www.openlinksw.com/drivers/mysql/odbc/). Other drivers are untested.
+- Verified on macOS (arm64) with pyodbc 5.5.0. The live tests passed against
+  [OpenLink Virtuoso 8.3](https://virtuoso.openlinksw.com/) on unixODBC 2.3.14 and iODBC 3.52.16, with identical
+  results across 38 catalogs, and on iODBC against SQLite (OpenLink SQLite driver 10.0;
+  decimal tests skipped) and, through OpenLink UDA Multi-Tier,
+  [Informix](https://www.openlinksw.com/drivers/informix/odbc/), [Oracle](https://www.openlinksw.com/drivers/oracle/odbc/),
+  [SQL Server](https://www.openlinksw.com/drivers/sql-server/odbc/) and [PostgreSQL](https://www.openlinksw.com/drivers/postgresql/odbc/).
+  [MySQL](https://www.openlinksw.com/drivers/mysql/odbc/) through UDA passed all but the key test: the driver's
+  `SQLPrimaryKeys` fails for a table with a space in its name. Other drivers are untested.
+  These are the databases we had available for testing, not the limits of driver
+  support. OpenLink's ODBC drivers are upward compatible across the databases they
+  support; for Oracle, that means 7.x through the latest release.
+- Through UDA, the non-Unicode Generic driver truncates bound strings to one character;
+  use the Unicode one, with `WideAsUTF16 = Yes` on iODBC. Oracle's whole-database
+  `SQLTables`, which the schema picker needs, timed out (`08S01`) through UDA; a schema
+  allowlist avoids it.
 - The full ingestion into Postgres, with embeddings, was never run with this connector. The
   connector-level extraction (`extract_tabular_db_data`) was.
 - A System DSN lost the Virtuoso Unicode driver's `WideAsUTF16` option in the tests made;
