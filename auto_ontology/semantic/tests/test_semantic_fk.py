@@ -2391,6 +2391,24 @@ def test_build_retriever_reads_embed_settings_when_called(
     assert semantic_fk._build_retriever("db") is not None
 
 
+def test_build_retriever_allows_litellm_without_an_api_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(semantic_fk, "get_semantic_vdb", lambda: MagicMock())
+    monkeypatch.setattr(semantic_fk, "provider", lambda _prefix: "litellm")
+    monkeypatch.setattr(
+        semantic_fk,
+        "get_embed_params",
+        lambda: SimpleNamespace(
+            model_name="openai/text-embedding-3-small",
+            embed_invoke_url="",
+            api_key="",
+        ),
+    )
+
+    assert semantic_fk._build_retriever("db") is not None
+
+
 # --------------------------------------------------------------------------
 # Evidence recorded on each resolution path
 # --------------------------------------------------------------------------

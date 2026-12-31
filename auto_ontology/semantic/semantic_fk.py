@@ -111,6 +111,7 @@ from auto_ontology.semantic.visit_enter import (
 )
 from auto_ontology.utils.column_types import is_string_type
 from auto_ontology.utils.embedding import get_embed_params
+from auto_ontology.utils.model_config import provider
 from auto_ontology.utils.llm_invoke import (
     get_llm_client,
     invoke_with_structured_output,
@@ -765,7 +766,7 @@ def _build_retriever(database_name: str) -> Retriever | None:
     # Resolved per call: a `python -m` entry point imports this module before
     # it loads `.env`, so import-time settings would be the defaults.
     params = get_embed_params()
-    if not params.api_key:
+    if not params.api_key and provider("EMBED") != "litellm":
         return None
 
     return Retriever(get_semantic_vdb(), params)

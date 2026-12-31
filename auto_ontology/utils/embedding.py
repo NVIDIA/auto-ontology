@@ -33,7 +33,7 @@ from typing import TYPE_CHECKING, Any, Callable, Iterator, Literal
 import httpx
 from openai import APIStatusError, Omit, OpenAI
 
-from auto_ontology.utils.model_config import resolve
+from auto_ontology.utils.model_config import provider, resolve
 from auto_ontology.vdb.records import write_embedded_rows
 
 if TYPE_CHECKING:
@@ -185,6 +185,112 @@ def _text_prefix(model_name: str, input_type: InputType) -> str:
     return ""
 
 
+def _litellm_model_provider(model_name: str) -> str:
+    """LiteLLM provider prefix from ``provider/model``, or empty if none."""
+    provider_name, separator, _rest = model_name.partition("/")
+    return provider_name.lower() if separator else ""
+
+
+def _litellm_embed_task(model_name: str, input_type: InputType) -> dict[str, str]:
+    """Provider-specific query/passage fields for a LiteLLM embedding call.
+
+    Symmetric providers such as OpenAI reject or ignore these fields, so they
+    are omitted. Asymmetric providers need the mapped task or retrieval quality
+    drops without an error.
+    """
+    provider_name = _litellm_model_provider(model_name)
+    lowered = model_name.lower()
+    if provider_name in {"cohere", "cohere_chat"} or "cohere.embed" in lowered:
+        return {
+            "input_type": (
+                "search_document" if input_type == "passage" else "search_query"
+            )
+        }
+    if provider_name in {"nvidia_nim", "nvidia"}:
+        return {"input_type": input_type}
+    if provider_name in {"voyage", "voyage_ai"}:
+        return {"input_type": "document" if input_type == "passage" else "query"}
+    if provider_name in {"gemini", "vertex_ai"}:
+        return {
+            "task_type": (
+                "RETRIEVAL_DOCUMENT" if input_type == "passage" else "RETRIEVAL_QUERY"
+            )
+        }
+    return {}
+
+
+def _vertex_uses_embed_content(model_name: str) -> bool:
+    """Whether LiteLLM will send *model_name* through Vertex embedContent.
+
+    Predict-style Vertex embedding models copy each input into
+    ``instances[].content``, which must stay a string. Lookup failures keep
+    that string path.
+    """
+    try:
+        import litellm
+
+        info = litellm.get_model_info(model=model_name, custom_llm_provider="vertex_ai")
+        return bool(info.get("uses_embed_content", False))
+    except Exception as exc:
+        logger.warning(
+            "LiteLLM model lookup failed for %s; using string embedding inputs: %s",
+            model_name,
+            exc,
+        )
+        return False
+
+
+def _litellm_embed_input(
+    model_name: str, texts: list[str]
+) -> list[str] | list[dict[str, str]]:
+    """LiteLLM embedding inputs for *texts*.
+
+    Gemini treats a bare string such as ``files/README`` as a Files API
+    reference and fetches that file instead of embedding the literal text.
+    Explicit text blocks skip that lookup. Vertex uses the same embedContent
+    path only when the model advertises ``uses_embed_content``; predict-style
+    Vertex models and every other provider keep string inputs.
+    """
+    provider_name = _litellm_model_provider(model_name)
+    use_text_blocks = provider_name == "gemini" or (
+        provider_name == "vertex_ai" and _vertex_uses_embed_content(model_name)
+    )
+    if use_text_blocks:
+        return [{"type": "text", "text": text} for text in texts]
+    return texts
+
+
+def _assign_batch_embeddings(
+    data: list[Any],
+    indices: tuple[int, ...],
+    vectors: list[list[float] | None],
+) -> None:
+    """Write one batch of embedding results onto *vectors*.
+
+    Exactly one vector per input. A missing one would leave a row unembedded,
+    and a duplicate or out-of-range index would overwrite another row's vector
+    or raise later; either way the caller could persist it without noticing.
+    Reordered complete responses are valid.
+    """
+    returned = [
+        item.get("index") if isinstance(item, dict) else getattr(item, "index", None)
+        for item in data
+    ]
+    try:
+        complete = sorted(returned) == list(range(len(indices)))
+    except TypeError:
+        complete = False
+    if not complete:
+        raise RuntimeError(
+            f"Embedding endpoint returned {len(data)} vector(s) "
+            f"for {len(indices)} input(s)."
+        )
+    for item in data:
+        index = item.get("index") if isinstance(item, dict) else item.index
+        vector = item.get("embedding") if isinstance(item, dict) else item.embedding
+        vectors[indices[index]] = list(vector)
+
+
 #: The start of an inline image. A multimodal endpoint reads one anywhere in a
 #: text as an attached image, whatever ``modality`` says, and rejects the whole
 #: request for a text that has two -- code that builds a data URI is enough.
@@ -230,6 +336,48 @@ def embed_texts(
     to_send = [i for i, text in enumerate(stripped) if text]
     vectors: list[list[float] | None] = [None] * len(texts)
     if not to_send:
+        return vectors
+
+    # LiteLLM handles native provider credentials and maps the common
+    # embeddings request to OpenAI, Azure, Bedrock, Vertex, Gemini, Cohere,
+    # NVIDIA and other supported providers. Keep the existing OpenAI client
+    # path for the legacy NVIDIA/NIM-specific modality fields.
+    if provider("EMBED") not in {"nvidia", "openai_compatible"}:
+        import litellm
+
+        retry_budget = _REQUEST_RETRIES if retries is None else retries
+        task_kwargs = _litellm_embed_task(params.model_name, input_type)
+        batches = list(itertools.batched(to_send, max(1, params.inference_batch_size)))
+
+        def _embed_litellm_batch(indices: tuple[int, ...]) -> None:
+            kwargs: dict[str, Any] = {
+                "model": params.model_name,
+                "input": _litellm_embed_input(
+                    params.model_name,
+                    [_no_inline_images(stripped[i]) for i in indices],
+                ),
+                "timeout": timeout or params.request_timeout_s,
+                "max_retries": retry_budget,
+                **task_kwargs,
+            }
+            if params.api_key:
+                kwargs["api_key"] = params.api_key
+            if params.embed_invoke_url:
+                kwargs["api_base"] = _base_url(params.embed_invoke_url)
+            response = litellm.embedding(**kwargs)
+            data = (
+                response.get("data", [])
+                if isinstance(response, dict)
+                else response.data
+            )
+            _assign_batch_embeddings(list(data), indices, vectors)
+
+        if len(batches) == 1:
+            _embed_litellm_batch(batches[0])
+        else:
+            workers = min(len(batches), max(1, params.nim_http_max_concurrent))
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                list(pool.map(_embed_litellm_batch, batches))
         return vectors
 
     client = _client(params)

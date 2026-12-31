@@ -18,7 +18,7 @@ from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
 from pydantic import BaseModel, ConfigDict, ValidationError, model_validator
 
-from auto_ontology.utils.model_config import resolve
+from auto_ontology.utils.model_config import provider, resolve
 
 logger = logging.getLogger(__name__)
 
@@ -241,56 +241,95 @@ _NON_REASONING_MODEL_NAME = resolve("NON_REASONING", "MODEL")
 _NON_REASONING_API_KEY = resolve("NON_REASONING", "API_KEY")
 
 
+def _chat_openai(
+    *,
+    model: str,
+    api_key: str,
+    base_url: str,
+    max_tokens: int,
+) -> BaseChatModel:
+    """OpenAI-compatible chat client for prefix routing and explicit providers."""
+    from langchain_openai import ChatOpenAI
+
+    return ChatOpenAI(
+        model=model,
+        api_key=api_key,
+        base_url=base_url,
+        # temperature omitted: gpt-5.x/o-series reject any explicit value and
+        # only allow the server default (1). Unset => langchain sends no
+        # temperature field, so the provider default applies.
+        max_tokens=max_tokens,
+        timeout=LLM_INVOKE_TIMEOUT_S,
+        max_retries=0,
+    )
+
+
 def _build_client(
     *,
     model: str,
     api_key: str,
     base_url: str,
-    temperature: float,
+    provider_name: str = "nvidia",
+    temperature: float | None = 0.0,
     max_tokens: int,
 ) -> BaseChatModel:
-    """Build a chat client for the given model/endpoint.
+    """Build a chat client for the given model, endpoint, and provider.
 
-    OpenAI-family models (``openai/``, ``azure/``, ``aws/`` prefixes) go through
-    ``ChatOpenAI``, which supports structured output. Everything else uses
-    ``ChatNVIDIA``.
+    The default ``nvidia`` provider keeps the previous routing: ``openai/``,
+    ``azure/``, and ``aws/`` models go through ``ChatOpenAI``; everything else
+    uses ``ChatNVIDIA``. ``openai`` / ``openai_compatible`` force ChatOpenAI.
+    ``litellm`` sends the model string to LiteLLM so the name selects the
+    backend.
     """
-    if model.startswith(("openai/", "azure/", "aws/")):
-        from langchain_openai import ChatOpenAI
-
-        return ChatOpenAI(
+    if provider_name in {"openai", "openai_compatible"}:
+        return _chat_openai(
             model=model,
             api_key=api_key,
             base_url=base_url,
-            # temperature omitted: gpt-5.x/o-series reject any explicit value and
-            # only allow the server default (1). Unset => langchain sends no
-            # temperature field, so the provider default applies.
-            # temperature=temperature,
             max_tokens=max_tokens,
-            timeout=LLM_INVOKE_TIMEOUT_S,
-            max_retries=0,
         )
 
-    from langchain_nvidia_ai_endpoints import ChatNVIDIA
+    if provider_name == "nvidia":
+        if model.startswith(("openai/", "azure/", "aws/")):
+            return _chat_openai(
+                model=model,
+                api_key=api_key,
+                base_url=base_url,
+                max_tokens=max_tokens,
+            )
 
-    client = ChatNVIDIA(
+        from langchain_nvidia_ai_endpoints import ChatNVIDIA
+
+        client = ChatNVIDIA(
+            model=model,
+            api_key=api_key,
+            base_url=base_url,
+            temperature=0.0 if temperature is None else temperature,
+            max_tokens=max_tokens,
+            # ChatNVIDIA's client passes its own timeout (default 60 s) on every
+            # request, which takes precedence over _TimeoutSession's default below.
+            timeout=LLM_INVOKE_TIMEOUT_S,
+        )
+        client._client.get_session_fn = lambda: _TimeoutSession(LLM_INVOKE_TIMEOUT_S)
+        return client
+
+    from langchain_litellm import ChatLiteLLM
+
+    # temperature omitted: Gemini 3+ and some other LiteLLM backends reject an
+    # explicit value. Unset lets the provider default apply, matching ChatOpenAI.
+    return ChatLiteLLM(
         model=model,
-        api_key=api_key,
-        base_url=base_url,
-        temperature=temperature,
+        api_key=api_key or None,
+        api_base=base_url or None,
         max_tokens=max_tokens,
-        # ChatNVIDIA's client passes its own timeout (default 60 s) on every
-        # request, which takes precedence over _TimeoutSession's default below.
-        timeout=LLM_INVOKE_TIMEOUT_S,
+        request_timeout=LLM_INVOKE_TIMEOUT_S,
     )
-    client._client.get_session_fn = lambda: _TimeoutSession(LLM_INVOKE_TIMEOUT_S)
-    return client
 
 
 def get_llm_client(
     *,
     model: str | None = None,
-    temperature: float = 0.0,
+    temperature: float | None = 0.0,
     max_tokens: int = 8192,
 ) -> BaseChatModel:
     """Create an LLM client for the main reasoning model.
@@ -300,13 +339,14 @@ def get_llm_client(
     model : str | None
         Override the default ``REASONING_MODEL`` env var for this client.
     """
-    if not _API_KEY:
+    if not _API_KEY and provider("REASONING") != "litellm":
         raise EnvironmentError("REASONING_API_KEY is not set")
 
     return _build_client(
         model=model or _MODEL_NAME,
         api_key=_API_KEY,
         base_url=_BASE_URL,
+        provider_name=provider("REASONING"),
         temperature=temperature,
         max_tokens=max_tokens,
     )
@@ -315,7 +355,7 @@ def get_llm_client(
 def get_non_reasoning_llm_client(
     *,
     model: str | None = None,
-    temperature: float = 0.0,
+    temperature: float | None = 0.0,
     max_tokens: int = 8192,
 ) -> BaseChatModel:
     """Create an LLM client for the non-reasoning model.
@@ -329,13 +369,14 @@ def get_non_reasoning_llm_client(
     model : str | None
         Override the default ``NON_REASONING_MODEL`` env var for this client.
     """
-    if not _NON_REASONING_API_KEY:
+    if not _NON_REASONING_API_KEY and provider("NON_REASONING") != "litellm":
         raise EnvironmentError("NON_REASONING_API_KEY is not set")
 
     client = _build_client(
         model=model or _NON_REASONING_MODEL_NAME,
         api_key=_NON_REASONING_API_KEY,
         base_url=_NON_REASONING_BASE_URL,
+        provider_name=provider("NON_REASONING"),
         temperature=temperature,
         max_tokens=max_tokens,
     )

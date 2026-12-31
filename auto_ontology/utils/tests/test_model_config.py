@@ -11,7 +11,7 @@ import pytest
 from auto_ontology.utils import model_config
 
 _PREFIXES = ("DEFAULT_MODELS", "REASONING", "NON_REASONING", "EMBED", "RERANK")
-_FIELDS = ("ENDPOINT", "API_KEY", "MODEL")
+_FIELDS = ("PROVIDER", "ENDPOINT", "API_KEY", "MODEL")
 _LEGACY = ("NVIDIA_API_KEY", "BASE_URL", "MODEL_NAME")
 
 
@@ -20,7 +20,7 @@ def clean_env(monkeypatch: pytest.MonkeyPatch) -> pytest.MonkeyPatch:
     for prefix in _PREFIXES:
         for field in _FIELDS:
             monkeypatch.delenv(f"{prefix}_{field}", raising=False)
-    for name in _LEGACY:
+    for name in (*_LEGACY, "LLM_PROVIDER"):
         monkeypatch.delenv(name, raising=False)
     return monkeypatch
 
@@ -71,3 +71,37 @@ def test_an_explicit_setting_wins_over_the_default(
     clean_env.setenv("REASONING_MODEL", "nvidia/some-other-model")
 
     assert model_config.resolve("REASONING", "MODEL") == "nvidia/some-other-model"
+
+
+def test_provider_defaults_to_nvidia(clean_env: pytest.MonkeyPatch) -> None:
+    assert model_config.provider("REASONING") == "nvidia"
+
+
+def test_triplet_provider_overrides_the_global_setting(
+    clean_env: pytest.MonkeyPatch,
+) -> None:
+    clean_env.setenv("LLM_PROVIDER", "litellm")
+    clean_env.setenv("EMBED_PROVIDER", "openai")
+
+    assert model_config.provider("REASONING") == "litellm"
+    assert model_config.provider("EMBED") == "openai"
+
+
+def test_litellm_does_not_inject_nvidia_builtin_defaults(
+    clean_env: pytest.MonkeyPatch,
+) -> None:
+    clean_env.setenv("LLM_PROVIDER", "litellm")
+    clean_env.setenv("REASONING_MODEL", "gemini/gemini-2.5-flash")
+
+    assert model_config.resolve("REASONING", "MODEL") == "gemini/gemini-2.5-flash"
+    assert model_config.resolve("REASONING", "ENDPOINT") == ""
+    assert model_config.resolve("EMBED", "MODEL") == ""
+
+
+def test_litellm_credentials_are_ready_without_a_triplet_key(
+    clean_env: pytest.MonkeyPatch,
+) -> None:
+    assert not model_config.credentials_ready("REASONING")
+
+    clean_env.setenv("LLM_PROVIDER", "litellm")
+    assert model_config.credentials_ready("REASONING")

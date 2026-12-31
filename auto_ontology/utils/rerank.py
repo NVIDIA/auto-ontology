@@ -24,7 +24,7 @@ from typing import Any
 
 import httpx
 
-from auto_ontology.utils.model_config import resolve
+from auto_ontology.utils.model_config import provider, resolve
 
 # Hosted NeMo reranking endpoint — no local GPU required. Override RERANK_ENDPOINT
 # to point at a self-hosted vLLM/NIM ranking server. Each field falls back to
@@ -56,6 +56,41 @@ def _scores(
     query: str, documents: list[str], *, url: str, model_name: str, api_key: str
 ) -> list[float]:
     """One score per document, higher is better; ``-inf`` for any not returned."""
+    if provider("RERANK") not in {"nvidia", "openai_compatible"}:
+        import litellm
+
+        kwargs: dict[str, Any] = {
+            "model": model_name,
+            "query": query,
+            "documents": documents,
+        }
+        if api_key:
+            kwargs["api_key"] = api_key
+        # LiteLLM builds the provider rerank route from the gateway base.
+        # Pass the configured endpoint through; do not apply NVIDIA's
+        # ``/rerank`` / ``/ranking`` rewrite, which would hide every URL
+        # that already includes one of those suffixes.
+        if url:
+            kwargs["api_base"] = url.rstrip("/")
+        response = litellm.rerank(**kwargs)
+        results = (
+            response.get("results", [])
+            if isinstance(response, dict)
+            else response.results
+        )
+        scores = [float("-inf")] * len(documents)
+        for item in results:
+            index = item.get("index") if isinstance(item, dict) else item.index
+            score = (
+                item.get("relevance_score")
+                if isinstance(item, dict)
+                else item.relevance_score
+            )
+            if 0 <= index < len(scores):
+                scores[index] = float(score)
+        return scores
+
+    url = _ranking_url(url)
     v1 = url.endswith("/rerank")
     if v1:
         payload: dict[str, Any] = {
@@ -114,7 +149,7 @@ def rerank_hits(
     scores = _scores(
         query,
         [str(hit.get(text_key) or "") for hit in hits],
-        url=_ranking_url(rerank_invoke_url),
+        url=rerank_invoke_url,
         model_name=model_name,
         api_key=api_key,
     )

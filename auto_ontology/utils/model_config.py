@@ -5,12 +5,13 @@
 """Shared resolution of model-endpoint env var triplets.
 
 Every triplet (``REASONING``, ``NON_REASONING``, ``EMBED``, ``RERANK``) exposes
-three fields — ``ENDPOINT`` (URL), ``API_KEY``, and ``MODEL`` — as
+``PROVIDER``, ``ENDPOINT`` (URL), ``API_KEY``, and ``MODEL`` as
 ``<PREFIX>_<FIELD>`` env vars. Any field left unset falls back to the
 corresponding ``DEFAULT_MODELS_<FIELD>``, so a single ``DEFAULT_MODELS_*`` triplet
 can supply the shared endpoint/key/model for all of them. Each field also falls
 back to its legacy pre-triplet env var name (``NVIDIA_API_KEY`` / ``BASE_URL`` /
-``MODEL_NAME``) for backward compatibility.
+``MODEL_NAME``) for backward compatibility. ``PROVIDER`` defaults to ``nvidia``
+and may be set globally with ``LLM_PROVIDER``.
 
 When even ``DEFAULT_MODELS_<FIELD>`` is unset, a built-in default is used. There
 are two sets — one for ``sk-`` inference-api keys and one for ``nvapi-``
@@ -67,6 +68,37 @@ _LEGACY_ENV: dict[str, str] = {
 }
 
 
+def provider(prefix: str) -> str:
+    """Return the configured provider for a model triplet.
+
+    The default is ``nvidia``, which keeps ChatNVIDIA and the existing
+    ``openai/`` / ``azure/`` / ``aws/`` ChatOpenAI routing. Set
+    ``LLM_PROVIDER=litellm`` or ``<PREFIX>_PROVIDER=litellm`` to route that
+    role through LiteLLM.
+    """
+    return (
+        (
+            os.environ.get(f"{prefix}_PROVIDER", "")
+            or os.environ.get("LLM_PROVIDER", "")
+            or "nvidia"
+        )
+        .strip()
+        .lower()
+    )
+
+
+def credentials_ready(prefix: str) -> bool:
+    """Whether *prefix* has enough configuration to call its model.
+
+    NVIDIA and OpenAI-compatible clients need an API key. LiteLLM can use
+    native provider credentials such as ``OPENAI_API_KEY``, ``GEMINI_API_KEY``,
+    or the AWS credential chain, so a triplet key is optional on that path.
+    """
+    if resolve(prefix, "API_KEY"):
+        return True
+    return provider(prefix) == "litellm"
+
+
 def _default(field: str) -> str:
     """Shared default for *field*: ``DEFAULT_MODELS_<field>`` then the legacy name."""
     value = os.environ.get(f"DEFAULT_MODELS_{field}", "")
@@ -97,4 +129,11 @@ def resolve(prefix: str, field: str) -> str:
     triplet's API key is an ``sk-`` or ``nvapi-`` key.
     """
     key = f"{prefix}_{field}"
-    return os.environ.get(key, "") or _default(field) or _builtin_default(prefix, key)
+    value = os.environ.get(key, "") or _default(field)
+    if value:
+        return value
+    # LiteLLM resolves native provider credentials and endpoints itself. Do not
+    # silently inject NVIDIA defaults into a provider-neutral deployment.
+    if provider(prefix) == "litellm":
+        return ""
+    return _builtin_default(prefix, key)

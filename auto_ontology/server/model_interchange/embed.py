@@ -22,7 +22,7 @@ from auto_ontology.semantic.constants import LABEL_SQL_ATTRIBUTE
 from auto_ontology.semantic.embed import _build_rows
 from auto_ontology.utils import get_embed_params
 from auto_ontology.utils.embedding import embed_rows, stamp_embed_model
-from auto_ontology.utils.model_config import resolve
+from auto_ontology.utils.model_config import credentials_ready
 from auto_ontology.vdb import get_data_vdb, get_semantic_vdb
 from auto_ontology.vdb.records import to_vdb_records, write_embedded_rows
 
@@ -270,8 +270,8 @@ def _embed_and_ingest_rows(rows: list[dict[str, Any]], vdb: Any) -> int:
 
 
 def embeddings_configured() -> bool:
-    """Whether an embed key is set, without which the flush writes nothing."""
-    return bool(resolve("EMBED", "API_KEY"))
+    """Whether embedding can run, without which the flush writes nothing."""
+    return credentials_ready("EMBED")
 
 
 def flush_import_embeddings(buffer: ImportEmbedBuffer) -> dict[str, Any]:
