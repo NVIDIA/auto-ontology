@@ -33,18 +33,39 @@ from auto_ontology.dal.session import store
 StarterKind = Literal["trend", "ranking", "comparison", "kpi"]
 KIND_ORDER: tuple[StarterKind, ...] = ("trend", "ranking", "comparison", "kpi")
 
+# Attribute types come from the source catalog, not from the Postgres store.
 _NUMERIC = {
     "numeric",
     "decimal",
     "double precision",
+    "double",
+    "float",
     "real",
     "money",
     "bigint",
     "integer",
+    "int",
+    "mediumint",
     "smallint",
+    "tinyint",
 }
-_DATES = {"date", "timestamp without time zone", "timestamp with time zone"}
-_TEXT = {"character varying", "text", "character"}
+_DATES = {
+    "date",
+    "datetime",
+    "timestamp",
+    "timestamp without time zone",
+    "timestamp with time zone",
+}
+_TEXT = {
+    "character varying",
+    "varchar",
+    "character",
+    "char",
+    "text",
+    "tinytext",
+    "mediumtext",
+    "longtext",
+}
 # Attributes that are bookkeeping or ratios, not something to total or trend.
 _NOT_A_MEASURE = re.compile(
     r"\b(id|rate|percentage|percent|ratio|number|code|days|position|"
@@ -291,7 +312,11 @@ def build_starters(
         )
 
     def trend(m: _Attr) -> str | None:
-        return f"Show monthly {m.phrase} over time"
+        phrase = m.phrase
+        interval = (
+            "" if re.search(r"\bmonthly\b", phrase.replace("_", " ")) else "monthly "
+        )
+        return f"Show {interval}{phrase} over time"
 
     def comparison(m: _Attr) -> str | None:
         # "By year" needs a date on the measure's row or a join or two away.

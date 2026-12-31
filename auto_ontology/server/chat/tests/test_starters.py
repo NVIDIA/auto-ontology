@@ -6,6 +6,8 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 
 from auto_ontology.server.chat import starters
@@ -50,6 +52,56 @@ def test_one_question_per_visual_built_from_the_schema() -> None:
     assert by_kind["kpi"].startswith("How many ") and by_kind["kpi"].endswith(
         " are there?"
     )
+
+
+@pytest.mark.parametrize(
+    ("number_type", "date_type", "text_type"),
+    [
+        ("int", "datetime", "varchar"),
+        ("tinyint", "timestamp", "char"),
+        ("mediumint", "datetime", "text"),
+        ("double", "timestamp", "varchar"),
+        ("float", "datetime", "varchar"),
+    ],
+)
+def test_mysql_catalog_types_produce_the_same_questions(
+    number_type: str, date_type: str, text_type: str
+) -> None:
+    aliases = {
+        "numeric": number_type,
+        "integer": "int",
+        "date": date_type,
+        "character varying": text_type,
+    }
+    attrs = [replace(a, datatype=aliases[a.datatype]) for a in _ATTRS]
+
+    assert build_starters(attrs, _GRAPH) == build_starters(_ATTRS, _GRAPH)
+
+
+@pytest.mark.parametrize(
+    ("term", "name", "expected"),
+    [
+        ("Monthly PnL", "Payment Amount", "Show monthly pnl payment amount over time"),
+        (
+            "Sales Payment",
+            "Monthly Amount",
+            "Show sales payment monthly amount over time",
+        ),
+    ],
+)
+def test_trend_does_not_repeat_monthly_in_named_measure(
+    term: str, name: str, expected: str
+) -> None:
+    attrs = [
+        replace(a, term=term, name=name)
+        if a.term == "Sales Payment" and a.name == "Payment Amount"
+        else a
+        for a in _ATTRS
+    ]
+
+    by_kind = {q.kind: q.text for q in build_starters(attrs, _GRAPH)}
+
+    assert by_kind["trend"] == expected
 
 
 def test_nothing_is_asked_that_the_schema_cannot_answer() -> None:
