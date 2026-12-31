@@ -13,6 +13,7 @@ from auto_ontology.retrieval.text_to_sql.pipeline import (
     create_steps,
     run_steps,
 )
+from auto_ontology.connectors.registry import ConnectorSnapshot
 from auto_ontology.infra import feature_flags
 from auto_ontology.retrieval.evidence import serialize_citations
 from auto_ontology.retrieval.text_to_sql.connector_routing import (
@@ -74,6 +75,21 @@ except (ValueError, EnvironmentError) as e:
 steps = create_steps()
 
 
+def _resolve_target_database(
+    target_db: str,
+    connectors: list,
+    unavailable_connectors: list[str],
+) -> str:
+    """Resolve *target_db* against the snapshot before canonicalizing it."""
+    snapshot = ConnectorSnapshot(tuple(connectors), tuple(unavailable_connectors))
+    matched = snapshot.resolve(target_db)
+    if matched is not None:
+        return str(matched.database_name)
+    if snapshot.unavailable(target_db):
+        raise ValueError(f"Database {target_db.strip()!r} is currently unavailable.")
+    return resolve_target_database_name(target_db, connectors)
+
+
 def _build_state(payload: AgentRequest) -> AgentState:
     sources = resolve_sources(payload)
     if not any(sources.values()):
@@ -116,25 +132,46 @@ def _build_state(payload: AgentRequest) -> AgentState:
     for stale_key in _STALE_PATH_STATE_KEYS:
         initial_path_state.pop(stale_key, None)
 
+    transcript_only_scope = (
+        not connectors
+        and sources["conversation"]
+        and not (sources["calculation"] or sources["information"])
+    )
+    prior_target_db = initial_path_state.get("target_db")
+    prior_target_db_chosen = bool(
+        initial_path_state.get("target_db_chosen", bool(prior_target_db))
+    )
     target_db = payload.get("target_db")
-    initial_path_state["target_db_chosen"] = bool(target_db)
     if target_db:
-        if (
-            not connectors
-            and sources["conversation"]
-            and not (sources["calculation"] or sources["information"])
-        ):
+        initial_path_state["target_db_chosen"] = True
+        if transcript_only_scope:
             # A transcript-only scope need not have a warehouse connector.
             # The memory tools still enforce both this scope and its owner.
             initial_path_state["target_db"] = target_db.strip()
         else:
-            initial_path_state["target_db"] = resolve_target_database_name(
-                target_db, connectors
+            initial_path_state["target_db"] = _resolve_target_database(
+                target_db, connectors, unavailable_connectors
+            )
+    elif unavailable_connectors and not prior_target_db_chosen:
+        # Never carry a single-connector default from an earlier turn into a
+        # partial outage; table-based routing must pick the database instead.
+        initial_path_state.pop("target_db", None)
+        initial_path_state["target_db_chosen"] = False
+    elif prior_target_db and prior_target_db_chosen:
+        initial_path_state["target_db_chosen"] = True
+        if transcript_only_scope:
+            initial_path_state["target_db"] = str(prior_target_db).strip()
+        else:
+            initial_path_state["target_db"] = _resolve_target_database(
+                str(prior_target_db), connectors, unavailable_connectors
             )
     elif len(connectors) == 1 and not unavailable_connectors:
+        initial_path_state["target_db_chosen"] = False
         connector_db = getattr(connectors[0], "database_name", None)
         if connector_db:
             initial_path_state["target_db"] = connector_db
+    else:
+        initial_path_state["target_db_chosen"] = False
 
     submitted_question = payload["question"].strip()
     processing_question = (

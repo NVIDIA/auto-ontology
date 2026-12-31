@@ -116,7 +116,8 @@ def _env_source_database_name(connection_string: str) -> str:
         trimmed = raw_path.lstrip("/")
         return Path(trimmed).stem if trimmed and trimmed != ":memory:" else ""
     if scheme == "bigquery":
-        return unquote(parsed.hostname or "").strip()
+        path = unquote(parsed.path.strip("/")).strip()
+        return path or unquote(parsed.netloc or "").strip()
     segment = raw_path.lstrip("/").split("/", 1)[0].strip()
     return segment
 
@@ -643,13 +644,20 @@ class ConnectorSnapshot(NamedTuple):
     def resolve(self, database: str) -> SQLDatabase | None:
         """Never substitute a folded match for an unavailable saved source."""
         exact = database.strip()
+        if not exact:
+            return None
         for connector in self.loaded:
-            if connector.database_name.strip() == exact:
+            name = str(getattr(connector, "database_name", "") or "").strip()
+            if name == exact:
                 return connector
         if self.unavailable(exact):
             return None
         key = exact.casefold()
-        matches = [c for c in self.loaded if c.database_name.strip().casefold() == key]
+        matches = [
+            c
+            for c in self.loaded
+            if str(getattr(c, "database_name", "") or "").strip().casefold() == key
+        ]
         return matches[0] if len(matches) == 1 else None
 
     def resolve_for_compile(self, database: str) -> SQLDatabase | None:

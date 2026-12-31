@@ -275,5 +275,58 @@ def test_build_state_does_not_default_target_db_when_another_connector_is_unavai
     assert explicit_healthy["path_state"]["target_db"] == "db_test"
     assert explicit_healthy["path_state"]["target_db_chosen"] is True
 
-    with pytest.raises(ValueError, match="does not match a configured database"):
+    with pytest.raises(ValueError, match="currently unavailable"):
         _state_with(main_module, target_db="hr", unavailable_connectors=["hr"])
+
+
+def test_build_state_resolves_explicit_target_against_snapshot_before_casefolding(
+    main_module: ModuleType,
+) -> None:
+    sales = SimpleNamespace(dialect="sqlite", database_name="sales")
+    exact = _state_with(
+        main_module,
+        connectors=[sales],
+        target_db="sales",
+        unavailable_connectors=["Sales"],
+    )
+    assert exact["path_state"]["target_db"] == "sales"
+    assert exact["path_state"]["target_db_chosen"] is True
+
+    with pytest.raises(ValueError, match="currently unavailable"):
+        _state_with(
+            main_module,
+            connectors=[sales],
+            target_db="Sales",
+            unavailable_connectors=["Sales"],
+        )
+
+
+def test_build_state_drops_carried_default_target_db_during_partial_outage(
+    main_module: ModuleType,
+) -> None:
+    sales = SimpleNamespace(dialect="sqlite", database_name="sales")
+    carried_default = _state_with(
+        main_module,
+        connectors=[sales],
+        unavailable_connectors=["hr"],
+        path_state={"target_db": "sales", "target_db_chosen": False},
+    )
+    assert "target_db" not in carried_default["path_state"]
+    assert carried_default["path_state"]["target_db_chosen"] is False
+
+    carried_explicit = _state_with(
+        main_module,
+        connectors=[sales],
+        unavailable_connectors=["hr"],
+        path_state={"target_db": "sales", "target_db_chosen": True},
+    )
+    assert carried_explicit["path_state"]["target_db"] == "sales"
+    assert carried_explicit["path_state"]["target_db_chosen"] is True
+
+    with pytest.raises(ValueError, match="currently unavailable"):
+        _state_with(
+            main_module,
+            connectors=[sales],
+            unavailable_connectors=["hr"],
+            path_state={"target_db": "hr", "target_db_chosen": True},
+        )

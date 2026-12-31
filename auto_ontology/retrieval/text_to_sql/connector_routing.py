@@ -20,6 +20,7 @@ from sqlglot import exp
 
 from auto_ontology.connectors.base import SQLDatabase
 from auto_ontology.connectors.bigquery import wildcard_for
+from auto_ontology.connectors.registry import ConnectorSnapshot
 
 
 def resolve_target_database_name(
@@ -122,6 +123,7 @@ def resolve_connector_for_sql(
     sql: str | None,
     *,
     allow_single_fallback: bool = True,
+    unavailable_connectors: Iterable[str] = (),
 ) -> SQLDatabase | None:
     """The connector *sql* runs on, or None when it cannot be told.
 
@@ -141,21 +143,27 @@ def resolve_connector_for_sql(
     candidates = databases_for_sql(tables, connectors, sql)
     if len(candidates) != 1:
         return None
-    return _connector_named(candidates[0], connectors)
+    return _connector_named(
+        candidates[0],
+        connectors,
+        unavailable_connectors=unavailable_connectors,
+    )
 
 
 def _connector_named(
-    database_name: str, connectors: list[SQLDatabase]
+    database_name: str,
+    connectors: list[SQLDatabase],
+    *,
+    unavailable_connectors: Iterable[str] = (),
 ) -> SQLDatabase | None:
-    """The connector for *database_name*, matched exactly, then ignoring case."""
-    try:
-        resolved = resolve_target_database_name(database_name, connectors)
-    except ValueError:
-        return None
-    for connector in connectors:
-        if getattr(connector, "database_name", None) == resolved:
-            return connector
-    return None
+    """The connector for *database_name*, matched exactly, then ignoring case.
+
+    Never substitutes a case-folded loaded connector when *database_name*
+    matches a pending/unavailable connector in the snapshot.
+    """
+    return ConnectorSnapshot(tuple(connectors), tuple(unavailable_connectors)).resolve(
+        database_name
+    )
 
 
 def databases_for_sql(

@@ -21,6 +21,7 @@ from typing import Any
 import pandas as pd
 
 from auto_ontology.catalog.constants import Labels
+from auto_ontology.connectors.registry import ConnectorSnapshot
 from auto_ontology.dal.datasources import fetch_table_by_name
 from auto_ontology.retrieval.text_to_sql.react import config
 from auto_ontology.retrieval.text_to_sql.react.context import ToolContext
@@ -193,6 +194,29 @@ def _prediction_origins(
     return origins
 
 
+def _all_tables_map_to_loaded_connectors(
+    ctx: ToolContext, tables: list[dict[str, Any]]
+) -> bool:
+    """True when every required table unambiguously maps to a loaded connector."""
+    snapshot = ConnectorSnapshot(
+        tuple(ctx.connectors), tuple(ctx.unavailable_connectors)
+    )
+    has_named_table = False
+    for table in tables:
+        if not isinstance(table, dict) or not str(table.get("name") or "").strip():
+            continue
+        has_named_table = True
+        table_db = str(table.get("database_name") or "").strip()
+        if not table_db:
+            return False
+        resolved = snapshot.resolve(table_db)
+        if resolved is None:
+            return False
+        if str(getattr(resolved, "database_name", "") or "").strip() != table_db:
+            return False
+    return has_named_table
+
+
 def predict(
     ctx: ToolContext,
     *,
@@ -225,7 +249,16 @@ def predict(
     examples = fetch_pql_examples(get_semantic_objects_retriever(), ctx.question)
     tables = _with_example_tables(list(ctx.seen_tables.values()), examples)
     connector = connector_for(ctx)
-    if connector is None and (ctx.database_name or ctx.unavailable_connectors):
+    explicit_target = bool(
+        ctx.database_name and (ctx.database_chosen or not ctx.unavailable_connectors)
+    )
+    if connector is None and (
+        explicit_target
+        or (
+            ctx.unavailable_connectors
+            and not _all_tables_map_to_loaded_connectors(ctx, tables)
+        )
+    ):
         return _refused(ctx, no_database_error(ctx, ""))
     try:
         context = build_prediction_context(

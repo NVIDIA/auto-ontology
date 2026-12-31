@@ -732,3 +732,39 @@ def test_failed_env_connection_string_scopes_compile_block_without_blocking_cata
     # Unrelated catalog-only database still compiles despite both failed env entries.
     assert snapshot.resolve_for_compile("catalog_only") is None
     registry.invalidate_connectors_cache()
+
+
+def test_failed_env_bigquery_url_uses_path_before_project_name(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from auto_ontology.connectors import registry
+
+    def fail_bigquery(cs: str, **_: object) -> SimpleNamespace:
+        if cs.startswith("bigquery://"):
+            raise ValueError("invalid maximum_bytes_billed")
+        return SimpleNamespace(database_name="live", close=lambda: None)
+
+    monkeypatch.setattr(registry, "_connectors", None)
+    monkeypatch.setattr(registry, "_pending", [])
+    monkeypatch.setattr(registry, "_retry_after", 0.0)
+    monkeypatch.setattr("auto_ontology.dal.connections.list_connections", lambda: [])
+    monkeypatch.setenv(
+        "CONNECTION_STRINGS",
+        "\n".join(
+            [
+                "postgresql://u:p@ok:5432/live",
+                "bigquery://billing-project/sales?maximum_bytes_billed=bogus",
+                "bigquery://only-project?maximum_bytes_billed=bogus",
+            ]
+        ),
+    )
+    monkeypatch.setattr(registry, "create_connector", fail_bigquery)
+
+    snapshot = registry.get_connector_snapshot()
+    with pytest.raises(RuntimeError, match="Connector unavailable"):
+        snapshot.resolve_for_compile("sales")
+    with pytest.raises(RuntimeError, match="Connector unavailable"):
+        snapshot.resolve_for_compile("only-project")
+    # The billing project of a path-named BigQuery URL is NOT the pending DB name.
+    assert snapshot.resolve_for_compile("billing-project") is None
+    registry.invalidate_connectors_cache()

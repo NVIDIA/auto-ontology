@@ -576,3 +576,68 @@ def test_explicit_database_routing_requires_an_unambiguous_available_match() -> 
     assert tool.connector_for(ctx) is None
     ctx.database_name = "Sales"
     assert tool.connector_for(ctx) is sales
+
+
+def test_sql_candidate_routing_does_not_substitute_casefold_match_for_pending_db() -> (
+    None
+):
+    sales = SQLiteConnector(SHOP_SCRIPT)
+    sales.database_name = "sales"
+    ctx = ToolContext(
+        connectors=[sales],
+        database_name=None,
+        database_chosen=False,
+        unavailable_connectors=["Sales"],
+        seen_tables={
+            "Sales.dbo.orders": {
+                "database_name": "Sales",
+                "schema_name": "dbo",
+                "name": "orders",
+            }
+        },
+    )
+
+    assert tool.connector_for(ctx, "SELECT * FROM dbo.orders") is None
+    assert "currently unavailable" in tool.no_database_error(
+        ctx, "SELECT * FROM dbo.orders"
+    )
+
+
+def test_no_database_error_distinguishes_unconfigured_from_unavailable() -> None:
+    sales = SQLiteConnector(SHOP_SCRIPT)
+    sales.database_name = "sales"
+    hr = SQLiteConnector(SHOP_SCRIPT)
+    hr.database_name = "hr"
+    ctx = ToolContext(
+        connectors=[sales, hr],
+        database_name=None,
+        database_chosen=False,
+        unavailable_connectors=[],
+        seen_tables={
+            "archive.dbo.legacy": {
+                "database_name": "archive",
+                "schema_name": "dbo",
+                "name": "legacy",
+            }
+        },
+    )
+
+    sql_err = tool.no_database_error(ctx, "SELECT * FROM dbo.legacy")
+    shown_err = tool.no_database_error(ctx, "")
+    assert "not configured" in sql_err
+    assert "currently unavailable" not in sql_err
+    assert "not configured" in shown_err
+    assert "currently unavailable" not in shown_err
+
+
+def test_connector_for_ignores_unchosen_database_name_during_partial_outage() -> None:
+    sales = SQLiteConnector(SHOP_SCRIPT)
+    sales.database_name = "sales"
+    ctx = ToolContext(
+        connectors=[sales],
+        database_name="sales",
+        database_chosen=False,
+        unavailable_connectors=["hr"],
+    )
+    assert tool.connector_for(ctx) is None
+    assert tool.connector_for(ctx, "SELECT 1 FROM employees") is None

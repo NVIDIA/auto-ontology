@@ -435,7 +435,7 @@ def connector_for(ctx: ToolContext, sql: str | None = None) -> SQLDatabase | Non
     several databases, *sql* decides: the one database holding every table it
     reads.
     """
-    if ctx.database_name:
+    if ctx.database_name and (ctx.database_chosen or not ctx.unavailable_connectors):
         return ConnectorSnapshot(
             tuple(ctx.connectors), tuple(ctx.unavailable_connectors)
         ).resolve(ctx.database_name)
@@ -446,6 +446,18 @@ def connector_for(ctx: ToolContext, sql: str | None = None) -> SQLDatabase | Non
         ctx.connectors,
         sql,
         allow_single_fallback=not ctx.unavailable_connectors,
+        unavailable_connectors=ctx.unavailable_connectors,
+    )
+
+
+def _unmatched_database_error(snapshot: ConnectorSnapshot, database_name: str) -> str:
+    if snapshot.unavailable(database_name):
+        return (
+            f"Error: database {database_name!r} is currently unavailable and "
+            "cannot execute SQL."
+        )
+    return (
+        f"Error: database {database_name!r} is not configured and cannot execute SQL."
     )
 
 
@@ -454,11 +466,12 @@ def no_database_error(ctx: ToolContext, sql: str) -> str:
     snapshot = ConnectorSnapshot(
         tuple(ctx.connectors), tuple(ctx.unavailable_connectors)
     )
-    if ctx.database_name and snapshot.unavailable(ctx.database_name):
-        return (
-            f"Error: database {ctx.database_name!r} is currently unavailable and "
-            "cannot execute SQL."
-        )
+    if (
+        ctx.database_name
+        and (ctx.database_chosen or not ctx.unavailable_connectors)
+        and snapshot.resolve(ctx.database_name) is None
+    ):
+        return _unmatched_database_error(snapshot, ctx.database_name)
     candidates = databases_for_sql(list(ctx.seen_tables.values()), ctx.connectors, sql)
     if len(candidates) > 1:
         return (
@@ -466,14 +479,8 @@ def no_database_error(ctx: ToolContext, sql: str) -> str:
             f"({', '.join(candidates)}), and the query cannot say which. Use "
             "tables only one of them has."
         )
-    loaded_names = {
-        str(name) for c in ctx.connectors if (name := getattr(c, "database_name", None))
-    }
-    if len(candidates) == 1 and candidates[0] not in loaded_names:
-        return (
-            f"Error: database {candidates[0]!r} is currently unavailable and "
-            "cannot execute SQL."
-        )
+    if len(candidates) == 1 and snapshot.resolve(candidates[0]) is None:
+        return _unmatched_database_error(snapshot, candidates[0])
     shown = sorted(
         {
             str(name)
@@ -481,12 +488,20 @@ def no_database_error(ctx: ToolContext, sql: str) -> str:
             if (name := t.get("database_name"))
         }
     )
-    if len(shown) == 1 and shown[0] not in loaded_names:
-        return (
-            f"Error: database {shown[0]!r} is currently unavailable and "
-            "cannot execute SQL."
-        )
+    if len(shown) == 1 and snapshot.resolve(shown[0]) is None:
+        return _unmatched_database_error(snapshot, shown[0])
     if len(shown) > 1:
+        unavailable_shown = [
+            name
+            for name in shown
+            if snapshot.resolve(name) is None and snapshot.unavailable(name)
+        ]
+        if unavailable_shown and not sql:
+            return (
+                "Error: database(s) "
+                f"{', '.join(repr(name) for name in unavailable_shown)} "
+                "currently unavailable and cannot execute SQL."
+            )
         return (
             "Error: no single shown database holds every table this query reads. "
             f"Shown databases: {', '.join(shown)}. Query one database at a time."
