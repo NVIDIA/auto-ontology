@@ -49,9 +49,9 @@ Application version: `1.5.0`.
 
 ### Kubernetes Compatibility
 
-**Versions Tested:** Kubernetes v1.35.9 in production and v1.35.8 in staging,
-as reported by the engineering team. These identify the running deployment
-environments; they are not a comprehensive Kubernetes compatibility matrix.
+**Versions Tested:** Kubernetes v1.35.9 in production and v1.35.8 in staging.
+These identify the running deployment environments; they are not a comprehensive
+Kubernetes compatibility matrix.
 
 CI is configured to lint and package the chart using Helm v3.16.4 in the staging
 publish workflow.
