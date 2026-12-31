@@ -908,3 +908,34 @@ def test_16_bit_grey_keeps_its_levels(transparency: int | None) -> None:
 
     assert image.mode == "RGB"
     assert not is_blank(image)
+
+
+def test_coloured_text_as_bright_as_its_background_is_not_cut_through() -> None:
+    page = Image.new("RGB", (800, 800), (128, 128, 128))
+    draw = ImageDraw.Draw(page)
+    for y in (*range(20, 340, 40), *range(460, 780, 40)):
+        draw.rectangle((40, y, 760, y + 12), fill="black")
+    draw.rectangle((40, 380, 760, 392), fill=(255, 88, 0))
+    client, sent = _reader(CUT_OFF, _hosted("a"), _hosted("b"))
+    with client:
+        client.read(page)
+    coloured = [
+        sum(pixel == (255, 88, 0) for pixel in half.get_flattened_data())
+        for half in sent[1:]
+    ]
+    assert sorted(coloured) == [0, 721 * 13]
+
+
+def test_a_closed_client_starts_no_further_reads() -> None:
+    calls = 0
+
+    def handler(_: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        client._closing.set()
+        return CUT_OFF
+
+    client = _client(handler)
+    with client, pytest.raises(ParseFailedError):
+        client.read(_rows())
+    assert calls == 1

@@ -259,10 +259,22 @@ def _cut(image: Image.Image) -> tuple[int, int] | None:
 
     ``None`` if there is no line that touches nothing but vertical rules.
     """
-    grey = np.asarray(image.convert("L")).astype(np.int16)
-    contrast = abs(grey - np.bincount(grey.ravel()).argmax())
+    contrast = _contrast(image)
     cuts = (_clear_line(contrast > least) for least in _CUT_CONTRASTS)
     return next(filter(None, cuts), None)
+
+
+def _contrast(image: Image.Image) -> np.ndarray:
+    """How far each pixel is from the background, in the channel that shows most.
+
+    Each channel by itself: colours can differ and still be equally bright.
+    """
+    contrast = np.zeros((image.height, image.width), np.int16)
+    for channel in image.convert("RGB").split():
+        levels = np.asarray(channel).astype(np.int16)
+        background = np.bincount(levels.ravel()).argmax()
+        np.maximum(contrast, abs(levels - background), out=contrast)
+    return contrast
 
 
 def _clear_line(ink: np.ndarray) -> tuple[int, int] | None:
@@ -338,8 +350,7 @@ def _letters_read(regions: list[Region]) -> int:
 
 def _letters(image: Image.Image, pictures: Iterable[Box] = ()) -> int:
     """About how many letters and digits *image* shows outside *pictures*."""
-    grey = np.asarray(image.convert("L")).astype(np.int16)
-    ink = abs(grey - np.bincount(grey.ravel()).argmax()) > _LETTER_CONTRAST
+    ink = _contrast(image) > _LETTER_CONTRAST
     ink &= ~(_vertical_rules(ink) | _vertical_rules(ink.T).T)
     height, width = ink.shape
     for x1, y1, x2, y2 in pictures:
@@ -504,6 +515,9 @@ class ParseClient:
 
     def _read_whole(self, image: Image.Image) -> str:
         """The model's answer for *image*, which it has finished."""
+        if self._closing.is_set():
+            # The document has failed already, and nobody waits for this one.
+            raise ParseFailedError("Reading was stopped.")
         buffer = io.BytesIO()
         image.save(buffer, format="PNG")
         return self._answer(self._request(buffer.getvalue()))
