@@ -73,6 +73,8 @@ type ActiveDataCardProps = {
 	onShowColumns: () => void;
 	onShowQueries: () => void;
 	onShowTerms: () => void;
+	/** Opens the semantic FKs leaving or reaching the table, with how each was made. */
+	onShowSemanticFks: () => void;
 	/** Opens the Tags settings page. */
 	onShowTags: () => void;
 };
@@ -85,6 +87,7 @@ export const ActiveDataCard = ({
 	onShowColumns,
 	onShowQueries,
 	onShowTerms,
+	onShowSemanticFks,
 	onShowTags,
 }: ActiveDataCardProps) => (
 	<NodeInfoCard
@@ -117,6 +120,13 @@ export const ActiveDataCard = ({
 				label: 'Terms',
 				value: node.termsCount,
 				onOpen: onShowTerms,
+			},
+			{
+				icon: IconName.Connection,
+				label: 'Semantic FKs',
+				// The graph payload carries no count of them; the modal lists them.
+				value: 'Show',
+				onOpen: onShowSemanticFks,
 			},
 		]}
 		tags={node.zones

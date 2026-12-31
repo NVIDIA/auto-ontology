@@ -1745,6 +1745,7 @@ export const ExplorationView = () => {
 					onShowColumns={() => setDataDetailsType('columns')}
 					onShowQueries={() => setDataDetailsType('queries')}
 					onShowTerms={() => setDataDetailsType('terms')}
+					onShowSemanticFks={() => setDataDetailsType('semanticFks')}
 					onShowTags={() => router.push('/settings/tags')}
 				/>
 			)}
