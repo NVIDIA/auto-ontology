@@ -557,30 +557,33 @@ def _enclosing_on_join_under(
     return None
 
 
-def _source_visible_in_on_join(
+def _source_visible_at_join(
     source_node: exp.Expression | None,
-    on_join: exp.Join,
+    target_join: exp.Join,
     select_expr: exp.Expression,
+    *,
+    include_target: bool,
 ) -> bool:
-    """True when *source_node* is bound at or before *on_join* in its join group.
+    """True when *source_node* is bound before (or at) *target_join* in its join group.
 
     Handles both direct ``SELECT`` joins and joins attached to the leading
     ``Table`` or ``Subquery`` of a parenthesized ``FROM`` / ``JOIN`` group.
     """
-    owner = on_join.parent
+    owner = target_join.parent
     if owner is None or source_node is None:
         return False
     joins = owner.args.get("joins") or []
-    if on_join not in joins:
-        return True
-    cutoff = joins.index(on_join)
+    if target_join not in joins:
+        return False
+    cutoff = joins.index(target_join)
     if source_node is owner:
         return True
     child: exp.Expression | None = source_node
     while child is not None and child is not select_expr:
         if child.parent is owner:
             if child in joins:
-                return joins.index(child) <= cutoff
+                idx = joins.index(child)
+                return idx <= cutoff if include_target else idx < cutoff
             if owner is select_expr:
                 return child is select_expr.args.get("from_")
             return child is owner.this
@@ -616,8 +619,8 @@ def _visible_sources_for_dot(
         )
 
         for name, (node, src) in current_scope.selected_sources.items():
-            if on_join is not None and not _source_visible_in_on_join(
-                node, on_join, current_scope.expression
+            if on_join is not None and not _source_visible_at_join(
+                node, on_join, current_scope.expression, include_target=True
             ):
                 continue
             sources.setdefault(key(name), (node, src))
@@ -626,6 +629,14 @@ def _visible_sources_for_dot(
             if current_scope.parent is not None
             else {}
         )
+        apply_join = (
+            current_scope.expression.parent
+            if current_scope.is_udtf
+            and current_scope.parent is not None
+            and isinstance(current_scope.parent.expression, exp.Select)
+            and isinstance(current_scope.expression.parent, exp.Join)
+            else None
+        )
         for name, src in current_scope.lateral_sources.items():
             parent_entry = parent_selected.get(name)
             node = (
@@ -633,6 +644,14 @@ def _visible_sources_for_dot(
                 if parent_entry is not None and parent_entry[1] is src
                 else None
             )
+            if apply_join is not None and current_scope.parent is not None:
+                if not _source_visible_at_join(
+                    node,
+                    apply_join,
+                    current_scope.parent.expression,
+                    include_target=False,
+                ):
+                    continue
             sources.setdefault(key(name), (node, src))
         if not current_scope.can_be_correlated:
             break

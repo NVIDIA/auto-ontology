@@ -1121,6 +1121,29 @@ def test_sql_server_table_function_same_or_unqualified_catalog_allowed() -> None
         JOIN (dbo.orders AS a JOIN dbo.orders AS b ON OtherDb.dbo.fn_x(1) = 1)
           ON 1 = 1
         """,
+        """
+        SELECT 1
+        FROM (
+            dbo.orders AS a
+            CROSS APPLY (
+                SELECT 1 AS ok
+                FROM dbo.orders AS b
+                JOIN dbo.orders AS c
+                  ON OtherDb.dbo.fn_x(1) = 1
+            ) AS z
+        )
+        CROSS JOIN (SELECT 1 AS dbo) AS OtherDb
+        """,
+        """
+        SELECT 1
+        FROM (
+            dbo.orders AS a
+            CROSS APPLY (
+                SELECT OtherDb.dbo.fn_x(1) AS ok
+            ) AS z
+        )
+        CROSS JOIN (SELECT 1 AS dbo) AS OtherDb
+        """,
     ],
 )
 def test_sql_server_join_on_condition_cannot_use_out_of_scope_join_alias_to_exempt_foreign_call(
@@ -1131,7 +1154,7 @@ def test_sql_server_join_on_condition_cannot_use_out_of_scope_join_alias_to_exem
     problems = tool.sql_server_catalog_scope_problems(bypass, connector)
     assert any("OtherDb" in problem for problem in problems)
 
-    # Column method on an earlier source in ON stays allowed (direct and parenthesized).
+    # Column method on an earlier source in ON or CROSS APPLY stays allowed.
     for valid_sql in (
         """
         SELECT 1
@@ -1146,6 +1169,16 @@ def test_sql_server_join_on_condition_cannot_use_out_of_scope_join_alias_to_exem
             JOIN (SELECT 1 AS id) AS b
               ON o.payload.value('(/a)[1]', 'int') = b.id
         )
+        """,
+        """
+        SELECT 1
+        FROM (
+            (SELECT CAST('<a/>' AS xml) AS payload) AS o
+            CROSS APPLY (
+                SELECT o.payload.value('(/a)[1]', 'int') AS v
+            ) AS z
+        )
+        CROSS JOIN (SELECT 1 AS id) AS tail
         """,
     ):
         valid = parse_one(valid_sql, read="tsql")
