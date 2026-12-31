@@ -10,7 +10,7 @@ table's, its column's and its ColumnAttributes'), and removing it from one
 leaves the others.
 
 Revision ID: b7d4e2a9c135
-Revises: a6c1e9d4f203
+Revises: d7f2a9c35e18
 Create Date: 2026-12-30 15:30:00.000000
 
 """
@@ -23,7 +23,7 @@ import sqlalchemy as sa
 
 # revision identifiers, used by Alembic.
 revision: str = "b7d4e2a9c135"
-down_revision: Union[str, Sequence[str], None] = "a6c1e9d4f203"
+down_revision: Union[str, Sequence[str], None] = "d7f2a9c35e18"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

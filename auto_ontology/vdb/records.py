@@ -25,7 +25,7 @@ if TYPE_CHECKING:
 
     from auto_ontology.vdb.postgres import PostgresVDB
 
-__all__ = ["to_vdb_records", "write_embedded_rows"]
+__all__ = ["stored_metadata", "to_vdb_records", "write_embedded_rows"]
 
 
 def _text(row: dict[str, Any], metadata: dict[str, Any]) -> str:
@@ -56,6 +56,15 @@ def _record(row: dict[str, Any]) -> dict[str, Any] | None:
     if not text:
         return None
 
+    return {
+        "document_type": str(row.get("document_type") or "text"),
+        "metadata": stored_metadata(row, text),
+    }
+
+
+def stored_metadata(row: dict[str, Any], text: str) -> dict[str, Any]:
+    """The metadata kept for *row*, whose searchable text is *text*."""
+    metadata = dict(row.get("metadata") or {})
     content_metadata = dict(metadata.get("content_metadata") or {})
     page = _page_number(row, content_metadata)
     if page is not None:
@@ -77,10 +86,7 @@ def _record(row: dict[str, Any]) -> dict[str, Any] | None:
     metadata["content"] = text
     metadata["content_metadata"] = content_metadata
     metadata["source_metadata"] = source_metadata
-    return {
-        "document_type": str(row.get("document_type") or "text"),
-        "metadata": metadata,
-    }
+    return metadata
 
 
 def to_vdb_records(

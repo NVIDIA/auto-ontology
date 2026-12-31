@@ -6,47 +6,70 @@
 import { Hint } from '@/common/Hint';
 import type { FC } from 'react';
 import { Button } from '@/common/Button';
+import { PopoverMenu } from '@/common/PopoverMenu';
 import { ButtonTheme, Size } from '@/enums/button';
 import { downloadCsv } from './export-csv';
 import { printChartAsPdf } from './export-pdf';
 import type { ChartSpec } from './types';
 import { Icon, IconName } from '@/common/icons';
 
-/** Export the chart's rows as CSV; sits on the title row. */
-export const CsvButton: FC<{ spec: ChartSpec }> = ({ spec }) => (
-	<Hint text="Download the Chart Data as CSV">
-		<Button
-			theme={ButtonTheme.SecondaryClear}
-			size={Size.REGULAR}
-			iconPosition="left"
-			onClick={() => downloadCsv(spec)}
-		>
-			<Icon name={IconName.Download} className="h-6 w-6" />
-			CSV
-		</Button>
-	</Hint>
-);
-
-/** Save the chart as a PDF through the print dialog. */
-export const PdfButton: FC<{ spec: ChartSpec; getFigure: () => HTMLElement | null }> = ({
+/** One Export button on the title row that offers the chart as a PDF or its rows as CSV. */
+export const ExportMenu: FC<{ spec: ChartSpec; getFigure: () => HTMLElement | null }> = ({
 	spec,
 	getFigure,
 }) => (
-	<Hint text="Download the Chart as PDF">
-		<Button
-			theme={ButtonTheme.SecondaryClear}
-			size={Size.REGULAR}
-			iconPosition="left"
-			onClick={() => {
-				const figure = getFigure();
-				if (figure) printChartAsPdf(figure, spec.title);
-			}}
-		>
-			<Icon name={IconName.Pdf} className="h-6 w-6" />
-			PDF
-		</Button>
-	</Hint>
+	<PopoverMenu
+		items={[
+			{
+				label: 'PDF',
+				icon: <Icon name={IconName.Pdf} className="h-5 w-5" />,
+				// The PDF is the browser's print dialog on the chart card.
+				onClick: () => {
+					const figure = getFigure();
+					if (figure) printChartAsPdf(figure, spec.title);
+				},
+			},
+			{
+				label: 'CSV',
+				icon: <Icon name={IconName.Download} className="h-5 w-5" />,
+				onClick: () => downloadCsv(spec),
+			},
+		]}
+		trigger={({ open, toggle }) => (
+			<Hint text="Download the chart as PDF or CSV">
+				<Button
+					theme={ButtonTheme.SecondaryClear}
+					size={Size.REGULAR}
+					iconPosition="right"
+					aria-haspopup="menu"
+					aria-expanded={open}
+					onClick={toggle}
+				>
+					Export
+					<Icon name={IconName.ChevronDown} className="h-6 w-6" />
+				</Button>
+			</Hint>
+		)}
+	/>
 );
+
+/** Zoom the value axis in on the data, or put the whole chart back after zooming. */
+export const ZoomControls: FC<{
+	zoomed: boolean;
+	onFit: () => void;
+	onReset: () => void;
+}> = ({ zoomed, onFit, onReset }) =>
+	zoomed ? (
+		<Button theme={ButtonTheme.SecondaryClear} size={Size.REGULAR} onClick={onReset}>
+			Reset zoom
+		</Button>
+	) : (
+		<Hint text="Close in on the values. Or drag across the chart to zoom into a range.">
+			<Button theme={ButtonTheme.SecondaryClear} size={Size.REGULAR} onClick={onFit}>
+				Fit to data
+			</Button>
+		</Hint>
+	);
 
 /** Reveal or hide the underlying rows under the chart. */
 export const ChartToolbar: FC<{
