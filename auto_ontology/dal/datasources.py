@@ -47,6 +47,7 @@ from auto_ontology.dal.sql_fragments import (
     table_description_certified_expr,
     table_description_expr,
 )
+from auto_ontology.dal.supplements import fetch_notes_for_tables
 from auto_ontology.dal.tags import (
     PII_TAG_NAME,
     TARGET_COLUMN,
@@ -608,7 +609,13 @@ VALUE_PROFILE_COLUMNS = (
     "is_unique",
     "distinct_ratio",
     "format",
+    "value_notes",
 )
+
+
+def store_column_value_notes(table_id: str, notes: dict[str, str | None]) -> None:
+    """Write each column's value notes; None clears a note an earlier compile left."""
+    _set_column_property(table_id, notes, "value_notes")
 
 
 def clear_column_values(table_id: str, column_names: Sequence[str]) -> None:
@@ -1462,6 +1469,7 @@ def fetch_tables_by_ids(table_ids: list[str]) -> list[dict[str, Any]]:
                 s.catalog_column.c.format,
                 s.catalog_column.c.sample_values,
                 s.catalog_column.c.sample_values_complete,
+                s.catalog_column.c.value_notes,
                 s.catalog_column.c.is_nullable,
                 s.catalog_column.c.is_not_useful,
                 semantic_fk_target.label("semantic_fk"),
@@ -1528,6 +1536,7 @@ def fetch_tables_by_ids(table_ids: list[str]) -> list[dict[str, Any]]:
                     "format": row["format"],
                     "sample_values": _stored_sample_values(row["sample_values"]),
                     "sample_values_complete": row.get("sample_values_complete"),
+                    "value_notes": row.get("value_notes"),
                     "is_nullable": row["is_nullable"],
                     "is_not_useful": bool(row["is_not_useful"]),
                     "semantic_fk": row["semantic_fk"],
@@ -1670,7 +1679,11 @@ def fetch_table_column_names(database_name: str | None) -> list[dict[str, Any]]:
 
 
 def fetch_table_context(table_id: str) -> dict[str, Any]:
-    """``{columns, fks}`` for one table — what the SQL generator is handed.
+    """``{columns, fks, notes}`` for one table — what the SQL generator is handed.
+
+    ``notes`` are the definitions Supplements give for the table and its
+    columns (see :func:`auto_ontology.dal.supplements.fetch_notes_for_tables`),
+    which the Term extractor chooses Terms by.
 
     ``description`` falls back through the column's attributes;
     ``own_description`` is the column's alone.
@@ -1737,7 +1750,8 @@ def fetch_table_context(table_id: str) -> dict[str, Any]:
             .where(source.c.table_id == table_id)
         )
     ]
-    return {"columns": columns, "fks": fks}
+    notes = fetch_notes_for_tables([table_id]).get(table_id, [])
+    return {"columns": columns, "fks": fks, "notes": notes}
 
 
 def fetch_tables_and_columns_by_node_ids(

@@ -42,6 +42,7 @@ _SINKS = (
     "store_column_date_formats",
     "clear_column_values",
     "store_empty_column_marks",
+    "store_column_value_notes",
     "mark_table_as_junction",
     "upsert_table_term",
     "merge_column_attribute",

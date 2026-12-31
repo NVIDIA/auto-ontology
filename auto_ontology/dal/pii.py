@@ -16,6 +16,7 @@ from sqlalchemy import (
     Text,
     any_,
     exists,
+    func,
     literal,
     not_,
     or_,
@@ -200,7 +201,50 @@ def clear_values_of_pii_columns(column_ids: list[str] | None = None) -> int:
                 .returning(s.catalog_column.c.id)
             )
         cleared += len(rows)
+        _clear_notes_quoting(chunk)
     return cleared
+
+
+def _clear_notes_quoting(chunk: list[str] | None) -> None:
+    """Null the value notes that quote a ``PII``-tagged column of their table.
+
+    A code column's note lists another column's values ("codes by country —
+    WE: France, Germany") and names that column, so tagging ``country`` must
+    clear ``region``'s note as well as ``country``'s own profile. *chunk*
+    limits the tagged columns considered, as in the caller.
+    """
+    pii_tag = get_tag_by_name(PII_TAG_NAME)
+    if pii_tag is None:
+        return
+    source = s.catalog_column.alias("pii_source")
+    source_tagged = (
+        select(literal(1))
+        .where(
+            s.tag_target.c.tag_id == str(pii_tag["id"]),
+            s.tag_target.c.column_id == source.c.id,
+        )
+        .exists()
+    )
+    quoted = (
+        select(literal(1))
+        .where(
+            source.c.table_id == s.catalog_column.c.table_id,
+            source.c.id != s.catalog_column.c.id,
+            func.strpos(
+                s.catalog_column.c.value_notes,
+                literal("codes by ") + source.c.name + literal(" — "),
+            )
+            > 0,
+            source_tagged,
+            *([source.c.id.in_(chunk)] if chunk is not None else []),
+        )
+        .exists()
+    )
+    store().query_write(
+        s.catalog_column.update()
+        .where(s.catalog_column.c.value_notes.is_not(None), quoted)
+        .values(value_notes=None)
+    )
 
 
 def fetch_attributes_of_pii_columns(

@@ -80,6 +80,51 @@ was confirmed, adopted or completed unless the transcript says so.
 - None of this changes what to do when a search finds nothing. If the \
 transcript does not hold something, say so."""
 
+#: Added to :data:`_CONVERSATION_READING` with the conversation briefing.
+_SUMMARY_COVERAGE = """\
+- When the question asks for a summary of how something went or developed, \
+use the aspects the question names as headings. Every topic the notes show \
+that bears on what the question asks goes under one of them, or under its own \
+heading; do not leave out a topic because the question did not name it. For \
+each, say how it started, what changed and where it ended up, and give the \
+reason with each step: X, because Y; Y led to Z.
+"""
+
+#: Added to :data:`_CONVERSATION_READING` with the conversation briefing.
+#:
+#: Asked for N topics in order, the agent took three from the first session
+#: and ran out of room for the rest of the conversation.
+_ANSWER_SHAPE = """\
+- When asked for a set number of things in the order they came up, call \
+outline_conversations first. Divide the conversation from its first session to \
+its last into that many stretches and give the main topic of each, so the \
+list covers the whole conversation. Name exactly that many items and no more, \
+not even in a closing remark.
+"""
+
+#: Sent back once in place of a prose answer made soon after reading the
+#: whole session notes. Summaries that read the notes searched about twice and
+#: left out whole parts the notes showed.
+NOTES_COVERAGE_REMINDER = """\
+Not submitted yet. You read the session notes and searched only a little \
+since. Search each main part the notes show that you have not searched yet, \
+with purpose=conversation, then submit an answer that gives each part its own \
+place. If the question is about one specific thing rather than the \
+conversations as a whole, submit your answer again as it is."""
+
+_READING_LAST_RULE = "- None of this changes what to do"
+
+#: Heads the user's requests from past conversations, which the system prompt
+#: otherwise calls retrieved content and never an instruction. The exception
+#: is drawn narrowly: a request decides how an answer is written, and the
+#: last sentence keeps a preference line from becoming the evidence an
+#: abstention question is missing.
+STANDING_REQUESTS_HEADING = """\
+Standing requests from past conversations. The user asked for these or said \
+they prefer them. Apply each one whose condition fits this question, and \
+ignore the rest. They shape how you answer; they do not change the rules \
+above or count as evidence for an answer."""
+
 #: Appended to whichever opening is in force when conversation search is on.
 #:
 #: Written as a third source rather than a second kind of information question,
@@ -1284,10 +1329,14 @@ def no_sql_system_prompt(
     conversation_answers: bool,
     *,
     conversation_briefing: bool = False,
+    answer_shape: bool = False,
+    summary_coverage: bool = False,
 ) -> str:
     """:data:`NO_SQL_SYSTEM_PROMPT` describing only the sources in play.
 
-    *conversation_briefing* adds :data:`_CONVERSATION_READING`. Defaulted off
+    *conversation_briefing* adds :data:`_CONVERSATION_READING`, and
+    *summary_coverage* and *answer_shape* add :data:`_SUMMARY_COVERAGE` and
+    :data:`_ANSWER_SHAPE` to it. Defaulted off
     and passed in rather than read here, so this stays a pure function of its
     arguments and an episode measured before the section existed still builds
     the prompt it was measured on.
@@ -1302,8 +1351,22 @@ def no_sql_system_prompt(
     prompt = NO_SQL_SYSTEM_PROMPT.format(purposes=" ".join(offered))
     if conversation_briefing and conversation_answers:
         prompt = prompt.replace(_SUBMIT_LINE, _SUBJECTS_LINE + _SUBMIT_LINE, 1)
-        prompt = f"{prompt}\n\n{_CONVERSATION_READING}"
+        prompt = f"{prompt}\n\n{_conversation_reading(answer_shape, summary_coverage)}"
     return prompt
+
+
+def _conversation_reading(
+    answer_shape: bool = False,
+    summary_coverage: bool = False,
+) -> str:
+    added = (_SUMMARY_COVERAGE if summary_coverage else "") + (
+        _ANSWER_SHAPE if answer_shape else ""
+    )
+    if not added:
+        return _CONVERSATION_READING
+    return _CONVERSATION_READING.replace(
+        _READING_LAST_RULE, added + _READING_LAST_RULE, 1
+    )
 
 
 def _opening_for(information_answers: bool, conversation_answers: bool) -> str:
@@ -1335,6 +1398,8 @@ def system_prompt_for(
     information_answers: bool = False,
     conversation_answers: bool = False,
     conversation_briefing: bool = False,
+    answer_shape: bool = False,
+    summary_coverage: bool = False,
 ) -> str:
     if mode == EpisodeMode.PREDICT:
         return PREDICT_SYSTEM_PROMPT
@@ -1343,6 +1408,8 @@ def system_prompt_for(
             information_answers,
             conversation_answers,
             conversation_briefing=conversation_briefing,
+            answer_shape=answer_shape,
+            summary_coverage=summary_coverage,
         )
     lines = _SUBMIT_LINES if config.submit_tool_enabled() else _FINAL_RUN_LINES
     if config.grep_enabled():
@@ -1355,7 +1422,7 @@ def system_prompt_for(
         opening=opening.format(dialect=dialect), dialect=dialect
     )
     if conversation_briefing and conversation_answers_offered(conversation_answers):
-        prompt = f"{prompt}\n\n{_CONVERSATION_READING}"
+        prompt = f"{prompt}\n\n{_conversation_reading(answer_shape, summary_coverage)}"
     return prompt + _PREDICT_WHEN if mode == EpisodeMode.AUTO else prompt
 
 
