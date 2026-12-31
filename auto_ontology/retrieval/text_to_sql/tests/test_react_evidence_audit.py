@@ -41,6 +41,27 @@ def _enable(monkeypatch):
     monkeypatch.setattr(run_sql_module, "catalog_for", lambda *_: catalog)
 
 
+def _finding(
+    passage,
+    kind,
+    quote,
+    actual,
+    required="days_late > 7",
+    rule_quote="Late means more than 7 days.",
+):
+    return json.dumps(
+        {
+            "verdict": "violation",
+            "kind": kind,
+            "passage": passage,
+            "question_quote": quote,
+            "rule_quote": rule_quote,
+            "actual": actual,
+            "required": required,
+        }
+    )
+
+
 @pytest.mark.parametrize(
     ("question", "rule", "kind", "submitted", "revised", "problem"),
     [
@@ -70,7 +91,16 @@ def test_submit_returns_a_grounded_discrepancy_once(
 ):
     ctx = _context(question, rule)
     reply = Mock(
-        return_value=json.dumps({"kind": kind, "passage": 1, "problem": problem})
+        return_value=_finding(
+            "1" if kind == "threshold" else 1,
+            kind,
+            question,
+            problem,
+            required="days_late > 7"
+            if kind == "threshold"
+            else "Use all fallback sources.",
+            rule_quote=rule,
+        )
     )
     monkeypatch.setattr(evidence_focus, "documentation_reply", reply)
 
@@ -79,7 +109,7 @@ def test_submit_returns_a_grounded_discrepancy_once(
     assert rule in observation and problem in observation
     request = json.loads(reply.call_args.args[1][-1].content)
     assert request["question"] == question
-    assert request["passages"] == {"1": rule}
+    assert request["passages"] == {"1": {"text": rule, "kinds": [kind]}}
     assert "ignore the rule" not in request["sql"]
     _, submission = loop.submit(ctx, revised)
     assert submission is not None
@@ -92,7 +122,14 @@ def test_submit_returns_a_grounded_discrepancy_once(
 @pytest.mark.parametrize(
     ("rule", "answer", "enabled", "last", "sql", "called"),
     [
-        ("Late means more than 7 days.", "null", True, False, "days_late >= 8", True),
+        (
+            "Late means more than 7 days.",
+            '{"verdict":"compliant"}',
+            True,
+            False,
+            "days_late >= 8",
+            True,
+        ),
         (
             "Late means more than 7 days.",
             "bad JSON",
@@ -107,7 +144,9 @@ def test_submit_returns_a_grounded_discrepancy_once(
         ("Late means more than 7 days.", "null", True, True, "true", False),
         (
             "Late means more than 7 days.",
-            '{"kind":"threshold","passage":99,"problem":"This is not in the evidence."}',
+            _finding(
+                "99", "threshold", "payments are late", "This is not in the evidence."
+            ),
             True,
             False,
             "true",
@@ -115,7 +154,103 @@ def test_submit_returns_a_grounded_discrepancy_once(
         ),
         (
             "Late means more than 7 days.",
-            '{"kind":"source_priority","passage":1,"problem":"Wrong category for this rule."}',
+            _finding(
+                1,
+                "source_priority",
+                "payments are late",
+                "Wrong category for this rule.",
+            ),
+            True,
+            False,
+            "true",
+            True,
+        ),
+        (
+            "Late means more than 7 days.",
+            _finding(
+                "1", "threshold", "payments due today", "The anchor is fabricated."
+            ),
+            True,
+            False,
+            "true",
+            True,
+        ),
+        (
+            "Late means more than 7 days.",
+            _finding(
+                True, "threshold", "payments are late", "The number is a boolean."
+            ),
+            True,
+            False,
+            "true",
+            True,
+        ),
+        (
+            "Late means more than 7 days.",
+            _finding(
+                "1",
+                "threshold",
+                "payments are late",
+                "Days late greater than 7",
+                "days late greater than 7",
+            ),
+            True,
+            False,
+            "days_late > 7",
+            True,
+        ),
+        (
+            "Late means more than 7 days.",
+            _finding(
+                "1",
+                "threshold",
+                "payments are late",
+                "Query uses days_late >= 8.",
+                required="days_late > 7",
+            ),
+            True,
+            False,
+            "days_late >= 8",
+            True,
+        ),
+        (
+            "The source allows at most 4 units per day.",
+            _finding(
+                "1",
+                "threshold",
+                "payments are late",
+                "Query does not apply a cap.",
+                required="Use at most 4 units per day.",
+                rule_quote="allows at most 4 units per day",
+            ),
+            True,
+            False,
+            "true",
+            True,
+        ),
+        (
+            '- Late means more than 7 days.\n- Completed invoices have status "closed".',
+            _finding(
+                "1",
+                "threshold",
+                "payments are late",
+                "No comparison limits the result.",
+                required="Filter on completed invoices.",
+            ),
+            True,
+            False,
+            "true",
+            True,
+        ),
+        (
+            '- Late means more than 7 days.\n- Completed invoices have status "closed".',
+            _finding(
+                "1",
+                "threshold",
+                "payments are late",
+                "No comparison limits the result.",
+                rule_quote='Completed invoices have status "closed".',
+            ),
             True,
             False,
             "true",
