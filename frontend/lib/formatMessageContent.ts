@@ -2,6 +2,8 @@
 // All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import { splitBacktickFences } from './markdownFences';
+
 export enum MessageType {
 	TEXT = 'text',
 	BOLD = 'bold',
@@ -78,6 +80,16 @@ const parseInline = (line: string): ContentSegment[] => {
 	return parts;
 };
 
+const formatCode = (inner: string): ContentSegment => {
+	const langMatch = inner.match(/^(\S*)\n?([\s\S]*)$/);
+	const lang = (langMatch?.[1] ?? '').trim().toLowerCase();
+	const body = (langMatch?.[2] ?? '').trimEnd();
+
+	if (lang === 'chart') return { type: MessageType.CHART, text: body };
+	if (lang === 'chart-carousel') return { type: MessageType.CHART_CAROUSEL, text: body };
+	return { type: MessageType.CODE, text: inner };
+};
+
 /**
  * Parses a Slack-style mrkdwn string into a flat list of typed segments.
  *
@@ -97,29 +109,16 @@ const parseInline = (line: string): ContentSegment[] => {
  */
 export const formatAndModifyContent = (input: string): ContentSegment[] => {
 	const formattedText = input.trimStart().replace(/\.+$/, '');
-	const segments = formattedText.split(/(```[\s\S]*?```)/g);
+	return Array.from(splitBacktickFences(formattedText)).flatMap<ContentSegment>((chunk) =>
+		chunk.kind === 'code' ? [formatCode(chunk.inner)] : formatTextChunk(chunk.text),
+	);
+};
 
-	return segments.flatMap<ContentSegment>((segment) => {
+const formatTextChunk = (text: string): ContentSegment[] =>
+	// Also keep Slack-style triple-backtick spans that don't occupy a block fence line.
+	text.split(/(```[\s\S]*?```)/g).flatMap<ContentSegment>((segment) => {
 		if (/^```[\s\S]*```$/.test(segment)) {
-			const inner = segment.replace(/^```|```$/g, '');
-			const langMatch = inner.match(/^(\S*)\n?([\s\S]*)$/);
-			const lang = (langMatch?.[1] ?? '').trim().toLowerCase();
-			const body = (langMatch?.[2] ?? '').trimEnd();
-
-			if (lang === 'chart') {
-				return [{ type: MessageType.CHART, text: body }];
-			}
-			if (lang === 'chart-carousel') {
-				return [{ type: MessageType.CHART_CAROUSEL, text: body }];
-			}
-
-			return [
-				{
-					type: MessageType.CODE,
-					// Preserve prior behaviour: CODE text is the fence body without fences.
-					text: inner,
-				},
-			];
+			return [formatCode(segment.slice(3, -3))];
 		}
 
 		const lines = segment.split('\n');
@@ -160,7 +159,6 @@ export const formatAndModifyContent = (input: string): ContentSegment[] => {
 
 		return parts;
 	});
-};
 
 const segmentsToText = (segments: ContentSegment[]): string =>
 	segments.map((segment) => ('text' in segment ? segment.text : '')).join('');
@@ -188,31 +186,32 @@ export const firstMarkdownTable = (
  * prose. Null when there is no table outside a fence, or more than one.
  */
 export const splitAtMarkdownTable = (input: string): { prose: string; table: string } | null => {
-	const lines = input.split('\n');
-	let inFence = false;
 	let start = -1;
 	let end = -1;
-	for (let i = 0; i < lines.length; i++) {
-		// A block fence's info string can't hold backticks, so a one-line ```span``` isn't one.
-		if (/^\s*```[^`]*$/.test(lines[i])) {
-			inFence = !inFence;
-			continue;
-		}
-		if (
-			!inFence &&
-			TABLE_ROW_RE.test(lines[i]) &&
-			i + 1 < lines.length &&
-			TABLE_SEPARATOR_RE.test(lines[i + 1])
-		) {
+	for (const chunk of splitBacktickFences(input)) {
+		if (chunk.kind === 'code') continue;
+
+		const lines = chunk.text.split('\n');
+		let offset = chunk.start;
+		for (let i = 0; i < lines.length; ) {
+			if (
+				!TABLE_ROW_RE.test(lines[i]) ||
+				i + 1 >= lines.length ||
+				!TABLE_SEPARATOR_RE.test(lines[i + 1])
+			) {
+				offset += lines[i++].length + 1;
+				continue;
+			}
 			// A second table would be pulled out of its place among the prose: leave such answers whole.
 			if (start >= 0) return null;
-			start = i;
-			end = i + 2;
-			while (end < lines.length && TABLE_ROW_RE.test(lines[end])) end++;
-			i = end - 1;
+			start = offset;
+			offset += lines[i].length + lines[i + 1].length + 2;
+			i += 2;
+			while (i < lines.length && TABLE_ROW_RE.test(lines[i])) offset += lines[i++].length + 1;
+			end = offset - 1;
 		}
 	}
 	if (start < 0) return null;
-	const prose = [...lines.slice(0, start), ...lines.slice(end)].join('\n').trim();
-	return { prose, table: lines.slice(start, end).join('\n') };
+	const prose = (input.slice(0, start) + input.slice(end + 1)).trim();
+	return { prose, table: input.slice(start, end) };
 };
