@@ -1341,6 +1341,75 @@ def test_in_flight_retry_is_not_rearmed_or_resent_while_running() -> None:
         proxy.cancel_disconnect_cleanup_retries()
 
 
+def test_overlapping_batches_keep_per_attempt_in_flight_reservations() -> None:
+    import threading
+
+    import httpx
+    from auto_ontology.server.ingestion import proxy
+
+    now = [100.0]
+    sent: list[str] = []
+    workers: list[threading.Thread] = []
+    batch2_in_flight = threading.Event()
+    allow_batch2_finish = threading.Event()
+    batch1_done = threading.Event()
+
+    def post_side_effect(*_args: object, **kwargs: object) -> httpx.Response:
+        db_name = kwargs["params"]["database_name"]
+        sent.append(db_name)
+        if db_name == "DbB" and len(sent) == 4:
+            # Batch 1 already failed DbA (advancing it to attempt 1) and is now
+            # processing DbB. Advance time and start Batch 2 for DbA attempt 1.
+            now[0] = 145.0
+            worker = threading.Thread(
+                target=proxy._retry_pending_disconnect_cleanups, daemon=True
+            )
+            workers.append(worker)
+            worker.start()
+            assert batch2_in_flight.wait(timeout=3)
+            # Let Batch 1 finish and run its finally block while Batch 2 is still in flight.
+            return httpx.Response(
+                202, request=httpx.Request("POST", "http://testserver")
+            )
+        if db_name == "DbA" and len(sent) == 5:
+            batch2_in_flight.set()
+            assert batch1_done.wait(timeout=3)
+            # Batch 1's finally must NOT have cleared Batch 2's in-flight reservation.
+            assert "DbA" in proxy._in_flight_disconnect_cleanups
+            # A third overlapping callback must NOT resend DbA.
+            proxy._retry_pending_disconnect_cleanups()
+            allow_batch2_finish.set()
+            return httpx.Response(
+                202, request=httpx.Request("POST", "http://testserver")
+            )
+        return httpx.Response(503, request=httpx.Request("POST", "http://testserver"))
+
+    try:
+        with (
+            patch.object(proxy, "_DISCONNECT_RETRY_DELAYS_S", (15.0, 30.0)),
+            patch.object(proxy.time, "monotonic", side_effect=lambda: now[0]),
+            patch.object(proxy, "_arm_disconnect_retry_timer_locked"),
+            patch.object(proxy.httpx, "post", side_effect=post_side_effect),
+        ):
+            assert proxy.trigger_reset("DbA") is False
+            assert proxy.trigger_reset("DbB") is False
+
+            now[0] = 115.0
+            proxy._retry_pending_disconnect_cleanups()
+            batch1_done.set()
+            assert allow_batch2_finish.wait(timeout=3)
+            for worker in workers:
+                worker.join(timeout=3)
+                assert not worker.is_alive()
+
+        # DbA: initial + batch1 attempt0 + batch2 attempt1 (never duplicated).
+        assert sent.count("DbA") == 3
+        assert sent.count("DbB") == 2
+        assert proxy._in_flight_disconnect_cleanups == {}
+    finally:
+        proxy.cancel_disconnect_cleanup_retries()
+
+
 def test_create_connection_holds_share_scope_around_persistence() -> None:
     events: list[str] = []
 

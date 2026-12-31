@@ -182,10 +182,24 @@ class _PendingDisconnectCleanup(NamedTuple):
 _DISCONNECT_RETRY_DELAYS_S: tuple[float, ...] = (15.0, 30.0, 60.0, 120.0, 240.0)
 _disconnect_retry_lock = threading.Lock()
 _pending_disconnect_cleanups: dict[str, _PendingDisconnectCleanup] = {}
-_in_flight_disconnect_cleanups: dict[str, object] = {}
+# Maps database_name -> (entry.token, per-attempt reservation token).
+_in_flight_disconnect_cleanups: dict[str, tuple[object, object]] = {}
 _disconnect_retry_timer: threading.Timer | None = None
 _disconnect_retry_deadline: float | None = None
 _disconnect_retry_timer_token: object | None = None
+
+
+def _is_entry_in_flight_locked(
+    database_name: str, entry: _PendingDisconnectCleanup
+) -> bool:
+    inflight = _in_flight_disconnect_cleanups.get(database_name)
+    return inflight is not None and inflight[0] is entry.token
+
+
+def _release_in_flight_locked(database_name: str, reservation: object) -> None:
+    inflight = _in_flight_disconnect_cleanups.get(database_name)
+    if inflight is not None and inflight[1] is reservation:
+        _in_flight_disconnect_cleanups.pop(database_name, None)
 
 
 def _post_delete_disconnected(database_name: str) -> bool:
@@ -214,7 +228,7 @@ def _arm_disconnect_retry_timer_locked() -> None:
     waiting = [
         entry
         for database_name, entry in _pending_disconnect_cleanups.items()
-        if _in_flight_disconnect_cleanups.get(database_name) is not entry.token
+        if not _is_entry_in_flight_locked(database_name, entry)
     ]
     if not waiting or not _DISCONNECT_RETRY_DELAYS_S:
         if _disconnect_retry_timer is not None:
@@ -264,41 +278,39 @@ def _retry_pending_disconnect_cleanups(timer_token: object | None = None) -> Non
     global _disconnect_retry_timer
     global _disconnect_retry_timer_token
     now = time.monotonic()
+    batch: list[tuple[str, _PendingDisconnectCleanup, object]] = []
     with _disconnect_retry_lock:
         if timer_token is None or timer_token is _disconnect_retry_timer_token:
             _disconnect_retry_timer = None
             _disconnect_retry_deadline = None
             _disconnect_retry_timer_token = None
-        batch = [
-            (database_name, entry)
-            for database_name, entry in _pending_disconnect_cleanups.items()
-            if entry.next_retry_at <= now
-            and _in_flight_disconnect_cleanups.get(database_name) is not entry.token
-        ]
-        for database_name, entry in batch:
-            _in_flight_disconnect_cleanups[database_name] = entry.token
+        for database_name, entry in _pending_disconnect_cleanups.items():
+            if entry.next_retry_at > now or _is_entry_in_flight_locked(
+                database_name, entry
+            ):
+                continue
+            reservation = object()
+            _in_flight_disconnect_cleanups[database_name] = (entry.token, reservation)
+            batch.append((database_name, entry, reservation))
 
     try:
-        for database_name, entry in batch:
+        for database_name, entry, reservation in batch:
             try:
                 accepted = _post_delete_disconnected(database_name)
             except BaseException:
                 with _disconnect_retry_lock:
-                    if _in_flight_disconnect_cleanups.get(database_name) is entry.token:
-                        _in_flight_disconnect_cleanups.pop(database_name, None)
+                    _release_in_flight_locked(database_name, reservation)
                 raise
             if accepted:
                 with _disconnect_retry_lock:
-                    if _in_flight_disconnect_cleanups.get(database_name) is entry.token:
-                        _in_flight_disconnect_cleanups.pop(database_name, None)
+                    _release_in_flight_locked(database_name, reservation)
                     current = _pending_disconnect_cleanups.get(database_name)
                     if current is not None and current.token is entry.token:
                         _pending_disconnect_cleanups.pop(database_name, None)
                 continue
             next_attempt = entry.attempt + 1
             with _disconnect_retry_lock:
-                if _in_flight_disconnect_cleanups.get(database_name) is entry.token:
-                    _in_flight_disconnect_cleanups.pop(database_name, None)
+                _release_in_flight_locked(database_name, reservation)
                 if _pending_disconnect_cleanups.get(database_name) != entry:
                     continue
                 if next_attempt < len(_DISCONNECT_RETRY_DELAYS_S):
@@ -321,9 +333,8 @@ def _retry_pending_disconnect_cleanups(timer_token: object | None = None) -> Non
                     )
     finally:
         with _disconnect_retry_lock:
-            for database_name, entry in batch:
-                if _in_flight_disconnect_cleanups.get(database_name) is entry.token:
-                    _in_flight_disconnect_cleanups.pop(database_name, None)
+            for database_name, _entry, reservation in batch:
+                _release_in_flight_locked(database_name, reservation)
             _arm_disconnect_retry_timer_locked()
 
 
