@@ -24,8 +24,10 @@ import pytest
 pytest.importorskip("sqlalchemy")
 
 from auto_ontology.dal.scope_lock import (  # noqa: E402
+    ScopeBusy,
     hold_scope,
     share_scope,
+    try_hold_scope,
     wait_for_reset,
 )
 from auto_ontology.dal.session import write_transaction  # noqa: E402
@@ -121,3 +123,15 @@ def test_a_writer_sharing_its_scope_is_not_queued_behind_a_waiting_reset(
     assert done.is_set()
     assert reset[0].entered.wait(_DEADLINE_S)
     reset[0].release()
+
+
+def test_interactive_change_fails_fast_and_releases_partial_locks(scope: str) -> None:
+    with share_scope(scope):
+        with pytest.raises(ScopeBusy), try_hold_scope(scope):
+            pytest.fail("writer was still publishing")
+    with hold_scope(None):
+        with pytest.raises(ScopeBusy), try_hold_scope(scope):
+            pytest.fail("global reset was still active")
+    with try_hold_scope(scope):
+        with pytest.raises(ScopeBusy), try_hold_scope(scope):
+            pytest.fail("another editor held the scope")

@@ -13,6 +13,7 @@ from fastapi import APIRouter, HTTPException, Path, Request
 from pydantic import BaseModel
 
 from auto_ontology.dal.connections import list_connections as _list_connections
+from auto_ontology.dal.scope_lock import ScopeBusy
 from auto_ontology.server.owners import require_admin
 from auto_ontology.server.connections import service
 from auto_ontology.server.responses import (
@@ -100,6 +101,8 @@ def test_connection(body: ConnectionTestBody, request: Request) -> dict:
         schemas = service.test_connection(body.connection, replacing=body.replacing)
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ScopeBusy as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except Exception as exc:
@@ -122,6 +125,8 @@ def create_connection(body: ConnectionBody, request: Request) -> dict:
     require_admin(request)
     try:
         row = service.create_connection(connection=body.connection)
+    except ScopeBusy as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except Exception as exc:
@@ -164,6 +169,8 @@ def update_connection(
         )
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ScopeBusy as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except Exception as exc:
@@ -198,6 +205,8 @@ def set_sso_federation(
         row = service.set_sso_federation(
             database_name=database_name, enabled=body.enabled
         )
+    except ScopeBusy as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except Exception as exc:
@@ -228,6 +237,8 @@ def delete_connection(
     require_admin(request)
     try:
         row = service.delete_connection(database_name)
+    except ScopeBusy as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except Exception as exc:
