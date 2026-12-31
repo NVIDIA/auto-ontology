@@ -84,10 +84,12 @@ def test_an_admin_may_delete(
     assert response.status_code == 200
 
 
+@pytest.mark.parametrize("conn_type", ["mssql", "sqlserver", " SQLSERVER "])
 def test_sql_server_picker_uses_ingestion_schema_matches(
     client: TestClient,
     role: list[str],
     monkeypatch: pytest.MonkeyPatch,
+    conn_type: str,
 ) -> None:
     monkeypatch.setattr(
         connections_router.service,
@@ -99,7 +101,7 @@ def test_sql_server_picker_uses_ingestion_schema_matches(
         headers={INTERNAL_USER_HEADER: "admin-1"},
         json={
             "connection": {
-                "type": "mssql",
+                "type": conn_type,
                 "schemas": ["Sales", "Strasse", "HR", "missing"],
             }
         },

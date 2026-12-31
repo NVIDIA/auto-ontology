@@ -29,6 +29,7 @@ from auto_ontology.connectors.connection_string_factory import (
     build_connection_string,
     parse_presto_endpoint,
 )
+from auto_ontology.connectors.mssql import resolve_schema_allowlist
 from auto_ontology.connectors.oracle import validate_oracle_schemas
 from auto_ontology.catalog.table_filter import FILTER_KEYS, from_connection
 from auto_ontology.connectors.registry import (
@@ -274,8 +275,22 @@ def _changed_destination(
     return _changed_settings(connection, stored)
 
 
-def _is_sql_server(connection: dict[str, Any]) -> bool:
+def _is_sql_server(connection: Mapping[str, Any]) -> bool:
     return str(connection.get("type") or "").strip().lower() in _SQL_SERVER_TYPES
+
+
+def sql_server_schema_matches(
+    connection: Mapping[str, Any], schemas: list[str]
+) -> dict[str, list[str]] | None:
+    """Resolve saved SQL Server allowlist spellings against discovered schemas."""
+    if not _is_sql_server(connection):
+        return None
+    return {
+        name: sorted(matches)
+        for name in schema_filter(connection) or []
+        if name not in schemas
+        and (matches := resolve_schema_allowlist([name], schemas))
+    }
 
 
 def _with_stored_secrets(

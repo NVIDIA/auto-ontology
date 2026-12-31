@@ -12,8 +12,6 @@ from typing import Any, TypedDict
 from fastapi import APIRouter, HTTPException, Path, Request
 from pydantic import BaseModel
 
-from auto_ontology.connectors.mssql import resolve_schema_allowlist
-from auto_ontology.connectors.registry import schema_filter
 from auto_ontology.dal.connections import list_connections as _list_connections
 from auto_ontology.server.owners import require_admin
 from auto_ontology.server.connections import service
@@ -114,14 +112,9 @@ def test_connection(body: ConnectionTestBody, request: Request) -> dict:
             detail=f"Connection test failed: {exc}",
         ) from exc
     result: dict[str, Any] = {"success": True, "schemas": schemas}
-    if body.connection.get("type") == "mssql":
-        # Use the connector's exact-first Unicode matching for the picker too.
-        result["schema_matches"] = {
-            name: sorted(matches)
-            for name in schema_filter(body.connection) or []
-            if name not in schemas
-            and (matches := resolve_schema_allowlist([name], schemas))
-        }
+    schema_matches = service.sql_server_schema_matches(body.connection, schemas)
+    if schema_matches is not None:
+        result["schema_matches"] = schema_matches
     return result
 
 

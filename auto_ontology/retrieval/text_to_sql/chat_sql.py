@@ -171,10 +171,28 @@ def _is_tsql_currency_prefix(text: str) -> bool:
 def _find_write_token(sql: str, dialect: str | None) -> str | None:
     """Return the first write keyword in *sql*'s token stream, if any."""
     tokens = sqlglot.tokenize(sql, read=dialect or None)
+    option_depth = 0
+    awaiting_option_paren = False
     for index, token in enumerate(tokens):
         previous = tokens[index - 1] if index > 0 else None
         following = tokens[index + 1] if index + 1 < len(tokens) else None
         if dialect == "tsql":
+            if awaiting_option_paren:
+                awaiting_option_paren = False
+                if token.token_type == TokenType.L_PAREN:
+                    option_depth = 1
+            elif option_depth > 0:
+                if token.token_type == TokenType.L_PAREN:
+                    option_depth += 1
+                elif token.token_type == TokenType.R_PAREN:
+                    option_depth -= 1
+            elif (
+                token.token_type == TokenType.OPTION
+                and following is not None
+                and following.token_type == TokenType.L_PAREN
+            ):
+                awaiting_option_paren = True
+
             # sqlglot tokenizes T-SQL money literals as VAR('<currency><digits>')
             # followed by DOT. Allow genuine fractional money literals such as
             # ``$.5`` / ``$1.50`` / ``£.5``, and reject any other ``<currency>.``
@@ -194,6 +212,16 @@ def _find_write_token(sql: str, dialect: str | None) -> str | None:
                     and after_dot.start == following.end + 1
                 ):
                     return f"{token.text}."
+            if (
+                token.token_type == TokenType.USE
+                and option_depth > 0
+                and previous is not None
+                and previous.token_type in (TokenType.L_PAREN, TokenType.COMMA)
+                and following is not None
+                and following.token_type == TokenType.VAR
+                and following.text.upper() in {"PLAN", "HINT"}
+            ):
+                continue
             if (
                 token.token_type in _TSQL_STATEMENT_TOKEN_TYPES
                 or (

@@ -533,6 +533,35 @@ def _declared_column_aliases(
     return None
 
 
+def _enclosing_join_under(
+    expr: exp.Expression | None, select_expr: exp.Expression
+) -> exp.Join | None:
+    """Return the direct ``JOIN`` of *select_expr* containing *expr*, if any."""
+    node = expr
+    while node is not None and node is not select_expr:
+        if isinstance(node, exp.Join) and node.parent is select_expr:
+            return node
+        node = node.parent
+    return None
+
+
+def _enclosing_on_join_under(
+    expr: exp.Expression | None, select_expr: exp.Expression
+) -> exp.Join | None:
+    """Return the direct ``JOIN`` of *select_expr* whose ``ON`` clause holds *expr*."""
+    node = expr
+    while node is not None and node is not select_expr:
+        parent = node.parent
+        if (
+            isinstance(parent, exp.Join)
+            and parent.parent is select_expr
+            and parent.args.get("on") is node
+        ):
+            return parent
+        node = parent
+    return None
+
+
 def _visible_sources_for_dot(
     dot: exp.Dot, scopes_by_expr: dict[int, Scope], key: Callable[[str], str]
 ) -> dict[str, tuple[exp.Expression | None, exp.Table | Scope]]:
@@ -549,8 +578,24 @@ def _visible_sources_for_dot(
 
     sources: dict[str, tuple[exp.Expression | None, exp.Table | Scope]] = {}
     current_scope: Scope | None = scope
+    origin_expr: exp.Expression = dot
     while current_scope is not None:
+        # In SQL Server, a JOIN ... ON condition can only see FROM sources and
+        # joins bound at or before that JOIN; sources joined later are out of scope.
+        excluded_joins: set[int] = set()
+        if isinstance(current_scope.expression, exp.Select):
+            on_join = _enclosing_on_join_under(origin_expr, current_scope.expression)
+            if on_join is not None:
+                joins = current_scope.expression.args.get("joins") or []
+                if on_join in joins:
+                    cutoff = joins.index(on_join)
+                    excluded_joins = {id(j) for j in joins[cutoff + 1 :]}
+
         for name, (node, src) in current_scope.selected_sources.items():
+            if excluded_joins:
+                src_join = _enclosing_join_under(node, current_scope.expression)
+                if src_join is not None and id(src_join) in excluded_joins:
+                    continue
             sources.setdefault(key(name), (node, src))
         parent_selected = (
             current_scope.parent.selected_sources
@@ -573,8 +618,10 @@ def _visible_sources_for_dot(
             # itself or later sibling joins in parent.selected_sources.
             if not current_scope.parent.can_be_correlated:
                 break
+            origin_expr = current_scope.parent.expression
             current_scope = current_scope.parent.parent
             continue
+        origin_expr = current_scope.expression
         current_scope = current_scope.parent
     return sources
 
@@ -729,6 +776,37 @@ def catalog_scope_problems(
             )
     if not is_sql_server:
         return list(dict.fromkeys(problems))[:_MAX_PROBLEMS]
+    # Table-valued function arguments such as FREETEXTTABLE(OtherDb.dbo.docs, ...)
+    # parse three-part table names as Column(db=OtherDb, table=dbo, this=docs)
+    # under Table(this=Func) or Lateral(this=Func), and four-part references set
+    # Column.catalog. Enforce the bound catalog on both.
+    for container in statement.find_all((exp.Table, exp.Lateral)):
+        if not isinstance(container.this, exp.Func):
+            continue
+        for arg in container.this.find_all(exp.Column):
+            if arg.catalog:
+                problems.append(
+                    "Not allowed: SQL Server table references must omit the server name."
+                )
+                continue
+            if arg.db:
+                arg_cat = normalize(arg.db)
+                if arg_cat != bound_name:
+                    problems.append(
+                        f"Not allowed: catalog {arg.db!r} in {arg.db}.{arg.table}."
+                        f"{arg.name}. This database's catalog is {catalog!r}; leave the "
+                        "catalog out or use it."
+                    )
+    for column in statement.find_all(exp.Column):
+        if not column.catalog:
+            continue
+        col_cat = normalize(column.catalog)
+        if col_cat != bound_name:
+            problems.append(
+                f"Not allowed: catalog {column.catalog!r} in {column.catalog}."
+                f"{column.db}.{column.table}.{column.name}. This database's catalog "
+                f"is {catalog!r}; leave the catalog out or use it."
+            )
     root_scope = build_scope(statement)
     scopes_by_expr = (
         {id(scope.expression): scope for scope in root_scope.traverse()}

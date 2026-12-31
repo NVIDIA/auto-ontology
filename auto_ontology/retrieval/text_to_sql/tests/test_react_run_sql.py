@@ -1048,3 +1048,65 @@ def test_hierarchyid_getdescendant_on_verified_column_is_allowed() -> None:
     assert (
         tool.catalog_scope_problems(query, "Shop", "tsql", schema_catalog=catalog) == []
     )
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT ft.[KEY] FROM FREETEXTTABLE(OtherDb.dbo.docs, body, 'needle') AS ft",
+        "SELECT ct.[KEY] FROM CONTAINSTABLE(OtherDb.dbo.docs, body, 'needle') AS ct",
+        "SELECT ft.[KEY] FROM dbo.orders CROSS APPLY FREETEXTTABLE(OtherDb.dbo.docs, body, 'needle') AS ft",
+        "SELECT OtherDb.dbo.orders.id FROM dbo.orders",
+    ],
+)
+def test_sql_server_table_function_and_four_part_column_foreign_catalogs_rejected(
+    sql: str,
+) -> None:
+    connector = _SQLServerConnector(SHOP_SCRIPT)
+    statement = parse_one(sql, read="tsql")
+    problems = tool.sql_server_catalog_scope_problems(statement, connector)
+    assert any("OtherDb" in problem for problem in problems)
+
+
+def test_sql_server_table_function_same_or_unqualified_catalog_allowed() -> None:
+    connector = _SQLServerConnector(SHOP_SCRIPT)
+    for sql in (
+        "SELECT ft.[KEY] FROM FREETEXTTABLE(Shop.dbo.docs, body, 'needle') AS ft",
+        "SELECT ft.[KEY] FROM FREETEXTTABLE(dbo.docs, body, 'needle') AS ft",
+        "SELECT SUM(dbo.orders.amount) FROM dbo.orders",
+    ):
+        statement = parse_one(sql, read="tsql")
+        assert tool.sql_server_catalog_scope_problems(statement, connector) == []
+
+
+def test_sql_server_join_on_condition_cannot_use_later_join_alias_to_exempt_foreign_call() -> (
+    None
+):
+    connector = _SQLServerConnector(SHOP_SCRIPT)
+    bypass = parse_one(
+        """
+        SELECT 1
+        FROM (SELECT 1 AS id) AS a
+        JOIN (SELECT 1 AS id) AS b
+          ON OtherDb.dbo.fn_x(1) = 1
+        CROSS JOIN (SELECT 1 AS dbo) AS OtherDb
+        """,
+        read="tsql",
+    )
+    problems = tool.sql_server_catalog_scope_problems(bypass, connector)
+    assert any("OtherDb" in problem for problem in problems)
+
+    # Column method on an earlier source in ON stays allowed.
+    valid = parse_one(
+        """
+        SELECT 1
+        FROM (SELECT CAST('<a/>' AS xml) AS payload) AS o
+        JOIN (SELECT 1 AS id) AS b
+          ON o.payload.value('(/a)[1]', 'int') = b.id
+        """,
+        read="tsql",
+    )
+    assert (
+        tool.sql_server_catalog_scope_problems(valid, connector, schema_catalog=CATALOG)
+        == []
+    )

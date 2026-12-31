@@ -399,6 +399,8 @@ def test_execute_chat_sql_allows_ordinary_tsql_select() -> None:
         "SELECT 1 WAITFOR DELAY '00:00:01'",
         "SELECT 1 DENY SELECT ON dbo.orders TO public",
         "SELECT 1 BACKUP DATABASE sales TO DISK = 'x'",
+        "SELECT 1 USE master",
+        "SELECT 1 USE PLAN",
     ],
 )
 def test_tsql_ambiguous_batches_are_rejected_at_both_gates(sql: str) -> None:
@@ -419,6 +421,7 @@ def test_tsql_ambiguous_batches_are_rejected_at_both_gates(sql: str) -> None:
         "SELECT $1 AS m",
         "SELECT 1 AS [commit], 2 AS revert, t.revert FROM dbo.t",
         "SELECT '$. DELETE' AS [shutdown], [checkpoint] FROM dbo.t /* reconfigure */",
+        "SELECT 1 FROM dbo.t OPTION (USE PLAN N'<ShowPlanXML/>')",
     ],
 )
 def test_tsql_money_literals_and_safe_names_stay_readable(sql: str) -> None:
