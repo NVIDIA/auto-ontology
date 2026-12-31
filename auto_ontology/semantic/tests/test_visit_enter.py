@@ -2464,6 +2464,162 @@ def _typed(*names: str, data_type: str = "integer") -> list[dict[str, str]]:
     return [{"name": name, "data_type": data_type} for name in names]
 
 
+@pytest.mark.parametrize(("cap", "rows"), [(None, "rows"), (22, "sampled rows")])
+@patch("auto_ontology.semantic.visit_enter.store_column_value_notes")
+@patch("auto_ontology.semantic.visit_enter.store_column_sample_values")
+def test_sparse_column_coverage_reaches_the_prompt_and_catalog(
+    _samples: MagicMock, store_notes: MagicMock, cap: int | None, rows: str
+) -> None:
+    from auto_ontology.semantic import deterministic
+
+    sample = pd.DataFrame({"INV_REF": ["KV-2610-9118", "KV-2610-0562"] + [None] * 20})
+    connector = _CountingConnector(sample)
+    connector.result_row_cap = cap
+    columns = _typed("inv_ref", data_type="text")
+    result = _profile(
+        STOCK, columns, connector, profile_uniqueness=False, detect_date_formats=False
+    )
+
+    with patch.object(deterministic, "describe_columns") as describe:
+        deterministic._describe_column_batch(columns, result)
+    assert f"filled in 2 of 22 {rows} when profiled" in describe.call_args.args[1]
+    assert store_notes.call_args.args[1]["inv_ref"] == result["inv_ref"]["value_notes"]
+    assert len(connector.calls) == 1
+
+    # Recompiling a fully populated column must clear the earlier count.
+    connector.sample = sample.fillna("KV-2610-9118")
+    _profile(
+        STOCK, columns, connector, profile_uniqueness=False, detect_date_formats=False
+    )
+    assert store_notes.call_args.args[1]["inv_ref"] is None
+
+
+@patch("auto_ontology.semantic.visit_enter.store_column_value_notes")
+@patch("auto_ontology.semantic.visit_enter.store_column_sample_values")
+def test_coverage_counts_sql_nan_as_populated_in_the_existing_batch(
+    _samples: MagicMock, notes: MagicMock
+) -> None:
+    # A driver can give NaN and SQL NULL the same representation in a frame.
+    sample = pd.DataFrame(
+        {
+            "numbers": [1.0, 2.0] + [float("nan")] * 20,
+            "mixed": [1.0, 2.0] + [float("nan")] * 10 + [None] * 10,
+            "cost": [Decimal("1"), Decimal("NaN")] + [None] * 20,
+            "blank": [None] * 22,
+            "invoice": ["A", "B"] + [None] * 20,
+        }
+    )
+    columns = [
+        *_typed("numbers", "mixed", data_type="double precision"),
+        *_typed("cost", data_type="numeric"),
+        *_typed("blank", "invoice", data_type="text"),
+    ]
+    connector = _CountingConnector(
+        sample, non_null={"numbers": 22, "mixed": 12, "cost": 2}, n_rows=22
+    )
+    connector.result_row_cap = 22
+    result = _profile(
+        STOCK, columns, connector, profile_uniqueness=False, detect_date_formats=False
+    )
+    saved = notes.call_args.args[1]
+    assert saved["numbers"] is None
+    assert saved["blank"] is None
+    assert saved["mixed"] == "filled in 12 of 22 rows when profiled"
+    assert saved["cost"] == "filled in 2 of 22 rows when profiled"
+    assert saved["invoice"] == "filled in 2 of 22 sampled rows when profiled"
+    assert result["mixed"]["value_notes"] == saved["mixed"]
+    assert len(connector.counts) == 1
+    assert "invoice" not in connector.counts[0]
+
+
+@pytest.mark.parametrize("disabled", [True, False])
+@patch("auto_ontology.semantic.visit_enter.store_column_value_notes")
+@patch("auto_ontology.semantic.visit_enter.store_column_sample_values")
+def test_no_coverage_guess_when_an_ambiguous_count_is_unavailable(
+    _samples: MagicMock, notes: MagicMock, disabled: bool
+) -> None:
+    connector = _CountingConnector(
+        pd.DataFrame(
+            {"reading": [1.5, float("nan"), None], "payload": [{}, None, None]}
+        ),
+        count_error=TimeoutError(),
+    )
+    result = _profile(
+        STOCK,
+        _typed("reading", data_type="double") + _typed("payload", data_type="jsonb"),
+        connector,
+        profile_uniqueness=False,
+        detect_date_formats=False,
+        probe_distinct_values=not disabled,
+    )
+    assert len(connector.counts) == (0 if disabled else 1)
+    for name in ("reading", "payload"):
+        assert notes.call_args.args[1][name] is None
+        assert "value_notes" not in result[name]
+
+
+@pytest.mark.parametrize(("kind", "filled"), [("json", 2), ("jsonb", 12)])
+@patch("auto_ontology.semantic.visit_enter.store_column_value_notes")
+@patch("auto_ontology.semantic.visit_enter.store_column_sample_values")
+def test_json_coverage_is_stored_and_cleared_without_analyzing_documents(
+    _samples: MagicMock, notes: MagicMock, kind: str, filled: int
+) -> None:
+    # Both a JSON null and a SQL NULL can be decoded as None. Only the
+    # database knows whether ten of the twenty missing entries are JSON nulls.
+    doc = {"invoice": "N/A"}
+    connector = _CountingConnector(
+        pd.DataFrame({"payload": [doc, doc] + [None] * 20}),
+        non_null={"payload": filled},
+        n_rows=22,
+    )
+    columns = _typed("payload", data_type=kind)
+    with patch(
+        "auto_ontology.semantic.visit_enter.value_notes", return_value={}
+    ) as analyze:
+        result = _profile(
+            STOCK,
+            columns,
+            connector,
+            profile_uniqueness=False,
+            detect_date_formats=False,
+        )
+    assert "payload" not in analyze.call_args.args[1]
+    assert (
+        notes.call_args.args[1]["payload"]
+        == f"filled in {filled} of 22 rows when profiled"
+    )
+    assert result["payload"]["value_notes"] == notes.call_args.args[1]["payload"]
+    assert len(connector.counts) == 1
+    assert "COUNT(`payload`)" in connector.counts[0]
+
+    connector.sample = pd.DataFrame({"payload": [doc] * 22})
+    _profile(
+        STOCK, columns, connector, profile_uniqueness=False, detect_date_formats=False
+    )
+    assert notes.call_args.args[1]["payload"] is None
+    assert len(connector.counts) == 1
+
+
+@patch("auto_ontology.semantic.visit_enter.store_column_value_notes")
+@patch("auto_ontology.semantic.visit_enter.store_column_sample_values")
+def test_missing_marker_share_uses_only_populated_rows(
+    _samples: MagicMock, store_notes: MagicMock
+) -> None:
+    sample = pd.DataFrame({"age": [-1] * 5 + list(range(20, 60)) + [None] * 55})
+    _profile(
+        STOCK,
+        _typed("age"),
+        _CountingConnector(sample),
+        profile_uniqueness=False,
+        detect_date_formats=False,
+    )
+
+    # Five markers are 5% of all rows but 11% of the 45 recorded values.
+    assert store_notes.call_args.args[1]["age"].startswith(
+        "filled in 45 of 100 rows when profiled; -1 (11% of non-NULL values)"
+    )
+
+
 def _full_sample(**columns: object) -> pd.DataFrame:
     """A sample of as many rows as its limit; each column repeats one value."""
     return pd.DataFrame(
@@ -2489,7 +2645,7 @@ def test_only_columns_that_are_null_in_the_sample_are_counted(
             "blank_b": [None] * 20,
         }
     )
-    connector = _CountingConnector(sample, non_null={"blank_b": 3})
+    connector = _CountingConnector(sample, non_null={"blank_b": 3}, n_rows=200)
     columns = _typed("filled", "rare", "blank_a", "empty_text", "blank_b")
 
     result = _profile(STOCK, columns, connector)
@@ -2509,6 +2665,8 @@ def test_only_columns_that_are_null_in_the_sample_are_counted(
     store_empty_marks.assert_called_once_with(
         "t1", ["blank_a"], ["filled", "rare", "empty_text", "blank_b"]
     )
+    # The same count that ruled out emptiness gives the real table coverage.
+    assert result["blank_b"]["value_notes"] == "filled in 3 of 200 rows when profiled"
     # The mark is not a sample value, and the column still has its profile.
     assert "blank_a" not in mock_store_samples.call_args.args[1]
     assert set(result["blank_a"]) == {"sample_values", "is_unique", "format"}
@@ -2726,7 +2884,9 @@ def test_a_failed_count_marks_nothing_and_keeps_the_profile(
     mock_store_unique.assert_called_once()
     # Not proven, so a mark from an earlier compilation does not survive.
     store_empty_marks.assert_called_once_with("t1", [], ["filled", "blank"])
-    assert "counting the values of 1 all-null column(s) failed" in caplog.text
+    assert (
+        "counting the values of 1 column(s) with missing samples failed" in caplog.text
+    )
     # A SQL error says nothing about the warehouse.
     assert not _sampling_breaker.is_open(connector)
 
@@ -2866,7 +3026,9 @@ def test_the_count_result_is_logged_only_when_the_counting_finished(
         assert "confirmed empty" not in caplog.text
         _profile(STOCK, _typed("filled", "blank"), done)
 
-    assert "[stock] 1 of 1 all-null column(s) confirmed empty" in caplog.text
+    assert (
+        "[stock] 1 of 1 column(s) with missing samples confirmed empty" in caplog.text
+    )
 
 
 @patch("auto_ontology.semantic.visit_enter.store_column_date_formats")

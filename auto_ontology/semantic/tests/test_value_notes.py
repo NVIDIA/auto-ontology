@@ -9,8 +9,10 @@ from __future__ import annotations
 from auto_ontology.semantic.value_notes import (
     code_evidence,
     missing_markers,
+    prompt_note,
     unit_from_name,
     value_notes,
+    with_coverage,
 )
 
 _SALES = [
@@ -66,7 +68,7 @@ def test_a_one_row_per_code_lookup_is_explained_by_its_name_column() -> None:
 def test_a_frequent_minus_one_among_non_negative_values_is_a_marker() -> None:
     values = [-1] * 5 + list(range(20, 60))
     assert missing_markers(values, "integer") == [
-        "-1 (11% of rows) lies outside the other values (20 to 59): likely a "
+        "-1 (11% of non-NULL values) lies outside the other values (20 to 59): likely a "
         'special code (such as "not recorded"), not a measurement'
     ]
 
@@ -78,7 +80,9 @@ def test_a_minus_one_inside_the_range_is_data() -> None:
 
 def test_9999_far_above_the_rest_is_a_marker() -> None:
     values = [9999] * 4 + list(range(1, 90))
-    assert missing_markers(values, "numeric")[0].startswith("9999 (4% of rows)")
+    assert missing_markers(values, "numeric")[0].startswith(
+        "9999 (4% of non-NULL values)"
+    )
 
 
 def test_a_rare_marker_is_not_reported() -> None:
@@ -88,10 +92,10 @@ def test_a_rare_marker_is_not_reported() -> None:
 
 def test_text_and_date_placeholders_are_markers() -> None:
     assert missing_markers(["N/A"] * 3 + ["Gold"] * 20, "text") == [
-        "'N/A' (13% of rows) likely marks a missing value"
+        "'N/A' (13% of non-NULL values) likely marks a missing value"
     ]
     assert missing_markers(["9999-12-31"] * 3 + ["2024-01-05"] * 20, "date") == [
-        "'9999-12-31' (13% of rows) is likely a placeholder date (not set, or "
+        "'9999-12-31' (13% of non-NULL values) is likely a placeholder date (not set, or "
         "no end), not a real one"
     ]
 
@@ -150,7 +154,9 @@ def test_profiling_reads_notes_from_its_sample_frame() -> None:
         {},
     )
     assert notes["region"].startswith("codes by country — WE: France")
-    assert notes["age"].startswith("-1 (50% of rows) lies outside the other values")
+    assert notes["age"].startswith(
+        "-1 (50% of non-NULL values) lies outside the other values"
+    )
     assert "payload" not in notes
 
 
@@ -198,7 +204,7 @@ def test_a_real_code_is_not_reported_as_a_missing_value() -> None:
     scale = ["none"] * 20 + ["low"] * 30 + ["medium"] * 30 + ["critical"] * 20
     assert missing_markers(scale, "text") == []
     assert missing_markers(["N/A"] * 40 + ["EU"] * 60, "text") == [
-        "'N/A' (40% of rows) likely marks a missing value"
+        "'N/A' (40% of non-NULL values) likely marks a missing value"
     ]
 
 
@@ -211,8 +217,19 @@ def test_a_marker_survives_a_long_code_list() -> None:
         for _ in range(3)
     ] + [{"country": "Nowhere", "region": "-"}] * 60
     notes = value_notes(rows, {"country": "text", "region": "text"})
-    assert notes["region"].startswith("'-' (14% of rows) likely marks a missing value")
+    assert notes["region"].startswith(
+        "'-' (14% of non-NULL values) likely marks a missing value"
+    )
     assert "codes by country" in notes["region"]
+
+
+def test_coverage_preserves_existing_evidence_and_the_note_limit() -> None:
+    evidence = "unit from the name: USD; " + "A" * 400
+    note = with_coverage(evidence, 2, 22, sampled=False)
+    assert len(note) == 400 and note.endswith("…")
+    assert prompt_note(note).startswith(
+        "filled in 2 of 22 rows when profiled; unit from the name: USD"
+    )
 
 
 def test_two_markers_do_not_hide_each_other() -> None:
@@ -242,4 +259,4 @@ def test_profiling_drops_nat_like_dropna() -> None:
     )
     notes = _value_notes(frame, {"ENDS": "ends"}, {"ends": "timestamp"}, {})
     assert notes["ends"].startswith("'9999-12-31")
-    assert "(33% of rows)" in notes["ends"]
+    assert "(33% of non-NULL values)" in notes["ends"]
