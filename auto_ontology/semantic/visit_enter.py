@@ -25,7 +25,7 @@ import pandas as pd
 from psycopg.errors import DeadlockDetected
 from sqlalchemy.exc import DBAPIError
 
-from auto_ontology.connectors import get_connector_snapshot
+from auto_ontology.connectors import get_connectors
 from auto_ontology.connectors.db_errors import (
     is_infrastructure_error,
     is_lost_during_query,
@@ -214,9 +214,15 @@ def terms_with_assignments(
 
 
 def _resolve_connector(database_name: str | None) -> "SQLDatabase | None":
+    """Return the loaded connector whose ``database_name`` matches, or None."""
     if not database_name:
         return None
-    return get_connector_snapshot().resolve_for_compile(database_name)
+    key = database_name.casefold()
+    for connector in get_connectors():
+        db = getattr(connector, "database_name", None)
+        if db is not None and db.casefold() == key:
+            return connector
+    return None
 
 
 @dataclass

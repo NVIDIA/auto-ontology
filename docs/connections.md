@@ -21,15 +21,9 @@ Add connections under **Settings → Connections**, or through the API
 (`POST /api/connections/test`, then `POST /api/connections`; permission
 `connection:manage`).
 
-When editing a connection, leave credentials blank to keep the stored values
-while the user and server settings stay the same. Changing the user, host, port,
-account, or HTTP path requires re-entering the credentials before testing or
-saving. Changes to schema and table filters or BigQuery project, datasets, and
-location alone do not require re-entry.
-
-Connections can be scoped with a schema allowlist plus `table_allow_regex` /
-`table_deny_regex`, applied at catalog extraction where the connector supports
-those filters. Deny wins, and names are unqualified and case-sensitive.
+Each connection can be scoped with a schema allowlist plus
+`table_allow_regex` / `table_deny_regex`, applied at catalog extraction. Deny
+wins, and names are unqualified and case-sensitive.
 
 Where the credentials live depends on whether Vault is configured:
 
@@ -70,6 +64,9 @@ The URL scheme selects the connector:
 | DuckDB        | `duckdb://`                 | no            |
 | ODBC (any driver) | `odbc://`               | optional      |
 | SQLite        | `sqlite://`                 | no            |
+
+The registry lives in
+[`auto_ontology/connectors/registry.py`](../auto_ontology/connectors/registry.py).
 
 ### Microsoft SQL Server
 
@@ -128,12 +125,6 @@ selection. If no tables match, ingestion skips the catalog write and syncs
 embeddings from the last stored catalog. Previously indexed tables can still
 appear in search. Check the selection and the login's metadata visibility
 before relying on a refresh to remove previously visible tables.
-
-If you delete and recreate a saved connection under the same name, the
-background cleanup skips a database that has already been reconnected.
-Deploy the updated ingestion service before the API so it accepts the
-guarded `POST /ingest/delete-disconnected` request. The administrative
-`POST /ingest/delete` reset remains unconditional.
 
 #### Rolling back to a release without SQL Server
 

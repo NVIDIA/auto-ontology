@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import logging
 import re
+import unicodedata
 from typing import Any
 
 import pandas as pd
@@ -121,22 +122,88 @@ _WRITE_TOKENS = frozenset(
     if hasattr(TokenType, name)
 )
 
+# T-SQL statement starters that sqlglot either parses as an implicit column
+# alias (``SELECT 1 COMMIT`` / ``SELECT 1 REVERT``) or fails to parse before
+# the generic fallback (``SELECT 1 KILL 55``).
+_TSQL_STATEMENT_TOKEN_TYPES = frozenset(
+    getattr(TokenType, name)
+    for name in (
+        "COMMIT",
+        "ROLLBACK",
+        "KILL",
+        "REVOKE",
+        "SET",
+        "USE",
+        "BEGIN",
+        "DECLARE",
+    )
+    if hasattr(TokenType, name)
+)
+_TSQL_STATEMENT_KEYWORDS = frozenset(
+    {
+        "BACKUP",
+        "BULK",
+        "CHECKPOINT",
+        "DBCC",
+        "DENY",
+        "RAISERROR",
+        "RECONFIGURE",
+        "RESTORE",
+        "REVERT",
+        "SETUSER",
+        "SHUTDOWN",
+        "UPDATETEXT",
+        "WAITFOR",
+        "WRITETEXT",
+    }
+)
+
+
+def _is_tsql_currency_prefix(text: str) -> bool:
+    """True for T-SQL money prefixes like ``$``, ``$1``, ``£``, ``€0``."""
+    return (
+        bool(text)
+        and unicodedata.category(text[0]) == "Sc"
+        and (len(text) == 1 or (text[1:].isascii() and text[1:].isdigit()))
+    )
+
 
 def _find_write_token(sql: str, dialect: str | None) -> str | None:
     """Return the first write keyword in *sql*'s token stream, if any."""
     tokens = sqlglot.tokenize(sql, read=dialect or None)
-    for previous, token, following in zip([None, *tokens], tokens, [*tokens[1:], None]):
-        if dialect == "tsql" and token.token_type == TokenType.VAR:
-            # sqlglot treats a bare money prefix as a qualifier, and these
-            # statement starters as aliases. Neither is safe to infer here.
+    for index, token in enumerate(tokens):
+        previous = tokens[index - 1] if index > 0 else None
+        following = tokens[index + 1] if index + 1 < len(tokens) else None
+        if dialect == "tsql":
+            # sqlglot tokenizes T-SQL money literals as VAR('<currency><digits>')
+            # followed by DOT. Allow genuine fractional money literals such as
+            # ``$.5`` / ``$1.50`` / ``£.5``, and reject any other ``<currency>.``
+            # sequence (e.g. ``$1. DELETE ...``, ``£. EXEC(...)``) where the DOT
+            # would otherwise exempt the following statement keyword.
             if (
-                token.text == "$"
-                and following
+                token.token_type == TokenType.VAR
+                and _is_tsql_currency_prefix(token.text)
+                and following is not None
                 and following.token_type == TokenType.DOT
             ):
-                return "$."
-            if token.text.upper() in {"SHUTDOWN", "CHECKPOINT", "RECONFIGURE"} and (
-                previous is None or previous.token_type != TokenType.PARAMETER
+                after_dot = tokens[index + 2] if index + 2 < len(tokens) else None
+                if not (
+                    following.start == token.end + 1
+                    and after_dot is not None
+                    and after_dot.token_type == TokenType.NUMBER
+                    and after_dot.start == following.end + 1
+                ):
+                    return f"{token.text}."
+            if (
+                token.token_type in _TSQL_STATEMENT_TOKEN_TYPES
+                or (
+                    token.token_type == TokenType.VAR
+                    and token.text.upper() in _TSQL_STATEMENT_KEYWORDS
+                )
+            ) and (
+                previous is None
+                or previous.token_type
+                not in (TokenType.ALIAS, TokenType.DOT, TokenType.PARAMETER)
             ):
                 return token.text.upper()
         if token.token_type not in _WRITE_TOKENS:

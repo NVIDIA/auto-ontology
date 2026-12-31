@@ -12,7 +12,6 @@ from auto_ontology.catalog.parsers.unresolved_columns import find_unresolved_col
 from auto_ontology.catalog.sql_parse import parse_query_single
 
 from auto_ontology.connectors import get_connectors
-from auto_ontology.connectors.registry import ConnectorSnapshot
 from auto_ontology.dal.datasources import fetch_schema_ids_for_database
 from auto_ontology.retrieval.data_access.graph_schemas import (
     fetch_all_schema_ids,
@@ -28,9 +27,7 @@ class SqlParseError(Exception):
     """SQL could not be parsed or resolved against the catalog."""
 
 
-def get_dialects(
-    database_name: str | None = None, *, snapshot: ConnectorSnapshot | None = None
-) -> list[str]:
+def get_dialects(database_name: str | None = None) -> list[str]:
     """Return SQL dialects from active connectors.
 
     When *database_name* is given, only the connector whose
@@ -42,7 +39,7 @@ def get_dialects(
     required to report a sqlglot-compatible name (see
     ``CONNECTOR_REGISTRY``), which the parser tries in turn.
     """
-    connectors = snapshot.loaded if snapshot is not None else get_connectors()
+    connectors = get_connectors()
     if database_name is not None:
         connectors = [
             c for c in connectors if getattr(c, "database_name", None) == database_name
@@ -66,8 +63,7 @@ def get_schemas(database_name: str | None = None) -> dict:
         return get_schemas_by_ids(schemas_ids)
 
     scoped_ids = fetch_schema_ids_for_database(database_name)
-    # An empty ID list means all schemas to the loader. A named empty scope has none.
-    return get_schemas_by_ids(scoped_ids) if scoped_ids else {}
+    return get_schemas_by_ids(scoped_ids)
 
 
 def validate_sql(sql: str, dialects: list[str], schemas: dict) -> Any:

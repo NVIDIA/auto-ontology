@@ -38,7 +38,7 @@ from auto_ontology.dal import session
 from auto_ontology.dal.session import store
 from auto_ontology.infra.postgres import get_postgres_connection_string
 
-__all__ = ["ScopeBusy", "hold_scope", "try_hold_scope", "share_scope", "wait_for_reset"]
+__all__ = ["hold_scope", "share_scope", "wait_for_reset"]
 
 _ALL_SCOPES_LOCK = 0x414F5253  # AORS: Auto-Ontology reset scope.
 
@@ -59,9 +59,7 @@ def _scope_key(database_name: str) -> str:
 
 
 @contextmanager
-def _locked(
-    statement: str, parameters: tuple[object, ...], *, require_success: bool = False
-) -> Iterator[None]:
+def _locked(statement: str, parameters: tuple[object, ...]) -> Iterator[None]:
     """Hold the session advisory locks *statement* takes for the block."""
     if session.get_engine().dialect.name != "postgresql":
         yield
@@ -71,27 +69,8 @@ def _locked(
         autocommit=True,
         connect_timeout=_CONNECT_TIMEOUT_S,
     ) as conn:
-        cursor = conn.execute(statement, parameters)
-        if require_success and not all(cursor.fetchone()):
-            raise ScopeBusy(
-                "Catalog is busy. Retry this connection change after ingestion or reset finishes."
-            )
+        conn.execute(statement, parameters)
         # Closing the connection releases the session locks.
-        yield
-
-
-class ScopeBusy(RuntimeError):
-    """A connection change would have to wait behind an active catalog operation."""
-
-
-@contextmanager
-def try_hold_scope(database_name: str) -> Iterator[None]:
-    """Fail fast for interactive edits, releasing any partially acquired locks."""
-    with _locked(
-        "SELECT pg_try_advisory_lock_shared(%s), pg_try_advisory_lock(hashtextextended(%s, 0))",
-        (_ALL_SCOPES_LOCK, _scope_key(database_name)),
-        require_success=True,
-    ):
         yield
 
 

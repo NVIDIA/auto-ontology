@@ -19,7 +19,6 @@ from auto_ontology.connectors.postgres import PostgresDatabase
 from auto_ontology.connectors.presto import PrestoDatabase
 from auto_ontology.connectors.redshift import RedshiftDatabase
 from auto_ontology.connectors.registry import (
-    get_connector_snapshot,
     get_connectors,
     invalidate_connectors_cache,
 )
@@ -45,7 +44,6 @@ __all__ = [
     "SnowflakeDatabase",
     "SQLiteDatabase",
     "TrinoDatabase",
-    "get_connector_snapshot",
     "get_connectors",
     "invalidate_connectors_cache",
 ]

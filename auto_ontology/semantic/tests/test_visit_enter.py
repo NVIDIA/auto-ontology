@@ -1024,7 +1024,7 @@ def test_process_table_samples_nothing_when_pii_tags_are_unreadable(
     mock_clear.assert_called_once_with("t1", ["account_id"])
 
 
-@patch("auto_ontology.semantic.visit_enter.get_connector_snapshot")
+@patch("auto_ontology.semantic.visit_enter.get_connectors")
 @patch("auto_ontology.semantic.visit_enter.merge_column_attribute")
 @patch("auto_ontology.semantic.visit_enter.upsert_table_term")
 @patch("auto_ontology.semantic.visit_enter.suggest_potential_foreign_keys")
@@ -1034,11 +1034,11 @@ def test_row_sample_runs_even_with_the_setting_off(
     mock_fk_suggest: MagicMock,
     mock_upsert_term: MagicMock,
     mock_merge_col_attr: MagicMock,
-    mock_get_connector_snapshot: MagicMock,
+    mock_get_connectors: MagicMock,
 ) -> None:
     """``SELECT * ... LIMIT 1000`` is unconditional, end to end.
 
-    Asserted against the real connector-resolution path (``get_connector_snapshot``)
+    Asserted against the real connector-resolution path (``get_connectors``)
     rather than a patched ``_resolve_connector``, and by recording every SQL
     string the connector is asked to run.
     """
@@ -1058,9 +1058,7 @@ def test_row_sample_runs_even_with_the_setting_off(
         return pd.DataFrame({"amount": [1, 2, 3]})
 
     spy.execute.side_effect = _record
-    from auto_ontology.connectors.registry import ConnectorSnapshot
-
-    mock_get_connector_snapshot.return_value = ConnectorSnapshot((spy,))
+    mock_get_connectors.return_value = [spy]
 
     table = {"id": "t1", "name": "orders", "description": "", "schema_name": "public"}
     ctx = {"columns": [{"name": "amount", "data_type": "numeric"}], "fks": []}

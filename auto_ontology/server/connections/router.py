@@ -15,14 +15,12 @@ from pydantic import BaseModel
 from auto_ontology.connectors.mssql import resolve_schema_allowlist
 from auto_ontology.connectors.registry import schema_filter
 from auto_ontology.dal.connections import list_connections as _list_connections
-from auto_ontology.dal.scope_lock import ScopeBusy
 from auto_ontology.server.owners import require_admin
 from auto_ontology.server.connections import service
 from auto_ontology.server.responses import (
     ConnectionListResponse,
     ConnectionResponse,
     ConnectionTestResponse,
-    DeletedConnectionResponse,
     EnvConnectionListResponse,
     SsoFederationResponse,
 )
@@ -139,8 +137,6 @@ def create_connection(body: ConnectionBody, request: Request) -> dict:
     require_admin(request)
     try:
         row = service.create_connection(connection=body.connection)
-    except ScopeBusy as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except Exception as exc:
@@ -184,8 +180,6 @@ def update_connection(
         )
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
-    except ScopeBusy as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except Exception as exc:
@@ -220,8 +214,6 @@ def set_sso_federation(
         row = service.set_sso_federation(
             database_name=database_name, enabled=body.enabled
         )
-    except ScopeBusy as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except Exception as exc:
@@ -233,7 +225,7 @@ def set_sso_federation(
     return {"data": row}
 
 
-@router.delete("/connections/{database_name}", response_model=DeletedConnectionResponse)
+@router.delete("/connections/{database_name}", response_model=ConnectionResponse)
 def delete_connection(
     request: Request,
     database_name: str = Path(
@@ -247,14 +239,11 @@ def delete_connection(
     404 when no connection carries that ``database_name``. The connection
     record is removed synchronously, but deleting the data already ingested
     from it is handed to the ingestion service and is best-effort — a 200 means
-    the connection is gone. A cleanup_warning indicates that the ingestion
-    service did not confirm the cleanup request.
+    the connection is gone, not that its graph is.
     """
     require_admin(request)
     try:
         row = service.delete_connection(database_name)
-    except ScopeBusy as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except Exception as exc:

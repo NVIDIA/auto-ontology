@@ -59,16 +59,13 @@ def resolve_target_database_name(
 def resolve_connector_from_tables(
     tables: Iterable[dict],
     connectors: list[SQLDatabase],
-    *,
-    allow_single_fallback: bool = True,
 ) -> SQLDatabase | None:
     """Return the connector that owns every relevant table.
 
     A single connector is unambiguous even when legacy table metadata lacks a
-    ``database_name`` — unless *allow_single_fallback* is ``False`` because
-    other configured connectors failed to load. With multiple connectors,
-    missing, unknown, or mixed database names are rejected instead of silently
-    executing on the first configured database.
+    ``database_name``. With multiple connectors, missing, unknown, or mixed
+    database names are rejected instead of silently executing on the first
+    configured database.
     """
     if not connectors:
         return None
@@ -107,7 +104,7 @@ def resolve_connector_from_tables(
             )
         return connector
 
-    if len(connectors) == 1 and allow_single_fallback:
+    if len(connectors) == 1:
         return connectors[0]
 
     raise ValueError(
@@ -120,8 +117,6 @@ def resolve_connector_for_sql(
     tables: Iterable[dict],
     connectors: list[SQLDatabase],
     sql: str | None,
-    *,
-    allow_single_fallback: bool = True,
 ) -> SQLDatabase | None:
     """The connector *sql* runs on, or None when it cannot be told.
 
@@ -132,9 +127,7 @@ def resolve_connector_for_sql(
     """
     tables = [t for t in tables or [] if isinstance(t, dict)]
     try:
-        return resolve_connector_from_tables(
-            tables, connectors, allow_single_fallback=allow_single_fallback
-        )
+        return resolve_connector_from_tables(tables, connectors)
     except ValueError:
         if not sql:
             return None

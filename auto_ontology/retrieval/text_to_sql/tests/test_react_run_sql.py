@@ -871,63 +871,6 @@ def test_check_query_and_run_sql_reject_next_value_for_before_execution(
     )
 
 
-def test_connector_for_does_not_default_to_sole_survivor_when_another_is_unavailable() -> (
-    None
-):
-    healthy = SQLiteConnector(SHOP_SCRIPT)
-    healthy.database_name = "sales"
-    ctx = ToolContext(
-        connectors=[healthy],
-        database_name=None,
-        database_chosen=False,
-        unavailable_connectors=["hr"],
-    )
-
-    assert tool.connector_for(ctx) is None
-    assert tool.connector_for(ctx, "SELECT 1 FROM employees") is None
-
-    ctx.seen_tables["hr.dbo.employees"] = {
-        "database_name": "hr",
-        "schema_name": "dbo",
-        "name": "employees",
-    }
-    assert tool.connector_for(ctx, "SELECT * FROM dbo.employees") is None
-    assert "currently unavailable" in tool.no_database_error(
-        ctx, "SELECT * FROM dbo.employees"
-    )
-
-    ctx.seen_tables["sales.sales.orders"] = {
-        "database_name": "sales",
-        "schema_name": "sales",
-        "name": "orders",
-    }
-    assert tool.connector_for(ctx, "SELECT * FROM sales.orders") is healthy
-
-    explicit_ctx = ToolContext(
-        connectors=[healthy],
-        database_name="sales",
-        database_chosen=True,
-        unavailable_connectors=["hr"],
-    )
-    assert tool.connector_for(explicit_ctx) is healthy
-
-
-def test_explicit_database_routing_requires_an_unambiguous_available_match() -> None:
-    sales = SQLiteConnector(SHOP_SCRIPT)
-    sales.database_name = "Sales"
-    ctx = ToolContext(connectors=[sales], database_name="sales", database_chosen=True)
-    assert tool.connector_for(ctx) is sales
-    ctx.unavailable_connectors = ["sales"]
-    assert tool.connector_for(ctx) is None
-    ctx.unavailable_connectors = []
-    other = SQLiteConnector(SHOP_SCRIPT)
-    other.database_name = "SALES"
-    ctx.connectors.append(other)
-    assert tool.connector_for(ctx) is None
-    ctx.database_name = "Sales"
-    assert tool.connector_for(ctx) is sales
-
-
 @pytest.mark.parametrize("sql", ["SELECT * FROM shop.dbo.t", "SELECT shop.dbo.fn(1)"])
 def test_sql_server_catalog_binding_respects_server_collation(sql: str) -> None:
     connector = _SQLServerConnector(SHOP_SCRIPT)
@@ -1072,3 +1015,36 @@ def test_unqualified_receiver_suggests_schema() -> None:
         query, "Shop", "tsql", schema_catalog=_receiver_catalog(case_sensitive=True)
     )
     assert "schema" in problems[0] and "orders" in problems[0]
+
+
+def test_hierarchyid_getdescendant_on_verified_column_is_allowed() -> None:
+    from auto_ontology.catalog.model.schema import Schema
+
+    columns = pd.DataFrame(
+        [
+            {
+                "table_schema": "dbo",
+                "table_name": "nodes",
+                "column_name": "path",
+                "data_type": "hierarchyid",
+            }
+        ]
+    )
+    catalog = tool.SchemaCatalog(
+        {
+            "dbo": Schema(
+                schema_tables_df=columns[["table_schema", "table_name"]]
+                .drop_duplicates()
+                .copy(),
+                schema_columns_df=columns,
+                is_creation_mode=False,
+            )
+        },
+        identifier_case_sensitive=True,
+    )
+    query = parse_one(
+        "SELECT n.path.GetDescendant(NULL, NULL) FROM dbo.nodes AS n", read="tsql"
+    )
+    assert (
+        tool.catalog_scope_problems(query, "Shop", "tsql", schema_catalog=catalog) == []
+    )

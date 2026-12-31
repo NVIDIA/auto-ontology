@@ -382,9 +382,23 @@ def test_execute_chat_sql_allows_ordinary_tsql_select() -> None:
     [
         "SELECT $. DELETE FROM dbo.orders",
         "SELECT $. EXEC('DELETE FROM otherdb.dbo.t')",
+        "SELECT $1. DELETE FROM dbo.orders",
+        "SELECT $0. EXEC('drop table t')",
+        "SELECT £. DELETE FROM dbo.orders",
+        "SELECT €. DELETE FROM dbo.orders",
+        "SELECT ¥1. DELETE FROM dbo.orders",
+        "SELECT $.5 DELETE FROM dbo.orders",
         "SELECT 1 SHUTDOWN",
         "SELECT 1 checkpoint",
         "SELECT 1 RECONFIGURE",
+        "SELECT 1 REVERT",
+        "SELECT 1 COMMIT",
+        "SELECT 1 KILL 55",
+        "SELECT 1 SETUSER",
+        "SELECT 1 DBCC CHECKDB",
+        "SELECT 1 WAITFOR DELAY '00:00:01'",
+        "SELECT 1 DENY SELECT ON dbo.orders TO public",
+        "SELECT 1 BACKUP DATABASE sales TO DISK = 'x'",
     ],
 )
 def test_tsql_ambiguous_batches_are_rejected_at_both_gates(sql: str) -> None:
@@ -395,8 +409,20 @@ def test_tsql_ambiguous_batches_are_rejected_at_both_gates(sql: str) -> None:
     assert check_read_query(sql, "tsql").problems
 
 
-def test_tsql_quoted_names_and_literal_text_stay_readable() -> None:
-    assert_read_only_sql(
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT $.5 AS m",
+        "SELECT $1.50 AS m",
+        "SELECT £.5 AS m",
+        "SELECT €.99 AS m",
+        "SELECT $1 AS m",
+        "SELECT 1 AS [commit], 2 AS revert, t.revert FROM dbo.t",
         "SELECT '$. DELETE' AS [shutdown], [checkpoint] FROM dbo.t /* reconfigure */",
-        "tsql",
-    )
+    ],
+)
+def test_tsql_money_literals_and_safe_names_stay_readable(sql: str) -> None:
+    from auto_ontology.retrieval.text_to_sql.react.run_sql import check_read_query
+
+    assert_read_only_sql(sql, "tsql")
+    assert check_read_query(sql, "tsql").problems == []

@@ -55,7 +55,6 @@ export const ConnectionsView = ({ envSection = null }: ConnectionsViewProps) => 
 	const [editingConnection, setEditingConnection] = useState<Connection | null>(null);
 	const [deletingConnection, setDeletingConnection] = useState<string | null>(null);
 	const [deleting, setDeleting] = useState(false);
-	const [cleanupWarnings, setCleanupWarnings] = useState<string[]>([]);
 	const [deleteError, setDeleteError] = useState<string | null>(null);
 	const [ssoFederationPending, setSsoFederationPending] = useState<string | null>(null);
 	const [ssoError, setSsoError] = useState<string | null>(null);
@@ -133,8 +132,6 @@ export const ConnectionsView = ({ envSection = null }: ConnectionsViewProps) => 
 			return;
 		}
 
-		const warning = res.data.cleanup_warning;
-		if (warning) setCleanupWarnings((previous) => [...new Set([...previous, warning])]);
 		await patchConnections((prev) =>
 			prev.filter((c) => c.database_name !== deletingConnection),
 		);
@@ -198,11 +195,6 @@ export const ConnectionsView = ({ envSection = null }: ConnectionsViewProps) => 
 		<>
 			{header}
 			<div className="flex w-full min-w-0 flex-col">
-				{cleanupWarnings.map((warning) => (
-					<p key={warning} role="alert" className="mb-3 text-sm text-body">
-						{warning}
-					</p>
-				))}
 				<SettingsSection
 					title="Your Connections"
 					hint="Databases this workspace can read from. Passwords are stored securely and never shown."

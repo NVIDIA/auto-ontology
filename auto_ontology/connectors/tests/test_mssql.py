@@ -807,3 +807,102 @@ def test_ingest_session_is_thread_local_and_reconnects_after_failure(
     assert connections[3].closed
     database.execute("SELECT 6")
     assert connections[4].closed
+
+
+def test_build_connection_string_preserves_sql_server_password_whitespace() -> None:
+    from auto_ontology.connectors.connection_string_factory import (
+        build_connection_string,
+    )
+    from auto_ontology.connectors.mssql import (
+        _odbc_connection_string,
+        _parse_connection_string,
+    )
+
+    url = build_connection_string(
+        {
+            "type": "mssql",
+            "host": "sql.example.com",
+            "port": "1433",
+            "user": "reader",
+            "password": " StrongPass9! ",
+            "database": "sales",
+        }
+    )
+    parsed = _parse_connection_string(url)
+    assert parsed["password"] == " StrongPass9! "
+    assert "PWD={ StrongPass9! };" in _odbc_connection_string(parsed)
+
+
+@pytest.mark.parametrize(
+    ("host", "port", "match"),
+    [
+        ("sql.example.com/master#", "1433", "host"),
+        ("sql.example.com?Encrypt=no", "1433", "host"),
+        ("evil@sql.example.com", "1433", "host"),
+        ("sql.example.com:1433", "1433", "host"),
+        ("sql.example.com", "0", "port"),
+        ("sql.example.com", "65536", "port"),
+        ("sql.example.com", "1433/master", "port"),
+        ("sql.example.com", "abc", "port"),
+    ],
+)
+def test_build_connection_string_rejects_invalid_sql_server_endpoint(
+    host: str, port: str, match: str
+) -> None:
+    from auto_ontology.connectors.connection_string_factory import (
+        build_connection_string,
+    )
+
+    with pytest.raises(ValueError, match=match):
+        build_connection_string(
+            {
+                "type": "mssql",
+                "host": host,
+                "port": port,
+                "user": "reader",
+                "password": "secret",
+                "database": "sales",
+            }
+        )
+
+
+def test_build_connection_string_brackets_ipv6_sql_server_host() -> None:
+    from auto_ontology.connectors.connection_string_factory import (
+        build_connection_string,
+    )
+    from auto_ontology.connectors.mssql import _parse_connection_string
+
+    url = build_connection_string(
+        {
+            "type": "mssql",
+            "host": "2001:db8::1",
+            "port": "1433",
+            "user": "reader",
+            "password": "secret",
+            "database": "sales",
+        }
+    )
+    parsed = _parse_connection_string(url)
+    assert parsed["server"] == "2001:db8::1"
+    assert parsed["port"] == 1433
+
+
+def test_get_schemas_excludes_fixed_database_role_and_guest_schemas(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    queries: list[str] = []
+
+    def execute(
+        self: MSSQLDatabase, sql: str, *args: Any, **kwargs: Any
+    ) -> pd.DataFrame:
+        queries.append(sql)
+        return pd.DataFrame({"name": ["dbo", "sales"]})
+
+    monkeypatch.setattr(MSSQLDatabase, "ping", lambda self: None)
+    monkeypatch.setattr(MSSQLDatabase, "execute", execute)
+    db = MSSQLDatabase("mssql://reader:secret@sql.example.com/sales")
+
+    assert db.get_schemas() == ["dbo", "sales"]
+    assert len(queries) == 1
+    assert "'guest'" in queries[0]
+    assert "schema_id NOT BETWEEN 16384 AND 16399" in queries[0]

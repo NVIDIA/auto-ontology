@@ -166,10 +166,10 @@ export const ConnectionModal = ({
 	 * changes: then the backend refuses a blank credential and it has to be
 	 * entered again.
 	 */
-	const changedSetting = useMemo(() => {
-		if (connection == null) return undefined;
+	const keepCurrentKeys = useMemo<ReadonlySet<ConnectionFieldKey>>(() => {
+		if (connection == null) return new Set();
 		const initial = toFieldValues(connection.connection);
-		return connectionFieldsFor(connection.connection.type).find(
+		const serverSettingsChanged = connectionFieldsFor(connection.connection.type).some(
 			(field) =>
 				field.secret !== true &&
 				!KEEPS_STORED_CREDENTIAL.has(field.key) &&
@@ -185,11 +185,8 @@ export const ConnectionModal = ({
 						initial[field.key],
 						initial.host,
 					),
-		)?.label;
-	}, [connection, values]);
-
-	const keepCurrentKeys = useMemo<ReadonlySet<ConnectionFieldKey>>(() => {
-		if (connection == null || changedSetting != null) return new Set();
+		);
+		if (serverSettingsChanged) return new Set();
 		const stored = connection.connection as Record<string, unknown>;
 		const bigQueryUsesAdc =
 			connection.connection.type === ConnectionType.BIGQUERY &&
@@ -204,11 +201,12 @@ export const ConnectionModal = ({
 				)
 				.map((field) => field.key),
 		);
-	}, [connection, changedSetting]);
+	}, [connection, values]);
 
-	const readOnlyKeys = useMemo<ReadonlySet<ConnectionFieldKey>>(() => {
-		return new Set<ConnectionFieldKey>(editing ? ['database'] : []);
-	}, [editing]);
+	const readOnlyKeys = useMemo<ReadonlySet<ConnectionFieldKey>>(
+		() => (editing ? new Set<ConnectionFieldKey>(['database']) : new Set()),
+		[editing],
+	);
 
 	const supportsSchemaSelection = SCHEMA_SELECTION_TYPES.has(connectionType);
 
@@ -415,7 +413,6 @@ export const ConnectionModal = ({
 						onFieldChange={handleFieldChange}
 						readOnlyKeys={readOnlyKeys}
 						keepCurrentKeys={keepCurrentKeys}
-						changedSetting={changedSetting}
 						testSuccessMessage={testSuccessMessage}
 						onTestConnection={() => {
 							void handleTestConnection();

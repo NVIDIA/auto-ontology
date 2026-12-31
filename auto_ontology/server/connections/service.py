@@ -2,16 +2,10 @@
 # All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Connection lifecycle: test, persist credentials, and link catalog databases.
-
-Connection mutations use the catalog scope lock to keep their reads and writes
-together across deletion, cleanup, and recreation of a database name.
-"""
+"""Connection lifecycle: test, persist credentials, and link catalog databases."""
 
 from __future__ import annotations
 
-import base64
-import binascii
 import json
 import logging
 from collections.abc import Mapping
@@ -56,25 +50,10 @@ from auto_ontology.dal.connections import (
     insert_connection,
     list_connections,
 )
-from auto_ontology.dal.scope_lock import try_hold_scope
 
 logger = logging.getLogger(__name__)
 
 _SQL_SERVER_TYPES = frozenset({"mssql", "sqlserver"})
-
-
-def _private_key_is_encrypted(value: object) -> bool:
-    """Recognize PEM encryption markers in pasted or URL-safe base64 keys."""
-    text = str(value or "").strip()
-    if "ENCRYPTED PRIVATE KEY" in text or "Proc-Type: 4,ENCRYPTED" in text:
-        return True
-    try:
-        decoded = base64.urlsafe_b64decode(text + "=" * (-len(text) % 4)).decode(
-            "utf-8", errors="ignore"
-        )
-    except (binascii.Error, ValueError):
-        return False
-    return "ENCRYPTED PRIVATE KEY" in decoded or "Proc-Type: 4,ENCRYPTED" in decoded
 
 
 def is_env_source() -> bool:
@@ -300,8 +279,7 @@ def _is_sql_server(connection: dict[str, Any]) -> bool:
 
 
 def _with_stored_secrets(
-    connection: dict[str, Any],
-    stored: dict[str, Any],
+    connection: dict[str, Any], stored: dict[str, Any]
 ) -> dict[str, Any]:
     """Fill blank credentials from the stored connection, while it still points
     at the same server.
@@ -349,45 +327,19 @@ def _with_stored_secrets(
     keeps_token = stored_type in KEY_PAIR_TYPES and not pair_replaced
     reusable = SECRET_FIELDS if keeps_token else SECRET_FIELDS - {"session_token"}
     changed = _changed_destination(merged, stored)
-    fields = set(reusable)
-    kind = str(merged.get("type") or "").strip().lower()
-    if kind == "snowflake":
-        if str(merged.get("private_key") or "").strip():
-            fields.discard("password")
-            if not _private_key_is_encrypted(merged["private_key"]):
-                fields.discard("private_key_passphrase")
-        elif str(merged.get("password") or "").strip():
-            fields -= {"private_key", "private_key_passphrase"}
     if changed:
         blank = sorted(
             field
-            for field in fields
+            for field in reusable
             if stored.get(field) and not str(merged.get(field) or "").strip()
         )
         if blank:
-            labels = {
-                "credentials_json": "service account JSON",
-                "private_key": "private key",
-                "private_key_passphrase": "private key passphrase",
-                "truststore_password": "truststore password",
-                "password_env": "password environment variable",
-            }
-            if kind == "databricks":
-                labels["password"] = "access token"
-            elif kind == "fabric":
-                labels["password"] = "client secret"
-            credentials = ", ".join(labels.get(field, field) for field in blank)
-            if len(blank) > 1:
-                raise ValueError(
-                    f"The connection's {', '.join(changed)} changed. "
-                    f"Re-enter these credentials: {credentials}."
-                )
             raise ValueError(
                 f"The connection's {', '.join(changed)} changed, so the stored "
-                f"{credentials} is not reused. Enter it again."
+                f"{', '.join(blank)} is not reused: enter it again"
             )
         return merged
-    for field in fields:
+    for field in reusable:
         if not str(merged.get(field) or "").strip() and stored.get(field):
             merged[field] = stored[field]
     return merged
@@ -535,10 +487,8 @@ def test_connection(
             and incoming_type.lower() != stored_type.lower()
         ):
             raise ValueError("A connection's type cannot be changed")
-        connection = {**connection, "type": stored_type or incoming_type}
         connection = _with_stored_secrets(
-            connection,
-            stored,
+            {**connection, "type": stored_type or incoming_type}, stored
         )
 
     requested_schema = str(connection.get("schema") or "").strip()
@@ -626,26 +576,23 @@ def create_connection(
     from_connection(connection)
     _validate_required_fields(connection)
 
+    if _database_already_connected(database_name):
+        raise ValueError(f"A connection for database {database_name!r} already exists")
     _check_odbc_connects(connection)
-    with try_hold_scope(database_name):
-        if _database_already_connected(database_name):
-            raise ValueError(
-                f"A connection for database {database_name!r} already exists"
-            )
 
-        # With Vault configured, store credentials in Vault and keep them off the
-        # catalog row; otherwise fall back to persisting the JSON on the row.
-        vault_configured = is_vault_configured()
-        if vault_configured:
-            write_secret(database_name, connection)
-        insert_connection(
-            connection=json.dumps(connection) if not vault_configured else "",
-            database_name=database_name,
-        )
+    # With Vault configured, store credentials in Vault and keep them off the
+    # catalog row; otherwise fall back to persisting the JSON on the row.
+    vault_configured = is_vault_configured()
+    if vault_configured:
+        write_secret(database_name, connection)
+    insert_connection(
+        connection=json.dumps(connection) if not vault_configured else "",
+        database_name=database_name,
+    )
 
     _refresh_connection_caches()
 
-    trigger_ingest({"database": database_name})
+    trigger_ingest(connection)
 
     return connection
 
@@ -686,45 +633,36 @@ def update_connection(
     if incoming_type and stored_type and incoming_type.lower() != stored_type.lower():
         raise ValueError("A connection's type cannot be changed")
 
-    connection_type = stored_type or incoming_type
-    connection = {**connection, "type": connection_type, "database": database_name}
     updated = _with_stored_secrets(
-        connection,
+        {
+            **connection,
+            "type": stored_type or incoming_type,
+            "database": database_name,
+        },
         stored,
     )
-    if (
-        _is_sql_server(connection)
-        and "schemas" not in connection
-        and "schemas" in stored
-    ):
+    if _is_sql_server(updated) and "schemas" not in connection and "schemas" in stored:
         # Preserve the allowlist for partial API edits. The schema picker
         # sends an explicit empty list when the last selection is cleared.
         updated["schemas"] = stored["schemas"]
     _validate_required_fields(updated)
     _check_odbc_connects(updated)
 
-    # Driver login can block. Only persist the validated settings if the
-    # complete record (including any reused credentials) is still current.
-    with try_hold_scope(database_name):
-        if _stored_connection(database_name) != stored:
-            raise ValueError("Connection changed during validation. Reload and retry.")
-        scope_changed = _ingest_scope(updated) != _ingest_scope(stored)
-
-        if is_vault_configured():
-            write_secret(database_name, updated)
-            # Blank out any credentials the row still carries from before Vault was
-            # configured, so there is only ever one copy of them.
-            insert_connection(connection="", database_name=database_name)
-        else:
-            insert_connection(
-                connection=json.dumps(updated),
-                database_name=database_name,
-            )
+    if is_vault_configured():
+        write_secret(database_name, updated)
+        # Blank out any credentials the row still carries from before Vault was
+        # configured, so there is only ever one copy of them.
+        insert_connection(connection="", database_name=database_name)
+    else:
+        insert_connection(
+            connection=json.dumps(updated),
+            database_name=database_name,
+        )
 
     _refresh_connection_caches()
 
-    if scope_changed:
-        trigger_ingest({"database": database_name})
+    if _ingest_scope(updated) != _ingest_scope(stored):
+        trigger_ingest(updated)
 
     return updated
 
@@ -737,20 +675,19 @@ def set_sso_federation(*, database_name: str, enabled: bool) -> dict[str, Any]:
     it. Ingestion is unaffected — it always uses the stored access token — so
     no re-ingest is triggered.
     """
-    with try_hold_scope(database_name):
-        connection = _stored_connection(database_name)
-        if connection is None:
-            raise ValueError(f"No connection found for database {database_name!r}")
+    connection = _stored_connection(database_name)
+    if connection is None:
+        raise ValueError(f"No connection found for database {database_name!r}")
 
-        updated = {**connection, "sso_federation": enabled}
+    updated = {**connection, "sso_federation": enabled}
 
-        if is_vault_configured():
-            write_secret(database_name, updated)
-        else:
-            insert_connection(
-                connection=json.dumps(updated),
-                database_name=database_name,
-            )
+    if is_vault_configured():
+        write_secret(database_name, updated)
+    else:
+        insert_connection(
+            connection=json.dumps(updated),
+            database_name=database_name,
+        )
 
     # Connectors cache the credential, chat workers hold connectors, and the
     # chat endpoint caches this very flag, so all three have to be rebuilt for
@@ -776,25 +713,19 @@ def delete_connection(database_name: str) -> dict[str, str] | None:
     It is the slow half, and failing it leaves stale data rather than a
     connection that comes back from the dead.
     """
-    with try_hold_scope(database_name):
-        if _stored_connection(database_name) is None:
-            return None
+    if _stored_connection(database_name) is None:
+        return None
 
-        # Vault first: `list_connections` prefers a secret over the row, so failing
-        # after the row is cleared would resurrect the connection, while failing
-        # after the secret is gone cannot.
-        if is_vault_configured():
-            delete_secrets(database_name)
+    # Vault first: `list_connections` prefers a secret over the row, so failing
+    # after the row is cleared would resurrect the connection, while failing
+    # after the secret is gone cannot.
+    if is_vault_configured():
+        delete_secrets(database_name)
 
-        clear_connection(database_name=database_name)
+    clear_connection(database_name=database_name)
 
     _refresh_connection_caches()
 
-    result = {"database_name": database_name}
-    if not trigger_reset(database_name):
-        result["cleanup_warning"] = (
-            f"Removed connection {database_name!r}, but cleanup could not be confirmed. "
-            "Catalog data, semantic definitions and vectors may remain. "
-            "Check the ingestion service and reset this database only if it is still disconnected."
-        )
-    return result
+    trigger_reset(database_name)
+
+    return {"database_name": database_name}
