@@ -87,3 +87,24 @@ def test_one_large_turn_is_bounded() -> None:
 
     turn = history[0]
     assert len(turn.question) + len(turn.response) + len(turn.sql_code or "") <= 12_000
+
+
+def test_history_marks_only_known_database_switches() -> None:
+    rows = [
+        _row("user", "How much revenue?"),
+        {**_row("assistant", "May sales"), "target_db": "sales"},
+        _row("user", "And June?"),
+        {**_row("assistant", "June sales"), "target_db": "finance"},
+        _row("user", "And July?"),
+        _row("assistant", "July sales"),
+    ]
+    first, second, unknown = _rows_to_history(rows)
+    assert first.for_rewrite("finance") == {
+        "question": "How much revenue?",
+        "response": "May sales",
+        "sql_code": None,
+        "database_context": "different",
+    }
+    assert "database_context" not in first.for_rewrite(None)
+    assert "database_context" not in second.for_rewrite("finance")
+    assert "database_context" not in unknown.for_rewrite("finance")
