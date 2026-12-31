@@ -1276,7 +1276,7 @@ def _confirm_by_values(
         judged = _Trace()
         if low_share is not None:
             judged.edge_checked = True
-            if _check_edge(keys, col, attribute_id, judged) is False:
+            if _check_edge(keys, col, attribute_id, judged, replaces=True) is False:
                 continue
         if attribute_id != selected:
             logger.info(
@@ -1471,14 +1471,22 @@ def _join_returns_rows(
 
 
 def _check_edge(
-    keys: _KeyIndex, col: dict[str, Any], attribute_id: str, trace: _Trace
+    keys: _KeyIndex,
+    col: dict[str, Any],
+    attribute_id: str,
+    trace: _Trace,
+    *,
+    replaces: bool = False,
 ) -> bool | None:
     """Whether an inferred edge may be stored, or None to defer the column.
 
     It has to pass the coincidence guard and the join check. *trace* records
-    what they found.
+    what they found. *replaces* is set for a hit that would replace a pick
+    that beat chance.
     """
-    if not _passes_coincidence_guard(keys, col, attribute_id, trace=trace):
+    if not _passes_coincidence_guard(
+        keys, col, attribute_id, replaces=replaces, trace=trace
+    ):
         return None if trace.unchecked else False
     # The meaning decision can outlive an earlier source's proof.
     verified = _join_returns_rows(keys, col, attribute_id, check_fanout=True)
@@ -1492,6 +1500,7 @@ def _passes_coincidence_guard(
     col: dict[str, Any],
     attribute_id: str,
     *,
+    replaces: bool = False,
     trace: _Trace | None = None,
 ) -> bool:
     """Whether an inferred edge survives the check for coincidental values.
@@ -1507,6 +1516,11 @@ def _passes_coincidence_guard(
     A text column named exactly like its target key always goes to the
     meaning: ``book_authors.Name`` and ``users.Name`` can share every first
     name, and the shared name is the only reason the column was nominated.
+
+    A shared word is not enough for a hit that *replaces* a pick that beat
+    chance, since that pick's name shares a word too: a dense
+    ``customer_segments.id`` holds every ``customer_id`` of a sampled
+    ``customers``. There the range and the meaning decide as if no word matched.
     """
     target = keys.target(attribute_id)
     if target is None:
@@ -1515,19 +1529,22 @@ def _passes_coincidence_guard(
         is_string_type(col.get("data_type"))
         and str(col.get("name") or "").lower() == str(target["column_name"]).lower()
     )
-    if not same_text_name and _names_share_a_word(
+    shares_a_word = _names_share_a_word(
         str(col.get("name") or ""),
         str(target["column_name"]),
         str(target["table_name"]),
-    ):
+    )
+    if not same_text_name and shares_a_word and not replaces:
         return True
+    names = (
+        "a shared word cannot replace a pick that beat chance"
+        if shares_a_word
+        else "the names share no word"
+    )
     if same_text_name:
         reason = "a text column named like its key, so equal labels prove nothing"
     elif col.get("is_pii"):
-        reason = (
-            "the FK is tagged PII, so its range is not read, and the names "
-            "share no word"
-        )
+        reason = f"the FK is tagged PII, so its range is not read, and {names}"
     else:
         try:
             share = _dense_key_share(keys.connector, col, target)
@@ -1535,7 +1552,7 @@ def _passes_coincidence_guard(
             return False
         if share is None or share < _DENSE_KEY_SHARE:
             return True
-        reason = f"key holds {share:.0%} of the FK's range and the names share no word"
+        reason = f"key holds {share:.0%} of the FK's range and {names}"
     label = (
         f"{col.get('table_name')}.{col.get('name')} -> "
         f"{target['table_name']}.{target['column_name']}"

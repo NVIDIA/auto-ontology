@@ -720,6 +720,61 @@ def test_a_better_hit_that_is_not_unique_leaves_the_low_share_pick() -> None:
     assert not trace.edge_checked
 
 
+@pytest.mark.parametrize("is_pii", [False, True])
+@pytest.mark.parametrize(
+    ("accepted", "taken"), [(True, "segments"), (False, "customers")]
+)
+def test_a_shared_word_does_not_let_a_dense_key_replace_a_low_share_pick(
+    accepted: bool, taken: str, is_pii: bool
+) -> None:
+    """``customer_segments.id`` holds every ``customer_id`` of sampled customers."""
+    fk_values = [10 * i + 1000 for i in range(1, 1001)]
+    customers = [v for i, v in enumerate(fk_values) if i % 5 < 2]
+    segments = list(range(1, 20001))
+    keys, _ = _sqlite_keys(
+        "CREATE TABLE orders (customer_id INTEGER);"
+        + _rows("orders", fk_values)
+        + "CREATE TABLE customers (customer_id INTEGER);"
+        + _rows("customers", customers)
+        + "CREATE TABLE customer_segments (id INTEGER);"
+        + _rows("customer_segments", segments),
+        [
+            _key_row(
+                "customers",
+                "table-2",
+                customers[:20],
+                table_name="customers",
+                column_name="customer_id",
+            ),
+            _key_row(
+                "segments",
+                "table-3",
+                segments[:20],
+                table_name="customer_segments",
+                column_name="id",
+            ),
+        ],
+    )
+    column = _fk_column(None, name="customer_id") | {"is_pii": is_pii}
+    hits = [
+        _hit("customers", "table-2", score=0.2),
+        _hit("segments", "table-3", score=0.4),
+    ]
+    trace = semantic_fk._Trace()
+    with patch(
+        "auto_ontology.semantic.semantic_fk._judge_by_meaning",
+        return_value=(accepted, "the judgement's reason"),
+    ) as judge:
+        selected = semantic_fk._confirm_by_values(
+            column, fk_values[:20], hits, "customers", keys, trace=trace
+        )
+
+    judge.assert_called_once()
+    assert selected == taken
+    assert trace.method == ("meaning_judged" if accepted else "value_confirmed")
+    assert trace.containment == (1.0 if accepted else 0.4)
+
+
 def test_hits_other_than_the_pick_never_stand_below_the_threshold() -> None:
     keys = _keys([_key_row("case-id", "table-2", list(range(100, 120)))])
     with (
