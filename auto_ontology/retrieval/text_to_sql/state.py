@@ -18,6 +18,7 @@ from langchain_core.messages import HumanMessage
 from langchain_nvidia_ai_endpoints import ChatNVIDIA
 
 from auto_ontology.connectors.base import SQLDatabase
+from auto_ontology.retrieval.text_to_sql.react.version_selection import VersionSelection
 
 
 class AgentRequest(TypedDict):
@@ -71,6 +72,8 @@ class AgentRequest(TypedDict):
     value_anchors: NotRequired[list[dict[str, str]]]
     # True for graders that compare result columns: adds strict output-shape rules.
     shorten_answer: NotRequired[bool]
+    # Trusted in-process callers may attach a preflighted SQLite version rule.
+    version_selection: NotRequired[VersionSelection | None]
 
 
 #: The name this type was published under, kept working.
@@ -104,6 +107,7 @@ class AgentState(TypedDict):
     sql_examples: NotRequired[list[dict[str, str]]]
     value_anchors: NotRequired[list[dict[str, str]]]
     shorten_answer: NotRequired[bool]
+    version_selection: NotRequired[VersionSelection | None]
 
 
 def get_standalone_question(state: AgentState) -> str:

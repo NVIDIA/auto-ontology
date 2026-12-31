@@ -312,6 +312,18 @@ projections is checked; no extra database query is issued. The check does not
 judge column order or values, and does not hold back the last answer attempt.
 It is off by default.
 
+A trusted in-process caller can attach `VersionSelection` to `AgentRequest`
+as `version_selection` for a single SQLite database. The caller must verify the
+versioned table, direct-to-original correction links, ISO-8601 timestamps,
+and a rule that orders by timestamp, then correction sequence, then primary
+key. AO exposes `ao_locked_versions` to the model for that request: it selects
+the latest version by the end of the cutoff day and also retains the original
+record's ID and display label. Exploratory reads may inspect raw history.
+Final SQL must use the managed relation in its result's `FROM`/`JOIN` path.
+AO inserts the relation as ordinary CTEs before validation and execution, so
+the returned SQL does not depend on installed views. Without an explicit
+rule the agent behaves as before; it does not infer this rule from prose.
+
 Questions about the data itself (which tables or columns exist, what a term
 means, how tables connect, how a measure is defined) are answered without SQL:
 the model calls `retrieve` with `purpose=information` and submits the answer in

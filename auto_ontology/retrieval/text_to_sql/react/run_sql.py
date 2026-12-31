@@ -45,6 +45,9 @@ from auto_ontology.retrieval.text_to_sql.connector_routing import (
 )
 from auto_ontology.retrieval.text_to_sql.react import config, fanout, replayable
 from auto_ontology.retrieval.text_to_sql.react.context import SqlRun, ToolContext
+from auto_ontology.retrieval.text_to_sql.react.version_selection import (
+    VersionSelectionError,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -516,6 +519,13 @@ def run_sql(ctx: ToolContext, sql: str) -> str:
     if connector is None:
         return no_database_error(ctx, sql)
     dialect = getattr(connector, "dialect", None)
+    if ctx.version_selection is not None:
+        if dialect != "sqlite":
+            return "Not run. Managed version selection requires SQLite."
+        try:
+            sql = ctx.version_selection.expand(sql, final=False)
+        except VersionSelectionError as error:
+            return f"Not run. {error}."
     check = check_query(ctx, connector, sql)
     if check.problems:
         return "Not run. Fix these first:\n- " + "\n- ".join(check.problems)

@@ -85,6 +85,9 @@ from auto_ontology.retrieval.text_to_sql.react.run_sql import (
     no_database_error,
     run_sql,
 )
+from auto_ontology.retrieval.text_to_sql.react.version_selection import (
+    VersionSelectionError,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -182,6 +185,8 @@ def submit(
             return refusal, None
     sql = (sql or "").strip().rstrip(";")
     if not sql:
+        if ctx.version_selection is not None:
+            return "Not accepted. The managed version selection requires SQL.", None
         if not prompts.prose_answers_offered(
             ctx.information_answers, ctx.conversation_answers
         ):
@@ -212,6 +217,13 @@ def submit(
     connector = connector_for(ctx, sql)
     if connector is None:
         return no_database_error(ctx, sql), None
+    if ctx.version_selection is not None:
+        if getattr(connector, "dialect", None) != "sqlite":
+            return "Not accepted. Managed version selection requires SQLite.", None
+        try:
+            sql = ctx.version_selection.expand(sql, final=True)
+        except VersionSelectionError as error:
+            return f"Not accepted. {error}; {resubmit}.", None
     check = check_query(ctx, connector, sql)
     if check.problems:
         return "Not accepted. Fix these first:\n- " + "\n- ".join(check.problems), None
@@ -838,6 +850,8 @@ def run_episode(
     )
     if custom_prompts:
         system_prompt = f"{system_prompt}\n\n{custom_prompts}"
+    if writes_sql and ctx.version_selection is not None:
+        system_prompt = f"{system_prompt}\n\n{ctx.version_selection.instruction()}"
     if prompts.conversation_answers_offered(
         ctx.conversation_answers
     ) and ctx.memory_scope not in ("", None):
