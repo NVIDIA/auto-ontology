@@ -7,11 +7,14 @@
 from __future__ import annotations
 
 import logging
+import re
+from collections.abc import Callable, Iterable, Mapping
 from typing import Any
 
 from langchain_core.messages import HumanMessage, SystemMessage
 
 from auto_ontology.semantic.deterministic import fk_source_columns
+from auto_ontology.utils.column_types import is_string_type
 from auto_ontology.utils.llm_invoke import (
     get_llm_client,
     invoke_with_structured_output,
@@ -99,6 +102,136 @@ _DESCRIPTION_VALUES_TASK = """
    description documents nested keys. Empty when no description lists values."""
 
 
+# A key column named after another table: ``account_id``, ``raceId``,
+# ``CustomerID``. The suffix must be separated from the stem, by an underscore
+# or a case change, so ``paid`` or ``valid`` never match.
+_ID_SUFFIX = re.compile(r"(?:_[iI][dD]|(?<=[a-z0-9])I[dD])$")
+
+#: Normalized table name -> the (schema, table) pairs that carry it.
+KeyTableIndex = Mapping[str, list[tuple[str, str]]]
+
+
+def _normalize_name(name: str) -> str:
+    return name.replace("_", "").lower()
+
+
+def build_key_table_index(
+    rows: Iterable[dict[str, Any]],
+) -> dict[str, list[tuple[str, str]]]:
+    """Index the tables keyed by exactly one column, by normalized name.
+
+    *rows* carry ``name``, ``pk`` and ``schema_name``, as
+    :func:`~auto_ontology.dal.datasources.fetch_table_keys` returns them. A
+    table with a composite key or none is left out: a column can only name a
+    row of a table whose rows one value identifies.
+    """
+    index: dict[str, list[tuple[str, str]]] = {}
+    for row in rows:
+        name = row.get("name")
+        if not name or len(declared_pk_column_names(row)) != 1:
+            continue
+        index.setdefault(_normalize_name(name), []).append(
+            (row.get("schema_name") or "", name)
+        )
+    return index
+
+
+def name_rule_target(
+    column_name: str, table: dict[str, Any], key_tables: KeyTableIndex
+) -> str | None:
+    """The table *column_name* is named after, when that names exactly one.
+
+    ``<table>_id`` / ``<table>Id`` / ``<table>ID``, with the table name in
+    singular or plural, compared without case or underscores. The table's own
+    name never counts, and when several schemas hold a matching table only one
+    in this table's schema is taken.
+    """
+    if not _ID_SUFFIX.search(column_name):
+        return None
+    stem = _normalize_name(_ID_SUFFIX.sub("", column_name))
+    if not stem:
+        return None
+    forms = {stem, f"{stem}s", f"{stem}es"}
+    if stem.endswith("y"):
+        forms.add(f"{stem[:-1]}ies")
+    # Reverse the simple plural spellings too, without treating common
+    # singular endings (business, status, analysis) as a trailing plural s.
+    if stem.endswith("ies") and len(stem) > 3:
+        forms.add(f"{stem[:-3]}y")
+    if stem.endswith(("ches", "shes", "xes", "zes", "sses", "uses")):
+        forms.add(stem[:-2])
+    if stem.endswith("s") and not stem.endswith(("ss", "us", "is")):
+        forms.add(stem[:-1])
+    own = (table.get("schema_name") or "", table.get("name") or "")
+    matches = sorted(
+        {match for form in forms for match in key_tables.get(form, []) if match != own}
+    )
+    if len(matches) > 1:
+        matches = [match for match in matches if match[0] == own[0]]
+    if len(matches) != 1:
+        return None
+    schema, name = matches[0]
+    return f"{schema}.{name}" if schema else name
+
+
+#: Column name -> the (schema, table) pairs that have a column of that name.
+ColumnTableIndex = Mapping[str, set[tuple[str, str]]]
+# (schema, table, column) -> whether the column holds each value once.
+KeyCheck = Callable[[str, str, str], bool | None]
+
+
+def build_column_table_index(
+    rows: Iterable[dict[str, Any]],
+) -> dict[str, set[tuple[str, str]]]:
+    """Index every table of a database by the names of its columns.
+
+    *rows* carry ``name``, ``schema_name`` and ``columns``, as
+    :func:`~auto_ontology.dal.datasources.fetch_table_column_names` returns
+    them.
+    """
+    index: dict[str, set[tuple[str, str]]] = {}
+    for row in rows:
+        table = (row.get("schema_name") or "", row.get("name") or "")
+        for column in row.get("columns") or []:
+            if column:
+                index.setdefault(column, set()).add(table)
+    return index
+
+
+def same_name_rule_tables(
+    column: dict[str, Any],
+    table: dict[str, Any],
+    column_tables: ColumnTableIndex,
+    *,
+    is_unique: bool | None,
+    is_key: KeyCheck | None = None,
+) -> list[str]:
+    """The other tables with a column named like *column*, when it is a text
+    column that repeats its values.
+
+    ``sessions_v.ZoneName`` holding ``eu-west`` once per session names a row
+    of ``zone_v``, whose ``ZoneName`` lists each zone once. The model reads
+    such a label as a description, so it is never nominated, and a column
+    with an attribute is never resolved. A unique column is left out: it is
+    the key others refer to. So is one whose uniqueness is unknown.
+
+    Only tables whose same-named column *is_key* confirms to hold each value
+    once count, so a ``status`` repeated in every table nominates nothing.
+    Without *is_key* nothing is nominated.
+    """
+    name = column.get("name") or ""
+    if is_unique is not False or not is_string_type(column.get("data_type")):
+        return []
+    own = (table.get("schema_name") or "", table.get("name") or "")
+    if is_key is None:
+        return []
+    return sorted(
+        f"{schema}.{other}" if schema else other
+        for schema, other in column_tables.get(name, set()) - {own}
+        if is_key(schema, other, name)
+    )
+
+
 def declared_pk_column_names(table: dict[str, Any]) -> set[str]:
     pk = table.get("pk") or []
     if isinstance(pk, str):
@@ -180,6 +313,9 @@ def suggest_potential_foreign_keys(
     columns_profiling_samples: dict[str, dict[str, Any]] | None = None,
     *,
     extract_description_values: bool = False,
+    key_tables: KeyTableIndex | None = None,
+    column_tables: ColumnTableIndex | None = None,
+    is_same_name_key: KeyCheck | None = None,
 ) -> PotentialFkResult:
     """Ask the LLM which undeclared columns may be foreign keys.
 
@@ -338,8 +474,56 @@ def suggest_potential_foreign_keys(
                 )
             )
 
+    # *key_tables* (see build_key_table_index) adds a candidate the model left
+    # out when its name is another table's name plus an id suffix (#1114). Like
+    # the model's picks it is only a nomination: FK resolution still has to
+    # find and confirm a target.
+    name_only: set[str] = set()
+    for col in candidates:
+        name = col.get("name", "")
+        if name in seen or name in not_useful or not key_tables:
+            continue
+        target = name_rule_target(name, table, key_tables)
+        if target is None:
+            continue
+        seen.add(name)
+        name_only.add(name)
+        filtered.append(
+            PotentialFkSuggestion(
+                column_name=name,
+                rationale=f"named after table {target}, which a single column keys",
+            )
+        )
+
+    # *column_tables* (see build_column_table_index) adds a repeating text
+    # column that shares its name with a column of another table, such as
+    # sessions_v.ZoneName and zone_v.ZoneName. Also only a nomination.
+    for col in candidates:
+        name = col.get("name", "")
+        if name in seen or name in not_useful or not column_tables:
+            continue
+        others = same_name_rule_tables(
+            col,
+            table,
+            column_tables,
+            is_unique=(profiling.get(name) or {}).get("is_unique"),
+            is_key=is_same_name_key,
+        )
+        if not others:
+            continue
+        seen.add(name)
+        name_only.add(name)
+        shown = ", ".join(others[:3]) + (", …" if len(others) > 3 else "")
+        filtered.append(
+            PotentialFkSuggestion(
+                column_name=name,
+                rationale=f"repeating text column named like a column of {shown}",
+            )
+        )
+
     return PotentialFkResult(
         suggestions=filtered,
+        name_rule_only=name_only,
         pk_column_names=sorted(
             name for name in llm_pk_names if name in column_names and name not in seen
         ),

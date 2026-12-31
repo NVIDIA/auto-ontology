@@ -50,7 +50,7 @@ type BreadcrumbsProps = {
 	items: BreadcrumbItem[];
 };
 
-const CRUMB_MAX_WIDTH = 'max-w-64';
+const CRUMB_MAX_WIDTH = 'max-w-none';
 
 const CRUMB_BASE = `flex min-w-0 ${CRUMB_MAX_WIDTH} items-center gap-1 rounded py-1 pl-1 pr-2 text-sm`;
 

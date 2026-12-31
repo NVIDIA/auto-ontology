@@ -89,9 +89,16 @@ def create_dataframe(connector: "SQLDatabase"):
     connector's relations pass through, so the filter behaves identically for
     all of them.
     """
-    tables = connector.get_tables()
-    columns = connector.get_columns()
-    views = connector.get_views()
+    # A connector whose three reads share one lookup reads them together, so
+    # that lookup belongs to this extraction alone (see
+    # RedshiftDatabase.get_relations).
+    get_relations = getattr(connector, "get_relations", None)
+    if callable(get_relations):
+        tables, columns, views = get_relations()
+    else:
+        tables = connector.get_tables()
+        columns = connector.get_columns()
+        views = connector.get_views()
     queries = connector.get_queries()
     pks = connector.get_pks()
     fks = connector.get_fks()

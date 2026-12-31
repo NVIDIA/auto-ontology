@@ -5,11 +5,12 @@
 import { NextResponse } from 'next/server';
 import { getPrisma } from '@/lib/prisma';
 import { withPermission } from '@/auth/with-auth';
+import { PROMPT_FIELDS } from '@/lib/customPrompts';
 
 // List every custom prompt: the instance-wide prompt overrides the agent uses.
 export const GET = withPermission({ prompt: ['read'] })(async () => {
 	const prisma = getPrisma();
-	const prompts = await prisma.prompt.findMany();
+	const prompts = await prisma.prompt.findMany({ select: PROMPT_FIELDS });
 	return NextResponse.json(prompts);
 });
 
@@ -21,6 +22,7 @@ export const POST = withPermission({ prompt: ['create'] })(async (req) => {
 		data: {
 			content: body.content ?? '',
 		},
+		select: PROMPT_FIELDS,
 	});
 	return NextResponse.json(prompt, { status: 201 });
 });
