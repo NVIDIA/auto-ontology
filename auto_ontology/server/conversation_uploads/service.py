@@ -56,6 +56,7 @@ from auto_ontology.dal.conversation_uploads import (
 )
 from auto_ontology.dal.schema import ConversationOrigin, ConversationUploadStatus
 from auto_ontology.dal.scope_lock import share_scope
+from auto_ontology.dal.session import write_transaction
 from auto_ontology.server.ingestion import proxy as ingestion
 
 logger = logging.getLogger(__name__)
@@ -503,10 +504,15 @@ def _ingest(
     expected = sum(1 for turn in turns if _has_text(turn))
     try:
         if started.replacing:
-            _forget_graph(scope, transcript)
+            # A replacement may have taken our expired reservation. Hold the
+            # attempt row through both deletes, but release it before ingest.
+            with write_transaction():
+                uploads_dal.lock_ingest_attempt(upload)
+                _forget_graph(scope, transcript)
         embedded = run_conversation_ingest(
             Conversation(conversation_id=transcript, turns=tuple(turns), source=source),
             database_name=scope,
+            lock_attempt=lambda: uploads_dal.lock_ingest_attempt(upload),
         )
         if embedded < expected:
             raise RuntimeError(
@@ -514,6 +520,8 @@ def _ingest(
                 "cannot be found by search. Check the embedding endpoint and "
                 "upload again with replace=true."
             )
+    except uploads_dal.LostIngestAttempt as exc:
+        raise UploadLostError(scope, transcript) from exc
     except Exception as exc:
         logger.exception(
             "Ingesting uploaded conversation %s into %s failed", transcript, scope

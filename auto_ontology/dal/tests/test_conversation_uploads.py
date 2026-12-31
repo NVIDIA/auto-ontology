@@ -354,6 +354,9 @@ def test_an_attempt_past_its_lease_can_be_replaced_and_not_overwrite_it(
 
     current = _started(scope, file_name="new.json", replace=True).upload
 
+    # Same upload ID, owner and ingesting status; only the attempt differs.
+    with write_transaction(), pytest.raises(dal.LostIngestAttempt):
+        dal.lock_ingest_attempt(stale)
     assert dal.finish_ingest(stale, turns=99) is None
     assert dal.fail_upload(stale, error="late") is None
     assert dal.get_upload(current["id"]) == current

@@ -30,6 +30,8 @@ from __future__ import annotations
 
 import logging
 import time
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 
 import pandas as pd
 
@@ -61,8 +63,22 @@ TURN_COLUMNS = [
 ]
 
 
+@contextmanager
+def _index_write(lock_attempt: Callable[[], None] | None) -> Iterator[None]:
+    """Keep an upload's reservation for one index write, never while embedding."""
+    if lock_attempt is None:
+        yield  # Direct ingestion has no upload row.
+    else:
+        with write_transaction():
+            lock_attempt()
+            yield
+
+
 def ingest_conversation(
-    conversation: Conversation, *, database_name: str
+    conversation: Conversation,
+    *,
+    database_name: str,
+    lock_attempt: Callable[[], None] | None = None,
 ) -> pd.DataFrame:
     """Write *conversation*'s turns to the store, return what landed.
 
@@ -91,6 +107,10 @@ def ingest_conversation(
 
     rows: list[dict[str, object]] = []
     with write_transaction():
+        # A reservation may have been replaced since the upload started. Pin it
+        # to the turn transaction. Later index writes check their own transaction.
+        if lock_attempt is not None:
+            lock_attempt()
         database_id = upsert_row(
             Labels.DB, {"name": database_name}, {"name": database_name}
         )
@@ -137,7 +157,8 @@ def ingest_conversation(
     # After the commit: a rolled-back write still has these turns, and their
     # vectors with them.
     if removed:
-        _forget_turn_vectors(database_name=database_name, turn_ids=removed)
+        with _index_write(lock_attempt):
+            _forget_turn_vectors(database_name=database_name, turn_ids=removed)
     return pd.DataFrame(rows, columns=TURN_COLUMNS)
 
 
@@ -260,6 +281,7 @@ def run_conversation_ingest(
     *,
     database_name: str,
     reset: bool = True,
+    lock_attempt: Callable[[], None] | None = None,
 ) -> int:
     """Write, embed and index one conversation. Returns the rows written.
 
@@ -281,7 +303,9 @@ def run_conversation_ingest(
         database_name,
     )
 
-    turns_df = ingest_conversation(conversation, database_name=database_name)
+    turns_df = ingest_conversation(
+        conversation, database_name=database_name, lock_attempt=lock_attempt
+    )
     embed_rows = ConversationEmbeddingRowsOp(database_name=database_name)(turns_df)
 
     vdb = None
@@ -296,7 +320,10 @@ def run_conversation_ingest(
             continue
         if vdb is None:
             vdb = get_conversation_vdb()
-        rows_written += vdb.run(records, upsert=True)
+        # Embeddings may arrive after takeover. Hold the attempt row only
+        # while this chunk is published on the vector store's own connection.
+        with _index_write(lock_attempt):
+            rows_written += vdb.run(records, upsert=True)
 
     if reset and vdb is not None:
         # After the writes, and only of ids that are not current turns. Clearing
@@ -313,19 +340,22 @@ def run_conversation_ingest(
         # stale vectors for the next reset to clear rather than failing an
         # upload whose transcript is already searchable.
         conversation_id = str(conversation.conversation_id)
-        try:
-            vdb.delete_by_conversation(
-                database_name,
-                conversation_id,
-                keep_ids=_indexable_turn_ids(database_name, conversation_id),
-            )
-        except Exception:
-            logger.exception(
-                "Could not prune the stale vectors of conversation %s "
-                "(database %s); its turns are indexed, the next reset retries.",
-                conversation_id,
-                database_name,
-            )
+        # Recheck before both reading the keep-set and deleting: a takeover
+        # between them could otherwise erase a newer turn's vector.
+        with _index_write(lock_attempt):
+            try:
+                vdb.delete_by_conversation(
+                    database_name,
+                    conversation_id,
+                    keep_ids=_indexable_turn_ids(database_name, conversation_id),
+                )
+            except Exception:
+                logger.exception(
+                    "Could not prune the stale vectors of conversation %s "
+                    "(database %s); its turns are indexed, the next reset retries.",
+                    conversation_id,
+                    database_name,
+                )
 
     logger.info(
         "Conversation ingestion finished for %s -- %d turn(s), "
