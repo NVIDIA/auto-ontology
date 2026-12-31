@@ -323,6 +323,92 @@ def test_extra_body_fallback_does_not_cache_on_failed_retry(
     )
 
 
+@pytest.mark.parametrize(
+    "status, payload",
+    [
+        (400, {"error": {"message": "Additional properties are not allowed"}}),
+        (
+            422,
+            {
+                "detail": [
+                    {
+                        "type": "extra_forbidden",
+                        "msg": "Extra inputs are not permitted",
+                    }
+                ]
+            },
+        ),
+        (400, {"error": {"message": "Unrecognized request argument supplied"}}),
+        (400, {"error": {"message": "json: unknown field"}}),
+        (422, {"error": {"message": "Unrecognized key(s) in object"}}),
+        (400, {"error": {"message": "Unsupported parameter in request body"}}),
+    ],
+)
+def test_extra_body_fallback_handles_generic_schema_rejections(
+    endpoint: Callable[[Handler], list[httpx.Request]],
+    status: int,
+    payload: dict[str, Any],
+) -> None:
+    def _strict_gateway(request: httpx.Request) -> httpx.Response:
+        if "input_type" in json.loads(request.content):
+            return httpx.Response(status, json=payload)
+        return _ok(request)
+
+    seen = endpoint(_strict_gateway)
+    params = _params(model_name="strict-embed")
+
+    assert embed_texts(["a", "bb"], params, "passage") == [_vector("a"), _vector("bb")]
+    assert embed_texts(["ccc"], params, "query") == [_vector("ccc")]
+
+    assert len(seen) == 3
+    assert "input_type" in json.loads(seen[0].content)
+    assert json.loads(seen[1].content) == {
+        "model": "strict-embed",
+        "input": ["a", "bb"],
+        "encoding_format": "float",
+    }
+    assert "input_type" not in json.loads(seen[2].content)
+
+
+@pytest.mark.parametrize(
+    "status, payload",
+    [
+        (
+            400,
+            {
+                "error": {
+                    "message": "This model's maximum context length is 8192 tokens"
+                }
+            },
+        ),
+        (
+            422,
+            {
+                "error": {
+                    "message": "Your input was rejected by our content moderation policy"
+                }
+            },
+        ),
+        (400, {"error": {"message": "Unknown model 'missing-model'"}}),
+        (422, {"error": {"message": "Input must be a non-empty string"}}),
+    ],
+)
+def test_extra_body_fallback_does_not_retry_business_errors(
+    endpoint: Callable[[Handler], list[httpx.Request]],
+    status: int,
+    payload: dict[str, Any],
+) -> None:
+    seen = endpoint(lambda request: httpx.Response(status, json=payload))
+
+    with pytest.raises(APIStatusError):
+        embed_texts(["a"], _params(), "passage")
+
+    assert len(seen) == 1
+    assert ("https://embed.example/v1", "nvidia/embed") not in (
+        embedding._plain_openai_endpoints
+    )
+
+
 def test_blank_texts_are_not_sent(endpoint) -> None:
     seen = endpoint(_ok)
 

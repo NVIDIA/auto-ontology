@@ -212,11 +212,28 @@ def _no_inline_images(text: str) -> str:
     return _INLINE_IMAGE.sub("data: ", _IMAGE_PAYLOAD.sub("[image]", text))
 
 
+_EXTRA_BODY_REJECTION = re.compile(
+    r"\b(?:"
+    r"additional[\s_]?propert(?:y|ies)\b"
+    r"|extra[\s_]?forbidden\b"
+    r"|extra[\s_]+(?:inputs?|fields?|parameters?|propert(?:y|ies)|keys?|arguments?)"
+    r"\s+(?:are\s+)?not\s+(?:permitted|allowed)\b"
+    r"|(?:unrecognized|unknown|unexpected|unsupported)[\s_]+"
+    r"(?:(?:request|body|keyword)[\s_]+)?"
+    r"(?:field|propert(?:y|ies)|parameter|param|key|argument|arg|name)"
+    r"(?:s\b|\(s\)|\b)"
+    r")",
+    re.IGNORECASE,
+)
+
+
 def _rejects_extra_body(exc: APIStatusError) -> bool:
     if exc.status_code not in (400, 422):
         return False
     detail = f"{exc} {exc.body or ''}".lower()
-    return any(field in detail for field in _NVIDIA_EXTRA_FIELDS)
+    return any(field in detail for field in _NVIDIA_EXTRA_FIELDS) or bool(
+        _EXTRA_BODY_REJECTION.search(detail)
+    )
 
 
 def _extract_vectors(response: Any, expected: int) -> list[list[float]]:
