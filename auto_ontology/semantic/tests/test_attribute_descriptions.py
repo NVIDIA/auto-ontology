@@ -146,6 +146,27 @@ def test_identical_descriptions_are_not_repeated(dal) -> None:
     assert prompt.endswith("  - note (integer)")
 
 
+def test_value_notes_reach_the_prompt_clipped(dal: dict[str, MagicMock]) -> None:
+    dal["rows"].return_value = [
+        _row(
+            "sales",
+            "region",
+            data_type="text",
+            value_notes="codes by country — WE: France; " + "x" * 400,
+        )
+    ]
+    dal["describe"].return_value = {}
+
+    stage.describe_column_attributes("shop")
+
+    line = next(
+        line for line in _prompt(dal).splitlines() if line.startswith("  - region")
+    )
+    assert "notes: codes by country — WE: France; x" in line
+    assert line.endswith("…")
+    assert len(line) < 260
+
+
 @pytest.mark.parametrize("complete", [True, False, None])
 def test_short_categories_reach_the_prompt_only_in_full_when_verified(
     complete: bool | None,

@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { describe, expect, it } from 'vitest';
-import { formatCategories } from './renderers/axis';
-import { computeDomain, niceCeil, tickCount, ticks } from './scale';
+import { dateRange, formatCategories } from './renderers/axis';
+import { computeDomain, kpiHeadline, niceCeil, tickCount, ticks } from './scale';
 
 describe('niceCeil', () => {
 	it('rounds up to a readable bound', () => {
@@ -82,5 +82,67 @@ describe('formatCategories', () => {
 			'2013',
 			'2013-13-01',
 		]);
+	});
+});
+
+describe('dateRange', () => {
+	it('spans the first and last date', () => {
+		expect(dateRange(['2013-01-01', '2014-06-01', '2016-05-01'])).toBe('Jan 2013 – May 2016');
+	});
+
+	it('reads one date, or a repeated date, as that date', () => {
+		expect(dateRange(['2013-01-01'])).toBe('Jan 2013');
+		expect(dateRange(['2013-01-01', '2013-01-01'])).toBe('Jan 2013');
+	});
+
+	it('gives no range for anything but dates', () => {
+		expect(dateRange([])).toBeUndefined();
+		expect(dateRange(['Black tape', 'Blue tape'])).toBeUndefined();
+		expect(dateRange(['2013-01-01', 'Blue tape'])).toBeUndefined();
+	});
+
+	it('gives no range for padded labels that are not dates', () => {
+		expect(dateRange([' Black tape ', ' Blue tape '])).toBeUndefined();
+		expect(dateRange([' 2013-01-01 ', ' 2014-06-01 '])).toBe('Jan 2013 – Jun 2014');
+	});
+});
+
+describe('kpiHeadline', () => {
+	it('shortens a number of a million or more and keeps the exact figure', () => {
+		expect(kpiHeadline('4,437,119.20')).toEqual({ text: '4.44M', exact: '4,437,119.20' });
+		expect(kpiHeadline('2,000,000')).toEqual({ text: '2M', exact: '2,000,000' });
+		expect(kpiHeadline('3,200,000,000')).toEqual({ text: '3.2B', exact: '3,200,000,000' });
+	});
+
+	it('puts a dollar sign on both for currency', () => {
+		expect(kpiHeadline('4,437,119.20', 'currency')).toEqual({
+			text: '$4.44M',
+			exact: '$4,437,119.20',
+		});
+		expect(kpiHeadline('$4,437,119.20')).toEqual({ text: '$4.44M', exact: '$4,437,119.20' });
+		expect(kpiHeadline('950.50', 'currency')).toEqual({ text: '$950.50' });
+	});
+
+	it('leaves small numbers and text as they are', () => {
+		expect(kpiHeadline('12,345')).toEqual({ text: '12,345' });
+		expect(kpiHeadline('Archer Lamble')).toEqual({ text: 'Archer Lamble' });
+		expect(kpiHeadline('—')).toEqual({ text: '—' });
+	});
+});
+
+describe('kpiHeadline signs', () => {
+	it('reads the currency and minus signs in either order', () => {
+		expect(kpiHeadline('-$950').text).toBe('-$950');
+		expect(kpiHeadline('$-950').text).toBe('-$950');
+		expect(kpiHeadline('$-4,437,119.20').text).toBe('-$4.44M');
+	});
+});
+
+describe('zoomDomain through computeDomain', () => {
+	it('keeps the data inside when values differ by rounding only', () => {
+		const { min, max } = computeDomain([1500000000000, 1500000000000.0002], false, true);
+		expect(min).toBeLessThanOrEqual(1500000000000);
+		expect(max).toBeGreaterThanOrEqual(1500000000000.0002);
+		expect(max).toBeGreaterThan(min);
 	});
 });

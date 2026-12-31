@@ -66,6 +66,8 @@ export function proxy(request: NextRequest) {
 
 export const config = {
 	// Run on all pages (for the auth gate), excluding Next internals and static
-	// assets.
-	matcher: ['/((?!_next/static|_next/image|favicon.svg|.*\\.svg$).*)'],
+	// assets. The upload route is left out too: Next buffers the body of every
+	// request that comes through here and cuts it off at 10 MB, and all this does
+	// for an API route is pass it on.
+	matcher: ['/((?!api/documents$|_next/static|_next/image|favicon.svg|.*\\.svg$).*)'],
 };

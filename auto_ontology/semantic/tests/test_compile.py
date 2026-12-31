@@ -11,12 +11,161 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from auto_ontology.semantic import compile as semantic_compile
+from auto_ontology.semantic.supplements import SupplementDigestCounts
 
 
 @pytest.fixture(autouse=True)
 def _every_stage_on(monkeypatch: pytest.MonkeyPatch) -> None:
     """Run every stage unless a test says otherwise, without reading Postgres."""
     monkeypatch.setattr(semantic_compile, "is_flag_enabled", lambda key: True)
+    monkeypatch.setattr(
+        semantic_compile,
+        "digest_supplements",
+        MagicMock(return_value=SupplementDigestCounts()),
+    )
+    monkeypatch.setattr(semantic_compile, "remove_stale_supplements", MagicMock())
+
+
+def _stub_stages(events: list[str]) -> list[object]:
+    """Patches for every stage, each appending its name to *events*."""
+
+    def stage(name: str, result: object = 0) -> MagicMock:
+        return MagicMock(side_effect=lambda *_a, **_k: events.append(name) or result)
+
+    return [
+        patch.object(semantic_compile, "load_domain_summary", return_value=MagicMock()),
+        patch.object(
+            semantic_compile, "build_semantic_embedder", return_value=MagicMock()
+        ),
+        patch.object(semantic_compile, "compile_semantic_layer", stage("tables", 1)),
+        patch.object(
+            semantic_compile,
+            "digest_supplements",
+            stage("digest", SupplementDigestCounts(supplements=2)),
+        ),
+        patch.object(semantic_compile, "resolve_term_families", stage("families")),
+        patch.object(semantic_compile, "resolve_extension_tables", stage("extensions")),
+        patch.object(semantic_compile, "resolve_semantic_fks", stage("fks")),
+        patch.object(
+            semantic_compile, "attach_unmatched_fk_columns", stage("unmatched")
+        ),
+        patch(
+            "auto_ontology.semantic.sql_attribute_suggester.suggest_sql_attributes",
+            stage("history"),
+        ),
+        patch.object(
+            semantic_compile, "build_bridge_tables_sql_attributes", stage("bridge")
+        ),
+        patch.object(semantic_compile, "describe_column_attributes", stage("describe")),
+        patch.object(
+            semantic_compile, "fetch_fallback_term_names_for_database", return_value=[]
+        ),
+    ]
+
+
+def test_supplements_are_digested_after_every_other_stage(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    events: list[str] = []
+    patches = _stub_stages(events)
+    with (
+        patch.object(semantic_compile, "is_cancelled", return_value=False),
+        caplog.at_level("INFO", logger="auto_ontology.semantic.compile"),
+    ):
+        for p in patches:
+            p.start()
+        try:
+            semantic_compile._run_semantic_compilation("dbx")
+            semantic_compile.digest_supplements.assert_called_once_with("dbx")
+        finally:
+            for p in patches:
+                p.stop()
+
+    assert events[0] == "tables" and events[-1] == "digest"
+    assert events.index("describe") < events.index("digest")
+    assert "2 Supplement(s) digested" in caplog.text
+
+
+def test_a_cancelled_compilation_leaves_supplements_undigested() -> None:
+    events: list[str] = []
+    patches = _stub_stages(events)
+    with patch.object(semantic_compile, "is_cancelled", return_value=True):
+        for p in patches:
+            p.start()
+        try:
+            semantic_compile._run_semantic_compilation("dbx")
+        finally:
+            for p in patches:
+                p.stop()
+
+    assert events == ["tables"]
+
+
+def test_a_failed_supplement_digest_does_not_fail_the_compilation(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    events: list[str] = []
+    patches = _stub_stages(events)
+    with (
+        patch.object(semantic_compile, "is_cancelled", return_value=False),
+        caplog.at_level("INFO", logger="auto_ontology.semantic.compile"),
+    ):
+        for p in patches:
+            p.start()
+        semantic_compile.digest_supplements.side_effect = RuntimeError("model down")
+        try:
+            assert semantic_compile._run_semantic_compilation("dbx") == 1
+        finally:
+            for p in patches:
+                p.stop()
+
+    assert "Supplement digest failed" in caplog.text
+    assert "finished successfully" in caplog.text
+    assert "0 Supplement(s) digested" in caplog.text
+
+
+def test_stale_supplements_are_removed_first_with_the_digest_off(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        semantic_compile,
+        "is_flag_enabled",
+        lambda key: key != "supplement_digest_enabled",
+    )
+    events: list[str] = []
+    semantic_compile.remove_stale_supplements.side_effect = lambda db: events.append(
+        f"stale {db}"
+    )
+    patches = _stub_stages(events)
+    with patch.object(semantic_compile, "is_cancelled", return_value=False):
+        for p in patches:
+            p.start()
+        try:
+            semantic_compile._run_semantic_compilation("dbx")
+        finally:
+            for p in patches:
+                p.stop()
+
+    assert "digest" not in events
+    assert events[:2] == ["stale dbx", "tables"]
+
+
+def test_a_failed_stale_removal_does_not_stop_the_compile(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    semantic_compile.remove_stale_supplements.side_effect = RuntimeError("db down")
+    events: list[str] = []
+    patches = _stub_stages(events)
+    with patch.object(semantic_compile, "is_cancelled", return_value=False):
+        for p in patches:
+            p.start()
+        try:
+            semantic_compile._run_semantic_compilation("dbx")
+        finally:
+            for p in patches:
+                p.stop()
+
+    assert "tables" in events
 
 
 def test_fallback_report_runs_after_unmatched_fk_can_create_a_term(
@@ -110,6 +259,7 @@ _STAGE_FLAGS = {
     "history": {"sql_attributes_from_history_enabled"},
     "bridge": {"bridge_tables_enabled"},
     "describe": {"description_generation_enabled"},
+    "digest": {"supplement_digest_enabled"},
 }
 
 
@@ -118,6 +268,8 @@ def _run_with_flags(
 ) -> dict[str, MagicMock]:
     """Run a compilation with only the *enabled* flags on; report stage calls."""
     stages = {name: MagicMock(return_value=0) for name in _STAGE_FLAGS}
+    stages["digest"] = MagicMock(return_value=SupplementDigestCounts())
+    monkeypatch.setattr(semantic_compile, "digest_supplements", stages["digest"])
     monkeypatch.setattr(semantic_compile, "is_flag_enabled", lambda key: key in enabled)
     with (
         patch.object(semantic_compile, "load_domain_summary", return_value=MagicMock()),

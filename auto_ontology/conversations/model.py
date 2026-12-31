@@ -110,6 +110,20 @@ def _role_of(
     return None
 
 
+def _text_of(content: Any) -> str:
+    """The text of a message, whose ``content`` is a string or a list of parts.
+
+    OpenAI and Anthropic messages may hold typed parts. Only the ones with text
+    were said: an image or a tool call is skipped, like a tool message.
+    """
+    if not isinstance(content, list):
+        return str(content or "")
+    texts = [
+        part.get("text") if isinstance(part, Mapping) else part for part in content
+    ]
+    return _RUN_SEPARATOR.join(t for t in texts if t and isinstance(t, str))
+
+
 def turns_from_messages(
     messages: Iterable[Mapping[str, Any]],
     *,
@@ -168,7 +182,7 @@ def turns_from_messages(
         role = _role_of(message, user_roles, assistant_roles)
         if role is None:
             continue
-        content = _METADATA_MARKERS.sub(" ", str(message.get("content") or ""))
+        content = _METADATA_MARKERS.sub(" ", _text_of(message.get("content")))
 
         if role == "user":
             # A user message after an answer closes the previous turn.

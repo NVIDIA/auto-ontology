@@ -331,6 +331,7 @@ Auto Ontology supports these data sources:
 - ClickHouse
 - Trino
 - Google BigQuery
+- Amazon Athena
 - Apache Kyuubi
 - HeavyDB
 - Microsoft Fabric (Warehouse or Lakehouse SQL endpoint; optional install)
@@ -341,9 +342,45 @@ Add connections under **Settings → Connections**, or list them in
 `CONNECTION_STRINGS`. See [docs/connections.md](./docs/connections.md) for
 URL schemes, scoping, and credential storage.
 
+### Documents and conversations
+
+Admins upload files under **Settings → File Management** or with
+`POST /api/documents`. Auto Ontology accepts docx, pptx, pdf, html, txt, md, and
+json. A file that holds a chat transcript as JSON becomes a conversation; any
+other file becomes a document. Documents are searchable with
+`GET /api/documents/search`, and each result names its page, slide, section, or
+JSON path. The chat agent does not answer from documents yet.
+
+Check a chat export before you upload it, because documents are shared:
+
+- **Refused:** a ChatGPT, Claude, or ShareGPT export or a Gemini API chat saved as
+  JSON, or a transcript with a broken message.
+- **Becomes a shared document:** a chat in another format, one saved as plain text,
+  or one with no known role name. The known names are user, human, customer,
+  assistant, ai, bot, model, and agent.
+
+Who can use each source:
+
+| Source                             | Who can use it                                                                                     |
+| ---------------------------------- | -------------------------------------------------------------------------------------------------- |
+| Data (connected databases)         | Everyone who uses chat. With per-user Databricks sign-in, each user sees what their account allows |
+| Slack channels                     | Only members of the channel who use the app                                                        |
+| Conversations (uploads, app chats) | Only the person who uploaded the transcript or had the chat                                        |
+| Documents                          | Admins, through search. Planned for everyone once chat answers from documents                      |
+
+Documents are shared, not private to the uploader, and their text is not checked
+for personal data. Upload only what every user may read.
+
+Conversation memory is off by default. Turn on **Conversation Memory** under
+**Settings → Configurations** to let chat use uploaded transcripts, **Learn from
+App Chats** to add app chats, and **Learn from Slack Channels** to add
+[Slack](./docs/slack/README.md). See
+[Uploaded files](./docs/architecture.md#uploaded-files) for how files are
+processed.
+
 ### Models
 
-Auto Ontology uses four model roles. With an `nvapi-` key, each defaults to an
+Auto Ontology uses five model roles. With an `nvapi-` key, each defaults to an
 NVIDIA NIM on [build.nvidia.com](https://build.nvidia.com):
 
 | Role            | Default model                           | What it does                                                                                                             |
@@ -352,15 +389,22 @@ NVIDIA NIM on [build.nvidia.com](https://build.nvidia.com):
 | `NON_REASONING` | `nvidia/nemotron-3.5-lightning-30b-a3b` | Rewrites follow-up questions, plans charts, writes PQL for predictions, and runs the quick steps of interactive analysis |
 | `EMBED`         | `nvidia/nemotron-3.5-embed-1b`          | Indexes tables, columns, terms, and SQL attributes in pgvector, and matches each question to them                        |
 | `RERANK`        | `nvidia/nemotron-3.5-rerank-8b`         | Picks the term that owns each bridge-table SQL attribute during compilation; not used to answer questions                |
+| `PARSE`         | `nvidia/nemotron-3.5-parse`             | Reads the pages of uploaded pdf files and the pictures inside docx and pptx files                                        |
 
 To use self-hosted NIM or any OpenAI-compatible endpoint, set
 `<ROLE>_ENDPOINT`, `<ROLE>_API_KEY`, and `<ROLE>_MODEL`. Any field you leave
 unset falls back to `DEFAULT_MODELS_<FIELD>`, so the simplest setup fills in
 `DEFAULT_MODELS_*` and overrides only what differs; `*_API_KEY` also falls back
-to the legacy `NVIDIA_API_KEY`. Use models
-that support structured output, and keep the embedding model the same for
-ingestion and queries. [`.env.example`](./.env.example) documents every
-variable.
+to the legacy `NVIDIA_API_KEY`. `PARSE` shares only the key; see
+[Page reader](./docs/architecture.md#page-reader). Use models that support
+structured output, and keep the embedding model the same for ingestion and
+queries. [`.env.example`](./.env.example) documents every variable.
+
+An [OpenRouter](https://openrouter.ai) key (`sk-or-v1-...`) defaults the roles
+to OpenRouter instead: `anthropic/claude-opus-5.6` for `REASONING`,
+`anthropic/claude-sonnet-5.6` for `NON_REASONING`, and the same Nemotron embed
+and rerank models. `PARSE` has no OpenRouter default, so set its own key and
+endpoint to read pdf files.
 
 ### Predictions
 

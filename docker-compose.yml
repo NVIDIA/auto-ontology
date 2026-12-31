@@ -108,6 +108,8 @@ services:
     environment:
       POSTGRES_HOST: postgres
       POSTGRES_PORT: "5432"
+      # Inside the container, whatever .env says for a service run on the host.
+      DOCUMENTS_PROCESSING_DIR: /tmp/auto-ontology-documents
       AUTH_SECRET: ${AUTH_SECRET:?set it in .env}
     depends_on:
       postgres:

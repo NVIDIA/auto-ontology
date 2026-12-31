@@ -96,9 +96,19 @@ export const MessageList = ({
 		target?.scrollIntoView({ behavior: 'smooth', block: 'start' });
 	}, [focusMessage]);
 
+	// A chat that has just been opened jumps to its end; only new content scrolls smoothly,
+	// so opening a chat does not replay a long animated scroll from the top.
+	const hasScrolledRef = useRef(false);
 	useEffect(() => {
-		bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
-	}, [messages.length, isLoading, steps, liveSql]);
+		if (messageListLoading || messages.length === 0) {
+			hasScrolledRef.current = false;
+			return;
+		}
+		bottomRef.current?.scrollIntoView({
+			behavior: hasScrolledRef.current ? 'smooth' : 'instant',
+		});
+		hasScrolledRef.current = true;
+	}, [messages.length, isLoading, steps, liveSql, messageListLoading]);
 
 	if (messageListLoading) {
 		return (

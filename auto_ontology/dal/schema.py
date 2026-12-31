@@ -62,6 +62,8 @@ from sqlalchemy import (
 )
 from sqlalchemy.dialects.postgresql import JSONB
 
+from auto_ontology.documents.model import ChunkKind
+
 
 #: The two terminal outcomes of a semantic compilation pass, for the check
 #: constraint on :data:`semantic_compilation_history` below.
@@ -309,6 +311,14 @@ catalog_column = Table(
     # does not exist. NULL means not known: a JSON column's keys, or a column
     # profiled before this existed.
     Column("sample_values_complete", Boolean, nullable=True),
+    # What the sampled values say about their meaning, as one short text
+    # (`auto_ontology.semantic.value_notes`): the column that explains a code
+    # ("codes by country — WE: France, Germany"), a frequent 'N/A' that likely
+    # marks a missing value or -1 that is likely a special code, a unit the
+    # name ends in. Evidence for the
+    # description prompts and text-to-SQL, never a meaning itself. NULL means
+    # nothing found, or a column not profiled since this existed.
+    Column("value_notes", Text, nullable=True),
     # A real Boolean. It used to hold the *strings* `information_schema`
     # reports, 'YES' and 'NO', which read back as truthy either way -- so
     # `bool(stored)` was True for every column and every export claimed the
@@ -830,6 +840,144 @@ conversation_digest = Table(
     ),
 )
 
+
+class DocumentStatus(StrEnum):
+    """Where an uploaded document is on its way to being searchable.
+
+    ``queued`` waits for a worker, which takes it through ``parsing`` and
+    ``embedding`` to ``ready``. ``failed`` keeps the row, with ``error``, so the
+    uploader can see why. ``deleting`` holds the row while its vectors are
+    cleared, and takes it from a worker still processing it.
+    """
+
+    QUEUED = "queued"
+    PARSING = "parsing"
+    EMBEDDING = "embedding"
+    READY = "ready"
+    FAILED = "failed"
+    DELETING = "deleting"
+
+
+#: One row per version of an uploaded document. A document has one current
+#: version, and at most one more beside it: an update being processed, or one
+#: that failed.
+#:
+#: Apart from ``conversation_upload`` because nothing there fits: a document has
+#: no turns, no graph and no owner. The uploaded file is not stored; its chunks
+#: are, and re-embedding reads those.
+document = Table(
+    "document",
+    METADATA,
+    _id(),
+    Column(
+        "database_id",
+        Text,
+        ForeignKey(catalog_database.c.id, ondelete="CASCADE"),
+        nullable=False,
+    ),
+    # The same for every version, where ``id`` is new for each. A citation holds
+    # this one, so it still finds the document after an update.
+    Column("document_key", Text, nullable=False, server_default=_UUID_DEFAULT),
+    # The version this one is to take over from; null on the current version.
+    # SET NULL rather than CASCADE: an update waiting on a version that is
+    # deleted becomes the current one, instead of vanishing with it.
+    Column(
+        "replaces_id",
+        Text,
+        ForeignKey("document.id", ondelete="SET NULL"),
+        nullable=True,
+    ),
+    Column("name", Text, nullable=False),
+    Column("file_name", Text, nullable=False),
+    Column("file_type", Text, nullable=False),
+    Column("size_bytes", BigInteger, nullable=False),
+    Column("sha256", Text, nullable=False),
+    Column("status", Text, nullable=False),
+    Column("error", Text, nullable=True),
+    # What read the file. The file is gone, so these say which documents an
+    # upgraded parser has not seen.
+    Column("parser", Text, nullable=True),
+    Column("parser_version", Text, nullable=True),
+    # What the vectors were made with: an update reuses them only under the
+    # same model.
+    Column("embedding_model", Text, nullable=True),
+    Column("page_count", Integer, nullable=True),
+    Column("chunk_count", Integer, nullable=True),
+    Column("chunks_reused", Integer, nullable=True),
+    Column("picture_count", Integer, nullable=True),
+    Column("pictures_read", Integer, nullable=True),
+    Column("pictures_skipped", Integer, nullable=True),
+    # A Better Auth user id, as ``conversation_upload.uploaded_by`` is.
+    Column("uploaded_by", Text, nullable=True),
+    Column(
+        "uploaded_at",
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+    ),
+    # When the attempt now holding the row took it, a worker's or a delete's.
+    # With ``id`` it is the attempt's identity: one that lost the row finds
+    # another time here and writes nothing.
+    Column("claimed_at", DateTime(timezone=True), nullable=True),
+    # Refreshed by the worker; one that stopped was left by a process that died.
+    Column("heartbeat_at", DateTime(timezone=True), nullable=True),
+    # How many times a worker took the row. A file that kills its worker is
+    # taken again by the next one, and this is what ends that.
+    Column("attempts", Integer, nullable=False, server_default=text("0")),
+    CheckConstraint(
+        "status IN ({})".format(
+            ", ".join(f"'{status.value}'" for status in DocumentStatus)
+        ),
+        name="status_value",
+    ),
+    # One update at a time. Also the index the foreign key is checked through.
+    UniqueConstraint("replaces_id"),
+    # Partial, so an update can sit beside the version it is to replace.
+    Index(
+        "uq_document_current_database_name",
+        "database_id",
+        "name",
+        unique=True,
+        postgresql_where=text("replaces_id IS NULL"),
+    ),
+    Index(
+        "uq_document_current_document_key",
+        "document_key",
+        unique=True,
+        postgresql_where=text("replaces_id IS NULL"),
+    ),
+)
+
+#: The citable spans of a document version, each with one vector under its id.
+document_chunk = Table(
+    "document_chunk",
+    METADATA,
+    _id(),
+    Column(
+        "document_id",
+        Text,
+        ForeignKey(document.c.id, ondelete="CASCADE"),
+        nullable=False,
+    ),
+    Column("ordinal", Integer, nullable=False),
+    Column("kind", Text, nullable=False),
+    Column("content", Text, nullable=False),
+    # Where it is in the source: ``Locator.to_json()``.
+    Column("locator", JSONB, nullable=False),
+    # Of the text that was embedded, not of ``content``: the same hash means
+    # the same vector, so an update can reuse it.
+    Column("content_hash", Text, nullable=False),
+    CheckConstraint(
+        "kind IN ({})".format(", ".join(f"'{kind.value}'" for kind in ChunkKind)),
+        name="kind_value",
+    ),
+    UniqueConstraint(
+        "document_id", "ordinal", name="uq_document_chunk_document_ordinal"
+    ),
+    # Not unique: a document can say the same thing twice.
+    Index("ix_document_chunk_document_content_hash", "document_id", "content_hash"),
+)
+
 # ---------------------------------------------------------------------------
 # Conversation semantic tier — one transcript's graph
 # ---------------------------------------------------------------------------
@@ -1267,6 +1415,32 @@ term__term_family = Table(
     UniqueConstraint("term_id"),
 )
 
+# A definition a Supplement gives for a table, or for one of its columns when
+# `column_id` is set. Written by the semantic compile's digest and read into
+# the prompts that describe the table's Terms and the column's attributes.
+# `prompt_id` is the Supplement's id in Prisma's ``frontend.prompts``, which
+# this schema does not own, so it carries no foreign key; a digest of the same
+# Supplement replaces its notes.
+supplement_note = Table(
+    "supplement_note",
+    METADATA,
+    _id(),
+    Column("prompt_id", Text, nullable=False),
+    Column(
+        "table_id",
+        Text,
+        ForeignKey(catalog_table.c.id, ondelete="CASCADE"),
+        nullable=False,
+    ),
+    Column(
+        "column_id",
+        Text,
+        ForeignKey(catalog_column.c.id, ondelete="CASCADE"),
+        nullable=True,
+    ),
+    Column("text", Text, nullable=False),
+)
+
 column_attribute = Table(
     "column_attribute",
     METADATA,
@@ -1434,7 +1608,9 @@ column__semantic_fk = Table(
     #                    meaning_judged (values matched by coincidence, so
     #                    the model judged names and descriptions alone) |
     #                    extension_key (the model judged the table an
-    #                    extension of the target's, and its key was demoted)
+    #                    extension of the target's, and its key was demoted) |
+    #                    supplement (a Supplement stated it, and the key holds
+    #                    the FK's values)
     #   containment      share of the FK's comparable values found in the key
     #   vector_distance  retriever distance of the chosen vector-search hit
     #   join_verified    TRUE when joining the two columns returned a row;
@@ -1450,7 +1626,7 @@ column__semantic_fk = Table(
     CheckConstraint(
         "method IS NULL OR method IN "
         "('declared', 'llm_pick', 'value_confirmed', 'value_match', "
-        "'meaning_judged', 'extension_key')",
+        "'meaning_judged', 'extension_key', 'supplement')",
         name="method_value",
     ),
 )
@@ -1476,7 +1652,8 @@ sql_attribute = Table(
     *_edited(),
     _imported_id(),
     CheckConstraint(
-        "source IS NULL OR source IN ('manual', 'sql', 'table', 'bridgeTable')",
+        "source IS NULL OR source IN "
+        "('manual', 'sql', 'table', 'bridgeTable', 'supplement')",
         name="source_value",
     ),
 )
@@ -1538,6 +1715,23 @@ sql_attribute__term = Table(
         "term_id", Text, ForeignKey(term.c.id, ondelete="CASCADE"), primary_key=True
     ),
     UniqueConstraint("attribute_id"),
+)
+
+# A SqlAttribute a Supplement's digest wrote for `database_name`. Kept apart
+# from the Supplement's `digests` record, which an edit empties and a delete
+# removes, so the digest of a new text, or of no text, can remove what the old
+# one wrote. `prompt_id` carries no foreign key, as in `supplement_note`.
+supplement_sql_attribute = Table(
+    "supplement_sql_attribute",
+    METADATA,
+    Column("prompt_id", Text, primary_key=True),
+    Column("database_name", Text, nullable=False),
+    Column(
+        "attribute_id",
+        Text,
+        ForeignKey(sql_attribute.c.id, ondelete="CASCADE"),
+        primary_key=True,
+    ),
 )
 
 # HAS_SQL: SqlAttribute -> Sql.
@@ -2183,6 +2377,14 @@ Index("ix_rule__tag_tag_id", rule__tag.c.tag_id)
 # The other side of that cascade: deleting a rule takes back every label it
 # applied, and nothing else leads with `tag_target.rule_id`.
 Index("ix_tag_target_rule_id", tag_target.c.rule_id)
+
+# A table's notes are read when its Terms are described, a Supplement's when
+# a new digest replaces them.
+Index("ix_supplement_note_table_id", supplement_note.c.table_id)
+Index("ix_supplement_note_prompt_id", supplement_note.c.prompt_id)
+Index(
+    "ix_supplement_sql_attribute_attribute_id", supplement_sql_attribute.c.attribute_id
+)
 
 # imported_id is matched alongside id during model import; non-unique.
 for _table in (

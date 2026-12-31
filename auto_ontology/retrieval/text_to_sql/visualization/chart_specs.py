@@ -124,6 +124,10 @@ def _build_kpi_spec(
     ]
     if not kpis:
         return None
+    # A lone value the model asked to show as money reads as money: the card
+    # puts the dollar sign on its short headline and on the exact figure.
+    if len(kpis) == 1 and measures and plot.y_format == "currency":
+        kpis[0]["format"] = "currency"
     if context:
         return {
             "title": plot.title or "Result",

@@ -109,7 +109,11 @@ from auto_ontology.server.chat.conversation_dal import (
 from auto_ontology.server.chat.worker import PrewarmedWorker, get_pool
 from auto_ontology.server.identity import resolve_internal_user
 from auto_ontology.utils.llm_invoke import get_llm_client, get_non_reasoning_llm_client
-from auto_ontology.server.responses import ChatCancelResponse
+from auto_ontology.server.chat.starters import as_payload, fetch_starter_questions
+from auto_ontology.server.responses import (
+    ChatCancelResponse,
+    StarterQuestionsResponse,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -772,6 +776,17 @@ async def chat_watch(conversation_id: UUID, request: Request) -> StreamingRespon
         media_type="text/event-stream",
         headers=_SSE_HEADERS,
     )
+
+
+@router.get("/chat/starter-questions", response_model=StarterQuestionsResponse)
+def chat_starter_questions() -> dict[str, Any]:
+    """Suggested first questions for the empty chat.
+
+    Built from the connected semantic layer (real measures, dates and entities
+    joined by foreign keys), one per visual: a trend, a ranking, a comparison
+    and a single total. Empty when the semantic layer has not been calculated.
+    """
+    return {"questions": as_payload(fetch_starter_questions())}
 
 
 @router.post("/chat/cancel", response_model=ChatCancelResponse)
