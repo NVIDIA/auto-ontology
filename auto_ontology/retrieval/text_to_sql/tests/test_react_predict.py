@@ -681,3 +681,54 @@ def test_predict_allows_multi_db_prediction_when_unrelated_connector_is_unavaila
     assert prediction is None
     assert "currently unavailable" in obs
     assert kumo_calls["build"] is None
+
+
+def test_predict_enriches_pql_example_tables_with_database_name_during_outage(
+    kumo_calls: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Example tables carry their database_name so loaded multi-DB predictions succeed."""
+    sales = SimpleNamespace(database_name="sales", dialect="sqlite")
+    crm = SimpleNamespace(database_name="crm", dialect="sqlite")
+    sales_table = {"id": "t1", "name": "orders", "database_name": "sales"}
+    crm_table = {"id": "t2", "name": "accounts", "database_name": "crm"}
+
+    monkeypatch.setattr(
+        rag,
+        "fetch_pql_examples",
+        lambda _retriever, _q: [
+            {"query": "PREDICT COUNT(invoices.*, 0, 30, days) = 0 FOR accounts.id = 1"}
+        ],
+    )
+    monkeypatch.setattr(
+        predict_module,
+        "fetch_table_by_name",
+        lambda name: (
+            {"id": "t_inv", "name": "invoices", "schema_name": "dbo", "pk": ["id"]}
+            if name == "invoices"
+            else None
+        ),
+    )
+    monkeypatch.setattr(
+        predict_module,
+        "fetch_tables_by_ids",
+        lambda ids: (
+            [{"id": "t_inv", "database_name": "sales"}] if ids == ["t_inv"] else []
+        ),
+    )
+
+    ctx = ToolContext(
+        connectors=[sales, crm],
+        question="Which accounts will churn next month?",
+        database_name=None,
+        database_chosen=False,
+        unavailable_connectors=["hr"],
+        seen_tables={"t1": sales_table, "t2": crm_table},
+    )
+
+    obs, prediction = predict(ctx)
+    assert obs == "Prediction complete."
+    assert prediction == Prediction(PREDICTED, database=None)
+    example_table = next(
+        t for t in kumo_calls["build"]["tables"] if t["name"] == "invoices"
+    )
+    assert example_table["database_name"] == "sales"

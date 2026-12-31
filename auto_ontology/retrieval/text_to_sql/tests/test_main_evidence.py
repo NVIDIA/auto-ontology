@@ -330,3 +330,15 @@ def test_build_state_drops_carried_default_target_db_during_partial_outage(
             unavailable_connectors=["hr"],
             path_state={"target_db": "hr", "target_db_chosen": True},
         )
+
+    # Information-only turns read only the catalog and do not need a live connector.
+    info_only = _state_with(
+        main_module,
+        connectors=[sales],
+        calculation=False,
+        information=True,
+        unavailable_connectors=["hr"],
+        path_state={"target_db": "hr", "target_db_chosen": True},
+    )
+    assert info_only["path_state"]["target_db"] == "hr"
+    assert info_only["path_state"]["target_db_chosen"] is True

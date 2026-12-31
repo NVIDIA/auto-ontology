@@ -22,7 +22,7 @@ import pandas as pd
 
 from auto_ontology.catalog.constants import Labels
 from auto_ontology.connectors.registry import ConnectorSnapshot
-from auto_ontology.dal.datasources import fetch_table_by_name
+from auto_ontology.dal.datasources import fetch_table_by_name, fetch_tables_by_ids
 from auto_ontology.retrieval.text_to_sql.react import config
 from auto_ontology.retrieval.text_to_sql.react.context import ToolContext
 from auto_ontology.retrieval.text_to_sql.react.run_sql import (
@@ -69,23 +69,44 @@ def _with_example_tables(
         referenced |= _pql_tables(example.get("query") or "")
 
     enriched = list(tables)
+    added: list[dict[str, Any]] = []
     for name in sorted(referenced):
         if name.upper() in existing:
             continue
         row = fetch_table_by_name(name)
         if not row or not row.get("name"):
             continue
-        enriched.append(
-            {
-                "id": row.get("id"),
-                "name": row.get("name"),
-                "schema_name": row.get("schema_name") or "",
-                "description": row.get("description") or "",
-                "pk": row.get("pk"),
-                "label": Labels.TABLE,
-            }
-        )
+        entry: dict[str, Any] = {
+            "id": row.get("id"),
+            "name": row.get("name"),
+            "schema_name": row.get("schema_name") or "",
+            "description": row.get("description") or "",
+            "pk": row.get("pk"),
+            "label": Labels.TABLE,
+        }
+        if row.get("database_name"):
+            entry["database_name"] = str(row["database_name"])
+        added.append(entry)
         existing.add(name.upper())
+
+    missing_db_ids = [
+        str(entry["id"])
+        for entry in added
+        if not entry.get("database_name") and entry.get("id")
+    ]
+    if missing_db_ids:
+        db_by_id = {
+            str(meta["id"]): str(meta["database_name"])
+            for meta in fetch_tables_by_ids(missing_db_ids)
+            if meta.get("id") and meta.get("database_name")
+        }
+        for entry in added:
+            if not entry.get("database_name"):
+                database_name = db_by_id.get(str(entry.get("id") or ""))
+                if database_name:
+                    entry["database_name"] = database_name
+
+    enriched.extend(added)
     return enriched
 
 

@@ -79,6 +79,8 @@ def _resolve_target_database(
     target_db: str,
     connectors: list,
     unavailable_connectors: list[str],
+    *,
+    allow_unavailable: bool = False,
 ) -> str:
     """Resolve *target_db* against the snapshot before canonicalizing it."""
     snapshot = ConnectorSnapshot(tuple(connectors), tuple(unavailable_connectors))
@@ -86,6 +88,12 @@ def _resolve_target_database(
     if matched is not None:
         return str(matched.database_name)
     if snapshot.unavailable(target_db):
+        if allow_unavailable:
+            requested = target_db.strip()
+            for pending in unavailable_connectors:
+                if pending.strip().casefold() == requested.casefold():
+                    return pending.strip()
+            return requested
         raise ValueError(f"Database {target_db.strip()!r} is currently unavailable.")
     return resolve_target_database_name(target_db, connectors)
 
@@ -137,6 +145,7 @@ def _build_state(payload: AgentRequest) -> AgentState:
         and sources["conversation"]
         and not (sources["calculation"] or sources["information"])
     )
+    allow_unavailable_target = not sources["calculation"]
     prior_target_db = initial_path_state.get("target_db")
     prior_target_db_chosen = bool(
         initial_path_state.get("target_db_chosen", bool(prior_target_db))
@@ -150,7 +159,10 @@ def _build_state(payload: AgentRequest) -> AgentState:
             initial_path_state["target_db"] = target_db.strip()
         else:
             initial_path_state["target_db"] = _resolve_target_database(
-                target_db, connectors, unavailable_connectors
+                target_db,
+                connectors,
+                unavailable_connectors,
+                allow_unavailable=allow_unavailable_target,
             )
     elif unavailable_connectors and not prior_target_db_chosen:
         # Never carry a single-connector default from an earlier turn into a
@@ -163,7 +175,10 @@ def _build_state(payload: AgentRequest) -> AgentState:
             initial_path_state["target_db"] = str(prior_target_db).strip()
         else:
             initial_path_state["target_db"] = _resolve_target_database(
-                str(prior_target_db), connectors, unavailable_connectors
+                str(prior_target_db),
+                connectors,
+                unavailable_connectors,
+                allow_unavailable=allow_unavailable_target,
             )
     elif len(connectors) == 1 and not unavailable_connectors:
         initial_path_state["target_db_chosen"] = False
