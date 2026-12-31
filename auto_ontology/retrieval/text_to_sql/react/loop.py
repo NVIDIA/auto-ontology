@@ -52,6 +52,7 @@ from auto_ontology.retrieval.text_to_sql.react import (
     config,
     evidence_conflict,
     fanout,
+    output_columns,
     precision,
     prompts,
     replayable,
@@ -232,12 +233,22 @@ def submit(
     db_response = held_back_result(ctx, connector, check.statement)
     if db_response is None:
         db_response = _last_run_response(ctx, sql, connector)
+        if db_response is None and (cached := ctx.output_column_count_result):
+            cached_sql, cached_connector, cached_response = cached
+            if cached_sql == sql and cached_connector is connector:
+                db_response = cached_response
         if db_response is None:
             graded = ctx.submit_sql is not None
             if graded or not _can_run_queries(ctx):
                 # Running it would be refused, and a refusal is not a wrong query.
                 # A caller that grades runs the query itself and reports its
                 # error; running it here first would be paid for twice.
+                if config.output_column_count_check_enabled() and (
+                    refusal := output_columns.rejection(
+                        ctx, output_columns.explicit_projection_count(check.statement)
+                    )
+                ):
+                    return refusal, None
                 unrun = QueryResponse(result=[], sliced=False)
                 snapshot = replayable.was_sent_back(ctx, check.statement)
                 ctx.evidence_conflicts_applied = evidence_conflict.applied_conflicts(
@@ -273,6 +284,9 @@ def submit(
         ctx, connector, check.statement, db_response, resubmit
     ):
         return rejection, None
+    if refusal := output_columns.rejection(ctx, db_response.column_count):
+        ctx.output_column_count_result = (sql, connector, db_response)
+        return refusal, None
     response = (response or "").strip()
     ctx.evidence_conflicts_applied = evidence_conflict.applied_conflicts(
         ctx, check.statement
@@ -558,6 +572,9 @@ def _start_follow_up(ctx: ToolContext, question: str) -> None:
     ctx.question = question
     ctx.requirements = None
     ctx.requirements_checked.clear()
+    ctx.requested_output_columns = None
+    ctx.output_column_count_refused = False
+    ctx.output_column_count_result = None
     ctx.evidence_conflicts = None
     ctx.evidence_denominator_refused.clear()
     ctx.evidence_population_refused.clear()

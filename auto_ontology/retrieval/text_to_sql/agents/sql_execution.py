@@ -24,6 +24,7 @@ class QueryResponse:
         sliced: bool,
         error: Optional[str] = None,
         statement: Optional[str] = None,
+        column_count: int | None = None,
     ):
         self.result = result
         self.sliced = sliced
@@ -32,6 +33,8 @@ class QueryResponse:
         # ``_sanitize_sql_for_dialect``. Classifying ``error`` means stripping
         # the statement the driver echoed, so it has to be this text.
         self.statement = statement
+        # The frame has these columns even when no rows were returned.
+        self.column_count = column_count
 
 
 def _is_word_char(char: str) -> bool:
@@ -212,4 +215,5 @@ def response_for_frame(
         sliced=False,
         error=None,
         statement=executed_sql,
+        column_count=len(df.columns),
     )

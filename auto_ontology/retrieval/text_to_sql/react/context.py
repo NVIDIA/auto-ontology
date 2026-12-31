@@ -22,6 +22,7 @@ from auto_ontology.retrieval.conversation.cutoff import RecordedCutoff
 from auto_ontology.retrieval.evidence import Citations, Reference
 
 if TYPE_CHECKING:
+    from auto_ontology.retrieval.text_to_sql.agents.sql_execution import QueryResponse
     from auto_ontology.retrieval.text_to_sql.react.loop import Submission
 
 
@@ -177,6 +178,12 @@ class ToolContext:
     submission (``None`` until then); ``requirements_checked`` holds the queries
     ``submit`` held back once for missing one of them.
 
+    ``requested_output_columns`` caches the explicit output list separately
+    (``()`` means it could not be determined). ``output_column_count_refused``
+    bounds that format check to one rejection per question.
+    ``output_column_count_result`` keeps the rejected SQL, connector and result
+    if the query ran, so resubmitting it does not run it again.
+
     ``evidence_conflicts`` is where the question and the supplied evidence
     cannot both hold, read once on the first SQL submission (``None`` until
     then); ``evidence_denominator_refused`` holds the indexes of the
@@ -306,6 +313,9 @@ class ToolContext:
     last_run: SqlRun | None = None
     requirements: list[Any] | None = None
     requirements_checked: set[str] = field(default_factory=set)
+    requested_output_columns: tuple[str, ...] | None = None
+    output_column_count_refused: bool = False
+    output_column_count_result: tuple[str, SQLDatabase, QueryResponse] | None = None
     evidence_conflicts: list[Any] | None = None
     evidence_denominator_refused: set[int] = field(default_factory=set)
     evidence_population_refused: set[int] = field(default_factory=set)

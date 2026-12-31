@@ -262,6 +262,11 @@ def requirements_check_enabled() -> bool:
     return value in _TRUTHY
 
 
+def output_column_count_check_enabled() -> bool:
+    """Whether to give the model one chance to fix an explicit column-count mismatch."""
+    return _bool_env("TEXT_TO_SQL_REACT_OUTPUT_COLUMN_COUNT_CHECK", False)
+
+
 def evidence_conflict_check_enabled() -> bool:
     """Whether ``submit`` checks the query against conflicts between the
     question and the supplied evidence.

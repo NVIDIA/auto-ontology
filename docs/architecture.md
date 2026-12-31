@@ -280,8 +280,8 @@ that its figures may not cover every row.
 Each answer logs one `answer_synthesis outcome=...` line at INFO (`synthesized`,
 `synthesized_after_retry`, `retry_failed_fallback`, `model_failed_fallback`,
 `incomplete_result_draft_kept`, `not_run`, `disabled`, `no_structured_output`),
-so the share of each path can be counted. There's no separate intent classifier, SQL judge, or repair
-model: the reasoning model reads each tool result and decides what to do next,
+so the share of each path can be counted. The reasoning model reads each tool
+result and decides what to do next without a separate SQL judge or repair model,
 and the deterministic checks in `run_sql` and `submit` reject unknown names and
 failing queries.
 
@@ -298,6 +298,17 @@ table found nothing for (`SELECT NULL AS total` after a probe returned no
 rows): it reads no table, so it can't be recomputed when the data changes. It
 comes back once; submitted again, or on the last answer attempt, it is accepted
 and the answer says it is an observation of the current data.
+
+`TEXT_TO_SQL_REACT_OUTPUT_COLUMN_COUNT_CHECK=true` optionally gives AO one
+chance per question to repair an output-column count mismatch. The extraction
+model reads only the question and returns the explicit output phrases; an
+ambiguous list or failed extraction leaves the submission unchanged. AO
+counts the database result's columns, including for `SELECT *` and empty
+results. Resubmitting the same SQL on the same connection after this check
+reuses the result. When a query is not run, only a simple `SELECT` with explicit
+projections is checked; no extra database query is issued. The check does not
+judge column order or values, and does not hold back the last answer attempt.
+It is off by default.
 
 Questions about the data itself (which tables or columns exist, what a term
 means, how tables connect, how a measure is defined) are answered without SQL:
