@@ -312,17 +312,21 @@ _THE_DATA = re.compile(r"\b(?:database|data|tables?|rows?|records?)\b", re.IGNOR
 
 def _without_quoted(
     prose: str, documents: Sequence[tuple[str, str]]
-) -> tuple[str, set[float]]:
-    """*prose* without the numbers it gives as those of the cited *documents*, and them.
+) -> tuple[str, str]:
+    """*prose* without the numbers it gives as those of the cited *documents*.
 
-    Each document is its file name and text. A number one of them states counts as
-    given for it in a clause that names a document, or elsewhere in a sentence
-    that does unless that clause speaks of the data: "the database holds 1,000
-    films, as the review says" still has its 1,000 checked against the rows.
+    Each document is its file name and text. A number one of them states is given
+    as the document's in a sentence that names a document, unless its own clause
+    speaks of the data first: "the document's 1,000 films differ from the data"
+    quotes the document, while "the database holds 1,000 films, as the review
+    says" and "... per the review" claim it of the data, so it is still checked.
+
+    The second text also leaves out what a document states where the sentences
+    after one that names it go on without naming it, in any clause that does not
+    speak of the data: "it also sets a fee of $1.25".
     """
-    given: set[float] = set()
     if not documents:
-        return prose, given
+        return prose, prose
     stated = {n for name, text in documents for n in _stated(f"{name}\n{text}")}
 
     def names_one(text: str) -> bool:
@@ -331,20 +335,22 @@ def _without_quoted(
         )
 
     def drop(match: re.Match[str]) -> str:
-        quoted = _stated(match.group(0)) & stated
-        given.update(quoted)
-        return " " if quoted else match.group(0)
+        before = match.string[: match.start()]
+        if _THE_DATA.search(before) and not names_one(before):
+            return match.group(0)
+        return " " if _stated(match.group(0)) & stated else match.group(0)
 
-    kept = []
+    kept, kept_after = [], []
+    named_before = False
     for sentence in _SENTENCE_END.split(prose):
-        if not names_one(sentence):
-            kept.append(sentence)
-            continue
+        named = names_one(sentence)
         for clause in _CLAUSE_START.split(sentence):
-            if names_one(clause) or not _THE_DATA.search(clause):
-                clause = _NUMBER.sub(drop, clause)
-            kept.append(clause)
-    return "\n".join(kept), given
+            without = _NUMBER.sub(drop, clause)
+            goes_on = named_before and not _THE_DATA.search(clause)
+            kept.append(without if named else clause)
+            kept_after.append(without if named or goes_on else clause)
+        named_before = named_before or named
+    return "\n".join(kept), "\n".join(kept_after)
 
 
 def _checked(prose: str, question: str, sql: str) -> list[Quantity]:
@@ -382,7 +388,7 @@ def contradicted_numbers(
     name and text of each passage the response cites: a number it gives as one of
     theirs is not one the rows should hold.
     """
-    prose, quoted = _without_quoted(_prose(response), documents)
+    prose, prose_after = _without_quoted(_prose(response), documents)
     checked = _checked(prose, question, sql)
     if not checked:
         return []
@@ -393,10 +399,8 @@ def contradicted_numbers(
         stale = [n for q in numbers_in(_prose(unverified)) for n, _ in q.readings]
         leaked = [
             q
-            for q in checked
+            for q in _checked(prose_after, question, sql)
             if any(_near(q, n, 0) for n in stale)
-            # Given as a document's once, it is that figure when it comes up again.
-            and not any(n in quoted for n, _ in q.readings)
             # Exact here: 640 is not backed by a 634 in the rows, although the
             # 1% that forgives rounding elsewhere would say so.
             and not _supported(q, cells, derived, 0)
