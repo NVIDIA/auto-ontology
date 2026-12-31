@@ -22,6 +22,7 @@ from auto_ontology.dal.attributes import SemanticFkEvidence
 from auto_ontology.semantic import pipeline, semantic_fk, unmatched_fks
 from auto_ontology.semantic.models import ProcessTableResult
 from auto_ontology.semantic.pipeline import TableCompilationError
+from auto_ontology.semantic.supplements import SupplementDigestCounts
 
 _STAGES = (
     "resolve_term_families",
@@ -44,6 +45,11 @@ def stages(monkeypatch: pytest.MonkeyPatch) -> dict[str, MagicMock]:
     mocks["suggest_sql_attributes"] = MagicMock(return_value=0)
     monkeypatch.setattr(
         suggester, "suggest_sql_attributes", mocks["suggest_sql_attributes"]
+    )
+    monkeypatch.setattr(
+        compile_mod,
+        "digest_supplements",
+        MagicMock(return_value=SupplementDigestCounts()),
     )
     monkeypatch.setattr(compile_mod, "load_domain_summary", lambda db: None)
     monkeypatch.setattr(compile_mod, "build_semantic_embedder", MagicMock())
@@ -214,3 +220,35 @@ def test_a_cancelled_pass_with_failures_still_raises(
         compile_mod.run_semantic_compilation("wwi")
 
     assert stages["resolve_semantic_fks"].call_count == 0
+
+
+def test_fk_columns_the_budget_refused_are_not_attached(
+    monkeypatch: pytest.MonkeyPatch, stages: dict[str, MagicMock]
+) -> None:
+    monkeypatch.setattr(compile_mod, "compile_semantic_layer", lambda *_a, **_k: 1)
+
+    def resolve(_db: str, *, deferred_column_ids: set[str], **_k: Any) -> int:
+        deferred_column_ids.add("late")
+        return 0
+
+    monkeypatch.setattr(compile_mod, "resolve_semantic_fks", resolve)
+    monkeypatch.setattr(
+        compile_mod,
+        "attach_unmatched_fk_columns",
+        unmatched_fks.attach_unmatched_fk_columns,
+    )
+    rows = [
+        {"id": "late", "name": "customer_id", "table_id": "t"},
+        {"id": "refuted", "name": "type", "table_id": "t"},
+    ]
+    monkeypatch.setattr(
+        unmatched_fks, "find_unlinked_fk_columns", lambda *_a, **_k: rows
+    )
+    monkeypatch.setattr(unmatched_fks, "is_flag_enabled", lambda _key: False)
+    attach = MagicMock(return_value=1)
+    monkeypatch.setattr(unmatched_fks, "_attach_table", attach)
+
+    compile_mod.run_semantic_compilation("wwi")
+
+    (call,) = attach.call_args_list
+    assert call.args[:2] == ("t", {"type"})

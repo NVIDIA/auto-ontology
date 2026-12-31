@@ -169,6 +169,36 @@ _ORACLE_DIALECT_RULES = (
 )
 
 
+# Redshift came from Postgres 8.0 and kept little of what Postgres added since,
+# so the model's Postgres habits fail at execution, and two of them return wrong
+# numbers rather than an error: AVG over an integer column and INT / INT both
+# truncate. Each line below was checked against a live Redshift cluster.
+_REDSHIFT_DIALECT_RULES = (
+    "**Amazon Redshift-specific (STRICT — these OVERRIDE the generic rules above)**\n"
+    "- AVG() over an INTEGER/BIGINT column and INT / INT both truncate to an "
+    "integer. Cast first, to a DECIMAL wide enough for the input and the result: "
+    "`AVG(CAST(qty AS DECIMAL(23,4)))`, `CAST(a AS DECIMAL(23,4)) / b` (23,4 "
+    "holds every BIGINT).\n"
+    "- No `FILTER (WHERE ...)`: move the condition into a CASE inside the same "
+    "aggregate and keep its argument: `SUM(CASE WHEN cond THEN amount END)`, "
+    "`AVG(CASE WHEN cond THEN x END)`, `COUNT(CASE WHEN cond THEN 1 END)` for "
+    "`COUNT(*) FILTER (WHERE cond)`.\n"
+    "- No `DISTINCT ON`: pick one row per group with "
+    "`ROW_NUMBER() OVER (PARTITION BY ... ORDER BY ...)` in a subquery and keep `= 1`.\n"
+    "- No STRING_AGG or ARRAY_AGG: use `LISTAGG(col, ',') WITHIN GROUP (ORDER BY ...)`.\n"
+    "- No make_interval() or AGE(). Use `DATEADD(day, -7, GETDATE())`, "
+    "`DATEDIFF(day, start_col, end_col)`, `interval '24 hours'`, DATE_TRUNC and "
+    "EXTRACT.\n"
+    "- There is no JSON or JSONB type and no `->` / `->>`. A JSON string is read "
+    "with `JSON_EXTRACT_PATH_TEXT(col, 'a', 'b')`; a SUPER column with dot paths "
+    "(`col.a.b`).\n"
+    "- generate_series() and array literals work only without a table; never join "
+    "them to a table.\n"
+    "- `x AS alias` can be reused later in the same SELECT, WHERE and GROUP BY "
+    "(lateral column aliases), but repeating the expression is always safe.\n\n"
+)
+
+
 def format_dialect_rules(dialect: str | None) -> str:
     """Return dialect-specific SQL rules for the ``dialect_rules`` prompt slot.
 
@@ -179,7 +209,8 @@ def format_dialect_rules(dialect: str | None) -> str:
     division-cast rule lifted, since its casts round results. T-SQL (Microsoft
     Fabric) needs TOP instead of LIMIT and casts against integer truncation.
     Oracle needs its row-limiting and aliasing syntax, which the generic rules
-    get wrong.
+    get wrong. Redshift rejects most of what Postgres added after 8.0 and
+    truncates integer AVG and division.
     Returns '' for other dialects.
     """
     normalized = (dialect or "").strip().lower()
@@ -195,6 +226,8 @@ def format_dialect_rules(dialect: str | None) -> str:
         return _TSQL_DIALECT_RULES
     if normalized == "oracle":
         return _ORACLE_DIALECT_RULES
+    if normalized == "redshift":
+        return _REDSHIFT_DIALECT_RULES
     return ""
 
 

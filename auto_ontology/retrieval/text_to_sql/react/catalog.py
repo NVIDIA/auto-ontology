@@ -69,12 +69,14 @@ from auto_ontology.dal.datasources import (
     fetch_tables_by_ids,
 )
 from auto_ontology.dal.search import fetch_global_search, search_tokens
+from auto_ontology.dal.supplements import fetch_notes_for_tables
 from auto_ontology.dal.terms import fetch_semantic_coverage, fetch_term_table_pairs
 from auto_ontology.infra.feature_flags import is_flag_enabled
 from auto_ontology.retrieval.data_access.candidates import _get_candidates_information
 from auto_ontology.retrieval.text_to_sql.react import config, jsonb_render
 from auto_ontology.retrieval.text_to_sql.react.context import ToolContext
 from auto_ontology.retrieval.text_to_sql.react.siblings import sibling_lines
+from auto_ontology.semantic.supplement_notes import with_notes
 from auto_ontology.utils.column_types import is_string_type
 from auto_ontology.utils.sql_identifiers import quoted_identifier
 from auto_ontology.utils.retriever import (
@@ -467,6 +469,23 @@ def _with_own_descriptions(table: dict) -> dict:
     return {**table, "columns": columns}
 
 
+def _with_notes(table: dict, notes: list[dict]) -> dict:
+    """*table* with its and its columns' Supplement notes, as ``supplement_notes``."""
+
+    def of(column: dict) -> list[dict]:
+        if column.get("id"):
+            return [n for n in notes if str(n.get("column_id")) == str(column["id"])]
+        return [n for n in notes if n.get("column_name") == column.get("name")]
+
+    return {
+        **table,
+        "supplement_notes": [n for n in notes if not n.get("column_id")],
+        "columns": [
+            {**c, "supplement_notes": of(c)} for c in table.get("columns") or []
+        ],
+    }
+
+
 def _holds_no_value(column: dict) -> bool:
     """Whether profiling proved *column* NULL in every row (``sample_values`` of ``[]``)."""
     return column.get("sample_values") == []
@@ -696,11 +715,15 @@ def _column_line(
         details.append(samples)
     if column.get("format"):
         details.append(f"format: {column['format']}")
+    if column.get("value_notes"):
+        details.append(
+            f"notes: {_clip(column['value_notes'], config.max_description_chars())}"
+        )
     if column.get("semantic_fk"):
         details.append(f"references {column['semantic_fk']}")
     if details:
         parts.append(" — " + "; ".join(details))
-    line = "".join(parts)
+    line = with_notes("".join(parts), column.get("supplement_notes") or [], "    ")
     if json_keys is None:
         return line
     keys = jsonb_render.key_lines(
@@ -789,7 +812,8 @@ def _table_block(
         )
     columns, hidden = _shown_columns(table, matched)
     lowered = {m.lower() for m in matched}
-    lines = [header] + [_column_line(c, key_marks, lowered, partition) for c in columns]
+    lines = [with_notes(header, table.get("supplement_notes") or [], "  ")]
+    lines += [_column_line(c, key_marks, lowered, partition) for c in columns]
     lines += _composite_key_lines(table, dialect)
     if hidden:
         lines.append(
@@ -816,15 +840,26 @@ def _short_table_block(table: dict, matched: set[str], *, dialect: str = "") -> 
     lowered = {m.lower() for m in matched}
     columns = list(table.get("columns") or [])
     partition = _partition_lowered(table)
-    kept = [
-        c
-        for c in columns
-        if str(c.get("name") or "").lower() in lowered
-        or str(c.get("name")) in keys
-        or str(c.get("name") or "").lower() in partition
-        or c.get("semantic_fk")
+
+    def priority(column: dict) -> int:
+        name = str(column.get("name") or "")
+        if name.lower() in lowered:
+            return 0
+        if name in keys or name.lower() in partition:
+            return 1
+        return 2 if column.get("semantic_fk") else 3
+
+    cap = config.max_columns_per_table()
+    # Priority picks which columns survive the cap; they still print in table
+    # order, as the full block does.
+    ranked = sorted((c for c in columns if priority(c) < 3), key=priority)
+    chosen = {id(c) for c in ranked[:cap]}
+    kept = [c for c in columns if id(c) in chosen]
+    lines = [
+        with_notes(
+            header + " (shortened to fit)", table.get("supplement_notes") or [], "  "
+        )
     ]
-    lines = [header + " (shortened to fit)"]
     for column in kept:
         line = _column_head(column, key_marks)
         if str(column.get("name") or "").lower() in lowered:
@@ -1178,6 +1213,11 @@ def retrieve(ctx: ToolContext, query: str, kinds: list[str] | None = None) -> st
     for key in fetch_composite_foreign_keys(list(fetched)) if fetched else []:
         if (owner := fetched.get(str(key["table_id"]))) is not None:
             owner.setdefault("composite_fks", []).append(key)
+    for table_id, notes in (
+        fetch_notes_for_tables(list(fetched)) if fetched else {}
+    ).items():
+        if str(table_id) in fetched:
+            fetched[str(table_id)] = _with_notes(fetched[str(table_id)], notes)
     if ctx.value_anchors_shown:
         fetched = {tid: _without_sample_values(t) for tid, t in fetched.items()}
     found = [

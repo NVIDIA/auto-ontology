@@ -622,17 +622,6 @@ body {
 	gap: 0.75rem;
 }
 
-/* Y-axis label: 12px, right of the title, sitting on the title's baseline row. */
-.result-chart-yunit {
-	min-width: 0;
-	overflow: hidden;
-	font-size: 0.75rem;
-	line-height: 1.5rem;
-	color: var(--result-chart-muted);
-	text-overflow: ellipsis;
-	white-space: nowrap;
-}
-
 /* The action beside the title keeps its own width. */
 .result-chart-head > :not(.result-chart-heading) {
 	flex-shrink: 0;
@@ -713,14 +702,26 @@ body {
 	stroke-width: 1.75;
 }
 
+/* The point under the pointer: a dot in the series colour ringed in the card's surface colour,
+   so it reads as a circle on the line. Hidden until hovered. */
 .result-chart-dot {
-	stroke: none;
+	stroke: var(--color-surface-default, #fff);
+	stroke-width: 2;
 	r: 6;
 	opacity: 0;
+	transition: opacity 80ms;
 }
 
 .result-chart-dot:hover {
 	opacity: 1;
+}
+
+/* The span being drag-selected to zoom into. */
+.result-chart-selection {
+	fill: var(--color-action);
+	fill-opacity: 0.15;
+	stroke: var(--color-action);
+	stroke-dasharray: 4 3;
 }
 
 .result-chart-tick,
@@ -842,8 +843,8 @@ body {
 }
 
 .result-chart--kpi-only .result-chart-kpi:first-child {
-	border-color: var(--color-action-selected);
-	background: var(--color-action-light-hover);
+	border-color: var(--color-action);
+	background: var(--color-action-selected);
 }
 
 .result-chart--kpi-only .result-chart-kpi-k {
@@ -852,12 +853,21 @@ body {
 	text-transform: none;
 }
 
-/* Every line of a single-value card is heading colour (the label included). */
-.result-chart--kpi-only .result-chart-kpi-k,
-.result-chart--kpi-only .result-chart-kpi-s,
+/* The title and the name of the thing are heading colour; the label and the exact value under
+   the number are quiet secondary text. */
 .result-chart--kpi-only .result-chart-kpi-lead,
 .result-chart--kpi-only .result-chart-title {
 	color: var(--color-heading);
+}
+
+.result-chart--kpi-only .result-chart-kpi-k,
+.result-chart--kpi-only .result-chart-kpi-s {
+	font-size: 0.875rem;
+	line-height: 1.25rem;
+	font-weight: 400;
+	color: var(--color-body);
+	/* The model writes these in lower case ("revenue", "all 12 versions"): show them as titles. */
+	text-transform: capitalize;
 }
 
 /* The name of the thing the number belongs to: first row of a stacked tile. */
@@ -869,7 +879,7 @@ body {
 }
 
 .result-chart--kpi-only .result-chart-kpi-v {
-	font-size: 1.75rem;
+	font-size: 2rem;
 	line-height: 2rem;
 	color: var(--color-heading);
 }

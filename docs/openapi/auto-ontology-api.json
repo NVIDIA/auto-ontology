@@ -2341,437 +2341,6 @@
         "x-auto-ontology-proxied": true
       }
     },
-    "/api/conversation-uploads": {
-      "get": {
-        "description": "conversationUploadsApi.list — one page of the uploaded files and their status\n(admin only), searched, filtered and ordered by the backend; the query string\ngoes down as it came. The uploaders come back resolved to names: the File\nManagement page is the only reader, and it shows who uploaded each file. App\nchats' memory is not listed.",
-        "operationId": "get_api_conversation_uploads",
-        "parameters": [
-          {
-            "description": "Case-insensitive substring filter on the file name.",
-            "in": "query",
-            "name": "query",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "description": "Case-insensitive substring filter on the file name.",
-              "title": "Query"
-            }
-          },
-          {
-            "description": "Comma-separated file types, as the extension in upper case (``CSV``), or ``none`` for a name without one: only files of any of them.",
-            "in": "query",
-            "name": "file_types",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "description": "Comma-separated file types, as the extension in upper case (``CSV``), or ``none`` for a name without one: only files of any of them.",
-              "title": "File Types"
-            }
-          },
-          {
-            "description": "Comma-separated states, of ``ingesting``, ``ingest_stalled``, ``ingested``, ``building``, ``ready``, ``build_failed``, ``ingest_failed``, ``deleting``, ``delete_failed``: only files in any of them.",
-            "in": "query",
-            "name": "states",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "description": "Comma-separated states, of ``ingesting``, ``ingest_stalled``, ``ingested``, ``building``, ``ready``, ``build_failed``, ``ingest_failed``, ``deleting``, ``delete_failed``: only files in any of them.",
-              "title": "States"
-            }
-          },
-          {
-            "description": "What to order the files by. ``name`` leaves the extension out, ``status`` follows the order a file moves through its states, and ``uploaded_by`` orders by the uploader's account name. Ties fall back to the newest upload.",
-            "in": "query",
-            "name": "sort_by",
-            "required": false,
-            "schema": {
-              "default": "uploaded_at",
-              "description": "What to order the files by. ``name`` leaves the extension out, ``status`` follows the order a file moves through its states, and ``uploaded_by`` orders by the uploader's account name. Ties fall back to the newest upload.",
-              "enum": [
-                "name",
-                "type",
-                "status",
-                "size",
-                "uploaded_by",
-                "uploaded_at"
-              ],
-              "title": "Sort By",
-              "type": "string"
-            }
-          },
-          {
-            "description": "Reverse the order.",
-            "in": "query",
-            "name": "descending",
-            "required": false,
-            "schema": {
-              "default": true,
-              "description": "Reverse the order.",
-              "title": "Descending",
-              "type": "boolean"
-            }
-          },
-          {
-            "description": "Rows to skip before the page starts.",
-            "in": "query",
-            "name": "skip",
-            "required": false,
-            "schema": {
-              "default": 0,
-              "description": "Rows to skip before the page starts.",
-              "minimum": 0,
-              "title": "Skip",
-              "type": "integer"
-            }
-          },
-          {
-            "description": "Page size, at most 100. Omit to return every matching row in one response.",
-            "in": "query",
-            "name": "limit",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "maximum": 100,
-                  "minimum": 1,
-                  "type": "integer"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "description": "Page size, at most 100. Omit to return every matching row in one response.",
-              "title": "Limit"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ConversationUploadPageResponse"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "401": {
-            "description": "No authenticated caller could be resolved"
-          },
-          "403": {
-            "description": "The caller lacks the required permission"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          }
-        },
-        "summary": "List Conversation Uploads",
-        "tags": ["conversation-uploads"],
-        "security": [
-          {
-            "ApiToken": []
-          }
-        ],
-        "x-auto-ontology-source": "frontend/app/api/conversation-uploads/route.ts",
-        "x-auto-ontology-permissions": {
-          "conversationUpload": ["read"]
-        },
-        "x-auto-ontology-proxied": true
-      },
-      "post": {
-        "description": "conversationUploadsApi.upload — upload one conversation file into a memory\nscope (admin only): it writes memory that every chat on the scope reads. The\nidentity goes down so the backend records the uploader.",
-        "operationId": "post_api_conversation_uploads",
-        "parameters": [
-          {
-            "description": "Replace the conversation if the scope already has it.",
-            "in": "query",
-            "name": "replace",
-            "required": false,
-            "schema": {
-              "default": false,
-              "description": "Replace the conversation if the scope already has it.",
-              "title": "Replace",
-              "type": "boolean"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "multipart/form-data": {
-              "schema": {
-                "$ref": "#/components/schemas/Body_upload_conversation_api_conversation_uploads_post"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "201": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/DataResponse_ConversationUpload_"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "401": {
-            "description": "No user named: the upload becomes its uploader's memory, so it must come through the app, which names the signed-in user"
-          },
-          "403": {
-            "description": "The caller lacks the required permission"
-          },
-          "409": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ConversationUploadConflict"
-                }
-              }
-            },
-            "description": "The conversation exists and replace was not set, it is another user's, it is still being ingested, built or deleted, it was replaced, deleted or reset while this upload ingested, or the file is in several scopes and none was named; ``code`` says which"
-          },
-          "413": {
-            "description": "The file is larger than the upload limit"
-          },
-          "422": {
-            "description": "The file is not a readable transcript"
-          },
-          "502": {
-            "description": "Ingesting failed. The upload is normally not kept; one that could not be cleared stays listed as ``failed``, to delete"
-          }
-        },
-        "summary": "Upload Conversation",
-        "tags": ["conversation-uploads"],
-        "security": [
-          {
-            "ApiToken": []
-          }
-        ],
-        "x-auto-ontology-source": "frontend/app/api/conversation-uploads/route.ts",
-        "x-auto-ontology-permissions": {
-          "conversationUpload": ["manage"]
-        },
-        "x-auto-ontology-proxied": true
-      }
-    },
-    "/api/conversation-uploads/{upload_id}": {
-      "delete": {
-        "description": "conversationUploadsApi.delete — remove the conversation's turns, graph and\nvectors, and its scope when nothing else uses it (admin only).",
-        "operationId": "delete_api_conversation_uploads_upload_id_",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "upload_id",
-            "required": true,
-            "schema": {
-              "title": "Upload Id",
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/DataResponse_DeletedConversationUpload_"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "401": {
-            "description": "No authenticated caller could be resolved"
-          },
-          "403": {
-            "description": "The caller lacks the required permission"
-          },
-          "404": {
-            "description": "No such upload"
-          },
-          "409": {
-            "description": "The conversation is still being ingested, built or deleted"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          },
-          "502": {
-            "description": "Its vectors could not be cleared; the upload is kept"
-          }
-        },
-        "summary": "Delete Conversation Upload",
-        "tags": ["conversation-uploads"],
-        "security": [
-          {
-            "ApiToken": []
-          }
-        ],
-        "x-auto-ontology-source": "frontend/app/api/conversation-uploads/[upload_id]/route.ts",
-        "x-auto-ontology-permissions": {
-          "conversationUpload": ["manage"]
-        },
-        "x-auto-ontology-proxied": true
-      },
-      "get": {
-        "description": "One uploaded conversation and its status (admin only). The identity goes\ndown because an app chat's memory is visible only to its owner.",
-        "operationId": "get_api_conversation_uploads_upload_id_",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "upload_id",
-            "required": true,
-            "schema": {
-              "title": "Upload Id",
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/DataResponse_ConversationUpload_"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "401": {
-            "description": "No authenticated caller could be resolved"
-          },
-          "403": {
-            "description": "The caller lacks the required permission"
-          },
-          "404": {
-            "description": "No such upload"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          }
-        },
-        "summary": "One uploaded conversation and its status (admin only).",
-        "tags": ["conversation-uploads"],
-        "security": [
-          {
-            "ApiToken": []
-          }
-        ],
-        "x-auto-ontology-source": "frontend/app/api/conversation-uploads/[upload_id]/route.ts",
-        "x-auto-ontology-permissions": {
-          "conversationUpload": ["read"]
-        },
-        "x-auto-ontology-proxied": true
-      }
-    },
-    "/api/conversation-uploads/{upload_id}/rebuild": {
-      "post": {
-        "description": "conversationUploadsApi.rebuild — queue the conversation's graph to be built\nagain (admin only). The answer redraws the row, uploader included.",
-        "operationId": "post_api_conversation_uploads_upload_id_rebuild",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "upload_id",
-            "required": true,
-            "schema": {
-              "title": "Upload Id",
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "202": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/DataResponse_ConversationUpload_"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "401": {
-            "description": "No authenticated caller could be resolved"
-          },
-          "403": {
-            "description": "The caller lacks the required permission"
-          },
-          "404": {
-            "description": "No such upload"
-          },
-          "409": {
-            "description": "The conversation is still being processed, or has no ingested turns to build from"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          }
-        },
-        "summary": "Rebuild Conversation Graph",
-        "tags": ["conversation-uploads"],
-        "security": [
-          {
-            "ApiToken": []
-          }
-        ],
-        "x-auto-ontology-source": "frontend/app/api/conversation-uploads/[upload_id]/rebuild/route.ts",
-        "x-auto-ontology-permissions": {
-          "conversationUpload": ["manage"]
-        },
-        "x-auto-ontology-proxied": true
-      }
-    },
     "/api/conversations": {
       "get": {
         "tags": ["conversations"],
@@ -3914,16 +3483,13 @@
         ],
         "responses": {
           "204": {
-            "description": "Deleted. No body."
+            "description": "Deleted, or already gone. No body."
           },
           "401": {
             "description": "No authenticated caller could be resolved"
           },
           "403": {
             "description": "The caller lacks the required permission"
-          },
-          "500": {
-            "description": "The prompt does not exist (the Prisma error is not mapped to a 404)."
           }
         },
         "security": [
@@ -4013,11 +3579,11 @@
       "patch": {
         "tags": ["custom-prompts"],
         "summary": "Update a custom prompt's text.",
-        "description": "Update a custom prompt's text. `content` is the only writable field, and a\nbody without it leaves the prompt unchanged.",
+        "description": "Update a custom prompt's text. `content` is the only writable field, and a\nbody without it leaves the prompt unchanged. Changed content empties the\ndigests, so every database's next semantic compile digests the new text. The\nwrite applies only while the stored text is the one compared, so a save\nracing another cannot keep digests of text that is no longer there.",
         "operationId": "patch_api_custom_prompts_id_",
         "requestBody": {
           "required": true,
-          "description": "Only `content` is writable; a non-string value is ignored.",
+          "description": "Only `content` is writable; a non-string value is ignored. Changed content makes every database’s next semantic compile digest it again.",
           "content": {
             "application/json": {
               "schema": {
@@ -4070,8 +3636,39 @@
           "403": {
             "description": "The caller lacks the required permission"
           },
-          "500": {
-            "description": "The prompt does not exist (the Prisma error is not mapped to a 404)."
+          "404": {
+            "description": "No prompt with that id.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": ["error"],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Other saves kept changing the prompt between this save’s read and write.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": ["error"],
+                  "additionalProperties": false
+                }
+              }
+            }
           }
         },
         "security": [
@@ -4118,6 +3715,631 @@
         "x-auto-ontology-source": "frontend/app/api/datasources/dbs/route.ts",
         "x-auto-ontology-permissions": {
           "catalog": ["read"]
+        },
+        "x-auto-ontology-proxied": true
+      }
+    },
+    "/api/documents": {
+      "get": {
+        "description": "documentsApi.list — one page of the uploaded files, documents and\nconversations alike, and their status (admin only), searched, filtered and\nordered by the backend; the query string goes down as it came. The uploaders\ncome back resolved to names: the File Management page is the only reader, and\nit shows who uploaded each file. App chats' memory is not listed.",
+        "operationId": "get_api_documents",
+        "parameters": [
+          {
+            "description": "Case-insensitive substring filter on the file name.",
+            "in": "query",
+            "name": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Case-insensitive substring filter on the file name.",
+              "title": "Query"
+            }
+          },
+          {
+            "description": "Comma-separated kinds, of ``conversation``, ``document``: only files of any of them.",
+            "in": "query",
+            "name": "kinds",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Comma-separated kinds, of ``conversation``, ``document``: only files of any of them.",
+              "title": "Kinds"
+            }
+          },
+          {
+            "description": "Comma-separated file types, in upper case (``PDF``), or ``none`` for a transcript whose name has no extension: only files of any of them.",
+            "in": "query",
+            "name": "file_types",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Comma-separated file types, in upper case (``PDF``), or ``none`` for a transcript whose name has no extension: only files of any of them.",
+              "title": "File Types"
+            }
+          },
+          {
+            "description": "Comma-separated states, of ``queued``, ``ingesting``, ``ingest_stalled``, ``parsing``, ``embedding``, ``ingested``, ``building``, ``ready``, ``build_failed``, ``ingest_failed``, ``failed``, ``deleting``, ``delete_failed``: only files in any of them.",
+            "in": "query",
+            "name": "states",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Comma-separated states, of ``queued``, ``ingesting``, ``ingest_stalled``, ``parsing``, ``embedding``, ``ingested``, ``building``, ``ready``, ``build_failed``, ``ingest_failed``, ``failed``, ``deleting``, ``delete_failed``: only files in any of them.",
+              "title": "States"
+            }
+          },
+          {
+            "description": "What to order the files by. ``name`` leaves the extension out, ``status`` follows the order a file moves through its states, and ``uploaded_by`` orders by the uploader's account name. Ties fall back to the newest upload.",
+            "in": "query",
+            "name": "sort_by",
+            "required": false,
+            "schema": {
+              "default": "uploaded_at",
+              "description": "What to order the files by. ``name`` leaves the extension out, ``status`` follows the order a file moves through its states, and ``uploaded_by`` orders by the uploader's account name. Ties fall back to the newest upload.",
+              "enum": [
+                "name",
+                "type",
+                "status",
+                "size",
+                "uploaded_by",
+                "uploaded_at"
+              ],
+              "title": "Sort By",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Reverse the order.",
+            "in": "query",
+            "name": "descending",
+            "required": false,
+            "schema": {
+              "default": true,
+              "description": "Reverse the order.",
+              "title": "Descending",
+              "type": "boolean"
+            }
+          },
+          {
+            "description": "Rows to skip before the page starts.",
+            "in": "query",
+            "name": "skip",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "description": "Rows to skip before the page starts.",
+              "minimum": 0,
+              "title": "Skip",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Page size, at most 100. Omit to return every matching row in one response.",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maximum": 100,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Page size, at most 100. Omit to return every matching row in one response.",
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UploadedFilePageResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "description": "No authenticated caller could be resolved"
+          },
+          "403": {
+            "description": "The caller lacks the required permission"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Documents",
+        "tags": ["documents"],
+        "security": [
+          {
+            "ApiToken": []
+          }
+        ],
+        "x-auto-ontology-source": "frontend/app/api/documents/route.ts",
+        "x-auto-ontology-permissions": {
+          "conversationUpload": ["read"]
+        },
+        "x-auto-ontology-proxied": true
+      },
+      "post": {
+        "description": "documentsApi.upload — upload one file (admin only): a document\neveryone can search, or a conversation transcript. The\nidentity goes down so the backend records the uploader. The file is streamed\nthrough, which also needs this path left out of the matcher in proxy.ts.",
+        "operationId": "post_api_documents",
+        "parameters": [
+          {
+            "description": "Replace the file if it is already uploaded. The same file is then read again, by the parsers as they are set up now.",
+            "in": "query",
+            "name": "replace",
+            "required": false,
+            "schema": {
+              "default": false,
+              "description": "Replace the file if it is already uploaded. The same file is then read again, by the parsers as they are set up now.",
+              "title": "Replace",
+              "type": "boolean"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_upload_document_api_documents_post"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DataResponse_UploadedFile_"
+                }
+              }
+            },
+            "description": "The document was already made from this very file, and replace was not set: nothing was queued"
+          },
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DataResponse_UploadedFile_"
+                }
+              }
+            },
+            "description": "A chat transcript, ingested"
+          },
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DataResponse_UploadedFile_"
+                }
+              }
+            },
+            "description": "A document, queued for processing"
+          },
+          "401": {
+            "description": "No user named: a transcript becomes its uploader's memory, so an upload must come through the app, which names the signed-in user"
+          },
+          "403": {
+            "description": "The caller lacks the required permission"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UploadConflict"
+                }
+              }
+            },
+            "description": "The file exists and replace was not set, it is still being processed or deleted, or, for a transcript, it is another user's, it was replaced, deleted or reset while this upload ingested, or its uploader has several copies of it; ``code`` says which"
+          },
+          "413": {
+            "description": "The file is larger than the limit for its kind"
+          },
+          "422": {
+            "description": "The file is of a type that is not read, is broken, or has too many pages, or conversation_id was given for a document"
+          },
+          "502": {
+            "description": "Ingesting a transcript failed. It is normally not kept; one that could not be cleared stays listed as ``failed``, to delete"
+          },
+          "503": {
+            "description": "The ingestion service could not take the document"
+          }
+        },
+        "summary": "Upload Document",
+        "tags": ["documents"],
+        "security": [
+          {
+            "ApiToken": []
+          }
+        ],
+        "x-auto-ontology-source": "frontend/app/api/documents/route.ts",
+        "x-auto-ontology-permissions": {
+          "conversationUpload": ["manage"]
+        },
+        "x-auto-ontology-proxied": true
+      }
+    },
+    "/api/documents/{file_id}": {
+      "delete": {
+        "description": "documentsApi.delete — remove a document with its text and vectors, or a\nconversation with its turns, graph and vectors (admin only).",
+        "operationId": "delete_api_documents_file_id_",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "file_id",
+            "required": true,
+            "schema": {
+              "title": "File Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DataResponse_DeletedFile_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "description": "No authenticated caller could be resolved"
+          },
+          "403": {
+            "description": "The caller lacks the required permission"
+          },
+          "404": {
+            "description": "No such upload"
+          },
+          "409": {
+            "description": "A transcript that is still being ingested, built or deleted, or a document that is being deleted already"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "502": {
+            "description": "Its vectors could not be cleared; the file is kept"
+          }
+        },
+        "summary": "Delete Document",
+        "tags": ["documents"],
+        "security": [
+          {
+            "ApiToken": []
+          }
+        ],
+        "x-auto-ontology-source": "frontend/app/api/documents/[file_id]/route.ts",
+        "x-auto-ontology-permissions": {
+          "conversationUpload": ["manage"]
+        },
+        "x-auto-ontology-proxied": true
+      },
+      "get": {
+        "description": "One uploaded file and its status (admin only). The identity goes down because\nan app chat's memory is visible only to its owner.",
+        "operationId": "get_api_documents_file_id_",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "file_id",
+            "required": true,
+            "schema": {
+              "title": "File Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DataResponse_UploadedFile_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "description": "No authenticated caller could be resolved"
+          },
+          "403": {
+            "description": "The caller lacks the required permission"
+          },
+          "404": {
+            "description": "No such upload"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "One uploaded file and its status (admin only).",
+        "tags": ["documents"],
+        "security": [
+          {
+            "ApiToken": []
+          }
+        ],
+        "x-auto-ontology-source": "frontend/app/api/documents/[file_id]/route.ts",
+        "x-auto-ontology-permissions": {
+          "conversationUpload": ["read"]
+        },
+        "x-auto-ontology-proxied": true
+      }
+    },
+    "/api/documents/{file_id}/chunks": {
+      "get": {
+        "description": "The passages a document was split into, in reading order, to check what was\nread from the file (admin only). For API callers; no page reads it.",
+        "operationId": "get_api_documents_file_id_chunks",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "file_id",
+            "required": true,
+            "schema": {
+              "title": "File Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Rows to skip before the page starts.",
+            "in": "query",
+            "name": "skip",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "description": "Rows to skip before the page starts.",
+              "minimum": 0,
+              "title": "Skip",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Page size, at most 100. Omit to return every matching row in one response.",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maximum": 100,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Page size, at most 100. Omit to return every matching row in one response.",
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PagedListResponse_DocumentChunk_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "description": "No authenticated caller could be resolved"
+          },
+          "403": {
+            "description": "The caller lacks the required permission"
+          },
+          "404": {
+            "description": "No such upload"
+          },
+          "422": {
+            "description": "The file is a transcript, which has no chunks"
+          }
+        },
+        "summary": "List Document Chunks",
+        "tags": ["documents"],
+        "security": [
+          {
+            "ApiToken": []
+          }
+        ],
+        "x-auto-ontology-source": "frontend/app/api/documents/[file_id]/chunks/route.ts",
+        "x-auto-ontology-permissions": {
+          "conversationUpload": ["read"]
+        },
+        "x-auto-ontology-proxied": true
+      }
+    },
+    "/api/documents/{file_id}/rebuild": {
+      "post": {
+        "description": "documentsApi.rebuild — queue a conversation's graph to be built again (admin\nonly); a document has none. The answer redraws the row, uploader included.",
+        "operationId": "post_api_documents_file_id_rebuild",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "file_id",
+            "required": true,
+            "schema": {
+              "title": "File Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DataResponse_UploadedFile_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "description": "No authenticated caller could be resolved"
+          },
+          "403": {
+            "description": "The caller lacks the required permission"
+          },
+          "404": {
+            "description": "No such upload"
+          },
+          "409": {
+            "description": "The conversation is still being processed, or has no ingested turns to build from"
+          },
+          "422": {
+            "description": "The file is a document, which has no graph"
+          }
+        },
+        "summary": "Rebuild Conversation Graph",
+        "tags": ["documents"],
+        "security": [
+          {
+            "ApiToken": []
+          }
+        ],
+        "x-auto-ontology-source": "frontend/app/api/documents/[file_id]/rebuild/route.ts",
+        "x-auto-ontology-permissions": {
+          "conversationUpload": ["manage"]
+        },
+        "x-auto-ontology-proxied": true
+      }
+    },
+    "/api/documents/search": {
+      "get": {
+        "description": "The passages of the uploaded documents closest to a query, to check what an\nupload made searchable (admin only). For API callers; no page reads it.",
+        "operationId": "get_api_documents_search",
+        "parameters": [
+          {
+            "description": "What to look for.",
+            "in": "query",
+            "name": "query",
+            "required": true,
+            "schema": {
+              "description": "What to look for.",
+              "minLength": 1,
+              "title": "Query",
+              "type": "string"
+            }
+          },
+          {
+            "description": "How many passages to return.",
+            "in": "query",
+            "name": "k",
+            "required": false,
+            "schema": {
+              "default": 10,
+              "description": "How many passages to return.",
+              "maximum": 50,
+              "minimum": 1,
+              "title": "K",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DocumentSearchResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "description": "No authenticated caller could be resolved"
+          },
+          "403": {
+            "description": "The caller lacks the required permission"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Search Documents",
+        "tags": ["documents"],
+        "security": [
+          {
+            "ApiToken": []
+          }
+        ],
+        "x-auto-ontology-source": "frontend/app/api/documents/search/route.ts",
+        "x-auto-ontology-permissions": {
+          "conversationUpload": ["read"]
         },
         "x-auto-ontology-proxied": true
       }
@@ -9832,7 +10054,7 @@
         "title": "Body_import_model_api_model_import_post",
         "type": "object"
       },
-      "Body_upload_conversation_api_conversation_uploads_post": {
+      "Body_upload_document_api_documents_post": {
         "properties": {
           "conversation_id": {
             "anyOf": [
@@ -9843,20 +10065,8 @@
                 "type": "null"
               }
             ],
-            "description": "The transcript's id in its scope. Defaults to the file's name, suffixed past any other user's transcript of that name.",
+            "description": "For a transcript only: its id. Defaults to the file's name, suffixed past any other user's transcript of that name.",
             "title": "Conversation Id"
-          },
-          "database_name": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "Scope to write the turns under: an existing database to attach to, or a new name. Defaults to the file's name.",
-            "title": "Database Name"
           },
           "file": {
             "contentMediaType": "application/octet-stream",
@@ -9865,7 +10075,7 @@
           }
         },
         "required": ["file"],
-        "title": "Body_upload_conversation_api_conversation_uploads_post",
+        "title": "Body_upload_document_api_documents_post",
         "type": "object"
       },
       "ChatCancelResponse": {
@@ -10758,31 +10968,12 @@
         "title": "ConnectionTestResponse",
         "type": "object"
       },
-      "ConversationUpload": {
+      "ConversationDetails": {
         "additionalProperties": true,
-        "description": "A transcript uploaded through the app, and how far it has got.\n\n``database_name`` is the memory scope the turns were written under: the\ndatabase chat searches them from. ``status`` is one of ``ingesting``,\n``ingested``, ``building``, ``ready`` or ``failed``; ``ingested`` already\nmeans turn search answers from it, and ``error`` says why a ``failed`` one\nstopped. ``uploaded_by`` is the uploader's user id from the gateway header,\nnull when the request carried none. ``origin`` is ``upload`` for a file, or\n``app`` for a chat from the app remembered by the ingestion service.",
+        "description": "What only an uploaded transcript has.\n\n``origin`` is ``upload`` for a file, or ``app`` for a chat from the app\nremembered by the ingestion service.",
         "properties": {
           "conversation_id": {
             "title": "Conversation Id",
-            "type": "string"
-          },
-          "database_name": {
-            "title": "Database Name",
-            "type": "string"
-          },
-          "error": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Error"
-          },
-          "file_name": {
-            "title": "File Name",
             "type": "string"
           },
           "graph_built_at": {
@@ -10797,122 +10988,17 @@
             ],
             "title": "Graph Built At"
           },
-          "id": {
-            "title": "Id",
-            "type": "string"
-          },
           "origin": {
-            "default": "upload",
             "title": "Origin",
-            "type": "string"
-          },
-          "size_bytes": {
-            "title": "Size Bytes",
-            "type": "integer"
-          },
-          "status": {
-            "title": "Status",
             "type": "string"
           },
           "turns": {
             "title": "Turns",
             "type": "integer"
-          },
-          "uploaded_at": {
-            "format": "date-time",
-            "title": "Uploaded At",
-            "type": "string"
-          },
-          "uploaded_by": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Uploaded By"
           }
         },
-        "required": [
-          "id",
-          "database_name",
-          "conversation_id",
-          "file_name",
-          "size_bytes",
-          "turns",
-          "status",
-          "uploaded_at"
-        ],
-        "title": "ConversationUpload",
-        "type": "object"
-      },
-      "ConversationUploadConflict": {
-        "additionalProperties": true,
-        "description": "Why an upload was refused with 409.\n\n``code`` is for a caller deciding what to offer: only ``exists`` is one that\nuploading again with ``replace=true`` gets past. ``in_progress`` passes once\nthe ingest, build or delete ends, and ``lost`` means the upload was replaced,\ndeleted or reset while it ingested. ``owned`` means the requested\n``conversation_id`` is another user's transcript, which no one else may\nreplace; another id gets past it. ``ambiguous`` means no scope was named\nand the uploader has this file in several; naming one, or deleting the\ncopies not wanted, gets past it.",
-        "properties": {
-          "code": {
-            "enum": ["exists", "in_progress", "lost", "owned", "ambiguous"],
-            "title": "Code",
-            "type": "string"
-          },
-          "detail": {
-            "title": "Detail",
-            "type": "string"
-          }
-        },
-        "required": ["detail", "code"],
-        "title": "ConversationUploadConflict",
-        "type": "object"
-      },
-      "ConversationUploadPageResponse": {
-        "additionalProperties": true,
-        "description": "A page of uploaded files, and what the page needs about all of them.\n\n``file_types`` and ``states`` are the values present among every uploaded\nfile whatever the filters, for the filters to offer; ``processing`` counts\nthe files still on their way somewhere, for the page to know whether to\nlook again.",
-        "properties": {
-          "count": {
-            "title": "Count",
-            "type": "integer"
-          },
-          "data": {
-            "items": {
-              "$ref": "#/components/schemas/ConversationUpload"
-            },
-            "title": "Data",
-            "type": "array"
-          },
-          "file_types": {
-            "items": {
-              "type": "string"
-            },
-            "title": "File Types",
-            "type": "array"
-          },
-          "processing": {
-            "title": "Processing",
-            "type": "integer"
-          },
-          "states": {
-            "items": {
-              "type": "string"
-            },
-            "title": "States",
-            "type": "array"
-          },
-          "total": {
-            "title": "Total",
-            "type": "integer"
-          }
-        },
-        "required": [
-          "data",
-          "count",
-          "total",
-          "file_types",
-          "states",
-          "processing"
-        ],
-        "title": "ConversationUploadPageResponse",
+        "required": ["conversation_id", "turns", "origin"],
+        "title": "ConversationDetails",
         "type": "object"
       },
       "CountFilter": {
@@ -11392,17 +11478,6 @@
         "title": "DataResponse[ColumnExplorationDetails]",
         "type": "object"
       },
-      "DataResponse_ConversationUpload_": {
-        "additionalProperties": true,
-        "properties": {
-          "data": {
-            "$ref": "#/components/schemas/ConversationUpload"
-          }
-        },
-        "required": ["data"],
-        "title": "DataResponse[ConversationUpload]",
-        "type": "object"
-      },
       "DataResponse_CustomAnalysis_": {
         "additionalProperties": true,
         "properties": {
@@ -11425,15 +11500,15 @@
         "title": "DataResponse[DataExplorationGraph]",
         "type": "object"
       },
-      "DataResponse_DeletedConversationUpload_": {
+      "DataResponse_DeletedFile_": {
         "additionalProperties": true,
         "properties": {
           "data": {
-            "$ref": "#/components/schemas/DeletedConversationUpload"
+            "$ref": "#/components/schemas/DeletedFile"
           }
         },
         "required": ["data"],
-        "title": "DataResponse[DeletedConversationUpload]",
+        "title": "DataResponse[DeletedFile]",
         "type": "object"
       },
       "DataResponse_dict_str__int__": {
@@ -11711,6 +11786,17 @@
         "title": "DataResponse[TermExplorationDetails]",
         "type": "object"
       },
+      "DataResponse_UploadedFile_": {
+        "additionalProperties": true,
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/UploadedFile"
+          }
+        },
+        "required": ["data"],
+        "title": "DataResponse[UploadedFile]",
+        "type": "object"
+      },
       "DataResponse_Zone_": {
         "additionalProperties": true,
         "properties": {
@@ -11722,25 +11808,22 @@
         "title": "DataResponse[Zone]",
         "type": "object"
       },
-      "DeletedConversationUpload": {
+      "DeletedFile": {
         "additionalProperties": true,
-        "description": "What deleting an upload removed.\n\n``scope_removed`` is true when the transcript was the last thing in a scope\ncreated for it, and the scope's database went with it.",
+        "description": "The uploaded file that was deleted.",
         "properties": {
-          "conversation_id": {
-            "title": "Conversation Id",
+          "id": {
+            "title": "Id",
             "type": "string"
           },
-          "database_name": {
-            "title": "Database Name",
+          "kind": {
+            "enum": ["conversation", "document"],
+            "title": "Kind",
             "type": "string"
-          },
-          "scope_removed": {
-            "title": "Scope Removed",
-            "type": "boolean"
           }
         },
-        "required": ["database_name", "conversation_id", "scope_removed"],
-        "title": "DeletedConversationUpload",
+        "required": ["id", "kind"],
+        "title": "DeletedFile",
         "type": "object"
       },
       "DescriptionSuggestionResponse": {
@@ -11761,6 +11844,241 @@
         },
         "required": ["data"],
         "title": "DescriptionSuggestionResponse",
+        "type": "object"
+      },
+      "DocumentChunk": {
+        "additionalProperties": true,
+        "description": "One searchable passage of a document, and where in the file it is.\n\n``locator`` has what the format offers: ``page``, ``slide``,\n``section_path`` or ``json_path``.",
+        "properties": {
+          "content": {
+            "title": "Content",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "locator": {
+            "additionalProperties": true,
+            "title": "Locator",
+            "type": "object"
+          },
+          "ordinal": {
+            "title": "Ordinal",
+            "type": "integer"
+          }
+        },
+        "required": ["id", "ordinal", "kind", "content", "locator"],
+        "title": "DocumentChunk",
+        "type": "object"
+      },
+      "DocumentDetails": {
+        "additionalProperties": true,
+        "description": "What only an uploaded document has.\n\n``document_key`` is the same for every version of a document. A row with\n``replaces_id`` is an update still on its way to replacing that version, or\none that failed to. The counts are null until the step that sets them.\n``has_update`` is whether such a row is there for this one; deleting this\none deletes both. ``pictures_skipped`` counts the pictures in an Office file that were not\nread, so their text is not searchable.",
+        "properties": {
+          "chunk_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Chunk Count"
+          },
+          "chunks_reused": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Chunks Reused"
+          },
+          "document_key": {
+            "title": "Document Key",
+            "type": "string"
+          },
+          "embedding_model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Embedding Model"
+          },
+          "has_update": {
+            "default": false,
+            "title": "Has Update",
+            "type": "boolean"
+          },
+          "page_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Page Count"
+          },
+          "parser": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parser"
+          },
+          "parser_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parser Version"
+          },
+          "picture_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Picture Count"
+          },
+          "pictures_read": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pictures Read"
+          },
+          "pictures_skipped": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pictures Skipped"
+          },
+          "replaces_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Replaces Id"
+          }
+        },
+        "required": ["document_key"],
+        "title": "DocumentDetails",
+        "type": "object"
+      },
+      "DocumentSearchHit": {
+        "additionalProperties": true,
+        "description": "A passage that matched a search, with what a citation of it needs.",
+        "properties": {
+          "content": {
+            "title": "Content",
+            "type": "string"
+          },
+          "content_hash": {
+            "title": "Content Hash",
+            "type": "string"
+          },
+          "document_id": {
+            "title": "Document Id",
+            "type": "string"
+          },
+          "document_key": {
+            "title": "Document Key",
+            "type": "string"
+          },
+          "file_name": {
+            "title": "File Name",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "locator": {
+            "additionalProperties": true,
+            "title": "Locator",
+            "type": "object"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "ordinal": {
+            "title": "Ordinal",
+            "type": "integer"
+          },
+          "score": {
+            "title": "Score",
+            "type": "number"
+          }
+        },
+        "required": [
+          "document_id",
+          "document_key",
+          "name",
+          "file_name",
+          "ordinal",
+          "label",
+          "locator",
+          "content",
+          "content_hash",
+          "score"
+        ],
+        "title": "DocumentSearchHit",
+        "type": "object"
+      },
+      "DocumentSearchResponse": {
+        "additionalProperties": true,
+        "description": "The best matches first.",
+        "properties": {
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/DocumentSearchHit"
+            },
+            "title": "Data",
+            "type": "array"
+          }
+        },
+        "required": ["data"],
+        "title": "DocumentSearchResponse",
         "type": "object"
       },
       "ExplorationEdge": {
@@ -13341,6 +13659,29 @@
         },
         "required": ["data", "count", "total"],
         "title": "PagedListResponse[CustomAnalysis]",
+        "type": "object"
+      },
+      "PagedListResponse_DocumentChunk_": {
+        "additionalProperties": true,
+        "properties": {
+          "count": {
+            "title": "Count",
+            "type": "integer"
+          },
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/DocumentChunk"
+            },
+            "title": "Data",
+            "type": "array"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": ["data", "count", "total"],
+        "title": "PagedListResponse[DocumentChunk]",
         "type": "object"
       },
       "PagedListResponse_PqlAnalysis_": {
@@ -16595,6 +16936,175 @@
         },
         "required": ["enabled"],
         "title": "UpdateSlackChannel",
+        "type": "object"
+      },
+      "UploadConflict": {
+        "additionalProperties": true,
+        "description": "Why an upload was refused with 409.\n\n``code`` is for a caller deciding what to offer: only ``exists`` is one that\nuploading again with ``replace=true`` gets past. ``in_progress`` passes once\nthe processing or delete under way ends. The rest are about transcripts:\n``lost`` means the upload was replaced, deleted or reset while it ingested.\n``owned`` means the requested ``conversation_id`` is another user's\ntranscript, which no one else may replace; another id gets past it.\n``ambiguous`` means the uploader has several copies of this file, from\nbefore 1.6; deleting the ones not wanted gets past it.",
+        "properties": {
+          "code": {
+            "enum": ["exists", "in_progress", "lost", "owned", "ambiguous"],
+            "title": "Code",
+            "type": "string"
+          },
+          "detail": {
+            "title": "Detail",
+            "type": "string"
+          }
+        },
+        "required": ["detail", "code"],
+        "title": "UploadConflict",
+        "type": "object"
+      },
+      "UploadedFile": {
+        "additionalProperties": true,
+        "description": "A file uploaded through the app, and how far it has got.\n\n``kind`` says which of ``conversation`` and ``document`` is set. A chat\ntranscript is a conversation: private to its uploader, and one of\n``ingesting``, ``ingested``, ``building``, ``ready``, ``failed`` or\n``deleting``; ``ingested`` already means turn search answers from it. Any\nother file is a document, shared with everyone: ``queued``, ``parsing``,\n``embedding``, ``ready``, ``failed`` or ``deleting``.\n\n``name`` is what a second upload has to match to replace this one: a transcript's\nconversation id, or a document's file name. ``error`` says why a file\nstopped. ``uploaded_by`` is the uploader's user id from the gateway header.",
+        "properties": {
+          "conversation": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ConversationDetails"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "document": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DocumentDetails"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "file_name": {
+            "title": "File Name",
+            "type": "string"
+          },
+          "file_type": {
+            "title": "File Type",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "enum": ["conversation", "document"],
+            "title": "Kind",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "size_bytes": {
+            "title": "Size Bytes",
+            "type": "integer"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "uploaded_at": {
+            "format": "date-time",
+            "title": "Uploaded At",
+            "type": "string"
+          },
+          "uploaded_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Uploaded By"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "name",
+          "file_name",
+          "file_type",
+          "size_bytes",
+          "status",
+          "uploaded_at"
+        ],
+        "title": "UploadedFile",
+        "type": "object"
+      },
+      "UploadedFilePageResponse": {
+        "additionalProperties": true,
+        "description": "A page of uploaded files, and what the page needs about all of them.\n\n``file_types`` and ``states`` are the values present among every uploaded\nfile whatever the filters, for the filters to offer; ``processing`` counts\nthe files still on their way somewhere, for the page to know whether to\nlook again. ``unavailable_types`` are the types this deployment cannot read\nas it is configured, so an upload of one is refused.",
+        "properties": {
+          "count": {
+            "title": "Count",
+            "type": "integer"
+          },
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/UploadedFile"
+            },
+            "title": "Data",
+            "type": "array"
+          },
+          "file_types": {
+            "items": {
+              "type": "string"
+            },
+            "title": "File Types",
+            "type": "array"
+          },
+          "processing": {
+            "title": "Processing",
+            "type": "integer"
+          },
+          "states": {
+            "items": {
+              "type": "string"
+            },
+            "title": "States",
+            "type": "array"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          },
+          "unavailable_types": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Unavailable Types",
+            "type": "array"
+          }
+        },
+        "required": [
+          "data",
+          "count",
+          "total",
+          "file_types",
+          "states",
+          "processing",
+          "unavailable_types"
+        ],
+        "title": "UploadedFilePageResponse",
         "type": "object"
       },
       "ValidationError": {

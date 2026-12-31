@@ -40,13 +40,11 @@ from sqlalchemy import delete, select  # noqa: E402
 from auto_ontology.dal import model_interchange as mi  # noqa: E402
 from auto_ontology.dal import schema as s  # noqa: E402
 from auto_ontology.dal.column_attribute_reviews import (  # noqa: E402
-    record_column_review,
     review_status as column_review_status,
     with_review as column_with_review,
 )
 from auto_ontology.dal.session import store, write_transaction  # noqa: E402
 from auto_ontology.server.model_interchange.schemas import (  # noqa: E402
-    AutoOntologyModelDocument,
     ModelColumnAttribute,
 )
 from auto_ontology.semantic.constants import SEMANTIC_SOURCE  # noqa: E402
@@ -513,6 +511,31 @@ def test_importing_an_export_into_an_empty_store_recreates_it(world) -> None:
         _cleanup(f"{world.prefix}-copy")
 
 
+def test_a_table_too_wide_for_one_insert_still_imports(world) -> None:
+    """A wide table's columns exceed Postgres's 65,535 bind parameters in one INSERT.
+
+    Each column row binds nine values, so 7,500 columns would need about 67,500
+    parameters in one ``INSERT ... VALUES`` statement, which psycopg refuses.
+    Spreadsheets loaded as one table per sheet reach this size in practice.
+    """
+    target = f"{world.prefix}-wide"
+    document = _reid(_document(world), target)
+    document.data_layer.databases[0].schemas[0].database_name = target
+    table = document.data_layer.databases[0].schemas[0].tables[0]
+    template = table.columns[0]
+    table.columns.extend(
+        template.model_copy(update={"id": f"{target}-c{i}", "name": f"extra_{i}"})
+        for i in range(7_500)
+    )
+
+    try:
+        summary = mi.apply_import_model(document, replace=False)
+
+        assert summary["created"]["columns"] == 3 + 7_500
+    finally:
+        _cleanup(target)
+
+
 def test_fallback_term_provenance_survives_the_round_trip(world) -> None:
     store().query_write(
         s.term.update()
@@ -593,17 +616,9 @@ def _column_review_status(attr_id: str) -> str:
 
 
 @pytest.mark.parametrize("replace", [False, True], ids=["merge", "replace"])
-def test_an_import_that_adds_an_owning_column_needs_a_new_review(
+def test_an_attribute_declared_on_a_second_column_is_refused(
     world: World, replace: bool
 ) -> None:
-    store().query_write(
-        s.column_attribute.update()
-        .where(s.column_attribute.c.id == world.attribute)
-        .values(certified=True)
-    )
-    with write_transaction():
-        record_column_review(world.attribute)
-    assert _column_review_status(world.attribute) == "current"
     document = _document(world)
     [term] = document.semantic_layer.terms
     [attribute] = term.columns_attributes
@@ -611,22 +626,21 @@ def test_an_import_that_adds_an_owning_column_needs_a_new_review(
         attribute.model_copy(update={"column_id": world.customer_ref})
     )
 
-    mi.apply_import_model(document, replace=replace)
+    with pytest.raises(mi.ModelImportValidationError, match="exactly one column"):
+        mi.apply_import_model(document, replace=replace)
 
-    owners = store().query_read(
-        select(s.column__has_attribute.c.column_id).where(
-            s.column__has_attribute.c.attribute_id == world.attribute
-        )
-    )
-    assert {row["column_id"] for row in owners} == {
-        world.order_id,
-        world.customer_ref,
-    }
-    assert _column_review_status(world.attribute) == "incompatible"
+    assert _attribute_columns(world.attribute) == {world.order_id}
 
-    with write_transaction():
-        record_column_review(world.attribute)
-    assert _column_review_status(world.attribute) == "current"
+
+def test_a_scoped_import_refuses_an_attribute_left_on_another_database(
+    world: World,
+) -> None:
+    _, other_column = _other_database_column(world)
+    _link(s.column__has_attribute, column_id=other_column, attribute_id=world.attribute)
+    document = _document(world)
+
+    with pytest.raises(mi.ModelImportValidationError, match="exactly one column"):
+        mi.apply_import_model(document, replace=True)
 
 
 def test_reimport_updates_semantic_fk_join_path_selection(world) -> None:
@@ -1738,132 +1752,6 @@ def test_moving_an_attribute_replaces_its_column_link(world: World) -> None:
     assert again["updated"]["column_attributes"] == 0
 
 
-def _shared_attribute_document(world: World) -> AutoOntologyModelDocument:
-    """The attribute linked to orders.id and orders.customer_id, declared once
-    per column, the stored source (orders.id) first and the other last."""
-    _link(
-        s.column__has_attribute,
-        column_id=world.customer_ref,
-        attribute_id=world.attribute,
-    )
-    document = _document(world)
-    declarations = document.semantic_layer.terms[0].columns_attributes
-    order = {world.order_id: 0, world.customer_ref: 1}
-    declarations.sort(key=lambda declaration: order[declaration.column_id])
-    assert [d.column_id for d in declarations] == [world.order_id, world.customer_ref]
-    return document
-
-
-def test_a_shared_attribute_keeps_every_declared_link(world: World) -> None:
-    """An unchanged export of an attribute on two columns re-imports as is:
-    neither link is dropped, and nothing counts as updated or re-embedded."""
-    from auto_ontology.server.model_interchange.embed import ImportEmbedBuffer
-
-    document = _shared_attribute_document(world)
-    buffer = ImportEmbedBuffer()
-
-    summary = mi.apply_import_model(document, replace=True, embed_buffer=buffer)
-
-    assert _attribute_columns(world.attribute) == {world.order_id, world.customer_ref}
-    stored_source = store().query_read(
-        select(s.column_attribute.c.source_column).where(
-            s.column_attribute.c.id == world.attribute
-        )
-    )[0]["source_column"]
-    assert stored_source == "id"
-    assert summary["updated"]["column_attributes"] == 0
-    assert world.attribute not in buffer.replaced_semantic_ids
-
-
-def test_every_declared_column_is_linked(world: World) -> None:
-    document = _shared_attribute_document(world)
-    store().query_write(
-        s.column__has_attribute.delete().where(
-            s.column__has_attribute.c.column_id == world.customer_ref
-        )
-    )
-
-    summary = mi.apply_import_model(document, replace=True)
-
-    assert _attribute_columns(world.attribute) == {world.order_id, world.customer_ref}
-    assert summary["updated"]["column_attributes"] == 1
-
-
-def test_a_link_the_document_drops_is_removed(world: World) -> None:
-    from auto_ontology.server.model_interchange.embed import ImportEmbedBuffer
-
-    document = _shared_attribute_document(world)
-    declarations = document.semantic_layer.terms[0].columns_attributes
-    del declarations[1]
-    buffer = ImportEmbedBuffer()
-
-    summary = mi.apply_import_model(document, replace=True, embed_buffer=buffer)
-
-    assert _attribute_columns(world.attribute) == {world.order_id}
-    assert summary["updated"]["column_attributes"] == 1
-    # The vectors follow the links, so a removed link re-embeds.
-    assert world.attribute in buffer.replaced_semantic_ids
-
-
-def test_a_scoped_import_keeps_links_to_other_databases(world: World) -> None:
-    """The document describes only its own database's columns, so a shared
-    attribute's link into another database is not the import's to remove."""
-    other_db = _add(s.catalog_database, name=f"{world.prefix}-other")
-    other_schema = _add(s.catalog_schema, database_id=other_db, name="public")
-    other_table = _add(s.catalog_table, schema_id=other_schema, name="returns")
-    other_column = _add(
-        s.catalog_column,
-        table_id=other_table,
-        name="order_id",
-        data_type="integer",
-        ordinal_position=1,
-        is_nullable=True,
-    )
-    _link(s.column__has_attribute, column_id=other_column, attribute_id=world.attribute)
-    document = _document(world)
-
-    summary = mi.apply_import_model(document, replace=True)
-
-    assert _attribute_columns(world.attribute) == {world.order_id, other_column}
-    assert summary["updated"]["column_attributes"] == 0
-
-
-def test_a_scoped_import_keeps_an_out_of_scope_attribute_source(
-    world: World,
-) -> None:
-    """A retained external link remains the shared attribute's merge identity."""
-    other_db = _add(s.catalog_database, name=f"{world.prefix}-other")
-    other_schema = _add(s.catalog_schema, database_id=other_db, name="public")
-    other_table = _add(s.catalog_table, schema_id=other_schema, name="returns")
-    other_column = _add(
-        s.catalog_column,
-        table_id=other_table,
-        name="return_id",
-        data_type="integer",
-        ordinal_position=1,
-        is_nullable=False,
-    )
-    _link(s.column__has_attribute, column_id=other_column, attribute_id=world.attribute)
-    store().query_write(
-        s.column_attribute.update()
-        .where(s.column_attribute.c.id == world.attribute)
-        .values(source_column="return_id", table_id=other_table)
-    )
-    document = _document(world)
-
-    summary = mi.apply_import_model(document, replace=True)
-
-    row = store().query_read(
-        select(
-            s.column_attribute.c.source_column,
-            s.column_attribute.c.table_id,
-        ).where(s.column_attribute.c.id == world.attribute)
-    )[0]
-    assert _attribute_columns(world.attribute) == {world.order_id, other_column}
-    assert (row["source_column"], row["table_id"]) == ("return_id", other_table)
-    assert summary["updated"]["column_attributes"] == 0
-
-
 def _other_database_column(world: World) -> tuple[str, str]:
     """A table and column in a second database, which the world's Term also
     represents. Named under the world's prefix so the fixture cleans it up."""
@@ -2053,29 +1941,6 @@ def test_a_term_moved_to_another_database_is_rebuilt_there(world: World) -> None
     assert {r["metadata"]["database_name"] for r in _queued(buffer, world.term)} == {
         f"{world.prefix}-other"
     }
-
-
-def test_a_rename_rebuilds_an_attribute_in_each_of_its_databases(world: World) -> None:
-    """One attribute with columns in two databases has a vector in each; a
-    scoped rename must rebuild both, since the flush deletes by id."""
-    from auto_ontology.server.model_interchange.embed import ImportEmbedBuffer
-
-    _, other_column = _other_database_column(world)
-    _link(s.column__has_attribute, column_id=other_column, attribute_id=world.attribute)
-    document = _document(world)
-    new_name = f"{world.prefix}-Purchase"
-    document.semantic_layer.terms[0].name = new_name
-    buffer = ImportEmbedBuffer()
-
-    mi.apply_import_model(document, replace=True, embed_buffer=buffer)
-
-    rows = _queued(buffer, world.attribute)
-    assert world.attribute in buffer.replaced_semantic_ids
-    assert {r["metadata"]["database_name"] for r in rows} == {
-        world.prefix,
-        f"{world.prefix}-other",
-    }
-    assert all(new_name in r["text"] for r in rows)
 
 
 def test_a_term_leaving_a_database_is_reembedded(world: World) -> None:

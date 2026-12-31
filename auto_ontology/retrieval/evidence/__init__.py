@@ -16,6 +16,15 @@ from auto_ontology.retrieval.evidence.reference import (
     Reader,
     Reference,
     resolve,
+    serialize_citations,
 )
 
-__all__ = ["READERS", "Citations", "Excerpt", "Reader", "Reference", "resolve"]
+__all__ = [
+    "READERS",
+    "Citations",
+    "Excerpt",
+    "Reader",
+    "Reference",
+    "resolve",
+    "serialize_citations",
+]

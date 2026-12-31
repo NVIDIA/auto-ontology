@@ -18,6 +18,7 @@ from langchain_core.messages import HumanMessage, SystemMessage
 from auto_ontology.dal.datasources import store_column_descriptions
 from auto_ontology.semantic.date_format import is_date_type
 from auto_ontology.semantic.models import ColumnAttributeSpec, ColumnDescriptionResult
+from auto_ontology.semantic.value_notes import EVIDENCE_RULES, prompt_note
 from auto_ontology.utils.catalog_reembed import refresh_catalog_embeddings
 from auto_ontology.utils.llm_invoke import (
     get_llm_client,
@@ -33,7 +34,8 @@ logger = logging.getLogger(__name__)
 _DESCRIPTION_BATCH_SIZE = 15
 _DESCRIPTION_MAX_WORKERS = 1
 
-_DESCRIPTION_SYSTEM = """\
+_DESCRIPTION_SYSTEM = (
+    """\
 You are a data analyst documenting the columns of a relational table for a \
 semantic layer. For every column you are given, write ONE concise sentence \
 describing what the column represents in business terms.
@@ -41,7 +43,14 @@ describing what the column represents in business terms.
 Rules:
 - Use the column name, data type, and sample values as evidence.
 - Keep each description to a single, factual sentence — no speculation.
+- For a column that references another table, state the role the reference \
+plays in this row ("the customer the order is shipped to"), not only what the \
+referenced entity is.
+"""
+    + EVIDENCE_RULES
+    + """
 - Return exactly one entry per column provided, using the physical column name."""
+)
 
 
 def _is_word_char(char: str) -> bool:
@@ -109,6 +118,9 @@ def _get_column_samples(
 def _describe_column_batch(
     columns: list[dict[str, Any]],
     columns_profiling_samples: dict[str, dict[str, Any]],
+    *,
+    context: str = "",
+    references: dict[str, str] | None = None,
 ) -> dict[str, str]:
     """Ask the LLM for a business description of a single batch of columns.
 
@@ -125,10 +137,14 @@ def _describe_column_batch(
                 continue
             data_type = col.get("data_type") or "unknown"
             line = f"  - {name} ({data_type})"
+            if target := (references or {}).get(name):
+                line += f" — references {target}"
             if samples := _get_column_samples(col, columns_profiling_samples):
                 line += f" — samples: {', '.join(samples)}"
+            if notes := (columns_profiling_samples.get(name) or {}).get("value_notes"):
+                line += f" — notes: {prompt_note(notes)}"
             lines.append(line)
-        return "Columns:\n" + "\n".join(lines)
+        return context + "Columns:\n" + "\n".join(lines)
 
     requested = {
         c["name"]: c.get("data_type") or "unknown" for c in columns if c.get("name")
@@ -264,9 +280,31 @@ def _request_descriptions(
     return out
 
 
+def _table_context(
+    table: dict[str, Any] | None, columns: list[dict[str, Any]], described: int
+) -> str:
+    """The table a batch of columns belongs to, for the description prompt.
+
+    The column list is added when a batch would not show every column: the
+    table has more than one batch, or more columns than are being described.
+    """
+    lines = []
+    if table and table.get("name"):
+        lines.append(f"Table: {table['name']}")
+        if description := (table.get("description") or "").strip():
+            lines.append(f"Table description: {description}")
+    names = [col["name"] for col in columns if col.get("name")]
+    if len(names) > min(described, _DESCRIPTION_BATCH_SIZE):
+        lines.append(f"All columns of the table: {', '.join(names)}")
+    return "\n".join(lines) + "\n" if lines else ""
+
+
 def _generate_column_descriptions(
     columns: list[dict[str, Any]],
     columns_profiling_samples: dict[str, dict[str, Any]] | None,
+    *,
+    context: str = "",
+    references: dict[str, str] | None = None,
 ) -> dict[str, str]:
     """Ask the LLM for a business description of each column.
 
@@ -287,12 +325,21 @@ def _generate_column_descriptions(
 
     descriptions: dict[str, str] = {}
     if len(batches) == 1:
-        return _describe_column_batch(batches[0], profiling)
+        return _describe_column_batch(
+            batches[0], profiling, context=context, references=references
+        )
 
     max_workers = min(len(batches), _DESCRIPTION_MAX_WORKERS)
     with ThreadPoolExecutor(max_workers=max_workers) as pool:
         futures = [
-            pool.submit(_describe_column_batch, batch, profiling) for batch in batches
+            pool.submit(
+                _describe_column_batch,
+                batch,
+                profiling,
+                context=context,
+                references=references,
+            )
+            for batch in batches
         ]
         for future in as_completed(futures):
             descriptions.update(future.result())
@@ -316,18 +363,31 @@ def fill_missing_column_descriptions(
     table_id: str,
     columns: list[dict[str, Any]],
     columns_profiling_samples: dict[str, dict[str, Any]] | None = None,
+    table: dict[str, Any] | None = None,
+    all_columns: list[dict[str, Any]] | None = None,
+    references: dict[str, str] | None = None,
 ) -> list[str]:
     """Give each of *columns* lacking a description a short generated one.
 
     The description is stored on the Column itself, and each written column
     dict is updated in place so the caller's prompts see it. The Column and
     Table rows of the data VDB embed that text, so they are refreshed.
+    Every batch is told *table*'s name and description and the names of
+    *all_columns* (the whole table, keys included; *columns* when not given),
+    so a column is read alongside its neighbours, not only its batch.
+    *references* maps a foreign-key column to the ``table.column`` it points
+    at, so its description can say which role the reference plays.
     Returns the names of the columns written.
     """
     undocumented = [
         col for col in columns if col.get("name") and lacks_description(col)
     ]
-    generated = _generate_column_descriptions(undocumented, columns_profiling_samples)
+    generated = _generate_column_descriptions(
+        undocumented,
+        columns_profiling_samples,
+        context=_table_context(table, all_columns or columns, len(undocumented)),
+        references=references,
+    )
     if not generated:
         return []
     written_ids = store_column_descriptions(table_id, generated)

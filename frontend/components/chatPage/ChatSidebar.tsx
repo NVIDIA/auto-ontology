@@ -366,10 +366,10 @@ export const ChatSidebar = ({
 	const selectToggle =
 		canDelete && onDeleteMany && conversations.length > 0 ? (
 			<Button
-				theme={ButtonTheme.Secondary}
+				theme={ButtonTheme.Soft}
 				size={Size.SMALL}
 				type="button"
-				// With nothing listed (a search that matches no chat) there is nothing to select.
+				// A search with no match leaves nothing to select.
 				disabled={!selecting && visibleIds.length === 0}
 				onClick={() => (selecting ? exitSelecting() : setSelecting(true))}
 			>
@@ -519,10 +519,25 @@ export const ChatSidebar = ({
 								<SkeletonRows rows={8} />
 							</div>
 						) : groups.length === 0 ? (
-							<EmptyState
-								variant={EmptyStateVariant.Inline}
-								title={query.trim() ? 'No Matching Chats' : 'No Conversations Yet'}
-							/>
+							query.trim() ? (
+								<EmptyState
+									variant={EmptyStateVariant.Borderless}
+									title="No matching chats"
+									description="Nothing matches your search."
+									action={{
+										label: 'Clear search',
+										theme: ButtonTheme.Soft,
+										size: Size.SMALL,
+										shadow: false,
+										onClick: () => setQuery(''),
+									}}
+								/>
+							) : (
+								<EmptyState
+									variant={EmptyStateVariant.Inline}
+									title="No Conversations Yet"
+								/>
+							)
 						) : (
 							<div className="flex flex-col gap-1">
 								{groups.map((group) => {

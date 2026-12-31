@@ -81,6 +81,10 @@ function parseKpi(value: unknown): ChartKpi | null {
 		if (!isKpiTone(value.tone)) return null;
 		kpi.tone = value.tone;
 	}
+	if (value.format !== undefined) {
+		if (!isValueFormat(value.format)) return null;
+		kpi.format = value.format;
+	}
 	return kpi;
 }
 

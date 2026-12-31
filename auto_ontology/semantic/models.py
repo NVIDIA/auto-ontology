@@ -19,6 +19,9 @@ class ProcessTableResult:
     attr_names: list[str] = field(default_factory=list)
     sql_attr_names: list[str] = field(default_factory=list)
     sql_attr_failed_terms: list[str] = field(default_factory=list)
+    # Columns that kept their column names because their Term follow-up call
+    # failed, skipped them, or was not made after a cancellation.
+    unlabelled_columns: list[str] = field(default_factory=list)
 
 
 class TermColumnRef(BaseModel):
@@ -81,6 +84,39 @@ class RawTableTermsResult(BaseModel):
     )
 
 
+class RawColumnAssignment(BaseModel):
+    """LLM output: one more column of a table, assigned to an existing Term."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    source_column: str = Field(
+        ...,
+        description="Physical column name — must match a candidate column.",
+    )
+    term: str = Field(
+        ...,
+        description="Name of the Term the column belongs to, exactly as listed.",
+    )
+    display_name: str = Field(
+        ...,
+        description=(
+            "User-friendly ColumnAttribute label with spaces between words "
+            "(e.g. Order Date, Total Amount)."
+        ),
+    )
+
+
+class RawColumnAssignments(BaseModel):
+    """LLM output: further columns of a table assigned to its proposed Terms."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    assignments: list[RawColumnAssignment] = Field(
+        default_factory=list,
+        description="One entry per candidate column.",
+    )
+
+
 class TermProposal(BaseModel):
     """Sanitized Term with resolved ColumnAttribute assignments."""
 
@@ -97,6 +133,10 @@ class TableTermsResult(BaseModel):
     # Why these Terms are a deterministic placeholder rather than the model's
     # proposal; ``None`` when the model produced them.
     fallback_reason: str | None = None
+    # Columns past the first batch that keep their column names because their
+    # follow-up call failed, skipped them, or was not made after a cancellation.
+    # The other assignments, and the Terms, are still the model's.
+    unlabelled_columns: list[str] = Field(default_factory=list)
 
 
 class SeedSelectionResult(BaseModel):

@@ -44,6 +44,7 @@ dependencies = [
     "pure-sasl>=0.6.2",
     "pyjks>=20.0.0",
     "trino>=0.339.0",
+    "presto-python-client>=0.8.4,<0.9",
     # The embedding client (auto_ontology/utils/embedding.py). A range, not a
     # pin: nemo-gym pins openai exactly (2.44.0 up to 0.7.0, 2.45.0 on its main),
     # and a project that installs this package next to it must resolve both.
@@ -66,8 +67,16 @@ dependencies = [
     "python-multipart>=0.0.32",
     "regex>=2026.7.19",
     "google-cloud-bigquery>=3.30.0",
+    # The Athena connector (auto_ontology/connectors/athena.py). Already
+    # installed through snowflake-connector-python; declared so an upgrade there
+    # cannot take it away.
+    "boto3>=1.35.0",
     "oracledb>=26.1.0",
+    "docling-slim[convert-core,format-html,format-office]>=2.159.2",
+    "pypdfium2>=5.16.0",
+    "pillow>=13.0.0",
     "slack-sdk>=3.53.0",
+    "scipy>=1.18.1",
 ]
 
 [project.optional-dependencies]

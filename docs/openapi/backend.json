@@ -19,7 +19,7 @@
         "title": "Body_import_model_api_model_import_post",
         "type": "object"
       },
-      "Body_upload_conversation_api_conversation_uploads_post": {
+      "Body_upload_document_api_documents_post": {
         "properties": {
           "conversation_id": {
             "anyOf": [
@@ -30,20 +30,8 @@
                 "type": "null"
               }
             ],
-            "description": "The transcript's id in its scope. Defaults to the file's name, suffixed past any other user's transcript of that name.",
+            "description": "For a transcript only: its id. Defaults to the file's name, suffixed past any other user's transcript of that name.",
             "title": "Conversation Id"
-          },
-          "database_name": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "Scope to write the turns under: an existing database to attach to, or a new name. Defaults to the file's name.",
-            "title": "Database Name"
           },
           "file": {
             "contentMediaType": "application/octet-stream",
@@ -54,7 +42,7 @@
         "required": [
           "file"
         ],
-        "title": "Body_upload_conversation_api_conversation_uploads_post",
+        "title": "Body_upload_document_api_documents_post",
         "type": "object"
       },
       "ChatCancelResponse": {
@@ -1042,31 +1030,12 @@
         "title": "ConnectionTestResponse",
         "type": "object"
       },
-      "ConversationUpload": {
+      "ConversationDetails": {
         "additionalProperties": true,
-        "description": "A transcript uploaded through the app, and how far it has got.\n\n``database_name`` is the memory scope the turns were written under: the\ndatabase chat searches them from. ``status`` is one of ``ingesting``,\n``ingested``, ``building``, ``ready`` or ``failed``; ``ingested`` already\nmeans turn search answers from it, and ``error`` says why a ``failed`` one\nstopped. ``uploaded_by`` is the uploader's user id from the gateway header,\nnull when the request carried none. ``origin`` is ``upload`` for a file, or\n``app`` for a chat from the app remembered by the ingestion service.",
+        "description": "What only an uploaded transcript has.\n\n``origin`` is ``upload`` for a file, or ``app`` for a chat from the app\nremembered by the ingestion service.",
         "properties": {
           "conversation_id": {
             "title": "Conversation Id",
-            "type": "string"
-          },
-          "database_name": {
-            "title": "Database Name",
-            "type": "string"
-          },
-          "error": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Error"
-          },
-          "file_name": {
-            "title": "File Name",
             "type": "string"
           },
           "graph_built_at": {
@@ -1081,131 +1050,21 @@
             ],
             "title": "Graph Built At"
           },
-          "id": {
-            "title": "Id",
-            "type": "string"
-          },
           "origin": {
-            "default": "upload",
             "title": "Origin",
-            "type": "string"
-          },
-          "size_bytes": {
-            "title": "Size Bytes",
-            "type": "integer"
-          },
-          "status": {
-            "title": "Status",
             "type": "string"
           },
           "turns": {
             "title": "Turns",
             "type": "integer"
-          },
-          "uploaded_at": {
-            "format": "date-time",
-            "title": "Uploaded At",
-            "type": "string"
-          },
-          "uploaded_by": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Uploaded By"
           }
         },
         "required": [
-          "id",
-          "database_name",
           "conversation_id",
-          "file_name",
-          "size_bytes",
           "turns",
-          "status",
-          "uploaded_at"
+          "origin"
         ],
-        "title": "ConversationUpload",
-        "type": "object"
-      },
-      "ConversationUploadConflict": {
-        "additionalProperties": true,
-        "description": "Why an upload was refused with 409.\n\n``code`` is for a caller deciding what to offer: only ``exists`` is one that\nuploading again with ``replace=true`` gets past. ``in_progress`` passes once\nthe ingest, build or delete ends, and ``lost`` means the upload was replaced,\ndeleted or reset while it ingested. ``owned`` means the requested\n``conversation_id`` is another user's transcript, which no one else may\nreplace; another id gets past it. ``ambiguous`` means no scope was named\nand the uploader has this file in several; naming one, or deleting the\ncopies not wanted, gets past it.",
-        "properties": {
-          "code": {
-            "enum": [
-              "exists",
-              "in_progress",
-              "lost",
-              "owned",
-              "ambiguous"
-            ],
-            "title": "Code",
-            "type": "string"
-          },
-          "detail": {
-            "title": "Detail",
-            "type": "string"
-          }
-        },
-        "required": [
-          "detail",
-          "code"
-        ],
-        "title": "ConversationUploadConflict",
-        "type": "object"
-      },
-      "ConversationUploadPageResponse": {
-        "additionalProperties": true,
-        "description": "A page of uploaded files, and what the page needs about all of them.\n\n``file_types`` and ``states`` are the values present among every uploaded\nfile whatever the filters, for the filters to offer; ``processing`` counts\nthe files still on their way somewhere, for the page to know whether to\nlook again.",
-        "properties": {
-          "count": {
-            "title": "Count",
-            "type": "integer"
-          },
-          "data": {
-            "items": {
-              "$ref": "#/components/schemas/ConversationUpload"
-            },
-            "title": "Data",
-            "type": "array"
-          },
-          "file_types": {
-            "items": {
-              "type": "string"
-            },
-            "title": "File Types",
-            "type": "array"
-          },
-          "processing": {
-            "title": "Processing",
-            "type": "integer"
-          },
-          "states": {
-            "items": {
-              "type": "string"
-            },
-            "title": "States",
-            "type": "array"
-          },
-          "total": {
-            "title": "Total",
-            "type": "integer"
-          }
-        },
-        "required": [
-          "data",
-          "count",
-          "total",
-          "file_types",
-          "states",
-          "processing"
-        ],
-        "title": "ConversationUploadPageResponse",
+        "title": "ConversationDetails",
         "type": "object"
       },
       "CountFilter": {
@@ -1613,19 +1472,6 @@
         "title": "DataResponse[ColumnExplorationDetails]",
         "type": "object"
       },
-      "DataResponse_ConversationUpload_": {
-        "additionalProperties": true,
-        "properties": {
-          "data": {
-            "$ref": "#/components/schemas/ConversationUpload"
-          }
-        },
-        "required": [
-          "data"
-        ],
-        "title": "DataResponse[ConversationUpload]",
-        "type": "object"
-      },
       "DataResponse_CustomAnalysis_": {
         "additionalProperties": true,
         "properties": {
@@ -1652,17 +1498,17 @@
         "title": "DataResponse[DataExplorationGraph]",
         "type": "object"
       },
-      "DataResponse_DeletedConversationUpload_": {
+      "DataResponse_DeletedFile_": {
         "additionalProperties": true,
         "properties": {
           "data": {
-            "$ref": "#/components/schemas/DeletedConversationUpload"
+            "$ref": "#/components/schemas/DeletedFile"
           }
         },
         "required": [
           "data"
         ],
-        "title": "DataResponse[DeletedConversationUpload]",
+        "title": "DataResponse[DeletedFile]",
         "type": "object"
       },
       "DataResponse_ExplorationLinkPath_": {
@@ -1951,6 +1797,19 @@
         "title": "DataResponse[Term]",
         "type": "object"
       },
+      "DataResponse_UploadedFile_": {
+        "additionalProperties": true,
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/UploadedFile"
+          }
+        },
+        "required": [
+          "data"
+        ],
+        "title": "DataResponse[UploadedFile]",
+        "type": "object"
+      },
       "DataResponse_Zone_": {
         "additionalProperties": true,
         "properties": {
@@ -2102,29 +1961,28 @@
         "title": "DatabaseSummary",
         "type": "object"
       },
-      "DeletedConversationUpload": {
+      "DeletedFile": {
         "additionalProperties": true,
-        "description": "What deleting an upload removed.\n\n``scope_removed`` is true when the transcript was the last thing in a scope\ncreated for it, and the scope's database went with it.",
+        "description": "The uploaded file that was deleted.",
         "properties": {
-          "conversation_id": {
-            "title": "Conversation Id",
+          "id": {
+            "title": "Id",
             "type": "string"
           },
-          "database_name": {
-            "title": "Database Name",
+          "kind": {
+            "enum": [
+              "conversation",
+              "document"
+            ],
+            "title": "Kind",
             "type": "string"
-          },
-          "scope_removed": {
-            "title": "Scope Removed",
-            "type": "boolean"
           }
         },
         "required": [
-          "database_name",
-          "conversation_id",
-          "scope_removed"
+          "id",
+          "kind"
         ],
-        "title": "DeletedConversationUpload",
+        "title": "DeletedFile",
         "type": "object"
       },
       "DescriptionSuggestionResponse": {
@@ -2147,6 +2005,251 @@
           "data"
         ],
         "title": "DescriptionSuggestionResponse",
+        "type": "object"
+      },
+      "DocumentChunk": {
+        "additionalProperties": true,
+        "description": "One searchable passage of a document, and where in the file it is.\n\n``locator`` has what the format offers: ``page``, ``slide``,\n``section_path`` or ``json_path``.",
+        "properties": {
+          "content": {
+            "title": "Content",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "locator": {
+            "additionalProperties": true,
+            "title": "Locator",
+            "type": "object"
+          },
+          "ordinal": {
+            "title": "Ordinal",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "ordinal",
+          "kind",
+          "content",
+          "locator"
+        ],
+        "title": "DocumentChunk",
+        "type": "object"
+      },
+      "DocumentDetails": {
+        "additionalProperties": true,
+        "description": "What only an uploaded document has.\n\n``document_key`` is the same for every version of a document. A row with\n``replaces_id`` is an update still on its way to replacing that version, or\none that failed to. The counts are null until the step that sets them.\n``has_update`` is whether such a row is there for this one; deleting this\none deletes both. ``pictures_skipped`` counts the pictures in an Office file that were not\nread, so their text is not searchable.",
+        "properties": {
+          "chunk_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Chunk Count"
+          },
+          "chunks_reused": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Chunks Reused"
+          },
+          "document_key": {
+            "title": "Document Key",
+            "type": "string"
+          },
+          "embedding_model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Embedding Model"
+          },
+          "has_update": {
+            "default": false,
+            "title": "Has Update",
+            "type": "boolean"
+          },
+          "page_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Page Count"
+          },
+          "parser": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parser"
+          },
+          "parser_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parser Version"
+          },
+          "picture_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Picture Count"
+          },
+          "pictures_read": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pictures Read"
+          },
+          "pictures_skipped": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pictures Skipped"
+          },
+          "replaces_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Replaces Id"
+          }
+        },
+        "required": [
+          "document_key"
+        ],
+        "title": "DocumentDetails",
+        "type": "object"
+      },
+      "DocumentSearchHit": {
+        "additionalProperties": true,
+        "description": "A passage that matched a search, with what a citation of it needs.",
+        "properties": {
+          "content": {
+            "title": "Content",
+            "type": "string"
+          },
+          "content_hash": {
+            "title": "Content Hash",
+            "type": "string"
+          },
+          "document_id": {
+            "title": "Document Id",
+            "type": "string"
+          },
+          "document_key": {
+            "title": "Document Key",
+            "type": "string"
+          },
+          "file_name": {
+            "title": "File Name",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "locator": {
+            "additionalProperties": true,
+            "title": "Locator",
+            "type": "object"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "ordinal": {
+            "title": "Ordinal",
+            "type": "integer"
+          },
+          "score": {
+            "title": "Score",
+            "type": "number"
+          }
+        },
+        "required": [
+          "document_id",
+          "document_key",
+          "name",
+          "file_name",
+          "ordinal",
+          "label",
+          "locator",
+          "content",
+          "content_hash",
+          "score"
+        ],
+        "title": "DocumentSearchHit",
+        "type": "object"
+      },
+      "DocumentSearchResponse": {
+        "additionalProperties": true,
+        "description": "The best matches first.",
+        "properties": {
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/DocumentSearchHit"
+            },
+            "title": "Data",
+            "type": "array"
+          }
+        },
+        "required": [
+          "data"
+        ],
+        "title": "DocumentSearchResponse",
         "type": "object"
       },
       "ExplorationEdge": {
@@ -3879,6 +3982,33 @@
           "total"
         ],
         "title": "PagedListResponse[CustomAnalysis]",
+        "type": "object"
+      },
+      "PagedListResponse_DocumentChunk_": {
+        "additionalProperties": true,
+        "properties": {
+          "count": {
+            "title": "Count",
+            "type": "integer"
+          },
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/DocumentChunk"
+            },
+            "title": "Data",
+            "type": "array"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "data",
+          "count",
+          "total"
+        ],
+        "title": "PagedListResponse[DocumentChunk]",
         "type": "object"
       },
       "PagedListResponse_PqlAnalysis_": {
@@ -7289,6 +7419,187 @@
         "title": "UpdateSlackChannel",
         "type": "object"
       },
+      "UploadConflict": {
+        "additionalProperties": true,
+        "description": "Why an upload was refused with 409.\n\n``code`` is for a caller deciding what to offer: only ``exists`` is one that\nuploading again with ``replace=true`` gets past. ``in_progress`` passes once\nthe processing or delete under way ends. The rest are about transcripts:\n``lost`` means the upload was replaced, deleted or reset while it ingested.\n``owned`` means the requested ``conversation_id`` is another user's\ntranscript, which no one else may replace; another id gets past it.\n``ambiguous`` means the uploader has several copies of this file, from\nbefore 1.6; deleting the ones not wanted gets past it.",
+        "properties": {
+          "code": {
+            "enum": [
+              "exists",
+              "in_progress",
+              "lost",
+              "owned",
+              "ambiguous"
+            ],
+            "title": "Code",
+            "type": "string"
+          },
+          "detail": {
+            "title": "Detail",
+            "type": "string"
+          }
+        },
+        "required": [
+          "detail",
+          "code"
+        ],
+        "title": "UploadConflict",
+        "type": "object"
+      },
+      "UploadedFile": {
+        "additionalProperties": true,
+        "description": "A file uploaded through the app, and how far it has got.\n\n``kind`` says which of ``conversation`` and ``document`` is set. A chat\ntranscript is a conversation: private to its uploader, and one of\n``ingesting``, ``ingested``, ``building``, ``ready``, ``failed`` or\n``deleting``; ``ingested`` already means turn search answers from it. Any\nother file is a document, shared with everyone: ``queued``, ``parsing``,\n``embedding``, ``ready``, ``failed`` or ``deleting``.\n\n``name`` is what a second upload has to match to replace this one: a transcript's\nconversation id, or a document's file name. ``error`` says why a file\nstopped. ``uploaded_by`` is the uploader's user id from the gateway header.",
+        "properties": {
+          "conversation": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ConversationDetails"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "document": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DocumentDetails"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "file_name": {
+            "title": "File Name",
+            "type": "string"
+          },
+          "file_type": {
+            "title": "File Type",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "conversation",
+              "document"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "size_bytes": {
+            "title": "Size Bytes",
+            "type": "integer"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "uploaded_at": {
+            "format": "date-time",
+            "title": "Uploaded At",
+            "type": "string"
+          },
+          "uploaded_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Uploaded By"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "name",
+          "file_name",
+          "file_type",
+          "size_bytes",
+          "status",
+          "uploaded_at"
+        ],
+        "title": "UploadedFile",
+        "type": "object"
+      },
+      "UploadedFilePageResponse": {
+        "additionalProperties": true,
+        "description": "A page of uploaded files, and what the page needs about all of them.\n\n``file_types`` and ``states`` are the values present among every uploaded\nfile whatever the filters, for the filters to offer; ``processing`` counts\nthe files still on their way somewhere, for the page to know whether to\nlook again. ``unavailable_types`` are the types this deployment cannot read\nas it is configured, so an upload of one is refused.",
+        "properties": {
+          "count": {
+            "title": "Count",
+            "type": "integer"
+          },
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/UploadedFile"
+            },
+            "title": "Data",
+            "type": "array"
+          },
+          "file_types": {
+            "items": {
+              "type": "string"
+            },
+            "title": "File Types",
+            "type": "array"
+          },
+          "processing": {
+            "title": "Processing",
+            "type": "integer"
+          },
+          "states": {
+            "items": {
+              "type": "string"
+            },
+            "title": "States",
+            "type": "array"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          },
+          "unavailable_types": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Unavailable Types",
+            "type": "array"
+          }
+        },
+        "required": [
+          "data",
+          "count",
+          "total",
+          "file_types",
+          "states",
+          "processing",
+          "unavailable_types"
+        ],
+        "title": "UploadedFilePageResponse",
+        "type": "object"
+      },
       "ValidationError": {
         "properties": {
           "ctx": {
@@ -7921,7 +8232,7 @@
     },
     "/api/connections": {
       "get": {
-        "description": "List every configured database connection, credential-free.\n\nCredentials \u2014 passwords, private keys and the Kyuubi truststore password \u2014\nare stripped from each connection object, so the payload is safe to render\nin the UI. ``database_name`` doubles as the connection's identity in the\nother routes here.",
+        "description": "List every configured database connection, credential-free.\n\nCredentials \u2014 passwords, private keys, session tokens and the Kyuubi\ntruststore password among them \u2014 are stripped from each connection object,\nso the payload is safe to render in the UI. ``database_name`` doubles as\nthe connection's identity in the other routes here.",
         "operationId": "list_connections_api_connections_get",
         "responses": {
           "200": {
@@ -8113,7 +8424,7 @@
         ]
       },
       "put": {
-        "description": "Rewrite a connection's settings and return it credential-free.\n\n``database`` and ``type`` are the connection's identity and cannot change \u2014\nsending different ones is a 422. Credentials left blank keep their stored\nvalue, since the UI is never given them to send back. Re-ingest is\ntriggered only when the ``schemas`` allowlist changed.\n\n404 when no connection carries that ``database_name``.",
+        "description": "Rewrite a connection's settings and return it credential-free.\n\n``database`` and ``type`` are the connection's identity and cannot change \u2014\nsending different ones is a 422. A credential left blank keeps its stored\nvalue, since the UI is never given it to send back, but only while the\nserver settings and user are unchanged; otherwise it has to be entered\nagain. A new Athena key pair drops the stored session token.\n\nRe-ingest is triggered only when what is ingested changed: the ``schemas``\nallowlist, a table filter, the Athena region, the ODBC catalog, or the\nOracle user when there is no allowlist.\n\n404 when no connection carries that ``database_name``.",
         "operationId": "update_connection_api_connections__database_name__put",
         "parameters": [
           {
@@ -8218,370 +8529,6 @@
         "summary": "Set Sso Federation",
         "tags": [
           "connections"
-        ]
-      }
-    },
-    "/api/conversation-uploads": {
-      "get": {
-        "description": "List uploaded files, newest first by default, with their status.\n\n*query*, *file_types* and *states* filter the files, *sort_by* orders them,\nand *skip*/*limit* select one page of that order; ``total`` counts every\nmatch. Omitting *limit* returns every matching file.\n\n``file_types`` and ``states`` in the response are the values present among\nevery uploaded file, whatever the filters, and ``processing`` counts the\nfiles still ingesting, building or deleting. App chats' and Slack\nchannels' memory is not listed: it is kept in step with the chats and\nchannels, not uploaded.",
-        "operationId": "list_conversation_uploads_api_conversation_uploads_get",
-        "parameters": [
-          {
-            "description": "Case-insensitive substring filter on the file name.",
-            "in": "query",
-            "name": "query",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "description": "Case-insensitive substring filter on the file name.",
-              "title": "Query"
-            }
-          },
-          {
-            "description": "Comma-separated file types, as the extension in upper case (``CSV``), or ``none`` for a name without one: only files of any of them.",
-            "in": "query",
-            "name": "file_types",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "description": "Comma-separated file types, as the extension in upper case (``CSV``), or ``none`` for a name without one: only files of any of them.",
-              "title": "File Types"
-            }
-          },
-          {
-            "description": "Comma-separated states, of ``ingesting``, ``ingest_stalled``, ``ingested``, ``building``, ``ready``, ``build_failed``, ``ingest_failed``, ``deleting``, ``delete_failed``: only files in any of them.",
-            "in": "query",
-            "name": "states",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "description": "Comma-separated states, of ``ingesting``, ``ingest_stalled``, ``ingested``, ``building``, ``ready``, ``build_failed``, ``ingest_failed``, ``deleting``, ``delete_failed``: only files in any of them.",
-              "title": "States"
-            }
-          },
-          {
-            "description": "What to order the files by. ``name`` leaves the extension out, ``status`` follows the order a file moves through its states, and ``uploaded_by`` orders by the uploader's account name. Ties fall back to the newest upload.",
-            "in": "query",
-            "name": "sort_by",
-            "required": false,
-            "schema": {
-              "default": "uploaded_at",
-              "description": "What to order the files by. ``name`` leaves the extension out, ``status`` follows the order a file moves through its states, and ``uploaded_by`` orders by the uploader's account name. Ties fall back to the newest upload.",
-              "enum": [
-                "name",
-                "type",
-                "status",
-                "size",
-                "uploaded_by",
-                "uploaded_at"
-              ],
-              "title": "Sort By",
-              "type": "string"
-            }
-          },
-          {
-            "description": "Reverse the order.",
-            "in": "query",
-            "name": "descending",
-            "required": false,
-            "schema": {
-              "default": true,
-              "description": "Reverse the order.",
-              "title": "Descending",
-              "type": "boolean"
-            }
-          },
-          {
-            "description": "Rows to skip before the page starts.",
-            "in": "query",
-            "name": "skip",
-            "required": false,
-            "schema": {
-              "default": 0,
-              "description": "Rows to skip before the page starts.",
-              "minimum": 0,
-              "title": "Skip",
-              "type": "integer"
-            }
-          },
-          {
-            "description": "Page size, at most 100. Omit to return every matching row in one response.",
-            "in": "query",
-            "name": "limit",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "maximum": 100,
-                  "minimum": 1,
-                  "type": "integer"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "description": "Page size, at most 100. Omit to return every matching row in one response.",
-              "title": "Limit"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ConversationUploadPageResponse"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          }
-        },
-        "summary": "List Conversation Uploads",
-        "tags": [
-          "conversation-uploads"
-        ]
-      },
-      "post": {
-        "description": "Upload one transcript JSON file and ingest its turns.\n\nAccepts ``{\"chat\": [[message, ...], ...]}`` (sessions) or a flat\n``{\"messages\": [...]}`` / ``[...]`` list, where each message has ``role``\nand ``content``. Returns once every turn is written and embedded, with the\nupload in status ``ingested``; turn search answers from it from then on.\nIts graph is then built in the background, through ``building`` to\n``ready``, or ``failed`` with the error.\n\nThe uploader owns the transcript: chat recalls it for them alone, and only\nthey may replace it.",
-        "operationId": "upload_conversation_api_conversation_uploads_post",
-        "parameters": [
-          {
-            "description": "Replace the conversation if the scope already has it.",
-            "in": "query",
-            "name": "replace",
-            "required": false,
-            "schema": {
-              "default": false,
-              "description": "Replace the conversation if the scope already has it.",
-              "title": "Replace",
-              "type": "boolean"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "multipart/form-data": {
-              "schema": {
-                "$ref": "#/components/schemas/Body_upload_conversation_api_conversation_uploads_post"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "201": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/DataResponse_ConversationUpload_"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "401": {
-            "description": "No user named: the upload becomes its uploader's memory, so it must come through the app, which names the signed-in user"
-          },
-          "409": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ConversationUploadConflict"
-                }
-              }
-            },
-            "description": "The conversation exists and replace was not set, it is another user's, it is still being ingested, built or deleted, it was replaced, deleted or reset while this upload ingested, or the file is in several scopes and none was named; ``code`` says which"
-          },
-          "413": {
-            "description": "The file is larger than the upload limit"
-          },
-          "422": {
-            "description": "The file is not a readable transcript"
-          },
-          "502": {
-            "description": "Ingesting failed. The upload is normally not kept; one that could not be cleared stays listed as ``failed``, to delete"
-          }
-        },
-        "summary": "Upload Conversation",
-        "tags": [
-          "conversation-uploads"
-        ]
-      }
-    },
-    "/api/conversation-uploads/{upload_id}": {
-      "delete": {
-        "description": "Delete an uploaded conversation with its turns, graph and vectors.\n\nWhen it was the last thing in a scope created for it, the scope's database\nis deleted too, and ``scope_removed`` says so. A failed delete keeps the\nupload, so deleting it again retries. Another user's app chat memory is\nnot found: it goes when its chat is deleted.",
-        "operationId": "delete_conversation_upload_api_conversation_uploads__upload_id__delete",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "upload_id",
-            "required": true,
-            "schema": {
-              "title": "Upload Id",
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/DataResponse_DeletedConversationUpload_"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "404": {
-            "description": "No such upload"
-          },
-          "409": {
-            "description": "The conversation is still being ingested, built or deleted"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          },
-          "502": {
-            "description": "Its vectors could not be cleared; the upload is kept"
-          }
-        },
-        "summary": "Delete Conversation Upload",
-        "tags": [
-          "conversation-uploads"
-        ]
-      },
-      "get": {
-        "description": "Read one uploaded conversation and its status.\n\nAnother user's app chat memory is not found.",
-        "operationId": "get_conversation_upload_api_conversation_uploads__upload_id__get",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "upload_id",
-            "required": true,
-            "schema": {
-              "title": "Upload Id",
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/DataResponse_ConversationUpload_"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "404": {
-            "description": "No such upload"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          }
-        },
-        "summary": "Get Conversation Upload",
-        "tags": [
-          "conversation-uploads"
-        ]
-      }
-    },
-    "/api/conversation-uploads/{upload_id}/rebuild": {
-      "post": {
-        "description": "Build an uploaded conversation's graph again, in the background.\n\nFor a build that failed, or a graph to refresh. Returns the upload back in\nstatus ``ingested``, waiting for its build; one already waiting is\nreturned as it is. A graph already built keeps answering until the new\none replaces it. An upload whose ingest failed has no turns to build from\nand must be uploaded again. Another user's app chat memory is not found.",
-        "operationId": "rebuild_conversation_graph_api_conversation_uploads__upload_id__rebuild_post",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "upload_id",
-            "required": true,
-            "schema": {
-              "title": "Upload Id",
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "202": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/DataResponse_ConversationUpload_"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "404": {
-            "description": "No such upload"
-          },
-          "409": {
-            "description": "The conversation is still being processed, or has no ingested turns to build from"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          }
-        },
-        "summary": "Rebuild Conversation Graph",
-        "tags": [
-          "conversation-uploads"
         ]
       }
     },
@@ -8937,6 +8884,536 @@
         "tags": [
           "datasources",
           "connectors"
+        ]
+      }
+    },
+    "/api/documents": {
+      "get": {
+        "description": "List uploaded files of both kinds, newest first by default, with their status.\n\n*query*, *kinds*, *file_types* and *states* filter the files, *sort_by*\norders them, and *skip*/*limit* select one page of that order; ``total``\ncounts every match. Omitting *limit* returns every matching file.\n\n``file_types`` and ``states`` in the response are the values present among\nevery uploaded file, whatever the filters, and ``processing`` counts the\nfiles still being processed or deleted. ``unavailable_types`` are the types\nan upload is refused for because this deployment is not set up to read\nthem. App chats' memory is not listed: it is kept in step with the chats,\nnot uploaded.",
+        "operationId": "list_documents_api_documents_get",
+        "parameters": [
+          {
+            "description": "Case-insensitive substring filter on the file name.",
+            "in": "query",
+            "name": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Case-insensitive substring filter on the file name.",
+              "title": "Query"
+            }
+          },
+          {
+            "description": "Comma-separated kinds, of ``conversation``, ``document``: only files of any of them.",
+            "in": "query",
+            "name": "kinds",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Comma-separated kinds, of ``conversation``, ``document``: only files of any of them.",
+              "title": "Kinds"
+            }
+          },
+          {
+            "description": "Comma-separated file types, in upper case (``PDF``), or ``none`` for a transcript whose name has no extension: only files of any of them.",
+            "in": "query",
+            "name": "file_types",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Comma-separated file types, in upper case (``PDF``), or ``none`` for a transcript whose name has no extension: only files of any of them.",
+              "title": "File Types"
+            }
+          },
+          {
+            "description": "Comma-separated states, of ``queued``, ``ingesting``, ``ingest_stalled``, ``parsing``, ``embedding``, ``ingested``, ``building``, ``ready``, ``build_failed``, ``ingest_failed``, ``failed``, ``deleting``, ``delete_failed``: only files in any of them.",
+            "in": "query",
+            "name": "states",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Comma-separated states, of ``queued``, ``ingesting``, ``ingest_stalled``, ``parsing``, ``embedding``, ``ingested``, ``building``, ``ready``, ``build_failed``, ``ingest_failed``, ``failed``, ``deleting``, ``delete_failed``: only files in any of them.",
+              "title": "States"
+            }
+          },
+          {
+            "description": "What to order the files by. ``name`` leaves the extension out, ``status`` follows the order a file moves through its states, and ``uploaded_by`` orders by the uploader's account name. Ties fall back to the newest upload.",
+            "in": "query",
+            "name": "sort_by",
+            "required": false,
+            "schema": {
+              "default": "uploaded_at",
+              "description": "What to order the files by. ``name`` leaves the extension out, ``status`` follows the order a file moves through its states, and ``uploaded_by`` orders by the uploader's account name. Ties fall back to the newest upload.",
+              "enum": [
+                "name",
+                "type",
+                "status",
+                "size",
+                "uploaded_by",
+                "uploaded_at"
+              ],
+              "title": "Sort By",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Reverse the order.",
+            "in": "query",
+            "name": "descending",
+            "required": false,
+            "schema": {
+              "default": true,
+              "description": "Reverse the order.",
+              "title": "Descending",
+              "type": "boolean"
+            }
+          },
+          {
+            "description": "Rows to skip before the page starts.",
+            "in": "query",
+            "name": "skip",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "description": "Rows to skip before the page starts.",
+              "minimum": 0,
+              "title": "Skip",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Page size, at most 100. Omit to return every matching row in one response.",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maximum": 100,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Page size, at most 100. Omit to return every matching row in one response.",
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UploadedFilePageResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Documents",
+        "tags": [
+          "documents"
+        ]
+      },
+      "post": {
+        "description": "Upload one file: a docx, pptx, html, pdf, txt, md or json.\n\nA json, txt or md file that holds JSON laid out as a chat transcript is a\nconversation. That is\n``{\"chat\": [[message, ...], ...]}`` (sessions) or a flat\n``{\"messages\": [...]}`` / ``[...]`` list, where each message has ``role``\nand ``content``. The request returns once every turn is written and\nembedded, in status ``ingested``; its graph is then built in the\nbackground. The uploader owns it: chat recalls it for them alone, and only\nthey may replace it.\n\nAny other file is a document, shared with everyone. It is queued, and read in the background, through ``parsing`` and\n``embedding`` to ``ready``, or ``failed`` with the error. The file itself\nis deleted then. A replacement is listed beside the version it replaces,\nwhich stays searchable until the replacement is ready.",
+        "operationId": "upload_document_api_documents_post",
+        "parameters": [
+          {
+            "description": "Replace the file if it is already uploaded. The same file is then read again, by the parsers as they are set up now.",
+            "in": "query",
+            "name": "replace",
+            "required": false,
+            "schema": {
+              "default": false,
+              "description": "Replace the file if it is already uploaded. The same file is then read again, by the parsers as they are set up now.",
+              "title": "Replace",
+              "type": "boolean"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_upload_document_api_documents_post"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DataResponse_UploadedFile_"
+                }
+              }
+            },
+            "description": "The document was already made from this very file, and replace was not set: nothing was queued"
+          },
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DataResponse_UploadedFile_"
+                }
+              }
+            },
+            "description": "A chat transcript, ingested"
+          },
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DataResponse_UploadedFile_"
+                }
+              }
+            },
+            "description": "A document, queued for processing"
+          },
+          "401": {
+            "description": "No user named: a transcript becomes its uploader's memory, so an upload must come through the app, which names the signed-in user"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UploadConflict"
+                }
+              }
+            },
+            "description": "The file exists and replace was not set, it is still being processed or deleted, or, for a transcript, it is another user's, it was replaced, deleted or reset while this upload ingested, or its uploader has several copies of it; ``code`` says which"
+          },
+          "413": {
+            "description": "The file is larger than the limit for its kind"
+          },
+          "422": {
+            "description": "The file is of a type that is not read, is broken, or has too many pages, or conversation_id was given for a document"
+          },
+          "502": {
+            "description": "Ingesting a transcript failed. It is normally not kept; one that could not be cleared stays listed as ``failed``, to delete"
+          },
+          "503": {
+            "description": "The ingestion service could not take the document"
+          }
+        },
+        "summary": "Upload Document",
+        "tags": [
+          "documents"
+        ]
+      }
+    },
+    "/api/documents/search": {
+      "get": {
+        "description": "Find the passages of the uploaded documents closest to *query*.\n\nFor checking what an upload made searchable. Transcripts are not searched.",
+        "operationId": "search_documents_api_documents_search_get",
+        "parameters": [
+          {
+            "description": "What to look for.",
+            "in": "query",
+            "name": "query",
+            "required": true,
+            "schema": {
+              "description": "What to look for.",
+              "minLength": 1,
+              "title": "Query",
+              "type": "string"
+            }
+          },
+          {
+            "description": "How many passages to return.",
+            "in": "query",
+            "name": "k",
+            "required": false,
+            "schema": {
+              "default": 10,
+              "description": "How many passages to return.",
+              "maximum": 50,
+              "minimum": 1,
+              "title": "K",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DocumentSearchResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Search Documents",
+        "tags": [
+          "documents"
+        ]
+      }
+    },
+    "/api/documents/{file_id}": {
+      "delete": {
+        "description": "Delete an uploaded file, of either kind, with all that was made from it.\n\nA document can be deleted while it is processed. Deleting its current\nversion also deletes an update waiting to replace it; deleting the update\nleaves the current version.\n\nA failed delete keeps the upload, so deleting it again retries. Another\nuser's app chat memory is not found: it goes when its chat is deleted.",
+        "operationId": "delete_document_api_documents__file_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "file_id",
+            "required": true,
+            "schema": {
+              "title": "File Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DataResponse_DeletedFile_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "description": "No such upload"
+          },
+          "409": {
+            "description": "A transcript that is still being ingested, built or deleted, or a document that is being deleted already"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "502": {
+            "description": "Its vectors could not be cleared; the file is kept"
+          }
+        },
+        "summary": "Delete Document",
+        "tags": [
+          "documents"
+        ]
+      },
+      "get": {
+        "description": "Read one uploaded file, of either kind, and its status.\n\nAnother user's app chat memory is not found.",
+        "operationId": "get_document_api_documents__file_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "file_id",
+            "required": true,
+            "schema": {
+              "title": "File Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DataResponse_UploadedFile_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "description": "No such upload"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Document",
+        "tags": [
+          "documents"
+        ]
+      }
+    },
+    "/api/documents/{file_id}/chunks": {
+      "get": {
+        "description": "List the passages a document was split into, in reading order.\n\nShows what was read from the file. Empty until the document is parsed.",
+        "operationId": "list_document_chunks_api_documents__file_id__chunks_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "file_id",
+            "required": true,
+            "schema": {
+              "title": "File Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Rows to skip before the page starts.",
+            "in": "query",
+            "name": "skip",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "description": "Rows to skip before the page starts.",
+              "minimum": 0,
+              "title": "Skip",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Page size, at most 100. Omit to return every matching row in one response.",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maximum": 100,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Page size, at most 100. Omit to return every matching row in one response.",
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PagedListResponse_DocumentChunk_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "description": "No such upload"
+          },
+          "422": {
+            "description": "The file is a transcript, which has no chunks"
+          }
+        },
+        "summary": "List Document Chunks",
+        "tags": [
+          "documents"
+        ]
+      }
+    },
+    "/api/documents/{file_id}/rebuild": {
+      "post": {
+        "description": "Build an uploaded transcript's graph again, in the background.\n\nFor a build that failed, or a graph to refresh. Returns the upload back in\nstatus ``ingested``, waiting for its build; one already waiting is\nreturned as it is. A graph already built keeps answering until the new\none replaces it. An upload whose ingest failed has no turns to build from\nand must be uploaded again. Another user's app chat memory is not found.",
+        "operationId": "rebuild_conversation_graph_api_documents__file_id__rebuild_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "file_id",
+            "required": true,
+            "schema": {
+              "title": "File Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DataResponse_UploadedFile_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "description": "No such upload"
+          },
+          "409": {
+            "description": "The conversation is still being processed, or has no ingested turns to build from"
+          },
+          "422": {
+            "description": "The file is a document, which has no graph"
+          }
+        },
+        "summary": "Rebuild Conversation Graph",
+        "tags": [
+          "documents"
         ]
       }
     },

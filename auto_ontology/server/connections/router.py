@@ -77,10 +77,10 @@ def list_env_connections() -> dict:
 def list_connections() -> dict:
     """List every configured database connection, credential-free.
 
-    Credentials — passwords, private keys and the Kyuubi truststore password —
-    are stripped from each connection object, so the payload is safe to render
-    in the UI. ``database_name`` doubles as the connection's identity in the
-    other routes here.
+    Credentials — passwords, private keys, session tokens and the Kyuubi
+    truststore password among them — are stripped from each connection object,
+    so the payload is safe to render in the UI. ``database_name`` doubles as
+    the connection's identity in the other routes here.
     """
     rows = [_serialize_connection(conn) for conn in _list_connections()]
     return {"data": rows, "count": len(rows)}
@@ -146,9 +146,14 @@ def update_connection(
     """Rewrite a connection's settings and return it credential-free.
 
     ``database`` and ``type`` are the connection's identity and cannot change —
-    sending different ones is a 422. Credentials left blank keep their stored
-    value, since the UI is never given them to send back. Re-ingest is
-    triggered only when the ``schemas`` allowlist changed.
+    sending different ones is a 422. A credential left blank keeps its stored
+    value, since the UI is never given it to send back, but only while the
+    server settings and user are unchanged; otherwise it has to be entered
+    again. A new Athena key pair drops the stored session token.
+
+    Re-ingest is triggered only when what is ingested changed: the ``schemas``
+    allowlist, a table filter, the Athena region, the ODBC catalog, or the
+    Oracle user when there is no allowlist.
 
     404 when no connection carries that ``database_name``.
     """
