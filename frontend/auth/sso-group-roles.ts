@@ -83,14 +83,14 @@ export const readSsoGroupRoleConfig = (
 	if (defaultRole && defaultRole !== DENY && !isRole(defaultRole)) {
 		throw new Error(
 			`${DEFAULT_ROLE} is ${JSON.stringify(defaultRole)}, but must be ` +
-				`${[...PRECEDENCE, DENY].join(', ')}, or empty for ${Role.Viewer}.`,
+				`${[...PRECEDENCE, DENY].join(', ')}, or empty for ${DENY}.`,
 		);
 	}
 	return {
 		claim: env[GROUPS_CLAIM]?.trim() || 'groups',
 		extraScopes: env[EXTRA_SCOPES]?.split(/[\s,]+/).filter(Boolean) ?? [],
 		roleByGroup,
-		defaultRole: defaultRole === DENY ? null : isRole(defaultRole) ? defaultRole : Role.Viewer,
+		defaultRole: isRole(defaultRole) ? defaultRole : null,
 	};
 };
 

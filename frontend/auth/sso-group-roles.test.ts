@@ -22,7 +22,7 @@ describe('readSsoGroupRoleConfig', () => {
 		expect(readSsoGroupRoleConfig({ AUTO_ONTOLOGY_SSO_GROUP_ROLES: ' ' })).toBeNull();
 	});
 
-	it('defaults to the groups claim and the viewer role', () => {
+	it('defaults to the groups claim and to no role for other users', () => {
 		expect(configWith()).toEqual({
 			claim: 'groups',
 			extraScopes: [],
@@ -30,7 +30,7 @@ describe('readSsoGroupRoleConfig', () => {
 				['ontology-admins', Role.Admin],
 				['ontology-viewers', Role.Viewer],
 			]),
-			defaultRole: Role.Viewer,
+			defaultRole: null,
 		});
 	});
 
@@ -38,11 +38,11 @@ describe('readSsoGroupRoleConfig', () => {
 		const config = configWith({
 			AUTO_ONTOLOGY_SSO_GROUPS_CLAIM: 'realm_access.roles',
 			AUTO_ONTOLOGY_SSO_EXTRA_SCOPES: 'groups, offline_access',
-			AUTO_ONTOLOGY_SSO_DEFAULT_ROLE: 'deny',
+			AUTO_ONTOLOGY_SSO_DEFAULT_ROLE: 'viewer',
 		});
 		expect(config.claim).toBe('realm_access.roles');
 		expect(config.extraScopes).toEqual(['groups', 'offline_access']);
-		expect(config.defaultRole).toBeNull();
+		expect(config.defaultRole).toBe(Role.Viewer);
 	});
 
 	it('gives a group with several roles the highest one', () => {
@@ -81,13 +81,13 @@ describe('decideSsoGroupRole', () => {
 
 	it('takes the admin role away once the group is gone', () => {
 		expect(roleFor({ groups: ['staff', 'ontology-admins'] })).toBe(Role.Admin);
-		expect(roleFor({ groups: ['staff'] })).toBe(Role.Viewer);
+		expect(roleFor({ groups: ['staff'] })).toBeNull();
 	});
 
 	it.each([[[]], [['staff']], [''], [undefined]])(
 		'gives the default role, or none, to a user whose groups are %j',
 		(groups) => {
-			expect(roleFor({ groups })).toBe(Role.Viewer);
+			expect(roleFor({ groups })).toBeNull();
 			expect(roleFor({ groups }, { AUTO_ONTOLOGY_SSO_DEFAULT_ROLE: 'admin' })).toBe(
 				Role.Admin,
 			);
@@ -97,15 +97,15 @@ describe('decideSsoGroupRole', () => {
 
 	it('matches whole, case-sensitive names and skips values that are not names', () => {
 		const groups = ['Ontology-Admins', 'ontology-admins-emea', 7, null, ['ontology-admins']];
-		expect(roleFor({ groups })).toBe(Role.Viewer);
+		expect(roleFor({ groups })).toBeNull();
 		expect(roleFor({ groups: 'ontology-admins' })).toBe(Role.Admin);
-		expect(roleFor({ groups: ['constructor', '__proto__'] })).toBe(Role.Viewer);
+		expect(roleFor({ groups: ['constructor', '__proto__'] })).toBeNull();
 	});
 
 	it('reads a nested claim, and a claim whose name contains dots', () => {
 		const nested = { AUTO_ONTOLOGY_SSO_GROUPS_CLAIM: 'realm_access.roles' };
 		expect(roleFor({ realm_access: { roles: ['ontology-admins'] } }, nested)).toBe(Role.Admin);
-		expect(roleFor({ realm_access: 'roles' }, nested)).toBe(Role.Viewer);
+		expect(roleFor({ realm_access: 'roles' }, nested)).toBeNull();
 		const url = { AUTO_ONTOLOGY_SSO_GROUPS_CLAIM: 'https://example.com/groups' };
 		expect(roleFor({ 'https://example.com/groups': ['ontology-admins'] }, url)).toBe(
 			Role.Admin,
@@ -115,7 +115,7 @@ describe('decideSsoGroupRole', () => {
 	it('uses the first source that has the claim, even when its list is empty', () => {
 		const admin = { groups: ['ontology-admins'] };
 		expect(decideSsoGroupRole(configWith(), [{}, admin]).role).toBe(Role.Admin);
-		expect(decideSsoGroupRole(configWith(), [{ groups: [] }, admin]).role).toBe(Role.Viewer);
+		expect(decideSsoGroupRole(configWith(), [{ groups: [] }, admin]).role).toBeNull();
 	});
 
 	it('reports the groups that decided and why none were found', () => {

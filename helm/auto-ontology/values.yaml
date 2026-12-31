@@ -104,8 +104,8 @@ sso:
   groupsClaim: groups
   # Scopes to request besides openid, profile, and email.
   extraScopes: []
-  # Role of a user in none of the groups: viewer (the default), admin, or deny
-  # to refuse the sign-in.
+  # Role of a user in none of the groups: viewer or admin. Empty or deny refuses
+  # the sign-in.
   defaultRole: ""
 
 # ------------------------------------------------------------------

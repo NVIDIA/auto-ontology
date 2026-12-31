@@ -40,7 +40,7 @@ groups instead, set a group map on the frontend:
 | `AUTO_ONTOLOGY_SSO_GROUP_ROLES` | `sso.groupRoles` | Role (`admin` or `viewer`) by group name or ID. As an environment variable, a JSON object: `{"ontology-admins": "admin", "ontology-viewers": "viewer"}`. Unset: roles are assigned in the app. |
 | `AUTO_ONTOLOGY_SSO_GROUPS_CLAIM` | `sso.groupsClaim` | Claim that lists the user's groups. Default: `groups`. Use a dotted path for a nested claim, such as `realm_access.roles`. |
 | `AUTO_ONTOLOGY_SSO_EXTRA_SCOPES` | `sso.extraScopes` | Scopes to request besides `openid profile email`, for a provider that sends groups only when asked. |
-| `AUTO_ONTOLOGY_SSO_DEFAULT_ROLE` | `sso.defaultRole` | Role of a user in none of the groups, or `deny` to refuse the sign-in. Default: `viewer`. Needs a group map. |
+| `AUTO_ONTOLOGY_SSO_DEFAULT_ROLE` | `sso.defaultRole` | Role of a user in none of the groups. Default: `deny`, which refuses the sign-in. Needs a group map. |
 
 With an unknown role in these settings, or a default role without a group map, the
 frontend logs an error that says so and answers every request with HTTP 500, so a
@@ -59,7 +59,7 @@ How it works:
 - **Groups come from the ID token,** whose signature, issuer, and audience are
   checked first, or from the userinfo response when the ID token has no such
   claim. A provider that returns no ID token can't be used with a group map.
-- **With `deny`, a refused user gets no account.** A user who already has one loses
+- **A refused user gets no account.** A user who already has one loses
   their role and sessions, and their API and MCP tokens stop working until a
   sign-in succeeds again.
 - **Only SSO sign-ins read the groups.** A user who was also given a password can
