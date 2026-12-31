@@ -147,7 +147,6 @@ _NO_AUTH = {"Authorization": Omit()}
 _clients: dict[tuple[str, str], OpenAI] = {}
 _clients_lock = threading.Lock()
 
-_NVIDIA_EXTRA_FIELDS = ("input_type", "truncate", "modality")
 _plain_openai_endpoints: set[tuple[str, str]] = set()
 
 
@@ -212,6 +211,11 @@ def _no_inline_images(text: str) -> str:
     return _INLINE_IMAGE.sub("data: ", _IMAGE_PAYLOAD.sub("[image]", text))
 
 
+_NVIDIA_EXTRA_FIELD = re.compile(
+    r"\b(?:input_type|truncate|modality)\b",
+    re.IGNORECASE,
+)
+
 _EXTRA_BODY_REJECTION = re.compile(
     r"\b(?:"
     r"additional[\s_-]?propert(?:y|ies)\b"
@@ -222,26 +226,53 @@ _EXTRA_BODY_REJECTION = re.compile(
     r"(?:(?:request|body|keyword|json)[\s_-]+)?"
     r"(?:field|propert(?:y|ies)|parameter|param|key|argument|arg|name)"
     r"(?:s\b|\(s\)|\b)"
-    r"|(?:(?:does\s+not|doesn['’]t|did\s+not|failed\s+to)\s+"
+    r"|(?:(?:does\s+not|doesn['’]t|did\s+not|failed\s+to|must|should)\s+"
     r"(?:conform\s+to|match|satisfy|pass|validate(?:\s+against)?)"
     r"|failed\s+validation\s+against)\s+"
-    r"(?:the\s+)?(?:(?:expected|request|body|json|openapi|api)\s+){0,3}schema\b"
+    r"(?:the\s+)?(?:(?:expected|request|body|json|openapi|api)[\s_-]+){0,3}schema\b"
     r"|(?:(?:request|body|json|openapi|api)[\s_-]+)?schema[\s_-]+"
-    r"(?:validation(?:[\s_-]+(?:error|failed|failure))?|error|violation|mismatch|check)\b"
+    r"(?:(?:validation|check)[\s_-]+(?:error|failed|failure)|error|violation|mismatch)\b"
     r"|(?:failed|invalid|violates?)[\s_-]+(?:the\s+)?"
     r"(?:(?:request|body|json|openapi|api)[\s_-]+){0,3}schema\b"
-    r"|(?:openapi|json[\s_-]?schema)[\s_-]+validation\b"
+    r"|(?:openapi|json[\s_-]?schema)[\s_-]+validation[\s_-]+(?:error|failed|failure)\b"
     r")",
     re.IGNORECASE,
 )
 
+_ECHOED_INPUT_KEYS = frozenset({"input", "inputs"})
+
+
+def _strip_echoed_input(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {
+            key: _strip_echoed_input(item)
+            for key, item in value.items()
+            if not (isinstance(key, str) and key.lower() in _ECHOED_INPUT_KEYS)
+        }
+    if isinstance(value, list):
+        return [_strip_echoed_input(item) for item in value]
+    return value
+
+
+def _error_detail(exc: APIStatusError) -> str:
+    try:
+        payload = exc.response.json()
+    except (ValueError, httpx.StreamError):
+        payload = exc.body
+    if payload is not None:
+        return str(_strip_echoed_input(payload)).lower()
+    return str(exc).lower()
+
 
 def _rejects_extra_body(exc: APIStatusError) -> bool:
+    # Selective rather than retrying every 400/422: avoids doubling requests
+    # during per-row bisection and prevents caching an NVIDIA endpoint without
+    # ``input_type`` on a non-schema refusal.
     if exc.status_code not in (400, 422):
         return False
-    detail = f"{exc} {exc.body or ''}".lower()
-    return any(field in detail for field in _NVIDIA_EXTRA_FIELDS) or bool(
-        _EXTRA_BODY_REJECTION.search(detail)
+    detail = _error_detail(exc)
+    return bool(
+        _NVIDIA_EXTRA_FIELD.search(detail) or _EXTRA_BODY_REJECTION.search(detail)
     )
 
 

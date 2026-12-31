@@ -33,6 +33,8 @@ from auto_ontology.utils.embedding import (
 )
 
 Handler = Callable[[httpx.Request], httpx.Response]
+# The ``endpoint`` fixture: installs a handler, returns the requests it saw.
+Endpoint = Callable[[Handler], list[httpx.Request]]
 
 
 def _params(**overrides: Any) -> EmbedParams:
@@ -62,9 +64,7 @@ def _ok(request: httpx.Request, *, reverse: bool = False) -> httpx.Response:
 
 
 @pytest.fixture
-def endpoint(
-    monkeypatch: pytest.MonkeyPatch,
-) -> Callable[[Handler], list[httpx.Request]]:
+def endpoint(monkeypatch: pytest.MonkeyPatch) -> Endpoint:
     """Route the module's client through *handler*; returns the requests seen."""
     monkeypatch.setattr(embedding, "_plain_openai_endpoints", set())
 
@@ -210,7 +210,7 @@ def test_a_duplicated_index_is_an_error(endpoint) -> None:
     [(["a"], False), (["a", "bb", "ccc"], False), (["a", "bb"], True)],
 )
 def test_omitted_indices_fall_back_to_position(
-    endpoint: Callable[[Handler], list[httpx.Request]],
+    endpoint: Endpoint,
     texts: list[str],
     omit_all: bool,
 ) -> None:
@@ -240,7 +240,7 @@ def test_omitted_indices_fall_back_to_position(
     ],
 )
 def test_omitted_indices_still_reject_bad_counts_and_collisions(
-    endpoint: Callable[[Handler], list[httpx.Request]],
+    endpoint: Endpoint,
     data: list[dict[str, Any]],
 ) -> None:
     endpoint(
@@ -253,7 +253,7 @@ def test_omitted_indices_still_reject_bad_counts_and_collisions(
 
 
 def test_extra_body_fallback_caches_per_endpoint_and_model(
-    endpoint: Callable[[Handler], list[httpx.Request]],
+    endpoint: Endpoint,
 ) -> None:
     def _gateway(request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content)
@@ -303,7 +303,7 @@ def test_extra_body_fallback_caches_per_endpoint_and_model(
     ],
 )
 def test_extra_body_fallback_does_not_cache_on_failed_retry(
-    endpoint: Callable[[Handler], list[httpx.Request]],
+    endpoint: Endpoint,
     retry_response: httpx.Response,
     expected_exc: type[Exception],
 ) -> None:
@@ -343,6 +343,10 @@ def test_extra_body_fallback_does_not_cache_on_failed_retry(
         (422, {"error": {"message": "Unrecognized key(s) in object"}}),
         (400, {"error": {"message": "Unsupported parameter in request body"}}),
         (400, {"error": {"message": "Request body does not conform to schema"}}),
+        (
+            422,
+            {"error": {"message": "Request body must conform to the JSON schema"}},
+        ),
         (400, {"error": {"message": "Payload does not match the OpenAPI schema"}}),
         (
             422,
@@ -360,7 +364,7 @@ def test_extra_body_fallback_does_not_cache_on_failed_retry(
     ],
 )
 def test_extra_body_fallback_handles_generic_schema_rejections(
-    endpoint: Callable[[Handler], list[httpx.Request]],
+    endpoint: Endpoint,
     status: int,
     payload: dict[str, Any],
 ) -> None:
@@ -414,10 +418,26 @@ def test_extra_body_fallback_handles_generic_schema_rejections(
                 }
             },
         ),
+        (
+            422,
+            {
+                "error": {
+                    "message": "Input 'schema validation notes' exceeds token limit"
+                }
+            },
+        ),
+        (
+            400,
+            {"error": {"message": "Input was too long and cannot be truncated"}},
+        ),
+        (
+            400,
+            {"error": {"message": "Multimodality is not supported for this endpoint"}},
+        ),
     ],
 )
 def test_extra_body_fallback_does_not_retry_business_errors(
-    endpoint: Callable[[Handler], list[httpx.Request]],
+    endpoint: Endpoint,
     status: int,
     payload: dict[str, Any],
 ) -> None:
@@ -427,6 +447,88 @@ def test_extra_body_fallback_does_not_retry_business_errors(
         embed_texts(["a"], _params(), "passage")
 
     assert len(seen) == 1
+    assert ("https://embed.example/v1", "nvidia/embed") not in (
+        embedding._plain_openai_endpoints
+    )
+
+
+@pytest.mark.parametrize(
+    "bad_text, make_payload",
+    [
+        (
+            "schema validation notes",
+            lambda text: {
+                "error": {
+                    "code": "context_length_exceeded",
+                    "message": "Input exceeds token limit",
+                    "input": text,
+                }
+            },
+        ),
+        (
+            "schema validation notes",
+            lambda text: {
+                "error": {
+                    "code": "context_length_exceeded",
+                    "message": "Input exceeds token limit",
+                },
+                "input": text,
+            },
+        ),
+        (
+            "input_type",
+            lambda text: {
+                "detail": [
+                    {
+                        "type": "value_error",
+                        "loc": ["body", "input", 0],
+                        "msg": "Input exceeds token limit",
+                        "input": text,
+                    }
+                ]
+            },
+        ),
+        (
+            "Request body must conform to the JSON schema",
+            lambda text: {
+                "error": {
+                    "code": "context_length_exceeded",
+                    "message": "Input exceeds token limit",
+                    "input": text,
+                }
+            },
+        ),
+    ],
+)
+def test_row_error_with_echoed_input_does_not_trigger_extra_body_retries(
+    endpoint: Endpoint,
+    bad_text: str,
+    make_payload: Callable[[str], dict[str, Any]],
+) -> None:
+    def _handler(request: httpx.Request) -> httpx.Response:
+        if bad_text in json.loads(request.content)["input"]:
+            return httpx.Response(422, json=make_payload(bad_text))
+        return _ok(request)
+
+    seen = endpoint(_handler)
+    rows = [
+        {"text": "alpha", "metadata": {"id": "r1"}},
+        {"text": bad_text, "metadata": {"id": "r2"}},
+        {"text": "alpha", "metadata": {"id": "r3"}},
+        {"text": "beta", "metadata": {"id": "r4"}},
+    ]
+
+    out = _embed_frame(pd.DataFrame(rows), _params())
+
+    assert [m.get("embedding") for m in out["metadata"]] == [
+        _vector("alpha"),
+        None,
+        _vector("alpha"),
+        _vector("beta"),
+    ]
+    assert "embed_error" not in out.attrs
+    assert len(seen) == 6
+    assert all("input_type" in json.loads(req.content) for req in seen)
     assert ("https://embed.example/v1", "nvidia/embed") not in (
         embedding._plain_openai_endpoints
     )
@@ -746,10 +848,6 @@ def _rejecting(*bad: str, status: int = 422) -> Handler:
         return _ok(request)
 
     return handler
-
-
-# The ``endpoint`` fixture: installs a handler, returns the requests it saw.
-Endpoint = Callable[[Handler], list[httpx.Request]]
 
 
 def test_a_rejected_text_loses_only_its_own_row(
