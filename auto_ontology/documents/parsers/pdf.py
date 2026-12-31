@@ -26,8 +26,8 @@ from pathlib import Path
 import pypdfium2 as pdfium
 from PIL import Image
 
+from auto_ontology.documents import limits
 from auto_ontology.documents.errors import InvalidFileError, ParseFailedError
-from auto_ontology.documents.limits import max_pdf_pages
 from auto_ontology.documents.model import (
     Element,
     ElementKind,
@@ -73,10 +73,10 @@ class PdfParser:
         parser, parser_version = parser_name(), parse_model()
         with ParseClient() as client, open_pdf(path) as document:
             page_count = len(document)
-            if page_count > max_pdf_pages():
+            if page_count > limits.MAX_PDF_PAGES:
                 raise InvalidFileError(
                     f"This pdf has {page_count} pages; the limit is "
-                    f"{max_pdf_pages()}. Split the file."
+                    f"{limits.MAX_PDF_PAGES}. Split the file."
                 )
             # Without this the values typed into a form are not drawn.
             document.init_forms()

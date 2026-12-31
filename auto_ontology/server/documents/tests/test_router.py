@@ -26,6 +26,7 @@ from starlette.datastructures import UploadFile
 from auto_ontology.dal.conversation_uploads import DeletedUpload
 from auto_ontology.dal.documents import DeletedDocument, DocumentInProgressError
 from auto_ontology.dal.uploaded_files import UPLOADS_SCOPE
+from auto_ontology.documents import limits
 from auto_ontology.server import owners
 from auto_ontology.server.conversation_uploads import service
 from auto_ontology.server.documents import router as files_router
@@ -228,7 +229,7 @@ def test_an_upload_with_no_user_is_refused(
 def test_a_file_over_the_limit_is_refused_before_parsing(
     client: TestClient, role: list[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("DOCUMENTS_MAX_UPLOAD_BYTES", "4")
+    monkeypatch.setattr(limits, "MAX_UPLOAD_BYTES", 4)
     upload = MagicMock()
     monkeypatch.setattr(service, "upload_conversation", upload)
 
@@ -240,7 +241,7 @@ def test_a_body_far_over_the_limit_is_read_but_not_stored(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Stored, it would fill the disk before the handler could refuse it."""
-    monkeypatch.setenv("DOCUMENTS_MAX_UPLOAD_BYTES", "4")
+    monkeypatch.setattr(limits, "MAX_UPLOAD_BYTES", 4)
     stored = 0
     write = UploadFile.write
 

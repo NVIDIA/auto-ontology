@@ -55,7 +55,7 @@ PAGE = (
 
 @pytest.fixture(autouse=True)
 def parse_env(monkeypatch: pytest.MonkeyPatch) -> pytest.MonkeyPatch:
-    for name in ("DEFAULT_MODELS_API_KEY", "NVIDIA_API_KEY", "PARSE_MAX_CONCURRENCY"):
+    for name in ("DEFAULT_MODELS_API_KEY", "NVIDIA_API_KEY"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("PARSE_ENDPOINT", HOSTED)
     monkeypatch.setenv("PARSE_MODEL", "nvidia/nemotron-3.5-parse")
@@ -340,17 +340,6 @@ def test_a_key_that_cannot_be_sent_is_reported(parse_env: pytest.MonkeyPatch) ->
     assert "nvapi-" not in str(raised.value)
 
 
-@pytest.mark.parametrize("name", ["PARSE_TIMEOUT_SECONDS", "PARSE_MAX_CONCURRENCY"])
-@pytest.mark.parametrize("value", ["fast", "0", "1.5"])
-def test_a_number_that_cannot_be_used_is_reported_by_name(
-    parse_env: pytest.MonkeyPatch, name: str, value: str
-) -> None:
-    parse_env.setenv(name, value)
-    with pytest.raises(ParserUnavailableError, match=name) as raised:
-        ParseClient()
-    assert "PARSE_API_KEY" not in str(raised.value)
-
-
 def test_a_rate_limit_is_waited_out_for_over_a_minute(
     parse_env: pytest.MonkeyPatch,
 ) -> None:
@@ -405,7 +394,7 @@ def test_an_unknown_answer_is_a_failure(body: bytes) -> None:
 def test_results_keep_their_order_and_requests_are_bounded(
     parse_env: pytest.MonkeyPatch,
 ) -> None:
-    parse_env.setenv("PARSE_MAX_CONCURRENCY", "3")
+    parse_env.setattr(nemotron_parse, "_MAX_CONCURRENCY", 3)
     lock = threading.Lock()
     running = most_running = calls = made = read = most_waiting = 0
 

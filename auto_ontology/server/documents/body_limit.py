@@ -33,7 +33,7 @@ class BoundedUploadRoute(APIRoute):
         handler = super().get_route_handler()
 
         async def bounded(request: Request) -> Response:
-            limit = limits.max_upload_bytes()
+            limit = limits.MAX_UPLOAD_BYTES
             receive = _bounded(request.receive, limit)
             return await handler(Request(request.scope, receive))
 

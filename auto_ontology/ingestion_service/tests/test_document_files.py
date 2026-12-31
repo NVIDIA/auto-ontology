@@ -26,6 +26,7 @@ from fastapi.testclient import TestClient
 
 from auto_ontology.dal.conversation_uploads import LockWaitExceeded
 from auto_ontology.dal.documents import DocumentExistsError, DocumentInProgressError
+from auto_ontology.documents import limits
 from auto_ontology.documents.model import FileType
 from auto_ontology.ingestion_service import document_files as mod
 from auto_ontology.ingestion_service.router import router
@@ -162,7 +163,7 @@ def test_an_upload_cut_short_leaves_nothing(directory: Path, table: _Table) -> N
 def test_a_file_over_the_limit_is_cut_off(
     directory: Path, table: _Table, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("DOCUMENTS_MAX_UPLOAD_BYTES", "5")
+    monkeypatch.setattr(limits, "MAX_UPLOAD_BYTES", 5)
 
     async def body() -> AsyncIterator[bytes]:
         yield b"1234"
@@ -321,7 +322,7 @@ def test_a_scope_being_reset_is_503_and_keeps_nothing(
 def test_a_file_over_the_limit_is_413(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("DOCUMENTS_MAX_UPLOAD_BYTES", "4")
+    monkeypatch.setattr(limits, "MAX_UPLOAD_BYTES", 4)
 
     assert _post(client).status_code == 413
 

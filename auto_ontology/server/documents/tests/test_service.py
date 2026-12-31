@@ -22,6 +22,7 @@ import pytest
 
 from auto_ontology.dal.documents import DeletedDocument, DocumentInProgressError
 from auto_ontology.dal.uploaded_files import UPLOADS_SCOPE
+from auto_ontology.documents import limits
 from auto_ontology.documents.errors import (
     DocumentError,
     InvalidFileError,
@@ -287,7 +288,7 @@ def test_a_type_that_is_not_read_is_refused(send: MagicMock) -> None:
 
 
 def test_a_file_over_the_limit_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("DOCUMENTS_MAX_UPLOAD_BYTES", "4")
+    monkeypatch.setattr(limits, "MAX_UPLOAD_BYTES", 4)
 
     with service.received(io.BytesIO(b"1234")) as path:
         assert path.read_bytes() == b"1234"
@@ -313,7 +314,7 @@ def test_a_pdf_with_too_many_pages_is_refused(
     send: MagicMock, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     monkeypatch.setattr(service, "unavailable_types", lambda: [])
-    monkeypatch.setenv("DOCUMENTS_MAX_PDF_PAGES", "2")
+    monkeypatch.setattr(limits, "MAX_PDF_PAGES", 2)
 
     with pytest.raises(InvalidFileError, match="3 pages"):
         _upload(_pdf(tmp_path, 3), "a.pdf")

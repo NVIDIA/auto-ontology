@@ -43,6 +43,8 @@ from auto_ontology.dal import schema as s  # noqa: E402
 from auto_ontology.dal.scope_lock import hold_scope  # noqa: E402
 from auto_ontology.dal.session import store  # noqa: E402
 from auto_ontology.documents import ingest, search  # noqa: E402
+from auto_ontology.documents.chunking import TOO_LARGE  # noqa: E402
+from auto_ontology.documents.errors import InvalidFileError  # noqa: E402
 from auto_ontology.infra.postgres import get_postgres_connection_string  # noqa: E402
 from auto_ontology.ingestion_service import document_files  # noqa: E402
 from auto_ontology.ingestion_service.document_scheduler import (  # noqa: E402
@@ -274,7 +276,11 @@ def test_a_failed_replacement_leaves_the_current_version(
 ) -> None:
     current = _ended(client, _upload(client, FIRST).json()["data"]["id"])
     vectors = _vectors(scope)
-    monkeypatch.setenv("DOCUMENTS_MAX_CHUNKS", "1")
+
+    def too_large(*args: Any, **kw: Any) -> Any:
+        raise InvalidFileError(TOO_LARGE)
+
+    monkeypatch.setattr(ingest, "parse_file", too_large)
 
     update = _upload(client, SECOND, replace=True).json()["data"]
     failed = _ended(client, update["id"])

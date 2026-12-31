@@ -51,7 +51,6 @@ import httpx
 from PIL import Image
 
 from auto_ontology.documents.errors import ParseFailedError, ParserUnavailableError
-from auto_ontology.documents.limits import _positive
 from auto_ontology.documents.model import Element, ElementKind, Locator
 from auto_ontology.utils.model_config import resolve
 
@@ -64,8 +63,12 @@ GENERAL_PARSER_NAME = "vision-model"
 #: The largest page the model card recommends, width by height.
 MAX_IMAGE_SIZE = (1664, 2048)
 
+# Pages sent at once per document, and how long each request may take.
+_MAX_CONCURRENCY = 4
+_TIMEOUT_SECONDS = 120
+
 _ATTEMPTS = 4
-# A request that got no answer has already waited PARSE_TIMEOUT_SECONDS, so
+# A request that got no answer has already waited _TIMEOUT_SECONDS, so
 # more than one more try would hold up the queue for a service that is down.
 _TIMED_OUT_ATTEMPTS = 2
 # Being over a quota passes with time, and a quota is often counted per minute:
@@ -176,16 +179,6 @@ def parsing_available() -> bool:
     return not host.endswith(".nvidia.com") or bool(resolve("PARSE", "API_KEY"))
 
 
-def _setting(name: str, default: int) -> int:
-    try:
-        return _positive(name, default)
-    except ValueError:
-        raise ParserUnavailableError(
-            "The page reader's settings are not valid. An administrator should "
-            f"set {name} to a whole number above 0."
-        ) from None
-
-
 def fit_image(image: Image.Image) -> Image.Image:
     """*image* as opaque RGB, shrunk if needed to the size the model reads."""
     if image.mode.startswith("I;16"):
@@ -276,8 +269,7 @@ class ParseClient:
                 "Nemotron Parse. An administrator should set PARSE_ENDPOINT to the "
                 "base URL of an OpenAI-compatible server that has this model."
             )
-        timeout = _setting("PARSE_TIMEOUT_SECONDS", 120)
-        self._concurrency = _setting("PARSE_MAX_CONCURRENCY", 4)
+        self._concurrency = _MAX_CONCURRENCY
         api_key = resolve("PARSE", "API_KEY")
         headers = {"Accept": "application/json"}
         if api_key:
@@ -285,7 +277,7 @@ class ParseClient:
         try:
             self._http = httpx.Client(
                 headers=headers,
-                timeout=timeout,
+                timeout=_TIMEOUT_SECONDS,
                 transport=transport,
             )
         except (ValueError, OSError, httpx.InvalidURL) as exc:

@@ -139,7 +139,7 @@ def _create_locked(path: Path) -> BinaryIO:
 
 
 async def _write(out: BinaryIO, body: AsyncIterator[bytes]) -> tuple[int, str]:
-    limit = limits.max_upload_bytes()
+    limit = limits.MAX_UPLOAD_BYTES
     size_bytes = 0
     digest = hashlib.sha256()
     async for chunk in body:

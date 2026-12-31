@@ -11,6 +11,7 @@ import hashlib
 
 import pytest
 
+from auto_ontology.documents import limits
 from auto_ontology.documents.chunking import TOO_LARGE, chunk_document
 from auto_ontology.documents.embedding_rows import (
     MAX_BYTES,
@@ -316,7 +317,7 @@ def test_a_header_row_wider_than_half_a_chunk_is_not_repeated() -> None:
 
 
 def test_too_many_chunks_fails_the_document(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("DOCUMENTS_MAX_CHUNKS", "2")
+    monkeypatch.setattr(limits, "MAX_CHUNKS", 2)
     pages = [_paragraph("text", page=n) for n in (1, 2, 3)]
 
     assert len(_chunks(FileType.PDF, *pages[:2])) == 2

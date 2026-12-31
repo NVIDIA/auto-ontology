@@ -16,6 +16,7 @@ import pypdfium2.raw as pdfium_c
 import pytest
 from PIL import Image, ImageOps
 
+from auto_ontology.documents import limits
 from auto_ontology.documents.errors import (
     InvalidFileError,
     ParseFailedError,
@@ -234,7 +235,7 @@ def test_a_page_that_fails_fails_the_document_by_name(
     reader: Callable[[Handler], None],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("PARSE_MAX_CONCURRENCY", "1")
+    monkeypatch.setattr(nemotron_parse, "_MAX_CONCURRENCY", 1)
     calls = 0
 
     def handler(_: httpx.Request) -> httpx.Response:
@@ -255,7 +256,7 @@ def test_pages_the_reader_does_not_answer_for_come_from_the_stored_text(
     reader: Callable[[Handler], None],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("PARSE_MAX_CONCURRENCY", "1")
+    monkeypatch.setattr(nemotron_parse, "_MAX_CONCURRENCY", 1)
     calls = 0
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -338,7 +339,7 @@ def test_a_page_the_reader_finds_nothing_on_gets_its_stored_text(
     reader: Callable[[Handler], None],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("PARSE_MAX_CONCURRENCY", "1")
+    monkeypatch.setattr(nemotron_parse, "_MAX_CONCURRENCY", 1)
     answers = iter(["first", " \n", "third"])
     reader(lambda _: _answer(next(answers)))
 
@@ -389,7 +390,7 @@ def test_too_many_pages_are_refused_before_any_is_sent(
     reader: Callable[[Handler], None],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("DOCUMENTS_MAX_PDF_PAGES", "1")
+    monkeypatch.setattr(limits, "MAX_PDF_PAGES", 1)
     reader(lambda _: pytest.fail("a page was sent"))
     path = _pdf(tmp_path / "a.pdf", ["one", "two"])
 
