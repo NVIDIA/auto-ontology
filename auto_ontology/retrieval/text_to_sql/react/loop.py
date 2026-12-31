@@ -50,9 +50,7 @@ from auto_ontology.retrieval.text_to_sql.models import is_placeholder_string
 from auto_ontology.retrieval.text_to_sql.prompts import format_dialect_rules
 from auto_ontology.retrieval.text_to_sql.react import (
     config,
-    evidence_audit,
     evidence_conflict,
-    evidence_focus,
     fanout,
     output_columns,
     precision,
@@ -86,9 +84,6 @@ from auto_ontology.retrieval.text_to_sql.react.run_sql import (
     join_fanouts,
     no_database_error,
     run_sql,
-)
-from auto_ontology.retrieval.text_to_sql.react.version_selection import (
-    VersionSelectionError,
 )
 
 logger = logging.getLogger(__name__)
@@ -187,8 +182,6 @@ def submit(
             return refusal, None
     sql = (sql or "").strip().rstrip(";")
     if not sql:
-        if ctx.version_selection is not None:
-            return "Not accepted. The managed version selection requires SQL.", None
         if not prompts.prose_answers_offered(
             ctx.information_answers, ctx.conversation_answers
         ):
@@ -219,13 +212,6 @@ def submit(
     connector = connector_for(ctx, sql)
     if connector is None:
         return no_database_error(ctx, sql), None
-    if ctx.version_selection is not None:
-        if getattr(connector, "dialect", None) != "sqlite":
-            return "Not accepted. Managed version selection requires SQLite.", None
-        try:
-            sql = ctx.version_selection.expand(sql, final=True)
-        except VersionSelectionError as error:
-            return f"Not accepted. {error}; {resubmit}.", None
     check = check_query(ctx, connector, sql)
     if check.problems:
         return "Not accepted. Fix these first:\n- " + "\n- ".join(check.problems), None
@@ -235,10 +221,6 @@ def submit(
     if refusal := requirements_rejection(ctx, check.statement, resubmit):
         return refusal, None
     if refusal := evidence_conflict.conflict_rejection(ctx, check.statement, resubmit):
-        return refusal, None
-    if refusal := evidence_audit.rejection(
-        ctx, check.statement, getattr(connector, "dialect", None), resubmit
-    ):
         return refusal, None
     if (
         ctx.submit_sql is not None
@@ -593,7 +575,6 @@ def _start_follow_up(ctx: ToolContext, question: str) -> None:
     ctx.requested_output_columns = None
     ctx.output_column_count_refused = False
     ctx.output_column_count_result = None
-    ctx.evidence_audit_checked = False
     ctx.evidence_conflicts = None
     ctx.evidence_denominator_refused.clear()
     ctx.evidence_population_refused.clear()
@@ -857,8 +838,6 @@ def run_episode(
     )
     if custom_prompts:
         system_prompt = f"{system_prompt}\n\n{custom_prompts}"
-    if writes_sql and ctx.version_selection is not None:
-        system_prompt = f"{system_prompt}\n\n{ctx.version_selection.instruction()}"
     if prompts.conversation_answers_offered(
         ctx.conversation_answers
     ) and ctx.memory_scope not in ("", None):
@@ -888,15 +867,9 @@ def run_episode(
     ctx.value_anchors_shown = bool(
         writes_sql and prompts.value_anchors_section(value_anchors)
     )
-    excerpts = (
-        evidence_focus.focus_excerpts(ctx.prediction_llm, ctx.question, evidence)
-        if writes_sql and evidence and config.evidence_focus_enabled()
-        else ()
-    )
     user_message = prompts.user_message(
         question,
         evidence,
-        evidence_excerpts=excerpts,
         value_anchors=value_anchors if writes_sql else None,
         sql_examples=sql_examples if writes_sql else None,
     )

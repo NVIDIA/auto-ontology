@@ -302,8 +302,13 @@ and the answer says it is an observation of the current data.
 `TEXT_TO_SQL_REACT_OUTPUT_COLUMN_COUNT_CHECK=true` optionally gives AO one
 chance per question to repair an output-column count mismatch. The extraction
 model reads only the question and returns the explicit output phrases in one
-JSON response, without requiring tool calling. Each phrase must match a
-separate span in the question after normalizing typography. An ambiguous
+JSON response, without requiring tool calling. For Nemotron Lightning via
+ChatNVIDIA, only this extraction call disables thinking and uses a small
+token budget; SQL generation is unchanged. Extraction logs distinguish
+empty text, malformed JSON, schema errors, explicit abstention, ungrounded
+phrases, and an accepted count, without logging the question or model reply.
+Each phrase must match a separate span in the question after normalizing
+typography. An ambiguous
 list or failed extraction leaves the submission unchanged. AO
 counts the database result's columns, including for `SELECT *` and empty
 results. Resubmitting the same SQL on the same connection after this check
@@ -311,40 +316,6 @@ reuses the result. When a query is not run, only a simple `SELECT` with explicit
 projections is checked; no extra database query is issued. The check does not
 judge column order or values, and does not hold back the last answer attempt.
 It is off by default.
-
-`TEXT_TO_SQL_REACT_EVIDENCE_FOCUS=true` optionally highlights passages in
-supplied documentation before SQL generation. One helper call selects passage
-numbers, and AO inserts the matching text verbatim. With separately
-marked document files, the helper skips the schema dictionary to focus on
-rules and metrics. The SQL model still gets the complete evidence, and the
-excerpts are suggestions to read, not rules enforced at submit time. A failed
-or oversized extraction leaves the normal SQL prompt intact.
-
-`TEXT_TO_SQL_REACT_EVIDENCE_AUDIT=true` independently reviews the first valid
-SQL submission against candidate documentation passages for numeric thresholds
-and source precedence with fallback. A bounded model call examines the question,
-the passages and SQL without comments. A finding must quote both the question
-and the exact candidate rule, and describe the required logic and the
-different SQL behavior. For a numeric threshold, the stated requirement must
-include the documented bound; AO abstains if SQL already has a plausible cutoff
-or if a documented cap is not requested. A structured verdict distinguishes
-acceptance and uncertainty from an invalid response. AO shows the verbatim
-rule so the writer can revisit the SQL once. The audit does not rewrite SQL,
-block the last answer attempt, or treat an uncertain or failed review as a
-violation. It is off by default and does not certify that a submission implements
-every rule.
-
-A trusted in-process caller can attach `VersionSelection` to `AgentRequest`
-as `version_selection` for a single SQLite database. The caller must verify the
-versioned table, direct-to-original correction links, ISO-8601 timestamps,
-and a rule that orders by timestamp, then correction sequence, then primary
-key. AO exposes `ao_locked_versions` to the model for that request: it selects
-the latest version by the end of the cutoff day and also retains the original
-record's ID and display label. Exploratory reads may inspect raw history.
-Final SQL must use the managed relation in its result's `FROM`/`JOIN` path.
-AO inserts the relation as ordinary CTEs before validation and execution, so
-the returned SQL does not depend on installed views. Without an explicit
-rule the agent behaves as before; it does not infer this rule from prose.
 
 Questions about the data itself (which tables or columns exist, what a term
 means, how tables connect, how a measure is defined) are answered without SQL:

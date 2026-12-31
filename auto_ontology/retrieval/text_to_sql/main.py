@@ -103,18 +103,6 @@ def _build_state(payload: AgentRequest) -> AgentState:
         )
 
     prediction_override = payload.get("prediction")
-    version_selection = payload.get("version_selection")
-    if version_selection is not None:
-        if (
-            not sources["calculation"]
-            or len(connectors) != 1
-            or getattr(connectors[0], "dialect", None) != "sqlite"
-            or prediction_override is True
-        ):
-            raise ValueError(
-                "version_selection requires SQL generation on a single SQLite connector"
-            )
-        prediction_override = False
     if prediction_override is True and not feature_flags.is_flag_enabled(
         "kumo_prediction_enabled"
     ):
@@ -175,7 +163,6 @@ def _build_state(payload: AgentRequest) -> AgentState:
         "sql_examples": list(payload.get("sql_examples") or []),
         "value_anchors": list(payload.get("value_anchors") or []),
         "shorten_answer": bool(payload.get("shorten_answer")),
-        "version_selection": version_selection,
     }
     return state
 

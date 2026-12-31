@@ -24,9 +24,6 @@ from auto_ontology.retrieval.evidence import Citations, Reference
 if TYPE_CHECKING:
     from auto_ontology.retrieval.text_to_sql.agents.sql_execution import QueryResponse
     from auto_ontology.retrieval.text_to_sql.react.loop import Submission
-    from auto_ontology.retrieval.text_to_sql.react.version_selection import (
-        VersionSelection,
-    )
 
 
 @dataclass(frozen=True)
@@ -314,13 +311,11 @@ class ToolContext:
     last_answer_attempt: bool = False
     fanout_refused: set[str] = field(default_factory=set)
     last_run: SqlRun | None = None
-    version_selection: VersionSelection | None = None
     requirements: list[Any] | None = None
     requirements_checked: set[str] = field(default_factory=set)
     requested_output_columns: tuple[str, ...] | None = None
     output_column_count_refused: bool = False
     output_column_count_result: tuple[str, SQLDatabase, QueryResponse] | None = None
-    evidence_audit_checked: bool = False
     evidence_conflicts: list[Any] | None = None
     evidence_denominator_refused: set[int] = field(default_factory=set)
     evidence_population_refused: set[int] = field(default_factory=set)

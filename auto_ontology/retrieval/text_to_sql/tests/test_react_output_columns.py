@@ -3,11 +3,13 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import json
+import logging
 from typing import Any
 
 import pytest
 import sqlglot
 from langchain_core.messages import AIMessage
+from langchain_nvidia_ai_endpoints import ChatNVIDIA
 
 from auto_ontology.retrieval.text_to_sql.react import loop, output_columns
 from auto_ontology.retrieval.text_to_sql.react import run_sql as run_sql_module
@@ -180,33 +182,92 @@ def test_grounding_tolerates_typography_but_requires_distinct_spans(
 
 
 @pytest.mark.parametrize(
-    ("content", "expected"),
+    ("content", "expected", "outcome"),
     [
-        ('{"columns": ["amount"]}', ("amount",)),
-        ('```json\n{"columns": ["amount"]}\n```', ("amount",)),
-        ([{"type": "text", "text": '{"columns": ["amount"]}'}], ("amount",)),
-        ('Here is the result: {"columns": ["amount"]}', ()),
-        ('{"columns": ["amount", 1]}', ()),
-        ('{"columns": ["amount"], "unexpected": true}', ()),
-        ('{"columns": []}', ()),
-        ("", ()),
+        ('{"columns": ["amount"]}', ("amount",), "accepted"),
+        ('```json\n{"columns": ["amount"]}\n```', ("amount",), "accepted"),
+        (
+            '<think>working</think>\n{"columns": ["amount"]}',
+            ("amount",),
+            "accepted",
+        ),
+        (
+            [{"type": "text", "text": '{"columns": ["amount"]}'}],
+            ("amount",),
+            "accepted",
+        ),
+        ('Here is the result: {"columns": ["amount"]}', (), "invalid_json"),
+        ('{"columns": ["amount", 1]}', (), "invalid_schema"),
+        ('{"columns": ["amount"], "unexpected": true}', (), "invalid_schema"),
+        ('{"columns": ["not in the question"]}', (), "ungrounded"),
+        ('{"columns": []}', (), "abstained"),
+        ("", (), "empty_response"),
+        ("<think>working</think>", (), "empty_response"),
     ],
 )
 def test_extraction_validates_text_without_requiring_tool_calls(
-    monkeypatch: pytest.MonkeyPatch, content: Any, expected: tuple[str, ...]
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    content: Any,
+    expected: tuple[str, ...],
+    outcome: str,
 ) -> None:
+    caplog.set_level(logging.INFO, logger=output_columns.__name__)
     monkeypatch.setattr(
         output_columns,
         "invoke_with_retry",
         lambda *_a, **_kw: AIMessage(content=content),
     )
     assert output_columns.extract_columns(object(), QUESTION) == expected
+    (entry,) = caplog.records
+    assert entry.output_columns_outcome == outcome
+    assert entry.output_columns_count == (len(expected) if expected else None)
+    assert QUESTION not in entry.getMessage()
+
+
+@pytest.mark.parametrize(
+    ("model", "bind_extraction"),
+    [
+        ("nvidia/nvidia/nemotron-3.5-lightning", True),
+        ("nvidia/nemotron-3.5-super", False),
+        ("other/lightning", False),
+    ],
+)
+def test_only_lightning_extraction_changes_thinking(
+    monkeypatch: pytest.MonkeyPatch, model: str, bind_extraction: bool
+) -> None:
+    llm = ChatNVIDIA.model_construct(model=model, temperature=0.7, max_tokens=32000)
+    calls = []
+
+    def invoke(extractor, messages, *, max_attempts):
+        assert max_attempts == 1
+        assert json.loads(messages[-1].content) == {"question": QUESTION}
+        calls.append(extractor)
+        return AIMessage(content='{"columns": ["amount"]}')
+
+    monkeypatch.setattr(output_columns, "invoke_with_retry", invoke)
+    assert output_columns.extract_columns(llm, QUESTION) == ("amount",)
+    (extractor,) = calls
+    if bind_extraction:
+        assert extractor.bound is llm
+        assert extractor.kwargs == {
+            "temperature": 0,
+            "max_tokens": 1024,
+            "chat_template_kwargs": {"enable_thinking": False},
+        }
+    else:
+        assert extractor is llm
+    assert llm.max_tokens == 32000
+    assert llm.temperature == 0.7
 
 
 def test_failed_extraction_leaves_sql_unchanged_without_a_second_call(
-    episode: EpisodeFixture, monkeypatch: pytest.MonkeyPatch
+    episode: EpisodeFixture,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     ctx, _, calls = episode
+    caplog.set_level(logging.INFO, logger=output_columns.__name__)
 
     def failed(_llm: Any, messages: Any, **_kwargs: Any) -> None:
         calls.append(json.loads(messages[-1].content))
@@ -216,6 +277,12 @@ def test_failed_extraction_leaves_sql_unchanged_without_a_second_call(
     assert loop.submit(ctx, EXTRA)[0] == "Accepted."
     assert loop.submit(ctx, MISSING)[0] == "Accepted."
     assert calls == [{"question": QUESTION}]
+    outcomes = [
+        record for record in caplog.records if record.name == output_columns.__name__
+    ]
+    (entry,) = outcomes
+    assert entry.output_columns_outcome == "unavailable"
+    assert entry.output_columns_detail == "TimeoutError"
 
 
 def test_one_column_and_follow_up_reset(episode: EpisodeFixture) -> None:
