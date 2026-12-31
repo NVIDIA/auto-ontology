@@ -17,6 +17,7 @@ import logging
 from typing import Dict, Any
 
 from langchain_core.messages import AIMessage
+from auto_ontology.retrieval.evidence import serialize_citations
 from auto_ontology.retrieval.text_to_sql.base import BaseAgent
 from auto_ontology.retrieval.text_to_sql.state import AgentState
 from auto_ontology.retrieval.data_access.response_formatting import format_response
@@ -85,6 +86,9 @@ class ResponseAgent(BaseAgent):
         if not state.get("execute", True):
             response["execution_disabled"] = True
             response["assumptions"] = llm_response.thought
+        checked_citations = serialize_citations(path_state.get("react_citations"))
+        if checked_citations is not None:
+            response["citations"] = checked_citations
 
         self.logger.info("Calculation response prepared and returned")
 

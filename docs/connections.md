@@ -38,21 +38,25 @@ Where the credentials live depends on whether Vault is configured:
 A comma- or newline-separated list of connection URLs supplied at deploy time
 (`.env` for Docker Compose, `--set connectionStrings=...` for Helm). It carries
 no table filters. Some connectors honor a schema scope in the URL during
-ingestion: PostgreSQL with `?schemas=schema1,schema2`, and Snowflake, Trino and
-BigQuery with `?schema=...`. `GET /api/connections/source` reports whether it is set.
+ingestion: PostgreSQL and Redshift with `?schemas=schema1,schema2`, and
+Snowflake, Trino, BigQuery and Athena with `?schema=...`.
+`GET /api/connections/source` reports whether it is set.
 
 The URL scheme selects the connector:
 
 | Engine        | Scheme                      | Add in the UI |
 | ------------- | --------------------------- | :-----------: |
 | PostgreSQL    | `postgresql://`, `postgres://` | yes        |
+| Amazon Redshift | `redshift://`             | yes           |
 | MySQL         | `mysql://`                  | yes           |
 | Oracle        | `oracle://`                 | yes           |
 | Databricks    | `databricks://`             | yes           |
 | Snowflake     | `snowflake://`              | yes           |
 | ClickHouse    | `clickhouse://`             | yes           |
 | Trino         | `trino://`                  | yes           |
+| PrestoDB      | `presto://`                 | yes           |
 | BigQuery      | `bigquery://`               | yes           |
+| Amazon Athena | `athena://`                 | yes           |
 | Apache Kyuubi | `kyuubi://`                 | yes           |
 | HeavyDB       | `heavydb://`                | yes           |
 | Microsoft Fabric | `fabric://`              | yes           |
@@ -62,6 +66,51 @@ The URL scheme selects the connector:
 
 The registry lives in
 [`auto_ontology/connectors/registry.py`](../auto_ontology/connectors/registry.py).
+
+### PrestoDB
+
+Each PrestoDB connection binds one catalog. Add multiple connections to ingest
+multiple catalogs. In the UI, fill in the host, user, and catalog, then select the
+schemas to ingest. You can also enter one schema directly. For deploy-time
+configuration, use `?schema=<name>` to bind the session and ingest that schema.
+
+```dotenv
+CONNECTION_STRINGS=presto://analyst@presto.example.com:8080/hive?schema=analytics
+```
+
+The official PrestoDB Python client uses HTTP on port 8080 by default. For a
+pasted endpoint without a port, `https://` defaults to 443 and `http://` to 80.
+An explicit port overrides the endpoint's port. A password enables HTTP Basic
+authentication and requires HTTPS. When no transport scheme is specified or
+pasted, the connector uses HTTPS for a password or ports 443 and 8443.
+Certificate verification is on by default. For a private CA, provide its PEM
+bundle path on the Auto Ontology server as `ca_bundle` in the URL or **TLS CA
+Bundle** in the UI. The PEM file must be readable by each Auto Ontology service
+that opens the connection. A CA bundle requires HTTPS with certificate verification
+enabled and takes precedence over `REQUESTS_CA_BUNDLE` and `CURL_CA_BUNDLE`.
+URL values containing reserved characters must be percent-encoded.
+
+Auto Ontology reads tables, columns, and view definitions from the catalog's
+`information_schema`. PrestoDB does not expose primary or foreign keys through
+that interface, and `system.runtime.queries` is transient coordinator state.
+The connector therefore does not ingest warehouse key metadata or query history.
+Queries use the Presto SQL dialect. The client returns values such as
+`DECIMAL`, `DATE`, and `TIMESTAMP` as strings. Capped queries set PrestoDB's
+`query_max_run_time` for the query session. The connection test checks that
+the configured user can set this property. If the coordinator denies it, ask
+a PrestoDB administrator to grant the user that permission.
+
+#### Rolling back to a release without PrestoDB
+
+A single PrestoDB connection can prevent an older ingestion service from
+loading other connections. Before downgrading:
+
+1. Remove all `presto://` entries from `CONNECTION_STRINGS`.
+2. Avoid downgrading while saved PrestoDB connections exist.
+
+Deleting a saved connection can permanently remove user-authored semantic
+definitions that re-ingestion cannot restore. Cleanup is asynchronous and
+can also affect a replacement connection with the same database name.
 
 ### BigQuery
 
@@ -104,6 +153,97 @@ downgrading:
    `DELETE /api/connections/{database_name}`. This also removes the catalog
    ingested from it.
 2. Remove any `bigquery://` entries from `CONNECTION_STRINGS`.
+
+After upgrading again, recreate the connections and re-ingest them.
+
+### Amazon Athena
+
+An Athena connection binds one data catalog (`AwsDataCatalog` unless the URL
+names another), and its Glue databases are the schemas. The host is the AWS
+region. In the UI, choose Amazon Athena and enter the region, the catalog and
+an access key pair, plus the session token if the credentials are temporary.
+The workgroup and the result location are optional.
+
+```text
+athena://us-east-1/AwsDataCatalog?workgroup=ontology&schema=sales
+athena://eu-west-1?output_location=s3://my-bucket/athena/&profile=analytics
+```
+
+| Parameter               | Meaning |
+| ----------------------- | ------- |
+| `workgroup`             | Workgroup that runs the queries. Defaults to `primary`. |
+| `output_location`       | `s3://` location for query results, when the workgroup does not set one. Leave it out for Athena-managed query results. |
+| `schema`                | Pin the connection to one Glue database. |
+| `profile`               | Named AWS profile to take credentials from. |
+| `session_token`         | Session token for a temporary key pair in the URL. |
+| `include_query_history` | `true` to ingest query history. Off by default. |
+| `history_workgroup`     | Workgroup to read query history from. Repeatable. Defaults to `workgroup`. |
+| `endpoint_url`          | Endpoint override for a VPC endpoint. Must be `https://`; `http://` is accepted only for `localhost`, `127.0.0.1` and `::1`. |
+| `max_rows`              | Most rows read from one query's result. Defaults to 50000. |
+
+`profile`, `history_workgroup`, `endpoint_url` and `max_rows` can only be set
+in a `CONNECTION_STRINGS` URL. A connection saved through the API is scoped
+with a `schemas` list; a `schema` field sent there is dropped.
+
+A `CONNECTION_STRINGS` URL normally carries no credentials and runs as the
+pod's IAM role. It can carry a key pair instead, as
+`athena://<access key ID>:<secret access key>@us-east-1/...`; percent-encode
+the secret and the session token. A connection saved in the UI or through
+`POST /api/connections` (`type: athena`) must carry an access key pair, in
+`user` and `password`, so that it cannot borrow the pod's identity. Editing its
+region, workgroup, result location, query history setting or access key ID asks
+for the credentials again, and changing the region re-ingests it.
+
+The identity needs `athena:StartQueryExecution`, `athena:GetQueryExecution`,
+`athena:GetQueryResults` and `athena:StopQueryExecution` on the workgroup, and
+read access to the Glue Data Catalog and the data in S3. When results go to your
+own bucket, it needs read and write access to the result location and
+`s3:GetBucketLocation` on the bucket. A catalog other than `AwsDataCatalog`
+needs `athena:GetDataCatalog` on its `datacatalog` resource, and a federated one
+also `lambda:InvokeFunction` on its function. Encrypted data or results need
+access to the KMS key, and Lake Formation tables `lakeformation:GetDataAccess`.
+
+Each connection needs its own catalog name. To connect a second account or
+region, register its Glue catalog in Athena under another name and point the
+connection at that. When a connection is scoped to exactly one schema,
+unqualified table names resolve to it; otherwise table names in SQL should be
+qualified with their schema.
+
+Athena bills by bytes scanned and a client cannot cap a query, so run the
+connection in a dedicated workgroup with a per-query data usage limit, and
+scope it to the schemas you need. A query stopped by that limit, or by a lack
+of resources, is not treated as bad SQL: a foreign-key check that hits it is
+listed as skipped, not counted as no match. A query result longer than
+`max_rows` is cut there and a warning is logged; metadata queries are not cut.
+Profiling reads the first rows of a table, not a random sample, because Athena
+would scan, and bill for, the whole table to pick one. On a table loaded by
+date, those rows can all come from one day.
+
+Numbers, booleans, `date` and `timestamp` are converted in results. Other types
+stay as Athena's text, such as `time`, `timestamp with time zone`, `varbinary`,
+`array`, `map` and `row`; `CAST(... AS JSON)` makes the last three unambiguous.
+
+With `include_query_history=true` (Ingest Query History in the UI), ingestion
+reads successful `SELECT` statements that finished in the last 24 hours in the
+connection's workgroup, or in those named by `history_workgroup`, and stores
+their text. In a shared workgroup that is other people's SQL, with the values
+they typed. Statements that ran in a database that is not ingested, read another
+catalog, or name tables that cannot be worked out are left out. Reading history
+needs `athena:ListQueryExecutions` and `athena:BatchGetQueryExecution`. Athena
+cannot list it by time, so each ingestion reads a workgroup's executions in
+batches of 50, two API calls each, until it has looked at 50,000 or kept 10,000.
+After changing the history setting or the workgroup, start an ingestion
+manually. Turning history off does not remove SQL already stored.
+
+#### Rolling back to a release without Athena
+
+A release without the Athena connector cannot load an `athena` connection, and
+one connection it cannot load leaves it with none at all. Before downgrading:
+
+1. Delete every Athena connection saved through the API with
+   `DELETE /api/connections/{database_name}`. This also removes the catalog
+   ingested from it.
+2. Remove any `athena://` entries from `CONNECTION_STRINGS`.
 
 After upgrading again, recreate the connections and re-ingest them.
 
@@ -197,6 +337,50 @@ that ingestion or remove SQL and embeddings already stored.
 Query Insights requires Contributor or higher. Under Viewer, ingestion logs
 one warning and continues without history. Authentication and connection
 failures still fail ingestion.
+
+### Amazon Redshift
+
+`redshift://user:password@host:5439/database`, for a provisioned cluster or a
+Serverless workgroup endpoint. Other query parameters go to libpq unchanged,
+except `schemas=schema1,schema2`, the ingestion allowlist. Without `sslmode` the
+connection uses `sslmode=require` (encrypted, certificate not checked). An
+`sslmode` that allows plaintext (`disable`, `allow`, `prefer`) is refused, since
+the password would travel unencrypted. Set
+`?sslmode=verify-full&sslrootcert=system` to check the certificate and host name
+against the system CA store, or pick the SSL mode in the connection form
+(Require or Verify full; libpq accepts `sslrootcert=system` only with
+`verify-full`). `verify-full` needs the cluster endpoint as the host: a private
+IP or VPC endpoint fails the host-name check. psycopg's binary package brings its
+own OpenSSL with an empty default CA store; the container image sets
+`SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt` for it, and outside the image
+`SSL_CERT_FILE` must point at a CA bundle (for example the OS one) or every
+`verify-full` connection fails with "certificate verify failed". The connector is the Postgres one
+with Redshift's differences:
+
+- SQL is generated and checked as the `redshift` dialect, and the agent gets
+  Redshift-specific rules (no `FILTER`, `DISTINCT ON` or `STRING_AGG`; integer
+  `AVG` and division truncate).
+- Late-binding views (`WITH NO SCHEMA BINDING`) have no columns in
+  `pg_attribute`; their columns are read from `svv_columns`. A view whose
+  source is gone or unreadable is left out of the catalog.
+- Query history comes from `sys_query_history`: successful `SELECT` statements
+  run in the connected database in the last 24 hours, newest first, at most
+  10,000. The user sees only its
+  own queries unless it has the `sys:monitor` role or is a superuser.
+- Primary and foreign keys are read as declared. Redshift does not enforce
+  them, so they are only as accurate as the DDL.
+- A statement cancelled by the query timeout reports "Query cancelled on user's
+  request", the same words as a cancel by an administrator or a WLM query
+  monitoring rule. It counts as the timeout only once the timeout has run out;
+  an earlier cancel is reported as it is.
+
+Connect with a user that has `USAGE` on the schemas and `SELECT` on the tables
+to catalogue. In the UI, select schemas after testing the connection; leave the
+selection empty to ingest every schema. External (Spectrum) schemas are not
+catalogued, and the schema list leaves them out.
+
+A Redshift connection previously added as `postgresql://` keeps working
+through the Postgres connector, without the differences above.
 
 ### Oracle
 

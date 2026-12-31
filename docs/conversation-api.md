@@ -48,7 +48,7 @@ JSON.
 | -------- | ------- |
 | `step`   | An agent step starting or ending (`node`, `phase`, and `thought` on end), for showing progress. |
 | `sql`    | The submitted query after validation, including when execution is disabled. |
-| `result` | The final `answer`: `response` (prose), `sql_code`, `sql_response_from_db` (rows), `thoughts` (step trace). |
+| `result` | The final `answer`: `response` (prose), `sql_code`, `sql_response_from_db` (rows), `thoughts` (step trace), and optional `citations` (`cited`, `read`, `noted`, `unread`, `unseen` receipts when the accepted answer cited past conversations). |
 | `charts` | A chart or table for the result (`content`, `sql_response`). Sent after `result` when the query ran and the request includes a `conversation_id`. |
 | `error`  | A `message` describing why the run failed. |
 

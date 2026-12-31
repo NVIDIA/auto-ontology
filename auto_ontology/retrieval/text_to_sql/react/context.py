@@ -257,6 +257,11 @@ class ToolContext:
     information_retrieved: bool = False
     conversation_answers: bool = False
     conversation_retrieved: bool = False
+    #: Conversation searches that ran, and undated notes reads that returned
+    #: notes. A summary submitted after a notes read is sent back once when
+    #: few searches ran since.
+    conversation_searches: int = 0
+    whole_notes_reads: int = 0
     question: str = ""
     evidence: str = ""
     quoted_names_searched: bool = False
