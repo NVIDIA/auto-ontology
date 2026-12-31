@@ -249,7 +249,7 @@ def test_only_a_documented_scale_gets_an_owner_label(
             "attr:orders.score": "Scale of orders.score: High risk above 90 points.",
             "attr:orders.total": "Total order price.",
         },
-        scale_sources={"attr:orders.score": score},
+        scale_sources={row["attribute_id"]: row for row in (dated, region, score)},
     )
 
 

@@ -2141,15 +2141,20 @@ def test_late_reference_does_not_turn_a_target_scale_into_a_local_rule(
 @pytest.mark.parametrize(
     "change", ["shared", "replace", "edit", "format", "late_share"]
 )
+@pytest.mark.parametrize(
+    ("source", "draft"),
+    [
+        ("Keys below 240101 are archived.", "Calendar day."),
+        ("High risk at 90 or above.", "High risk above 90."),
+    ],
+)
 def test_generated_scale_requires_unchanged_single_owner(
-    world: World, monkeypatch: pytest.MonkeyPatch, change: str
+    world: World, monkeypatch: pytest.MonkeyPatch, change: str, source: str, draft: str
 ) -> None:
     from auto_ontology.semantic import attribute_descriptions as stage
 
     world.table("days")
-    src = world.column(
-        "days", "code", description="Keys below 240101 are archived.", format="YYMMDD"
-    )
+    src = world.column("days", "code", description=source, format="YYMMDD")
     attr = world.attribute("day", owner="days.code")
     _link(s.column_attribute__term, attribute_id=attr, term_id=world.term("Day"))
     world.database("another")
@@ -2180,7 +2185,7 @@ def test_generated_scale_requires_unchanged_single_owner(
                 .where(s.catalog_column.c.id == src)
                 .values(**data)
             )
-        return {"code": "Calendar day."}
+        return {"code": draft}
 
     monkeypatch.setattr(stage, "describe_columns", generate)
     assert stage.describe_column_attributes(f"{world.prefix}-shopdb") == 0
@@ -2193,7 +2198,7 @@ def test_generated_scale_requires_unchanged_single_owner(
         is None
     )
     (table,) = d.fetch_tables_by_ids([world.tables["history"]])
-    assert "below 240101" not in table["columns"][0]["description"]
+    assert source not in table["columns"][0]["description"]
 
 
 @pytest.mark.parametrize("aligned", [True, False])

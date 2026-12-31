@@ -188,7 +188,16 @@ def _describe_round(
     for name, text in generated.items():
         for row in by_column[name]:
             source = _distinct(_text(row.get("column_description")), name)
-            if SCALE_RULE.search(source):
+            source_scale = SCALE_RULE.search(source)
+            description = text
+            if source_scale or SCALE_RULE.search(text):
+                # Discard the whole draft when its rule has no source. Even
+                # unlabelled fallback text is specific to the physical owner.
+                if not source:
+                    continue
+                description = source
+                scale_sources[row["attribute_id"]] = row
+            if source_scale:
                 # A referencing FK may inherit this text. Name the owner of
                 # the scale even when the target has no physical format.
                 owner = f"{row['table_name']}.{name}"
@@ -202,13 +211,6 @@ def _describe_round(
                 if referrers.get(row["attribute_id"]):
                     prefix += f"Scale of {owner}: "
                 description = prefix + source
-                scale_sources[row["attribute_id"]] = row
-            elif SCALE_RULE.search(text):
-                # An invented cutoff can belong to a neighbour. Discard the
-                # whole draft and leave the attribute blank if there is no source.
-                description = source
-            else:
-                description = text
             if description:
                 descriptions[row["attribute_id"]] = description
     if scale_sources:
