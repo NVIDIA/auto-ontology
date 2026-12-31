@@ -267,6 +267,11 @@ def output_column_count_check_enabled() -> bool:
     return _bool_env("TEXT_TO_SQL_REACT_OUTPUT_COLUMN_COUNT_CHECK", False)
 
 
+def evidence_focus_enabled() -> bool:
+    """Whether to highlight verified documentation excerpts before SQL writing."""
+    return _bool_env("TEXT_TO_SQL_REACT_EVIDENCE_FOCUS", False)
+
+
 def evidence_conflict_check_enabled() -> bool:
     """Whether ``submit`` checks the query against conflicts between the
     question and the supplied evidence.

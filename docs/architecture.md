@@ -312,6 +312,14 @@ projections is checked; no extra database query is issued. The check does not
 judge column order or values, and does not hold back the last answer attempt.
 It is off by default.
 
+`TEXT_TO_SQL_REACT_EVIDENCE_FOCUS=true` optionally highlights passages in
+supplied documentation before SQL generation. One helper call selects passage
+numbers, and AO inserts the matching text verbatim. With separately
+marked document files, the helper skips the schema dictionary to focus on
+rules and metrics. The SQL model still gets the complete evidence, and the
+excerpts are suggestions to read, not rules enforced at submit time. A failed
+or oversized extraction leaves the normal SQL prompt intact.
+
 A trusted in-process caller can attach `VersionSelection` to `AgentRequest`
 as `version_selection` for a single SQLite database. The caller must verify the
 versioned table, direct-to-original correction links, ISO-8601 timestamps,

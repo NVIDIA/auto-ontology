@@ -51,6 +51,7 @@ from auto_ontology.retrieval.text_to_sql.prompts import format_dialect_rules
 from auto_ontology.retrieval.text_to_sql.react import (
     config,
     evidence_conflict,
+    evidence_focus,
     fanout,
     output_columns,
     precision,
@@ -881,9 +882,15 @@ def run_episode(
     ctx.value_anchors_shown = bool(
         writes_sql and prompts.value_anchors_section(value_anchors)
     )
+    excerpts = (
+        evidence_focus.focus_excerpts(ctx.prediction_llm, ctx.question, evidence)
+        if writes_sql and evidence and config.evidence_focus_enabled()
+        else ()
+    )
     user_message = prompts.user_message(
         question,
         evidence,
+        evidence_excerpts=excerpts,
         value_anchors=value_anchors if writes_sql else None,
         sql_examples=sql_examples if writes_sql else None,
     )
