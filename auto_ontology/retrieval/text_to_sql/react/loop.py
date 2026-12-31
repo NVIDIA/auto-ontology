@@ -50,6 +50,7 @@ from auto_ontology.retrieval.text_to_sql.models import is_placeholder_string
 from auto_ontology.retrieval.text_to_sql.prompts import format_dialect_rules
 from auto_ontology.retrieval.text_to_sql.react import (
     config,
+    evidence_audit,
     evidence_conflict,
     evidence_focus,
     fanout,
@@ -234,6 +235,10 @@ def submit(
     if refusal := requirements_rejection(ctx, check.statement, resubmit):
         return refusal, None
     if refusal := evidence_conflict.conflict_rejection(ctx, check.statement, resubmit):
+        return refusal, None
+    if refusal := evidence_audit.rejection(
+        ctx, check.statement, getattr(connector, "dialect", None), resubmit
+    ):
         return refusal, None
     if (
         ctx.submit_sql is not None
@@ -588,6 +593,7 @@ def _start_follow_up(ctx: ToolContext, question: str) -> None:
     ctx.requested_output_columns = None
     ctx.output_column_count_refused = False
     ctx.output_column_count_result = None
+    ctx.evidence_audit_checked = False
     ctx.evidence_conflicts = None
     ctx.evidence_denominator_refused.clear()
     ctx.evidence_population_refused.clear()

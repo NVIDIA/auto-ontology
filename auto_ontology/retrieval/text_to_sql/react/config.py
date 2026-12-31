@@ -272,6 +272,11 @@ def evidence_focus_enabled() -> bool:
     return _bool_env("TEXT_TO_SQL_REACT_EVIDENCE_FOCUS", False)
 
 
+def evidence_audit_enabled() -> bool:
+    """Whether to review documented thresholds and source priority before submit."""
+    return _bool_env("TEXT_TO_SQL_REACT_EVIDENCE_AUDIT", False)
+
+
 def evidence_conflict_check_enabled() -> bool:
     """Whether ``submit`` checks the query against conflicts between the
     question and the supplied evidence.

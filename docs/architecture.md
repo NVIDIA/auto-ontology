@@ -320,6 +320,15 @@ rules and metrics. The SQL model still gets the complete evidence, and the
 excerpts are suggestions to read, not rules enforced at submit time. A failed
 or oversized extraction leaves the normal SQL prompt intact.
 
+`TEXT_TO_SQL_REACT_EVIDENCE_AUDIT=true` independently reviews the first valid
+SQL submission against candidate documentation passages for numeric thresholds
+and source precedence with fallback. A bounded model call examines the question,
+the passages and SQL without comments. AO accepts a finding only when it cites
+a real candidate of the stated kind, and shows the verbatim rule so the writer
+can revisit the SQL once. The audit does not rewrite SQL, block the last answer
+attempt, or treat an uncertain or failed review as a violation. It is off by
+default and does not certify that a submission implements every rule.
+
 A trusted in-process caller can attach `VersionSelection` to `AgentRequest`
 as `version_selection` for a single SQLite database. The caller must verify the
 versioned table, direct-to-original correction links, ISO-8601 timestamps,

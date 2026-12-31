@@ -78,16 +78,39 @@ def _passages(source: str, evidence: str) -> dict[int, str]:
     return passages
 
 
+def documentation_passages(evidence: str) -> dict[int, str]:
+    """Bound the rule-review input without truncating an authoritative document."""
+    source = _extraction_source(evidence)
+    return _passages(source, evidence) if len(source) <= _MAX_SOURCE_CHARS else {}
+
+
+def documentation_reply(
+    llm: BaseChatModel, messages: list[SystemMessage | HumanMessage]
+) -> str:
+    """Use one short call, separate from the reasoning budget for SQL writing."""
+    extractor = (
+        llm.bind(
+            temperature=0,
+            max_tokens=512,
+            chat_template_kwargs={"enable_thinking": False},
+        )
+        if isinstance(llm, ChatNVIDIA) and "nemotron" in (llm.model or "").casefold()
+        else llm
+    )
+    text = invoke_with_retry(extractor, messages, max_attempts=1).text.strip()
+    text = re.sub(r"^<think>.*?</think>\s*", "", text, count=1, flags=re.S)
+    if fence := _JSON_FENCE.fullmatch(text):
+        return fence[1]
+    return text
+
+
 def focus_excerpts(
     llm: BaseChatModel | None, question: str, evidence: str
 ) -> tuple[str, ...]:
     """One optional extraction, then accept only bounded verbatim excerpts."""
     if llm is None or not question.strip() or not evidence.strip():
         return ()
-    source = _extraction_source(evidence)
-    if len(source) > _MAX_SOURCE_CHARS:
-        return ()
-    if not (passages := _passages(source, evidence)):
+    if not (passages := documentation_passages(evidence)):
         return ()
     messages = [
         SystemMessage(content=_PROMPT),
@@ -98,23 +121,7 @@ def focus_excerpts(
         ),
     ]
     try:
-        # Give the short extraction its own budget, not the SQL agent's reasoning.
-        extractor = (
-            llm.bind(
-                temperature=0,
-                max_tokens=512,
-                chat_template_kwargs={"enable_thinking": False},
-            )
-            if isinstance(llm, ChatNVIDIA)
-            and "nemotron" in (llm.model or "").casefold()
-            else llm
-        )
-        text = invoke_with_retry(extractor, messages, max_attempts=1).text.strip()
-        # Some servers include the thinking block even when it is disabled.
-        text = re.sub(r"^<think>.*?</think>\s*", "", text, count=1, flags=re.S)
-        if fence := _JSON_FENCE.fullmatch(text):
-            text = fence[1]
-        selected = _PASSAGE_IDS.validate_json(text)
+        selected = _PASSAGE_IDS.validate_json(documentation_reply(llm, messages))
     except ValidationError:
         logger.info("Documentation excerpt selection returned invalid JSON")
         return ()
