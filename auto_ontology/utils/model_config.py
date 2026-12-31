@@ -14,9 +14,9 @@ back to its legacy pre-triplet env var name (``NVIDIA_API_KEY`` / ``BASE_URL`` /
 see ``_KEY_ONLY_PREFIXES``.
 
 When even ``DEFAULT_MODELS_<FIELD>`` is unset, a built-in default is used. There
-are two sets — one for ``sk-`` inference-api keys and one for ``nvapi-``
-integrate/build.nvidia.com keys — and the set is chosen from the API key that
-applies to the same triplet.
+are three sets — ``sk-`` inference-api keys, ``nvapi-`` integrate/build.nvidia.com
+keys and ``sk-or-v1-`` OpenRouter keys — and the set is chosen from the API key
+that applies to the same triplet.
 """
 
 from __future__ import annotations
@@ -60,6 +60,17 @@ _DEFAULTS_BY_KEY_PREFIX: dict[str, dict[str, str]] = {
         ),
         "PARSE_MODEL": "nvidia/nemotron-3.5-parse",
     },
+    # openrouter.ai (sk-or-v1-... keys). No page reader: PARSE has no default.
+    "sk-or-v1-": {
+        "REASONING_ENDPOINT": "https://openrouter.ai/api/v1/chat/completions",
+        "REASONING_MODEL": "anthropic/claude-opus-5.6",
+        "NON_REASONING_ENDPOINT": "https://openrouter.ai/api/v1/chat/completions",
+        "NON_REASONING_MODEL": "anthropic/claude-sonnet-5.6",
+        "EMBED_ENDPOINT": "https://openrouter.ai/api/v1/embeddings",
+        "EMBED_MODEL": "nvidia/nemotron-3.5-embed-1b",
+        "RERANK_ENDPOINT": "https://openrouter.ai/api/v1/rerank",
+        "RERANK_MODEL": "nvidia/nemotron-3.5-rerank-8b",
+    },
 }
 
 # Default set to use when the API key matches no known prefix (or is unset).
@@ -93,11 +104,12 @@ def _resolve_api_key(prefix: str) -> str:
 
 
 def _builtin_default(prefix: str, key: str) -> str:
-    """Built-in default for ``<prefix>_<field>``, chosen by the key prefix."""
+    """Built-in default for ``<prefix>_<field>``, chosen by the longest key
+    prefix the API key starts with (``sk-or-v1-`` before ``sk-``)."""
     api_key = _resolve_api_key(prefix)
-    for key_prefix, defaults in _DEFAULTS_BY_KEY_PREFIX.items():
+    for key_prefix in sorted(_DEFAULTS_BY_KEY_PREFIX, key=len, reverse=True):
         if api_key.startswith(key_prefix):
-            return defaults.get(key, "")
+            return _DEFAULTS_BY_KEY_PREFIX[key_prefix].get(key, "")
     return _DEFAULTS_BY_KEY_PREFIX[_FALLBACK_KEY_PREFIX].get(key, "")
 
 
@@ -128,7 +140,7 @@ def resolve(prefix: str, field: str) -> str:
 
     Order of precedence: the ``<prefix>_<field>`` env var, then the shared
     ``DEFAULT_MODELS_<field>``, then a built-in default chosen by whether the
-    triplet's API key is an ``sk-`` or ``nvapi-`` key. The shared default is
+    triplet's API key is an ``sk-``, ``nvapi-`` or ``sk-or-v1-`` key. The shared default is
     skipped for the endpoint and model of ``_KEY_ONLY_PREFIXES``, and their
     endpoint is empty when the only key is another provider's: the built-in one
     would send that key, and the pages, to NVIDIA.

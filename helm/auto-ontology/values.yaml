@@ -38,7 +38,8 @@ pgadminEmail: admin@example.com
 pgadminPassword: admin
 # NVIDIA NIM — default triplet; every model triplet falls back to these per field.
 # Leave endpoint/model empty to auto-derive them from the API key prefix
-# (sk- -> inference-api, nvapi- -> integrate/build.nvidia.com).
+# (sk- -> inference-api, nvapi- -> integrate/build.nvidia.com,
+# sk-or-v1- -> openrouter.ai, which has no PARSE default).
 defaultModelsApiKey: ""
 defaultModelsEndpoint: ""
 defaultModelsModel: ""

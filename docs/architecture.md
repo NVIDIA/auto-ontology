@@ -405,8 +405,9 @@ The `PARSE` model reads pdf pages and the pictures inside docx and pptx files.
 
 - **Key:** `PARSE_API_KEY`, or else the shared `DEFAULT_MODELS_API_KEY` or
   `NVIDIA_API_KEY`. The endpoint and model follow from its prefix (`nvapi-` or
-  `sk-`). The shared endpoint and model are never used, because a chat model may
-  not be able to read a page.
+  `sk-`). An OpenRouter `sk-or-v1-` key has no default page reader. The shared
+  endpoint and model are never used, because a chat model may not be able to
+  read a page.
 - **No usable key:** pdf uploads are refused and pictures are skipped. This
   includes a shared `sk-` key when `DEFAULT_MODELS_ENDPOINT` is another
   provider's: that key is not sent to NVIDIA. Set `PARSE_API_KEY` or your own
