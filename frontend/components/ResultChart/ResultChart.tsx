@@ -23,7 +23,7 @@ import {
 	useState,
 } from 'react';
 import { CHART_WIDTH, PAD, PAD_B_HORIZONTAL, chartHeight, plotBox } from './geometry';
-import { seriesColor } from './palette';
+import { GAIN, LOSS, seriesColor } from './palette';
 import { toNumber } from './parse';
 import { computeDomain, formatValue } from './scale';
 import { RENDERERS, type Mark } from './renderers';
@@ -282,8 +282,54 @@ export const ResultChart: FC<{ spec: ChartSpec }> = ({ spec: fullSpec }) => {
 				onPointerCancel={() => setDrag(null)}
 			>
 				<defs>
-					{layout.marks.map((mark, i) =>
-						mark.kind === 'path' && mark.variant === 'area' ? (
+					{layout.marks.map((mark, i) => {
+						if (mark.kind !== 'path') return null;
+						const { split } = mark;
+						if (split && mark.variant === 'line') {
+							// A hard color change at zero: green above it, red below.
+							return (
+								<linearGradient
+									key={i}
+									id={`${gradPrefix}-line-${i}`}
+									gradientUnits="userSpaceOnUse"
+									x1="0"
+									y1={split.zeroY}
+									x2="0"
+									y2={split.zeroY + 0.01}
+								>
+									<stop offset="0" stopColor={GAIN} />
+									<stop offset="1" stopColor={LOSS} />
+								</linearGradient>
+							);
+						}
+						if (split) {
+							// The fill is strongest at the data's highest and lowest points and fades to
+							// nothing at zero, green above it and red below. The stops sit along the area's
+							// own height, where zero falls.
+							const zero =
+								split.bottom > split.top
+									? (split.zeroY - split.top) / (split.bottom - split.top)
+									: 0.5;
+							return (
+								<linearGradient
+									key={i}
+									id={`${gradPrefix}-area-${i}`}
+									// The series' own top and bottom, shared by every path of it, so a gap
+									// that splits the area never moves zero within a path.
+									gradientUnits="userSpaceOnUse"
+									x1="0"
+									y1={split.top}
+									x2="0"
+									y2={split.bottom}
+								>
+									<stop offset="0" stopColor={GAIN} stopOpacity={0.6} />
+									<stop offset={zero} stopColor={GAIN} stopOpacity={0} />
+									<stop offset={zero} stopColor={LOSS} stopOpacity={0} />
+									<stop offset="1" stopColor={LOSS} stopOpacity={0.6} />
+								</linearGradient>
+							);
+						}
+						return mark.variant === 'area' ? (
 							<linearGradient
 								key={i}
 								id={`${gradPrefix}-area-${i}`}
@@ -295,8 +341,8 @@ export const ResultChart: FC<{ spec: ChartSpec }> = ({ spec: fullSpec }) => {
 								<stop offset="0%" stopColor={mark.color} stopOpacity={0.6} />
 								<stop offset="100%" stopColor={mark.color} stopOpacity={0} />
 							</linearGradient>
-						) : null,
-					)}
+						) : null;
+					})}
 				</defs>
 				{drag && (
 					<rect
@@ -401,26 +447,31 @@ function renderMark(
 					{...tipHandlers(mark.tip)}
 				/>
 			);
-		case 'path':
-			return mark.variant === 'area' ? (
-				<path
-					key={key}
-					d={mark.d}
-					fill={`url(#${gradPrefix}-area-${key})`}
-					className={`result-chart-area transition-opacity${faded}`}
-				/>
-			) : (
+		case 'path': {
+			const { split } = mark;
+			if (mark.variant === 'area') {
+				return (
+					<path
+						key={key}
+						d={mark.d}
+						fill={`url(#${gradPrefix}-area-${key})`}
+						className={`result-chart-area transition-opacity${faded}`}
+					/>
+				);
+			}
+			return (
 				<path
 					key={key}
 					d={mark.d}
 					fill="none"
-					stroke={mark.color}
+					stroke={split ? `url(#${gradPrefix}-line-${key})` : mark.color}
 					strokeWidth={2}
 					strokeLinejoin="round"
 					strokeLinecap="round"
 					className={`result-chart-line transition-opacity${faded}`}
 				/>
 			);
+		}
 		case 'dot':
 			return (
 				<circle

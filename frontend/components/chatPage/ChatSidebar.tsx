@@ -353,6 +353,15 @@ export const ChatSidebar = ({
 	const selectedVisible = visibleIds.filter((id) => selectedIds.has(id));
 	const allSelected = visibleIds.length > 0 && selectedVisible.length === visibleIds.length;
 
+	// Opening a chat from a link or a search puts its row in view, however far down the list it is.
+	const listRef = useRef<HTMLElement>(null);
+	useEffect(() => {
+		if (!activeId || sidebarLoading) return;
+		listRef.current
+			?.querySelector<HTMLElement>('[aria-current="true"]')
+			?.scrollIntoView({ block: 'nearest' });
+	}, [activeId, sidebarLoading, groups, collapsed]);
+
 	// Sits on its own row above the list, on the right.
 	const selectToggle =
 		canDelete && onDeleteMany && conversations.length > 0 ? (
@@ -504,7 +513,7 @@ export const ChatSidebar = ({
 						</div>
 					)}
 
-					<nav className="-mx-1 min-h-0 flex-1 overflow-y-auto px-1">
+					<nav ref={listRef} className="-mx-1 min-h-0 flex-1 overflow-y-auto px-1">
 						{sidebarLoading ? (
 							<div className="py-2" role="status" aria-label="Loading conversations">
 								<SkeletonRows rows={8} />

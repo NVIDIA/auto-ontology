@@ -1072,6 +1072,42 @@
         "x-auto-ontology-proxied": false
       }
     },
+    "/api/chat/starter-questions": {
+      "get": {
+        "description": "Suggested first questions for the empty chat, built by the backend from the\nconnected semantic layer.",
+        "operationId": "get_api_chat_starter_questions",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StarterQuestionsResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "description": "No authenticated caller could be resolved"
+          },
+          "403": {
+            "description": "The caller lacks the required permission"
+          }
+        },
+        "summary": "Chat Starter Questions",
+        "tags": ["chat"],
+        "security": [
+          {
+            "ApiToken": []
+          }
+        ],
+        "x-auto-ontology-source": "frontend/app/api/chat/starter-questions/route.ts",
+        "x-auto-ontology-permissions": {
+          "chat": ["use"]
+        },
+        "x-auto-ontology-proxied": true
+      }
+    },
     "/api/chat/watch": {
       "get": {
         "tags": ["chat"],
@@ -15397,6 +15433,39 @@
         },
         "required": ["database_name", "sso_federation"],
         "title": "SsoFederationState",
+        "type": "object"
+      },
+      "StarterQuestionItem": {
+        "additionalProperties": true,
+        "properties": {
+          "kind": {
+            "enum": ["trend", "ranking", "comparison", "kpi"],
+            "title": "Kind",
+            "type": "string"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": ["kind", "text"],
+        "title": "StarterQuestionItem",
+        "type": "object"
+      },
+      "StarterQuestionsResponse": {
+        "additionalProperties": true,
+        "description": "Questions for the empty chat, built from the connected semantic layer.",
+        "properties": {
+          "questions": {
+            "items": {
+              "$ref": "#/components/schemas/StarterQuestionItem"
+            },
+            "title": "Questions",
+            "type": "array"
+          }
+        },
+        "required": ["questions"],
+        "title": "StarterQuestionsResponse",
         "type": "object"
       },
       "StatusResponse": {

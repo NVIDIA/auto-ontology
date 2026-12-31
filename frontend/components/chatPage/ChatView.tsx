@@ -29,6 +29,7 @@ import { Icon, IconName } from '@/common/icons';
 import { Size, ButtonTheme } from '@/enums/button';
 import { MessageList } from './MessageList';
 import { ChatInput } from './ChatInput';
+import { StarterQuestions } from './StarterQuestions';
 import { SemanticNotReady } from './SemanticNotReady';
 
 type QuestionAnswer = {
@@ -312,7 +313,11 @@ export const ChatView = () => {
 		};
 	}, []);
 
+	// Counts new-chat sessions: New chat starts a fresh one, so a creation still in flight for
+	// an earlier session neither blocks the new session's first send nor switches the view.
+	const chatSessionRef = useRef(0);
 	const handleNewChat = useCallback(async () => {
+		chatSessionRef.current += 1;
 		// Clearing `loadedFocusRef` below would let the focus effect skip its own bump, so a load
 		// still pending for the conversation being left must be dropped here.
 		loadSeqRef.current += 1;
@@ -330,6 +335,15 @@ export const ChatView = () => {
 		refreshConversations,
 		updateFocusInUrl,
 	]);
+
+	// Following a link to /chat (the side nav icon, the breadcrumb) drops the `focus` of the
+	// conversation that is open: that means "back to the empty chat", same as New chat.
+	const lastFocusRef = useRef(focusId);
+	useEffect(() => {
+		const previous = lastFocusRef.current;
+		lastFocusRef.current = focusId;
+		if (previous && !focusId && activeConvId) void handleNewChat();
+	}, [focusId, activeConvId, handleNewChat]);
 
 	const handleSelectConversation = useCallback(
 		async (id: string) => {
@@ -436,7 +450,11 @@ export const ChatView = () => {
 		[activeConvId, clearConversation, refreshConversations, updateFocusInUrl],
 	);
 
-	const activeTitle = conversations.find((c) => c.id === activeConvId)?.title ?? 'New chat';
+	// A chat that is being opened has no name until the list or the chat itself arrives; showing
+	// "New chat" meanwhile would flash a wrong title, so the header stays blank until then.
+	const knownTitle = conversations.find((c) => c.id === activeConvId)?.title;
+	const titlePending = !knownTitle && focusId != null && (sidebarLoading || messageListLoading);
+	const activeTitle = knownTitle ?? (titlePending ? '' : 'New chat');
 
 	// The top bar's trail names the open conversation after "Chat"; a new chat has no name yet.
 	const trailTitle = conversations.find((c) => c.id === activeConvId)?.title;
@@ -467,13 +485,24 @@ export const ChatView = () => {
 		setRenaming(false);
 	}, [titleDraft, activeConvId, activeTitle, handleRename]);
 
+	// The new-chat session whose first conversation is being created, so a typed question and
+	// a starter card can't each create one.
+	const creatingSessionRef = useRef<number | null>(null);
 	const handleSend = useCallback(
 		async (text: string): Promise<boolean> => {
 			let convId = activeConvId;
 			if (!convId) {
+				const session = chatSessionRef.current;
+				if (creatingSessionRef.current === session) return false;
+				creatingSessionRef.current = session;
 				try {
 					const title = text.slice(0, 200) || 'New conversation';
 					const created = await conversationsApi.create(title);
+					if (chatSessionRef.current !== session) {
+						// The user started another new chat meanwhile; this one stays in the sidebar only.
+						refreshConversations();
+						return false;
+					}
 					convId = created.id;
 					firstSendConvRef.current = convId;
 					loadedFocusRef.current = convId;
@@ -482,6 +511,8 @@ export const ChatView = () => {
 					refreshConversations();
 				} catch {
 					return false;
+				} finally {
+					if (creatingSessionRef.current === session) creatingSessionRef.current = null;
 				}
 			}
 			return sendMessage(text, convId);
@@ -495,9 +526,10 @@ export const ChatView = () => {
 			// conversation this send created, or the conversation it was sent to. If the user has
 			// moved to another conversation meanwhile, its composer is not the place for it.
 			const origin = activeConvIdRef.current;
+			const session = chatSessionRef.current;
 			firstSendConvRef.current = null;
 			const accepted = await handleSend(text);
-			if (!accepted) {
+			if (!accepted && chatSessionRef.current === session) {
 				const now = activeConvIdRef.current;
 				const sameView =
 					now === origin || (origin === null && now === firstSendConvRef.current);
@@ -604,10 +636,13 @@ export const ChatView = () => {
 								</>
 							) : (
 								<>
-									<h1 className="truncate py-1 text-xl leading-7 font-semibold text-heading">
+									<h1
+										className="truncate py-1 text-xl leading-7 font-semibold text-heading"
+										aria-busy={titlePending}
+									>
 										{activeTitle}
 									</h1>
-									{activeConvId && (
+									{activeConvId && !titlePending && (
 										<Hint text="Rename conversation">
 											<Button
 												theme={ButtonTheme.IconNeutral}
@@ -695,14 +730,17 @@ export const ChatView = () => {
 										};
 									}}
 									emptyInput={
-										<ChatInput
-											variant="hero"
-											onSend={handleInputSend}
-											draft={refusedDraft}
-											onDraftUsed={() => setRefusedDraft(null)}
-											onStop={stopGeneration}
-											isLoading={isLoading}
-										/>
+										<div className="flex flex-col gap-8">
+											<ChatInput
+												variant="hero"
+												onSend={handleInputSend}
+												draft={refusedDraft}
+												onDraftUsed={() => setRefusedDraft(null)}
+												onStop={stopGeneration}
+												isLoading={isLoading}
+											/>
+											<StarterQuestions onAsk={handleSend} />
+										</div>
 									}
 								/>
 
