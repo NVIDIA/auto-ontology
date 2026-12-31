@@ -14,6 +14,27 @@
         "title": "HTTPValidationError",
         "type": "object"
       },
+      "QueuedDocumentResponse": {
+        "additionalProperties": true,
+        "description": "The ingestion service's answer to a handed-over file: the document's row.\n\n``created`` is false when the row is the current version, already made from\nthe same file, and nothing was queued.",
+        "properties": {
+          "created": {
+            "title": "Created",
+            "type": "boolean"
+          },
+          "data": {
+            "additionalProperties": true,
+            "title": "Data",
+            "type": "object"
+          }
+        },
+        "required": [
+          "data",
+          "created"
+        ],
+        "title": "QueuedDocumentResponse",
+        "type": "object"
+      },
       "SemanticRunningResponse": {
         "additionalProperties": true,
         "description": "The ingestion service's own status endpoint: whether a compilation pass\nis executing right now, when the last one finished successfully, and when\nit last failed (only set if more recent than the last success).",
@@ -66,6 +87,33 @@
           "status"
         ],
         "title": "StatusResponse",
+        "type": "object"
+      },
+      "UploadConflict": {
+        "additionalProperties": true,
+        "description": "Why an upload was refused with 409.\n\n``code`` is for a caller deciding what to offer: only ``exists`` is one that\nuploading again with ``replace=true`` gets past. ``in_progress`` passes once\nthe processing or delete under way ends. The rest are about transcripts:\n``lost`` means the upload was replaced, deleted or reset while it ingested.\n``owned`` means the requested ``conversation_id`` is another user's\ntranscript, which no one else may replace; another id gets past it.\n``ambiguous`` means the uploader has several copies of this file, from\nbefore 1.6; deleting the ones not wanted gets past it.",
+        "properties": {
+          "code": {
+            "enum": [
+              "exists",
+              "in_progress",
+              "lost",
+              "owned",
+              "ambiguous"
+            ],
+            "title": "Code",
+            "type": "string"
+          },
+          "detail": {
+            "title": "Detail",
+            "type": "string"
+          }
+        },
+        "required": [
+          "detail",
+          "code"
+        ],
+        "title": "UploadConflict",
         "type": "object"
       },
       "ValidationError": {
@@ -133,6 +181,104 @@
           }
         },
         "summary": "Conversation Graph Build"
+      }
+    },
+    "/documents": {
+      "post": {
+        "description": "Take a file from the API server, which has checked it, and queue it.\n\nThe body is the file. It is written to disk as it arrives and its document\ncreated once it is whole, so an upload cut short leaves nothing behind.",
+        "operationId": "receive_upload_documents_post",
+        "parameters": [
+          {
+            "description": "A ``DocumentUpload`` as ASCII JSON: what the file is.",
+            "in": "header",
+            "name": "x-auto-ontology-document",
+            "required": true,
+            "schema": {
+              "description": "A ``DocumentUpload`` as ASCII JSON: what the file is.",
+              "title": "X-Auto-Ontology-Document",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/octet-stream": {
+              "schema": {
+                "format": "binary",
+                "type": "string"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QueuedDocumentResponse"
+                }
+              }
+            },
+            "description": "The current version was made from this file already"
+          },
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QueuedDocumentResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UploadConflict"
+                }
+              }
+            },
+            "description": "The document exists, or a version is being processed"
+          },
+          "413": {
+            "description": "The file is larger than the upload limit"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "description": "The scope is being reset; nothing was queued"
+          }
+        },
+        "summary": "Receive Upload"
+      }
+    },
+    "/documents/files/cleanup": {
+      "post": {
+        "description": "Delete the uploaded files that no document needs any more.\n\nFor a document deleted while it was being processed: its file is on this\nservice's disk, where the API server cannot reach it.",
+        "operationId": "document_files_cleanup_documents_files_cleanup_post",
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StatusResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Document Files Cleanup"
       }
     },
     "/ingest": {
@@ -318,6 +464,70 @@
           }
         },
         "summary": "Semantic Stop"
+      }
+    },
+    "/slack/sync": {
+      "post": {
+        "description": "Read the chosen Slack channels now, instead of at the next pass.\n\n*channel* is one channel's id in ``slack_channel_sync``; omitted, every\nenabled channel is read. *since* (``YYYY-MM-DD``) reads from that day, to\nbackfill history the trailing window does not reach; on a channel synced\nbefore it only reaches further back, never skips what a pass would read,\nand on a first sync it may also read less than the default. Runs in the\nbackground and answers at once: a channel's first read can take minutes.\nRefused, ``409``, while ``slack_conversation_enabled`` is off.",
+        "operationId": "slack_sync_slack_sync_post",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "channel",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Channel"
+            }
+          },
+          {
+            "in": "query",
+            "name": "since",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Since"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StatusResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Slack Sync"
       }
     }
   }

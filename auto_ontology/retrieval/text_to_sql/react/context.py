@@ -17,6 +17,8 @@ from datetime import date
 from typing import TYPE_CHECKING, Any
 
 from auto_ontology.connectors.base import SQLDatabase
+from auto_ontology.conversations.store import SLACK_MEMORY
+from auto_ontology.dal.uploaded_files import UPLOADS_SCOPE
 from auto_ontology.retrieval.conversation.cutoff import RecordedCutoff
 from auto_ontology.retrieval.evidence import Citations, Reference
 
@@ -176,6 +178,25 @@ class ToolContext:
     submission (``None`` until then); ``requirements_checked`` holds the queries
     ``submit`` held back once for missing one of them.
 
+    ``evidence_conflicts`` is where the question and the supplied evidence
+    cannot both hold, read once on the first SQL submission (``None`` until
+    then); ``evidence_denominator_refused`` holds the indexes of the
+    denominator conflicts it has held a query back for, once per conflict
+    per episode whether every ratio agrees or a single ratio states it: a
+    rewrite that keeps an extra column on the evidence's basis is not
+    bounced again for it. ``evidence_population_refused`` likewise holds
+    the indexes of the population conflicts it has already held a query
+    back for — that kind is held back once per episode rather than once
+    per query text, since no check can read which population a rewrite
+    uses.
+    ``evidence_conflicts_applied`` holds the denominator conflicts the
+    accepted query still applies, which the answer names
+    (:mod:`.evidence_conflict`). ``evidence_conflicts_mixed`` holds
+    the denominator conflicts the accepted query only partly applies
+    — one ratio on the evidence's basis, another on the question's or
+    unreadable — which the answer names neutrally, without claiming a
+    side was followed.
+
     ``shown`` and ``received`` are what the episode has been given to read, as
     evidence references. ``shown`` is everything a search printed, the turns
     named by their question alone included; ``received`` is the narrower set
@@ -221,18 +242,32 @@ class ToolContext:
     ``memory_owner`` is the user the episode answers for. Conversation memory
     is read from their transcripts alone, and an episode answering for no one
     reads none.
+
+    ``slack_memory`` is whether learning from Slack is on, so the Slack memory
+    is read beside the chosen database. Its transcripts are still only the
+    ones ``memory_owner`` may read: of the channels they are a member of.
+
+    ``uploaded_memory`` is whether uploaded transcripts are read beside the
+    chosen database too. An upload is filed under no database a user could
+    choose, so without it a chosen database would hide every one of them.
     """
 
     connectors: list[SQLDatabase]
     database_name: str | None = None
     database_chosen: bool = True
     memory_owner: str | None = None
-    numeric_type_alignment: bool = False
+    slack_memory: bool = False
+    uploaded_memory: bool = False
     calculation_answers: bool = True
     information_answers: bool = False
     information_retrieved: bool = False
     conversation_answers: bool = False
     conversation_retrieved: bool = False
+    #: Conversation searches that ran, and undated notes reads that returned
+    #: notes. A summary submitted after a notes read is sent back once when
+    #: few searches ran since.
+    conversation_searches: int = 0
+    whole_notes_reads: int = 0
     question: str = ""
     evidence: str = ""
     quoted_names_searched: bool = False
@@ -277,6 +312,11 @@ class ToolContext:
     last_run: SqlRun | None = None
     requirements: list[Any] | None = None
     requirements_checked: set[str] = field(default_factory=set)
+    evidence_conflicts: list[Any] | None = None
+    evidence_denominator_refused: set[int] = field(default_factory=set)
+    evidence_population_refused: set[int] = field(default_factory=set)
+    evidence_conflicts_applied: list[Any] = field(default_factory=list)
+    evidence_conflicts_mixed: list[Any] = field(default_factory=list)
     saw_empty_source_probe: bool = False
     snapshot_checked: set[str] = field(default_factory=set)
     value_anchors_shown: bool = False
@@ -294,14 +334,26 @@ class ToolContext:
     note_within_cutoff: bool = False
 
     @property
-    def memory_scope(self) -> str | None:
+    def memory_scope(self) -> str | tuple[str, ...] | None:
         """The memory conversation tools read: the chosen database, else every one.
 
         A chosen database that came out empty reads no memory, not all of it.
+        ``uploaded_memory`` and ``slack_memory`` are read beside the chosen
+        database, or on their own beside an empty one.
         """
         if not self.database_chosen:
             return None
-        return self.database_name or ""
+        beside = [
+            memory
+            for memory, read in (
+                (UPLOADS_SCOPE, self.uploaded_memory),
+                (SLACK_MEMORY, self.slack_memory),
+            )
+            if read and memory != self.database_name
+        ]
+        if not beside:
+            return self.database_name or ""
+        return (*filter(None, [self.database_name]), *beside)
 
     def show_table(self, schema: str | None, name: str | None) -> None:
         if name:

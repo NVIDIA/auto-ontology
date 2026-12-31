@@ -6,29 +6,37 @@
 export enum ConnectionType {
 	DATABRICKS = 'databricks',
 	POSTGRESQL = 'postgresql',
+	REDSHIFT = 'redshift',
 	MYSQL = 'mysql',
 	ORACLE = 'oracle',
 	SNOWFLAKE = 'snowflake',
 	HEAVYDB = 'heavydb',
 	KYUUBI = 'kyuubi',
 	TRINO = 'trino',
+	PRESTO = 'presto',
 	CLICKHOUSE = 'clickhouse',
 	BIGQUERY = 'bigquery',
 	FABRIC = 'fabric',
+	ATHENA = 'athena',
+	ODBC = 'odbc',
 }
 
 export const connectionDisplayName: Record<ConnectionType, string> = {
 	[ConnectionType.DATABRICKS]: 'Databricks',
 	[ConnectionType.POSTGRESQL]: 'PostgreSQL',
+	[ConnectionType.REDSHIFT]: 'Amazon Redshift',
 	[ConnectionType.MYSQL]: 'MySQL',
 	[ConnectionType.ORACLE]: 'Oracle',
 	[ConnectionType.SNOWFLAKE]: 'Snowflake',
 	[ConnectionType.HEAVYDB]: 'HeavyDB',
 	[ConnectionType.KYUUBI]: 'Apache Kyuubi',
 	[ConnectionType.TRINO]: 'Trino',
+	[ConnectionType.PRESTO]: 'PrestoDB',
 	[ConnectionType.CLICKHOUSE]: 'ClickHouse',
 	[ConnectionType.BIGQUERY]: 'BigQuery',
 	[ConnectionType.FABRIC]: 'Microsoft Fabric',
+	[ConnectionType.ATHENA]: 'Amazon Athena',
+	[ConnectionType.ODBC]: 'ODBC',
 };
 
 export const isConnectionType = (value: string | null | undefined): value is ConnectionType =>
@@ -52,6 +60,7 @@ export type ConnectionFieldKey =
 	| 'truststore_password'
 	| 'ssl_ca_file'
 	| 'ssl_server_cert_dn'
+	| 'ssl_mode'
 	| 'schema'
 	| 'http_scheme'
 	| 'sso_federation'
@@ -61,8 +70,18 @@ export type ConnectionFieldKey =
 	| 'datasets'
 	| 'location'
 	| 'tenant_id'
+	| 'dsn'
+	| 'filedsn'
+	| 'catalog'
+	| 'driver'
+	| 'attributes'
+	| 'dialect'
 	| 'token_auth'
 	| 'include_query_history'
+	| 'region'
+	| 'workgroup'
+	| 'output_location'
+	| 'session_token'
 	| 'table_allow_regex'
 	| 'table_deny_regex';
 
@@ -109,7 +128,35 @@ export type ConnectionField = {
  */
 export const CONNECTION_EITHER_FIELDS: Partial<Record<ConnectionType, ConnectionFieldKey[]>> = {
 	[ConnectionType.SNOWFLAKE]: ['password', 'private_key'],
+	// A connection names an ODBC data source, a file DSN or a driver; the backend rejects more than one.
+	[ConnectionType.ODBC]: ['dsn', 'filedsn', 'driver'],
 };
+
+const prestoFamilyFields = (host: string, portHint?: string): ConnectionField[] => [
+	{ key: 'host', label: 'Host', placeholder: host },
+	{ key: 'port', label: 'Port', placeholder: '8080', hint: portHint, optional: true },
+	{
+		key: 'user',
+		label: 'User',
+		placeholder: 'analyst',
+		hint: 'On an unauthenticated cluster this is only the identity recorded against the query.',
+	},
+	{
+		key: 'password',
+		label: 'Password',
+		secret: true,
+		optional: true,
+		hint: 'Leave empty for an unauthenticated cluster. A password switches the connection to HTTPS, which is required for password authentication.',
+	},
+	{ key: 'database', label: 'Catalog', placeholder: 'hive' },
+	{
+		key: 'schema',
+		label: 'Schema',
+		placeholder: 'Leave Empty to Choose from a List',
+		hint: 'Ingest only this schema. Leave empty to pick schemas from a list instead.',
+		optional: true,
+	},
+];
 
 /** Form fields rendered per connector type. `database` is the connection identity. */
 export const CONNECTION_FIELDS: Record<ConnectionType, ConnectionField[]> = {
@@ -148,6 +195,28 @@ export const CONNECTION_FIELDS: Record<ConnectionType, ConnectionField[]> = {
 		{ key: 'user', label: 'User', placeholder: 'postgres' },
 		{ key: 'password', label: 'Password', secret: true },
 		{ key: 'database', label: 'Database', placeholder: 'my_database' },
+	],
+	[ConnectionType.REDSHIFT]: [
+		{
+			key: 'host',
+			label: 'Host',
+			placeholder: '<cluster>.<id>.<region>.redshift.amazonaws.com',
+			hint: 'The cluster or Serverless workgroup endpoint, without the port.',
+		},
+		{ key: 'port', label: 'Port', placeholder: '5439', optional: true },
+		{ key: 'user', label: 'User' },
+		{ key: 'password', label: 'Password', secret: true },
+		{ key: 'database', label: 'Database', placeholder: 'dev' },
+		{
+			key: 'ssl_mode',
+			label: 'SSL Mode',
+			defaultValue: 'require',
+			options: [
+				{ value: 'require', label: 'Require (encrypted)' },
+				{ value: 'verify-full', label: 'Verify full (CA and host name)' },
+			],
+			hint: 'Verify full needs the cluster endpoint as Host; a private IP or VPC endpoint fails host-name checks.',
+		},
 	],
 	[ConnectionType.MYSQL]: [
 		{ key: 'host', label: 'Host', placeholder: 'localhost' },
@@ -268,28 +337,24 @@ export const CONNECTION_FIELDS: Record<ConnectionType, ConnectionField[]> = {
 			optional: true,
 		},
 	],
-	[ConnectionType.TRINO]: [
-		{ key: 'host', label: 'Host', placeholder: 'trino.example.com' },
-		{ key: 'port', label: 'Port', placeholder: '8080', optional: true },
+	[ConnectionType.TRINO]: prestoFamilyFields('trino.example.com'),
+	[ConnectionType.PRESTO]: [
+		...prestoFamilyFields(
+			'presto.example.com',
+			'Leave empty to use the pasted port, or the default: 8080 for bare hosts, 443 for HTTPS, 80 for HTTP.',
+		),
 		{
-			key: 'user',
-			label: 'User',
-			placeholder: 'analyst',
-			hint: 'On an unauthenticated cluster this is only the identity Trino records against the query.',
-		},
-		{
-			key: 'password',
-			label: 'Password',
-			secret: true,
+			key: 'http_scheme',
+			label: 'HTTP Scheme',
+			placeholder: 'http or https',
+			hint: 'Leave empty to use a pasted URL scheme, or infer HTTPS from a password or port 443 or 8443.',
 			optional: true,
-			hint: 'Leave empty for an unauthenticated cluster. A password switches the connection to HTTPS, which Trino requires before it will accept one.',
 		},
-		{ key: 'database', label: 'Catalog', placeholder: 'hive' },
 		{
-			key: 'schema',
-			label: 'Schema',
-			placeholder: 'Leave Empty to Choose from a List',
-			hint: 'Ingest only this schema. Leave empty to pick schemas from a list instead.',
+			key: 'ssl_ca_file',
+			label: 'TLS CA Bundle',
+			placeholder: '/path/to/ca.pem',
+			hint: 'Optional path to a PEM CA bundle on the Auto Ontology server.',
 			optional: true,
 		},
 	],
@@ -428,6 +493,121 @@ export const CONNECTION_FIELDS: Record<ConnectionType, ConnectionField[]> = {
 			placeholder: 'Leave Empty to Choose from a List',
 			hint: 'Ingest only this schema. Leave empty to pick schemas from a list instead.',
 			optional: true,
+		},
+	],
+	[ConnectionType.ATHENA]: [
+		{
+			key: 'region',
+			label: 'AWS Region',
+			placeholder: 'us-east-1',
+		},
+		{
+			key: 'database',
+			label: 'Data Catalog',
+			defaultValue: 'AwsDataCatalog',
+			hint: 'The Athena data catalog to read. It is also the name of this connection, so two connections cannot share one.',
+		},
+		{
+			key: 'user',
+			label: 'Access Key ID',
+			placeholder: 'AKIA…',
+			hint: 'An IAM access key allowed to run Athena queries and read the Glue Data Catalog and the data in S3. A saved connection never uses the server’s own AWS identity.',
+		},
+		{ key: 'password', label: 'Secret Access Key', secret: true },
+		{
+			key: 'session_token',
+			label: 'Session Token',
+			secret: true,
+			optional: true,
+			hint: 'Only for temporary credentials, whose access key ID starts with ASIA. Entering a new secret access key without a token clears the stored one.',
+		},
+		{
+			key: 'workgroup',
+			label: 'Workgroup',
+			placeholder: 'primary',
+			optional: true,
+			hint: 'Runs the queries. Athena bills by bytes scanned, so use a dedicated workgroup with a per-query data usage limit.',
+		},
+		{
+			key: 'output_location',
+			label: 'Query Result Location',
+			placeholder: 's3://my-bucket/athena/',
+			optional: true,
+			hint: 'Leave empty when the workgroup sets its own location or uses Athena-managed query results.',
+		},
+		{
+			key: 'include_query_history',
+			label: 'Ingest Query History',
+			optional: true,
+			boolean: true,
+			hint: 'Off by default. A workgroup’s history can include other users’ SQL and sensitive literal values, which are stored in the catalog and used in embeddings. Schema and table filters do not reliably restrict this history.',
+		},
+		{
+			key: 'schema',
+			label: 'Schema',
+			placeholder: 'Leave Empty to Choose from a List',
+			hint: 'Ingest only this Glue database. Leave empty to pick databases from a list instead.',
+			optional: true,
+		},
+	],
+	[ConnectionType.ODBC]: [
+		{
+			key: 'database',
+			label: 'Connection Name',
+			placeholder: 'local_virtuoso',
+			hint: 'Unique name used to identify and route this connection. Any ODBC driver works: tables, columns, keys and the SQL dialect are read from the driver itself.',
+		},
+		{
+			key: 'dsn',
+			label: 'Data Source Name (DSN)',
+			placeholder: 'LocalVirtuoso',
+			hint: 'A User or System DSN configured in the ODBC manager (odbc.ini) on the machine running the backend. Give one of DSN, File DSN or driver.',
+			optional: true,
+		},
+		{
+			key: 'filedsn',
+			label: 'File DSN',
+			placeholder: '/path/to/source.dsn',
+			hint: 'The path of a .dsn file on the machine running the backend. Not every driver manager reads File DSNs.',
+			optional: true,
+		},
+		{
+			key: 'driver',
+			label: 'Driver',
+			placeholder: 'OpenLink Virtuoso ODBC Driver (Unicode)',
+			hint: 'The installed ODBC driver name, for a DSN-less connection. Pair it with the attributes below.',
+			optional: true,
+		},
+		{
+			key: 'attributes',
+			label: 'Driver Attributes',
+			placeholder: 'Server=db.example.com\nPort=1111\nDatabase=Demo',
+			multiline: true,
+			optional: true,
+			hint: 'One KEY=VALUE per line, passed to the driver as written; the keywords differ per driver. Put the password in the field below, not here.',
+		},
+		{
+			key: 'catalog',
+			label: 'Catalog (Qualifier)',
+			placeholder: 'Leave Empty to Use the Driver’s Default',
+			optional: true,
+			hint: 'A connection covers one catalog, addressed as catalog.schema.table. Engines with several catalogs, such as Virtuoso qualifiers, need one connection each. Schema names repeat across catalogs, so this is what tells them apart.',
+		},
+		{
+			key: 'schema',
+			label: 'Schema',
+			placeholder: 'Leave Empty to Choose from a List',
+			optional: true,
+			hint: 'Ingest only this schema. Leave empty to pick schemas from a list instead.',
+		},
+		{ key: 'user', label: 'User', optional: true },
+		{ key: 'password', label: 'Password', secret: true, optional: true },
+		{
+			key: 'dialect',
+			label: 'SQL Dialect',
+			placeholder: 'Leave Empty to Detect from the Driver',
+			optional: true,
+			hint: 'A sqlglot dialect name such as postgres, mysql, tsql or oracle. Override only when the engine reported by the driver is not recognized.',
 		},
 	],
 };

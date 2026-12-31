@@ -23,6 +23,9 @@ class Labels:
     #: the label on a *row*, as TABLE is -- the row is a turn, not a whole
     #: conversation. See :data:`auto_ontology.dal.schema.conversation`.
     CONVERSATION = "Conversation"
+    #: One chunk of an uploaded document, singular for the same reason.
+    #: See :data:`auto_ontology.dal.schema.document_chunk`.
+    DOCUMENT = "Document"
 
     LIST_OF_ALL = [
         DB,

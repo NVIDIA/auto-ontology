@@ -57,6 +57,7 @@ def max_sql_runs() -> int:
 #: general one was set before it can decide to stand aside for it.
 _OBSERVATION_CAP = "TEXT_TO_SQL_REACT_MAX_OBSERVATION_CHARS"
 _CONVERSATION_CAP = "TEXT_TO_SQL_REACT_MAX_CONVERSATION_OBSERVATION_CHARS"
+_WHOLE_NOTES_CAP = "TEXT_TO_SQL_REACT_MAX_WHOLE_NOTES_CHARS"
 
 
 def max_observation_chars() -> int:
@@ -86,6 +87,35 @@ def max_conversation_observation_chars() -> int:
     if os.environ.get(_OBSERVATION_CAP, "").strip():
         return max_observation_chars()
     return 24000
+
+
+def max_whole_notes_chars() -> int:
+    """Ceiling on the session notes read without dates.
+
+    A long transcript's detailed notes run well past the conversation
+    ceiling, which would then only ever show the coarser level above them,
+    where a topic raised a few times in a session is gone. A summary needs
+    every topic. A caller that set either observation ceiling meant it, as
+    :func:`max_conversation_observation_chars` honours, so that still decides.
+    """
+    if os.environ.get(_WHOLE_NOTES_CAP, "").strip():
+        return _int_env(_WHOLE_NOTES_CAP, 150_000)
+    if (
+        os.environ.get(_CONVERSATION_CAP, "").strip()
+        or os.environ.get(_OBSERVATION_CAP, "").strip()
+    ):
+        return max_conversation_observation_chars()
+    return 150_000
+
+
+def max_standing_requests_chars() -> int:
+    """Ceiling on the standing requests added to every system prompt.
+
+    A transcript holds a handful of them, a sentence each; the room is for
+    several transcripts, and the cap keeps one with hundreds from crowding
+    the prompt every question pays for.
+    """
+    return _int_env("TEXT_TO_SQL_REACT_MAX_STANDING_REQUESTS_CHARS", 4000)
 
 
 def max_result_rows() -> int:
@@ -230,6 +260,22 @@ def requirements_check_enabled() -> bool:
     """
     value = os.environ.get("TEXT_TO_SQL_REACT_REQUIREMENTS_CHECK", "").strip().lower()
     return value in _TRUTHY
+
+
+def evidence_conflict_check_enabled() -> bool:
+    """Whether ``submit`` checks the query against conflicts between the
+    question and the supplied evidence.
+
+    On by default; ``TEXT_TO_SQL_REACT_EVIDENCE_CONFLICT_CHECK=false`` turns
+    it off. The one extraction call runs only on episodes that carry
+    evidence, so the cost is bounded to those episodes — unlike the
+    requirements check, which is off by default because it charges every
+    question — and what it guards against is a silent wrong answer: a
+    plausible number for a question nobody asked. It may also consume
+    another model turn. A failed extraction still fails open: no conflicts
+    are read and nothing is held back.
+    """
+    return _bool_env("TEXT_TO_SQL_REACT_EVIDENCE_CONFLICT_CHECK", True)
 
 
 def answer_synthesis_enabled() -> bool:

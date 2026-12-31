@@ -92,10 +92,11 @@ class _StubVdb:
 
 #: The data-tier collections besides the catalog's: a reset that leaves one
 #: out keeps answering searches for rows the cascade removed.
-CONVERSATION_VDBS = (
+UPLOAD_VDBS = (
     "get_conversation_vdb",
     "get_conversation_semantic_vdb",
     "get_one_hop_path_vdb",
+    "get_document_vdb",
 )
 
 
@@ -105,7 +106,7 @@ def stub_vdbs(monkeypatch):
     monkeypatch.setattr(r, "get_data_vdb", lambda: data)
     monkeypatch.setattr(r, "get_semantic_vdb", lambda: semantic)
     stubs = {"data": data, "semantic": semantic}
-    for factory in CONVERSATION_VDBS:
+    for factory in UPLOAD_VDBS:
         stub = stubs[factory] = _StubVdb()
         monkeypatch.setattr(r, factory, lambda stub=stub: stub)
     return stubs
@@ -400,13 +401,13 @@ def test_the_result_reports_pgvector_rows_from_both_layers(world, stub_vdbs) -> 
 
     result = r.delete_all_data(shop.name)
 
-    # Three from each data-tier collection: the catalog's and the three
-    # conversation ones.
-    assert result.data_rows == 3 * 4
+    # Three from each data-tier collection: the catalog's, the three
+    # conversation ones and the documents'.
+    assert result.data_rows == 3 * 5
     assert result.semantic_rows == 3
     assert stub_vdbs["data"].deleted_databases == [shop.name]
     assert stub_vdbs["semantic"].deleted_databases == [shop.name]
-    for factory in CONVERSATION_VDBS:
+    for factory in UPLOAD_VDBS:
         assert stub_vdbs[factory].deleted_databases == [shop.name], factory
 
 
@@ -421,12 +422,12 @@ def test_an_unscoped_reset_clears_both_collections(world, stub_vdbs) -> None:
 
     with _rolled_back():
         result = r.delete_all_data(None)
-        assert result.data_rows == 7 * 4
+        assert result.data_rows == 7 * 5
 
     assert stub_vdbs["data"].deleted_all == 1
     assert stub_vdbs["semantic"].deleted_all == 1
     assert stub_vdbs["data"].deleted_databases == []
-    for factory in CONVERSATION_VDBS:
+    for factory in UPLOAD_VDBS:
         assert stub_vdbs[factory].deleted_all == 1, factory
 
 

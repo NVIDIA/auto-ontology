@@ -11,9 +11,9 @@ existing database the transcript was attached to, or one created for it.
 
 Removing an upload removes its transcript from all of those. When it was the
 last thing in a scope that nothing else needs -- no schemas, no other
-transcripts, no connection, no zone, nothing curated on the row -- the scope
-row goes too, so a conversation-only scope does not outlive its conversations
-as an empty database in every picker.
+transcripts, no documents, no connection, no zone, nothing curated on the row
+-- the scope row goes too, so a conversation-only scope does not outlive its
+conversations as an empty database in every picker.
 
 **One attempt at a time.** The upload row is the reservation: starting an
 upload takes it under a row lock, and so does starting a delete, which holds
@@ -42,7 +42,14 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
 
-from sqlalchemy import and_, delete, exists, func, select, update
+from sqlalchemy import (
+    and_,
+    delete,
+    exists,
+    func,
+    select,
+    update,
+)
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.dialects.postgresql import insert
 
@@ -59,13 +66,16 @@ __all__ = [
     "DELETE_LEASE",
     "INGEST_LEASE",
     "LOCK_WAIT",
+    "LockWaitExceeded",
     "BuildSupersededError",
     "DeletedUpload",
     "NotBuildableError",
     "StartedUpload",
     "UploadConflictError",
+    "bounded_lock_waits",
     "claim_next_build",
     "delete_conversation_graph",
+    "delete_scope_if_empty",
     "delete_upload",
     "fail_build",
     "fail_delete",
@@ -81,6 +91,7 @@ __all__ = [
     "in_progress",
     "list_uploads",
     "request_rebuild",
+    "scope_in_vault",
     "start_upload",
     "transcript_owners",
     "uploader_files",
@@ -310,9 +321,9 @@ def _reserve(
     # Not bounded: a reset of the scope is waited out, however long it takes.
     wait_for_reset(database_name)
     try:
-        with _bounded_lock_waits():
+        with bounded_lock_waits():
             return _take_row(database_name, conversation_id, values, replace=replace)
-    except _LockWaitExceeded:
+    except LockWaitExceeded:
         raise UploadConflictError(
             database_name, conversation_id, in_progress=True
         ) from None
@@ -479,13 +490,15 @@ _ATTEMPT = (
 )
 
 
-class _LockWaitExceeded(Exception):
-    """Another transaction kept the row locked longer than :data:`LOCK_WAIT`."""
+class LockWaitExceeded(Exception):
+    """Another transaction kept a lock for longer than this one would wait."""
 
 
 @contextmanager
-def _bounded_lock_waits() -> Iterator[None]:
-    """Wait at most :data:`LOCK_WAIT` on any lock for the rest of the transaction.
+def bounded_lock_waits(wait: timedelta | None = None) -> Iterator[None]:
+    """Wait at most *wait* on any lock for the rest of the transaction.
+
+    :data:`LOCK_WAIT` unless given.
 
     A delete holds its row while it clears vectors in another store, then
     deletes it before committing; a request meeting it -- at the row's lock,
@@ -493,14 +506,13 @@ def _bounded_lock_waits() -> Iterator[None]:
     busy rather than held for that long. A wait cut short ends the
     transaction, so nothing after it in the block runs.
     """
-    store().query_write(
-        select(func.set_config("lock_timeout", f"{_LOCK_WAIT_MS}ms", True))
-    )
+    wait_ms = _LOCK_WAIT_MS if wait is None else int(wait.total_seconds() * 1000)
+    store().query_write(select(func.set_config("lock_timeout", f"{wait_ms}ms", True)))
     try:
         yield
     except OperationalError as exc:
         if getattr(exc.orig, "sqlstate", None) == _LOCK_NOT_AVAILABLE:
-            raise _LockWaitExceeded from exc
+            raise LockWaitExceeded from exc
         raise
 
 
@@ -826,7 +838,7 @@ def hold_for_delete(
     try:
         with write_transaction():
             return _hold_for_delete(upload_id, attempt)
-    except _LockWaitExceeded:
+    except LockWaitExceeded:
         row = get_upload(upload_id)
         raise UploadConflictError(
             "" if row is None else row["database_name"],
@@ -838,7 +850,7 @@ def hold_for_delete(
 def _hold_for_delete(
     upload_id: str, attempt: Mapping[str, Any] | None
 ) -> dict[str, Any] | None:
-    with _bounded_lock_waits():
+    with bounded_lock_waits():
         rows = store().query_read(
             _select_uploads()
             .where(s.conversation_upload.c.id == upload_id)
@@ -917,7 +929,7 @@ def delete_upload(held: Mapping[str, Any]) -> DeletedUpload | None:
     database_id = str(database[0]["id"])
     database_name = str(held["database_name"])
     conversation_id = str(held["conversation_id"])
-    keep_scope = database[0]["connection"] is not None or _in_vault(database_name)
+    keep_scope = database[0]["connection"] is not None or scope_in_vault(database_name)
 
     with write_transaction():
         locked = store().query_read(
@@ -944,7 +956,7 @@ def delete_upload(held: Mapping[str, Any]) -> DeletedUpload | None:
                 s.conversation_upload.c.id == held["id"]
             )
         )
-        scope_removed = not keep_scope and _delete_scope_if_empty(database_id)
+        scope_removed = not keep_scope and delete_scope_if_empty(database_id)
 
     return DeletedUpload(
         database_name=database_name,
@@ -953,7 +965,7 @@ def delete_upload(held: Mapping[str, Any]) -> DeletedUpload | None:
     )
 
 
-def _in_vault(database_name: str) -> bool:
+def scope_in_vault(database_name: str) -> bool:
     """Whether Vault holds this database's connection, taking "unknown" as yes.
 
     A connection held in Vault leaves ``connection`` null on the row, and the
@@ -971,13 +983,14 @@ def _in_vault(database_name: str) -> bool:
         return True
 
 
-def _delete_scope_if_empty(database_id: str) -> bool:
+def delete_scope_if_empty(database_id: str) -> bool:
     """Delete the scope row when nothing else hangs off it. Returns whether it did.
 
     A scope made for an upload holds a name and nothing else. A description,
     a certification, an owner, a dialect or an imported id was put there some
     other way -- the catalog page, a model import, a connection -- and deleting
-    the row would lose it, so any of them keeps the scope.
+    the row would lose it, so any of them keeps the scope. So does a Slack
+    channel filed under it, which the delete would cascade to.
 
     The row is locked first. Inserting a child row takes a share lock on its
     parent, so an ingest adding a schema or a turn either committed before the
@@ -1009,7 +1022,9 @@ def _delete_scope_if_empty(database_id: str) -> bool:
                 ~holds(s.conversation),
                 ~holds(s.conversation_node),
                 ~holds(s.conversation_upload),
+                ~holds(s.document),
                 ~holds(s.zone_target),
+                ~holds(s.slack_channel_sync),
             )
         )
         .returning(s.catalog_database.c.id)

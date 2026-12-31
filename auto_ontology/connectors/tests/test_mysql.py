@@ -3,12 +3,16 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import os
+import sqlite3
+from contextlib import closing
 from typing import Any
 
 import pandas as pd
 import pytest
+from mysql.connector import FieldType
 from pytest import MonkeyPatch
 
+from auto_ontology.catalog.normalize import normalize_columns, normalize_tables
 from auto_ontology.connectors.connection_string_factory import build_connection_string
 from auto_ontology.connectors.mysql import MySQLDatabase, _parse_connection_string
 from auto_ontology.connectors.registry import create_connector
@@ -100,10 +104,10 @@ def test_execute_preserves_duplicate_column_values(
     def connect(**kwargs: Any) -> "Connection":
         connection = Connection(connect_kwargs=kwargs)
         connection.cursor_instance.description = [
-            ("id",),
-            ("id",),
-            ("name",),
-            ("name",),
+            _column("id", FieldType.LONG),
+            _column("id", FieldType.LONG),
+            _column("name", FieldType.VAR_STRING),
+            _column("name", FieldType.VAR_STRING),
         ]
         connection.cursor_instance.rows = [(1, 100, "Ada", "first order")]
         return connection
@@ -120,6 +124,100 @@ def test_execute_preserves_duplicate_column_values(
 
     assert list(result.columns) == ["id", "id", "name", "name"]
     assert result.values.tolist() == [[1, 100, "Ada", "first order"]]
+
+
+def _execute_rows(
+    monkeypatch: MonkeyPatch,
+    description: list[tuple[Any, ...]],
+    rows: list[tuple[Any, ...]],
+) -> pd.DataFrame:
+    def connect(**kwargs: Any) -> "Connection":
+        connection = Connection(connect_kwargs=kwargs)
+        connection.cursor_instance.description = description
+        connection.cursor_instance.rows = rows
+        return connection
+
+    monkeypatch.setattr(
+        "auto_ontology.connectors.mysql.mysql.connector.connect", connect
+    )
+    return MySQLDatabase(_connection_string()).execute("SELECT id FROM t")
+
+
+@pytest.mark.parametrize("type_code", [FieldType.LONGLONG, FieldType.BIT])
+def test_integer_column_with_a_null_keeps_exact_values(
+    monkeypatch: MonkeyPatch, type_code: int
+) -> None:
+    """pandas would read the column as float64, rounding ids above 2**53."""
+    big = 2**53 + 1
+
+    result = _execute_rows(monkeypatch, [_column("id", type_code)], [(big,), (None,)])
+
+    assert result["id"].tolist() == [big, None]
+
+
+def test_duplicate_integer_columns_with_nulls_are_each_kept_exact(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    big = 2**53 + 1
+
+    result = _execute_rows(
+        monkeypatch,
+        [_column("id", FieldType.LONGLONG), _column("id", FieldType.LONGLONG)],
+        [(big, None), (None, big)],
+    )
+
+    assert result.values.tolist() == [[big, None], [None, big]]
+
+
+def test_float_column_with_a_null_stays_float(monkeypatch: MonkeyPatch) -> None:
+    result = _execute_rows(
+        monkeypatch, [_column("ratio", FieldType.DOUBLE)], [(0.5,), (None,)]
+    )
+
+    assert result["ratio"].dtype == "float64"
+
+
+def test_mysql_comments_reach_catalog_descriptions(monkeypatch: MonkeyPatch) -> None:
+    monkeypatch.setattr(MySQLDatabase, "ping", lambda self: None)
+    database = MySQLDatabase(_connection_string())
+
+    # Run the connector's metadata queries against representative rows. Both
+    # SELECTs use portable SQL except for DATABASE(), which identifies the source.
+    with closing(sqlite3.connect(":memory:")) as metadata:
+        metadata.create_function("DATABASE", 0, lambda: "beaver")
+        metadata.executescript(
+            """
+            ATTACH DATABASE ':memory:' AS information_schema;
+            CREATE TABLE information_schema.tables (
+                table_schema, table_name, table_type, table_comment
+            );
+            INSERT INTO information_schema.tables VALUES
+                ('beaver', 'orders', 'BASE TABLE', 'Commandes réglées'),
+                ('beaver', 'plain', 'BASE TABLE', ''),
+                ('beaver', 'orders_view', 'VIEW', 'VIEW'),
+                ('other', 'orders', 'BASE TABLE', 'Wrong database');
+            CREATE TABLE information_schema.columns (
+                table_schema, table_name, column_name, data_type, is_nullable,
+                ordinal_position, column_comment
+            );
+            INSERT INTO information_schema.columns VALUES
+                ('beaver', 'orders', 'id', 'int', 'NO', 1, ''),
+                ('beaver', 'orders', 'total', 'decimal', 'YES', 2, 'Net d''impôt'),
+                ('other', 'orders', 'total', 'decimal', 'YES', 1, 'Wrong database');
+            """
+        )
+        monkeypatch.setattr(database, "execute", lambda sql: pd.read_sql(sql, metadata))
+        tables = normalize_tables(database.get_tables()).set_index("table_name")
+        columns = normalize_columns(database.get_columns()).set_index("column_name")
+
+    assert list(tables.index) == ["orders", "orders_view", "plain"]
+    assert tables.loc["orders", "description"] == "Commandes réglées"
+    assert tables.loc["orders_view", "table_type"] == "view"
+    assert pd.isna(tables.loc["orders_view", "description"])
+    assert pd.isna(tables.loc["plain", "description"])
+    assert list(columns.index) == ["id", "total"]
+    assert pd.isna(columns.loc["id", "description"])
+    assert columns.loc["total", "description"] == "Net d'impôt"
 
 
 def _live_connection() -> dict[str, Any]:
@@ -180,7 +278,12 @@ def test_live_mysql_connector_end_to_end() -> None:
 
         tables = database.get_tables()
         assert not tables.empty
-        assert set(tables.columns) == {"table_schema", "table_name", "table_type"}
+        assert set(tables.columns) == {
+            "table_schema",
+            "table_name",
+            "table_type",
+            "description",
+        }
         # MySQL has no schema namespace, so the catalog reports every table's
         # TABLE_SCHEMA as the connected database. This is what makes
         # ``qualify_table`` collapse the duplicate rather than emit db.db.table.
@@ -189,6 +292,7 @@ def test_live_mysql_connector_end_to_end() -> None:
 
         columns = database.get_columns()
         assert not columns.empty
+        assert "description" in columns.columns
         assert set(columns["table_name"]) <= set(tables["table_name"])
 
         # A database-qualified reference must run; a schema-qualified one built
@@ -202,8 +306,13 @@ def test_live_mysql_connector_end_to_end() -> None:
         database.close()
 
 
+def _column(name: str, type_code: int) -> tuple[Any, ...]:
+    """A ``cursor.description`` entry as mysql-connector reports it."""
+    return (name, type_code, None, None, None, None, True, 0, 63)
+
+
 class Cursor:
-    description = [("value",)]
+    description = [_column("value", FieldType.LONGLONG)]
     rows: list[tuple[Any, ...]] = [(1,)]
     executed: tuple[str, list[int] | None] | None = None
     closed = False
@@ -235,3 +344,29 @@ class Connection:
 
     def close(self) -> None:
         self.closed = True
+
+
+@pytest.mark.parametrize("read_only", [True, False])
+def test_read_only_sets_the_session_before_the_statement(
+    monkeypatch: MonkeyPatch, read_only: bool
+) -> None:
+    from unittest.mock import MagicMock
+
+    cursor = MagicMock()
+    cursor.description = None
+    connection = MagicMock()
+    connection.cursor.return_value = cursor
+    monkeypatch.setattr(
+        "auto_ontology.connectors.mysql.mysql.connector.connect",
+        lambda **_kwargs: connection,
+    )
+    database = MySQLDatabase(_connection_string())
+    cursor.reset_mock()
+
+    database.execute("SELECT 1", read_only=read_only)
+
+    statements = [call.args[0] for call in cursor.execute.call_args_list]
+    if read_only:
+        assert statements == ["SET SESSION TRANSACTION READ ONLY", "SELECT 1"]
+    else:
+        assert statements == ["SELECT 1"]

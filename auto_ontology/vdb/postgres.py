@@ -32,6 +32,8 @@ from psycopg import sql
 from langchain_core.embeddings import Embeddings
 from langchain_postgres import Column, PGEngine, PGVectorStore
 
+from auto_ontology.vdb.records import stored_metadata
+
 logger = logging.getLogger(__name__)
 
 _DATABASE_METADATA_COLUMN = "database_name"
@@ -928,6 +930,103 @@ class PostgresVDB:
                 )
             conn.commit()
 
+    def copy_vectors(
+        self,
+        pairs: list[tuple[str, str]],
+        metadata_by_new_id: dict[str, dict[str, Any]],
+        batch_size: int = 1000,
+    ) -> set[str]:
+        """Store each old row's vector and text again under a new id.
+
+        *pairs* is ``(old id, new id)``, both metadata ids, for text that is the
+        same under both, so it needs no second embedding call. A new row takes
+        nothing from the old one's metadata: it is stored with its own, an
+        embed row's ``metadata``, in the shape
+        :func:`auto_ontology.vdb.records.write_embedded_rows` gives a written row.
+        The old rows stay.
+
+        Returns the new ids stored. One whose old row is missing is left out,
+        for the caller to embed. Copying again replaces the earlier copy.
+        """
+        if not pairs or not self._table_exists():
+            return set()
+
+        rows: dict[str, tuple[str, str, str | None, str | None, str]] = {}
+        new_ids: dict[str, str] = {}
+        for old_id, new_id in pairs:
+            # The text is not known here; the statement fills it in.
+            metadata = {
+                "document_type": "text",
+                **stored_metadata({"metadata": metadata_by_new_id[new_id]}, ""),
+                "id": new_id,
+            }
+            database_name = metadata.pop(_DATABASE_METADATA_COLUMN, None)
+            label = metadata.pop(_LABEL_METADATA_COLUMN, None)
+            row_id = _row_id(metadata)
+            if row_id is None:
+                raise ValueError("copy_vectors needs a non-blank new id")
+            new_ids[row_id] = new_id
+            rows[row_id] = (
+                old_id,
+                row_id,
+                database_name,
+                label,
+                _metadata_json(metadata, new_id),
+            )
+
+        copied: set[str] = set()
+        ordered = [rows[row_id] for row_id in sorted(rows)]
+        with psycopg.connect(self.connection_string) as conn:
+            with conn.cursor() as cur:
+                for start in range(0, len(ordered), batch_size):
+                    batch = ordered[start : start + batch_size]
+                    # DISTINCT ON: an id can have several rows, which would
+                    # make the upsert touch one row twice.
+                    cur.execute(
+                        sql.SQL(
+                            """
+                            INSERT INTO {table} AS t {columns}
+                            SELECT DISTINCT ON (new.row_id)
+                                   new.row_id::uuid, old.content, old.embedding,
+                                   new.database_name, new.label,
+                                   (new.metadata::jsonb || jsonb_build_object(
+                                       'content', old.content))::json
+                            FROM unnest(
+                                %s::text[], %s::text[], %s::text[], %s::text[],
+                                %s::text[]
+                            ) AS new(old_id, row_id, database_name, label, metadata)
+                            JOIN {table} old
+                              ON old.langchain_metadata ->> 'id' = new.old_id
+                            WHERE old.langchain_metadata ->> 'id' = ANY(%s)
+                            ORDER BY new.row_id
+                            ON CONFLICT (langchain_id) DO UPDATE SET
+                                content = EXCLUDED.content,
+                                embedding = EXCLUDED.embedding,
+                                database_name = EXCLUDED.database_name,
+                                label = EXCLUDED.label,
+                                langchain_metadata = EXCLUDED.langchain_metadata
+                            RETURNING t.langchain_id::text
+                            """
+                        ).format(
+                            table=sql.Identifier(
+                                self.schema_name, self.collection_name
+                            ),
+                            columns=_COPY_COLUMNS,
+                        ),
+                        (
+                            *(list(column) for column in zip(*batch)),
+                            [row[0] for row in batch],
+                        ),
+                    )
+                    copied.update(new_ids[row_id] for (row_id,) in cur.fetchall())
+        logger.info(
+            "PostgresVDB.copy_vectors: copied %d of %d rows within %s",
+            len(copied),
+            len(ordered),
+            self.collection_name,
+        )
+        return copied
+
     @_holds_engine
     def delete_by_database(self, database_name: str) -> list[str]:
         """Delete all rows whose ``database_name`` column matches ``database_name``.
@@ -1163,14 +1262,28 @@ class PostgresVDB:
         )
         return deleted
 
-    def delete_by_conversation(self, database_name: str, conversation_id: str) -> int:
+    def delete_by_conversation(
+        self,
+        database_name: str,
+        conversation_id: str,
+        *,
+        keep_ids: list[str] | None = None,
+    ) -> int:
         """Delete one transcript's rows in *database_name*; returns how many.
 
         Narrower than :meth:`delete_by_database`, which would take every other
-        transcript sharing the database with it.
+        transcript sharing the database with it. With *keep_ids*, rows whose
+        metadata ``id`` is among them are spared, so a caller that has just
+        written the current rows can drop only the stale ones.
         """
         if not self._table_exists():
             return 0
+        keep = sql.SQL("")
+        params: tuple[Any, ...] = (database_name, conversation_id)
+        if keep_ids is not None:
+            # COALESCE: a row with no id is never one to keep.
+            keep = sql.SQL("AND COALESCE(langchain_metadata ->> 'id', '') <> ALL(%s)")
+            params = (*params, list(keep_ids))
         with psycopg.connect(self.connection_string) as conn:
             with conn.cursor() as cur:
                 cur.execute(
@@ -1179,12 +1292,14 @@ class PostgresVDB:
                         DELETE FROM {table}
                         WHERE {database} = %s
                           AND langchain_metadata ->> 'conversation_id' = %s
+                          {keep}
                         """
                     ).format(
                         table=sql.Identifier(self.schema_name, self.collection_name),
                         database=sql.Identifier(_DATABASE_METADATA_COLUMN),
+                        keep=keep,
                     ),
-                    (database_name, conversation_id),
+                    params,
                 )
                 deleted = cur.rowcount
         logger.info(

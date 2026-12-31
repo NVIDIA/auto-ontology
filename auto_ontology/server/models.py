@@ -32,18 +32,24 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 __all__ = [
+    "SlackAvailableChannel",
+    "SlackChannelSync",
+    "SlackConnection",
+    "SlackConnectionCreated",
+    "SlackConnectionTest",
     "ApiModel",
     "ColumnAttribute",
     "ColumnRef",
     "ColumnSummary",
-    "ConversationUpload",
+    "ConversationDetails",
     "CustomAnalysis",
     "DataExplorationGraph",
     "DataGraphNode",
     "DatabaseSummary",
-    "DeletedConversationUpload",
-    "EntityCoverageCandidate",
-    "EntityCoverageResult",
+    "DeletedFile",
+    "DocumentChunk",
+    "DocumentDetails",
+    "DocumentSearchHit",
     "ExplorationEdge",
     "ExplorationRelatedNode",
     "ExplorationRelatedNodes",
@@ -83,6 +89,8 @@ __all__ = [
     "TermListItem",
     "TermSummary",
     "TermTable",
+    "UploadConflict",
+    "UploadedFile",
     "Group",
     "GroupRole",
     "GroupUser",
@@ -572,59 +580,124 @@ class Rule(ApiModel):
 # ---------------------------------------------------------------------------
 
 
-class ConversationUpload(ApiModel):
-    """A transcript uploaded through the app, and how far it has got.
+class ConversationDetails(ApiModel):
+    """What only an uploaded transcript has.
 
-    ``database_name`` is the memory scope the turns were written under: the
-    database chat searches them from. ``status`` is one of ``ingesting``,
-    ``ingested``, ``building``, ``ready`` or ``failed``; ``ingested`` already
-    means turn search answers from it, and ``error`` says why a ``failed`` one
-    stopped. ``uploaded_by`` is the uploader's user id from the gateway header,
-    null when the request carried none. ``origin`` is ``upload`` for a file, or
-    ``app`` for a chat from the app remembered by the ingestion service.
+    ``origin`` is ``upload`` for a file, or ``app`` for a chat from the app
+    remembered by the ingestion service.
+    """
+
+    conversation_id: str
+    turns: int
+    graph_built_at: datetime | None = None
+    origin: str
+
+
+class DocumentDetails(ApiModel):
+    """What only an uploaded document has.
+
+    ``document_key`` is the same for every version of a document. A row with
+    ``replaces_id`` is an update still on its way to replacing that version, or
+    one that failed to. The counts are null until the step that sets them.
+    ``has_update`` is whether such a row is there for this one; deleting this
+    one deletes both. ``pictures_skipped`` counts the pictures in an Office file that were not
+    read, so their text is not searchable.
+    """
+
+    document_key: str
+    replaces_id: str | None = None
+    has_update: bool = False
+    page_count: int | None = None
+    chunk_count: int | None = None
+    chunks_reused: int | None = None
+    picture_count: int | None = None
+    pictures_read: int | None = None
+    pictures_skipped: int | None = None
+    parser: str | None = None
+    parser_version: str | None = None
+    embedding_model: str | None = None
+
+
+class UploadedFile(ApiModel):
+    """A file uploaded through the app, and how far it has got.
+
+    ``kind`` says which of ``conversation`` and ``document`` is set. A chat
+    transcript is a conversation: private to its uploader, and one of
+    ``ingesting``, ``ingested``, ``building``, ``ready``, ``failed`` or
+    ``deleting``; ``ingested`` already means turn search answers from it. Any
+    other file is a document, shared with everyone: ``queued``, ``parsing``,
+    ``embedding``, ``ready``, ``failed`` or ``deleting``.
+
+    ``name`` is what a second upload has to match to replace this one: a transcript's
+    conversation id, or a document's file name. ``error`` says why a file
+    stopped. ``uploaded_by`` is the uploader's user id from the gateway header.
     """
 
     id: str
-    database_name: str
-    conversation_id: str
+    kind: Literal["conversation", "document"]
+    name: str
     file_name: str
+    file_type: str
     size_bytes: int
-    turns: int
     status: str
     error: str | None = None
     uploaded_by: str | None = None
     uploaded_at: datetime
-    graph_built_at: datetime | None = None
-    origin: str = "upload"
+    conversation: ConversationDetails | None = None
+    document: DocumentDetails | None = None
 
 
-class DeletedConversationUpload(ApiModel):
-    """What deleting an upload removed.
+class DeletedFile(ApiModel):
+    """The uploaded file that was deleted."""
 
-    ``scope_removed`` is true when the transcript was the last thing in a scope
-    created for it, and the scope's database went with it.
-    """
-
-    database_name: str
-    conversation_id: str
-    scope_removed: bool
+    id: str
+    kind: Literal["conversation", "document"]
 
 
-class ConversationUploadConflict(ApiModel):
+class UploadConflict(ApiModel):
     """Why an upload was refused with 409.
 
     ``code`` is for a caller deciding what to offer: only ``exists`` is one that
     uploading again with ``replace=true`` gets past. ``in_progress`` passes once
-    the ingest, build or delete ends, and ``lost`` means the upload was replaced,
-    deleted or reset while it ingested. ``owned`` means the requested
-    ``conversation_id`` is another user's transcript, which no one else may
-    replace; another id gets past it. ``ambiguous`` means no scope was named
-    and the uploader has this file in several; naming one, or deleting the
-    copies not wanted, gets past it.
+    the processing or delete under way ends. The rest are about transcripts:
+    ``lost`` means the upload was replaced, deleted or reset while it ingested.
+    ``owned`` means the requested ``conversation_id`` is another user's
+    transcript, which no one else may replace; another id gets past it.
+    ``ambiguous`` means the uploader has several copies of this file, from
+    before 1.6; deleting the ones not wanted gets past it.
     """
 
     detail: str
     code: Literal["exists", "in_progress", "lost", "owned", "ambiguous"]
+
+
+class DocumentChunk(ApiModel):
+    """One searchable passage of a document, and where in the file it is.
+
+    ``locator`` has what the format offers: ``page``, ``slide``,
+    ``section_path`` or ``json_path``.
+    """
+
+    id: str
+    ordinal: int
+    kind: str
+    content: str
+    locator: dict[str, Any]
+
+
+class DocumentSearchHit(ApiModel):
+    """A passage that matched a search, with what a citation of it needs."""
+
+    document_id: str
+    document_key: str
+    name: str
+    file_name: str
+    ordinal: int
+    label: str
+    locator: dict[str, Any]
+    content: str
+    content_hash: str
+    score: float
 
 
 # ---------------------------------------------------------------------------
@@ -1317,26 +1390,69 @@ class SsoFederationState(ApiModel):
     sso_federation: bool
 
 
-# ---------------------------------------------------------------------------
-# Entity coverage
-# ---------------------------------------------------------------------------
+class SlackConnection(ApiModel):
+    """A Slack workspace the app can read with a bot token.
 
-
-class EntityCoverageCandidate(ApiModel):
-    """One retrieved semantic candidate, ranked by vector distance."""
-
-    label: str | None = None
-    attribute: str | None = None
-    term: str | None = None
-    id: str | None = None
-
-
-class EntityCoverageResult(ApiModel):
-    """A 0–1 coverage grade with the candidates it was graded from.
-
-    ``uncovered_entities`` is only present when the flow was asked for it.
+    The token is never returned. ``token_in_database`` is true when it is kept
+    unencrypted on the connection because Vault is not configured: a warning
+    for whoever manages it. ``channels`` is how many channels are chosen for
+    sync.
     """
 
-    coverage: float
-    candidates: list[EntityCoverageCandidate] = Field(default_factory=list)
-    uncovered_entities: list[str] | None = None
+    id: str
+    name: str
+    team_id: str
+    team_name: str
+    bot_user_id: str
+    workspace_url: str
+    created_by: str | None = None
+    created_at: datetime
+    token_in_database: bool = False
+    channels: int = 0
+
+
+class SlackConnectionCreated(ApiModel):
+    """A connection just made."""
+
+    connection: SlackConnection
+
+
+class SlackConnectionTest(ApiModel):
+    """What Slack says the stored token belongs to."""
+
+    team_id: str
+    team_name: str
+    bot_user_id: str
+
+
+class SlackChannelSync(ApiModel):
+    """A channel chosen for sync, and how its last sync went.
+
+    ``status`` is ``idle``, ``syncing``, ``ok``, ``failed`` or ``needs_invite``
+    (the bot is not in the channel). ``created_by`` is who chose the channel;
+    chat recalls what it taught for the channel's members alone.
+    """
+
+    id: str
+    connection_id: str
+    connection_name: str
+    channel_id: str
+    channel_name: str
+    is_private: bool
+    database_name: str
+    enabled: bool
+    created_by: str | None = None
+    status: str
+    error: str | None = None
+    threads: int = 0
+    last_run_at: datetime | None = None
+    last_success_at: datetime | None = None
+
+
+class SlackAvailableChannel(ApiModel):
+    """A channel the bot is in, with its sync row when it is chosen."""
+
+    channel_id: str
+    channel_name: str
+    is_private: bool
+    sync: SlackChannelSync | None = None

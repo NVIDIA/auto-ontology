@@ -40,14 +40,17 @@ from auto_ontology.retrieval.conversation.cutoff import (
 )
 from auto_ontology.retrieval.conversation.inventory import inventory_listing
 from auto_ontology.retrieval.conversation.outline import outline_listing
+from auto_ontology.retrieval.conversation.requests import standing_requests_section
 from auto_ontology.retrieval.text_to_sql.agents.sql_execution import (
     QueryResponse,
     _run_sql,
     response_for_frame,
 )
+from auto_ontology.retrieval.text_to_sql.models import is_placeholder_string
 from auto_ontology.retrieval.text_to_sql.prompts import format_dialect_rules
 from auto_ontology.retrieval.text_to_sql.react import (
     config,
+    evidence_conflict,
     fanout,
     precision,
     prompts,
@@ -85,6 +88,9 @@ from auto_ontology.retrieval.text_to_sql.react.run_sql import (
 logger = logging.getLogger(__name__)
 
 _MAX_CONSECUTIVE_NUDGES = 2
+#: Conversation searches after reading the whole session notes below which a
+#: prose answer is sent back once to search what they show.
+_NOTES_COVERAGE_SEARCHES = 3
 _TRAJECTORY_TEXT_CHARS = 2000
 _REPEATED_CALL = "You already made this exact call; its result is above."
 
@@ -145,7 +151,10 @@ def submit(
     The first 0-row result from a filtered query comes back with its filters
     checked against the stored values (:mod:`.empty_result`), and the first
     query that does not show a requirement the question states comes back
-    before it runs (:mod:`.requirements`). After a read that found nothing, the
+    before it runs (:mod:`.requirements`). The first query that applies a
+    formula the supplied evidence states, where that formula conflicts with
+    the question, also comes back before it runs
+    (:mod:`.evidence_conflict`). After a read that found nothing, the
     first query that returns that finding without reading a table comes back,
     and a repeat is accepted marked as a snapshot (:mod:`.replayable`).
 
@@ -179,6 +188,15 @@ def submit(
         response = (response or "").strip()
         if not response:
             return "Error: sql and response are both empty.", None
+        # A stub is no answer at all: without SQL the response is the
+        # final answer, and nothing downstream would catch it — so it
+        # is refused here, as an empty one is, and the model can retry
+        # with real words.
+        if is_placeholder_string(response):
+            return (
+                "Error: response must be real content, not an ellipsis placeholder.",
+                None,
+            )
         # Either source will do, and which one is not checked against what the
         # answer says: the rule is that the words were looked up, not that they
         # came from a particular place.
@@ -201,6 +219,8 @@ def submit(
         return refusal, None
     if refusal := requirements_rejection(ctx, check.statement, resubmit):
         return refusal, None
+    if refusal := evidence_conflict.conflict_rejection(ctx, check.statement, resubmit):
+        return refusal, None
     if (
         ctx.submit_sql is not None
         and ctx.ask_user is not None
@@ -220,6 +240,12 @@ def submit(
                 # error; running it here first would be paid for twice.
                 unrun = QueryResponse(result=[], sliced=False)
                 snapshot = replayable.was_sent_back(ctx, check.statement)
+                ctx.evidence_conflicts_applied = evidence_conflict.applied_conflicts(
+                    ctx, check.statement
+                )
+                ctx.evidence_conflicts_mixed = evidence_conflict.mixed_conflicts(
+                    ctx, check.statement
+                )
                 submission = Submission(
                     sql, (response or "").strip(), assumptions, unrun, snapshot
                 )
@@ -232,19 +258,12 @@ def submit(
                     "Accepted without running it: no budget left for a query.",
                     submission,
                 )
-            db_response = _run_sql(
-                sql, connector, record_numeric_kinds=ctx.numeric_type_alignment
-            )
+            db_response = _run_sql(sql, connector)
         if db_response.error:
             return (
                 f"Not accepted. The database returned an error: {db_response.error}",
                 None,
             )
-        if db_response.sql_correction:
-            return (
-                f"Not accepted. The query only runs as rewritten here; {resubmit} "
-                f"instead:\n{db_response.sql_correction}"
-            ), None
     snapshot = replayable.states_snapshot(ctx, check.statement, db_response)
     if snapshot:
         if rejection := replayable.snapshot_rejection(ctx, check.statement, resubmit):
@@ -255,6 +274,12 @@ def submit(
     ):
         return rejection, None
     response = (response or "").strip()
+    ctx.evidence_conflicts_applied = evidence_conflict.applied_conflicts(
+        ctx, check.statement
+    )
+    ctx.evidence_conflicts_mixed = evidence_conflict.mixed_conflicts(
+        ctx, check.statement
+    )
     submission = Submission(sql, response, assumptions, db_response, snapshot)
     ctx.submitted_database = getattr(connector, "database_name", None)
     if snapshot:
@@ -273,9 +298,7 @@ def _last_run_response(
     last = ctx.last_run
     if last is None or last.sql != sql or last.connector is not connector:
         return None
-    return response_for_frame(
-        sql, connector, last.frame, record_numeric_kinds=ctx.numeric_type_alignment
-    )
+    return response_for_frame(sql, connector, last.frame)
 
 
 def _clip(text: str, limit: int) -> str:
@@ -445,6 +468,28 @@ def _outline(ctx: ToolContext) -> str:
     )
 
 
+#: Follows the notes rather than sitting in the tool's description, which is
+#: sent with every question: there it lengthened answers that never read the
+#: notes, and they followed the user's requests less often.
+_SUMMARY_FROM_NOTES = (
+    "A summary goes through every part these notes show, in order, and keeps "
+    "each concrete thing that happened there -- what was done, decided, fixed "
+    "or changed, with its date -- rather than a selection of highlights."
+)
+
+
+def _text_of(reply: BaseMessage) -> str:
+    """The text of *reply*, joined from its blocks when it has several."""
+    content = reply.content
+    if isinstance(content, list):
+        content = "".join(
+            part if isinstance(part, str) else str(part.get("text", ""))
+            for part in content
+            if isinstance(part, (str, dict))
+        )
+    return str(content or "").strip()
+
+
 def _notes(ctx: ToolContext, start: str = "", end: str = "") -> str:
     """The dated notes written for the episode's memory, or those from *start* through *end*.
 
@@ -472,15 +517,18 @@ def _notes(ctx: ToolContext, start: str = "", end: str = "") -> str:
             f"{ctx.recorded_cutoff.phrase()}: the notes cover every turn. "
             "Search with purpose=conversation instead."
         )
-    listing = digest_listing(
-        scope,
-        config.max_conversation_observation_chars(),
-        owner=ctx.memory_owner,
-        start=start,
-        end=end,
+    whole = not (start or end)
+    limit = (
+        config.max_whole_notes_chars()
+        if whole
+        else config.max_conversation_observation_chars()
     )
+    listing = digest_listing(scope, limit, owner=ctx.memory_owner, start=start, end=end)
     if not listing.startswith(("No notes", "Error:")) and HEADINGS_ONLY not in listing:
         ctx.conversation_retrieved = True
+        if whole:
+            ctx.whole_notes_reads += 1
+        return f"{listing}\n\n{_SUMMARY_FROM_NOTES}"
     return listing
 
 
@@ -510,6 +558,11 @@ def _start_follow_up(ctx: ToolContext, question: str) -> None:
     ctx.question = question
     ctx.requirements = None
     ctx.requirements_checked.clear()
+    ctx.evidence_conflicts = None
+    ctx.evidence_denominator_refused.clear()
+    ctx.evidence_population_refused.clear()
+    ctx.evidence_conflicts_applied.clear()
+    ctx.evidence_conflicts_mixed.clear()
     ctx.empty_result_checked.clear()
     ctx.fanout_refused.clear()
     ctx.snapshot_checked.clear()
@@ -666,6 +719,13 @@ def _dispatch(
     try:
         if name not in offered:
             return f"Unknown tool {name!r}. Use {', '.join(offered)}.", None
+        sql = args.get("sql")
+        if (
+            name in (ToolName.RUN_SQL, ToolName.SUBMIT)
+            and sql is not None
+            and not isinstance(sql, str)
+        ):
+            return f"Wrong arguments for {name}: sql must be a string.", None
         ask_offered = ToolName.ASK_USER in offered
         if name == ToolName.SUBMIT:
             return _graded(ctx, *submit(ctx, **args), ask_offered)
@@ -712,7 +772,35 @@ def run_episode(
     ``ask_user`` tool beside its own, except on the turns for the answer alone
     (the last one, and those after the queries run out); each call of it
     counts against the budget like any other.
+
+    The *evidence* argument is the episode's evidence: the prompt shows
+    it to the model, and the submit-time conflict check reads it from
+    the context, not from this argument. So resolve the effective
+    evidence here and use it for both: the argument wins when given,
+    and the context's evidence stands when the caller omits it —
+    otherwise a caller that passes evidence only as an argument gets
+    its prompt shown but its conflicts never read. The *question*
+    argument is the episode's question the same way: when the context
+    has none, it stands, so the conflict check reads the question the
+    episode was actually asked — a nonempty standalone question
+    already on the context is kept. The extraction client is the
+    same: when the context has none, the episode's model reads the
+    conflicts, so a direct caller that supplies only *llm* does not
+    get an empty check cached — an explicitly supplied client is
+    kept.
     """
+    if evidence is None:
+        evidence = ctx.evidence
+    else:
+        ctx.evidence = evidence
+    if not ctx.question:
+        # The episode's question is the one the checks read: a direct
+        # caller that passes the question only as this argument leaves
+        # the context's question blank, and the submit-time conflict
+        # check then reads nothing.
+        ctx.question = question
+    if ctx.prediction_llm is None:
+        ctx.prediction_llm = llm
     # A predict episode ends with a prediction; a no-calculation episode
     # cannot write a query at all. Neither wants the dialect rules, the
     # exemplars or the value anchors, all of which only shape SQL.
@@ -720,6 +808,7 @@ def run_episode(
     # Read here rather than inside ``prompts``, which stays a pure function of
     # its arguments so a prompt can be asserted without a database.
     briefing = ctx.conversation_answers and is_conversation_briefing_enabled()
+    cover_notes = briefing and not ctx.calculation_answers
     system_prompt = prompts.system_prompt_for(
         mode,
         dialect,
@@ -727,9 +816,22 @@ def run_episode(
         information_answers=ctx.information_answers,
         conversation_answers=ctx.conversation_answers,
         conversation_briefing=briefing,
+        answer_shape=briefing,
+        summary_coverage=briefing,
     )
     if custom_prompts:
         system_prompt = f"{system_prompt}\n\n{custom_prompts}"
+    if prompts.conversation_answers_offered(
+        ctx.conversation_answers
+    ) and ctx.memory_scope not in ("", None):
+        requests = standing_requests_section(
+            ctx.memory_scope,
+            prompts.STANDING_REQUESTS_HEADING,
+            config.max_standing_requests_chars(),
+            owner=ctx.memory_owner,
+        )
+        if requests:
+            system_prompt = f"{system_prompt}\n\n{requests}"
     # Dialect rules, e.g. for MySQL: do not CAST or ROUND computed values,
     # which changes the digits an exact grader compares.
     dialect_rules = format_dialect_rules(dialect).strip() if writes_sql else ""
@@ -800,6 +902,9 @@ def run_episode(
     made: set[str] = set()
     draft: str | None = None
     out_of_queries = False
+    notes_read = False
+    searches_at_notes = 0
+    coverage_reminded = False
 
     while True:
         last_turn = calls >= budget
@@ -855,6 +960,18 @@ def run_episode(
                             HumanMessage(content=_with_cost_status(ctx, fallback))
                         )
                         continue
+                written = _text_of(reply)
+                if cover_notes and last_turn and written and ctx.conversation_retrieved:
+                    # Out of calls, the reader sometimes writes its answer as
+                    # text instead of submitting it. Submitted as it is, with
+                    # the checks a submission gets and no turn to resend.
+                    ctx.last_answer_attempt = True
+                    observation, submission = submit(ctx, response=written)
+                    trajectory.append(
+                        {"role": "text_submission", "content": observation}
+                    )
+                    if submission is not None:
+                        return EpisodeResult(submission, "submitted", calls, trajectory)
                 return EpisodeResult(None, "no_submission", calls, trajectory)
             nudge = prompts.nudge_for(
                 mode,
@@ -871,11 +988,13 @@ def run_episode(
         for call in tool_calls:
             name = call.get("name") or ""
             args = call.get("args") or {}
+            sql = args.get("sql")
             if (
                 name in (ToolName.RUN_SQL, ToolName.SUBMIT)
-                and (args.get("sql") or "").strip()
+                and isinstance(sql, str)
+                and sql.strip()
             ):
-                draft = args["sql"]
+                draft = sql
             key = _call_key(name, args)
             answer: Submission | Prediction | None
             answers = prompts.is_answer(name, args)
@@ -897,11 +1016,26 @@ def run_episode(
                 made.add(key)
                 calls += 1
                 follow_ups = ctx.follow_ups
+                notes_reads = ctx.whole_notes_reads
                 observation, answer = _dispatch(ctx, name, args, offered)
                 if ctx.follow_ups != follow_ups:
                     # The draft answered the question before; submitted for
                     # the follow-up when the budget ends, it would be wrong.
                     draft = None
+                if ctx.whole_notes_reads > notes_reads:
+                    notes_read, searches_at_notes = True, ctx.conversation_searches
+            if (
+                isinstance(answer, Submission)
+                and cover_notes
+                and notes_read
+                and not coverage_reminded
+                and not answer.sql
+                and ctx.conversation_searches - searches_at_notes
+                < _NOTES_COVERAGE_SEARCHES
+                and calls < budget
+            ):
+                coverage_reminded = True
+                observation, answer = prompts.NOTES_COVERAGE_REMINDER, None
             if answer is None:
                 observation = _with_cost_status(ctx, observation)
             messages.append(

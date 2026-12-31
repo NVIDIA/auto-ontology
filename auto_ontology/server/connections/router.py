@@ -9,10 +9,11 @@ from __future__ import annotations
 import logging
 from typing import Any, TypedDict
 
-from fastapi import APIRouter, HTTPException, Path
+from fastapi import APIRouter, HTTPException, Path, Request
 from pydantic import BaseModel
 
 from auto_ontology.dal.connections import list_connections as _list_connections
+from auto_ontology.server.owners import require_admin
 from auto_ontology.server.connections import service
 from auto_ontology.server.responses import (
     ConnectionListResponse,
@@ -76,17 +77,17 @@ def list_env_connections() -> dict:
 def list_connections() -> dict:
     """List every configured database connection, credential-free.
 
-    Credentials — passwords, private keys and the Kyuubi truststore password —
-    are stripped from each connection object, so the payload is safe to render
-    in the UI. ``database_name`` doubles as the connection's identity in the
-    other routes here.
+    Credentials — passwords, private keys, session tokens and the Kyuubi
+    truststore password among them — are stripped from each connection object,
+    so the payload is safe to render in the UI. ``database_name`` doubles as
+    the connection's identity in the other routes here.
     """
     rows = [_serialize_connection(conn) for conn in _list_connections()]
     return {"data": rows, "count": len(rows)}
 
 
 @router.post("/connections/test", response_model=ConnectionTestResponse)
-def test_connection(body: ConnectionTestBody) -> dict:
+def test_connection(body: ConnectionTestBody, request: Request) -> dict:
     """Validate a connection and return its schemas (for the schema picker).
 
     Set ``replacing`` to the ``database_name`` of the connection an edit is
@@ -94,6 +95,7 @@ def test_connection(body: ConnectionTestBody) -> dict:
     existing, and blank credentials stay blank instead of being taken from the
     stored connection the way ``PUT /connections/{database_name}`` would.
     """
+    require_admin(request)
     try:
         schemas = service.test_connection(body.connection, replacing=body.replacing)
     except LookupError as exc:
@@ -109,7 +111,7 @@ def test_connection(body: ConnectionTestBody) -> dict:
 
 
 @router.post("/connections", status_code=201, response_model=ConnectionResponse)
-def create_connection(body: ConnectionBody) -> dict:
+def create_connection(body: ConnectionBody, request: Request) -> dict:
     """Register a database connection and return it credential-free.
 
     The connection is validated on the way in; anything the driver rejects comes
@@ -117,6 +119,7 @@ def create_connection(body: ConnectionBody) -> dict:
     ``POST /connections/test`` first to check credentials and list the schemas
     available for the picker.
     """
+    require_admin(request)
     try:
         row = service.create_connection(connection=body.connection)
     except ValueError as exc:
@@ -133,6 +136,7 @@ def create_connection(body: ConnectionBody) -> dict:
 @router.put("/connections/{database_name}", response_model=ConnectionResponse)
 def update_connection(
     body: ConnectionBody,
+    request: Request,
     database_name: str = Path(
         description=(
             "Catalog database name, which doubles as the connection's identity."
@@ -142,12 +146,18 @@ def update_connection(
     """Rewrite a connection's settings and return it credential-free.
 
     ``database`` and ``type`` are the connection's identity and cannot change —
-    sending different ones is a 422. Credentials left blank keep their stored
-    value, since the UI is never given them to send back. Re-ingest is
-    triggered only when the ``schemas`` allowlist changed.
+    sending different ones is a 422. A credential left blank keeps its stored
+    value, since the UI is never given it to send back, but only while the
+    server settings and user are unchanged; otherwise it has to be entered
+    again. A new Athena key pair drops the stored session token.
+
+    Re-ingest is triggered only when what is ingested changed: the ``schemas``
+    allowlist, a table filter, the Athena region, the ODBC catalog, or the
+    Oracle user when there is no allowlist.
 
     404 when no connection carries that ``database_name``.
     """
+    require_admin(request)
     try:
         row = service.update_connection(
             database_name=database_name, connection=body.connection
@@ -175,6 +185,7 @@ class SsoFederationBody(BaseModel):
 )
 def set_sso_federation(
     body: SsoFederationBody,
+    request: Request,
     database_name: str = Path(
         description=(
             "Catalog database name, which doubles as the connection's identity."
@@ -182,6 +193,7 @@ def set_sso_federation(
     ),
 ) -> dict:
     """Toggle whether chat runs this connection's SQL as the signed-in user."""
+    require_admin(request)
     try:
         row = service.set_sso_federation(
             database_name=database_name, enabled=body.enabled
@@ -199,6 +211,7 @@ def set_sso_federation(
 
 @router.delete("/connections/{database_name}", response_model=ConnectionResponse)
 def delete_connection(
+    request: Request,
     database_name: str = Path(
         description=(
             "Catalog database name, which doubles as the connection's identity."
@@ -212,6 +225,7 @@ def delete_connection(
     from it is handed to the ingestion service and is best-effort — a 200 means
     the connection is gone, not that its graph is.
     """
+    require_admin(request)
     try:
         row = service.delete_connection(database_name)
     except ValueError as exc:

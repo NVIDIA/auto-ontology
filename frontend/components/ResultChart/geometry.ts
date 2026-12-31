@@ -3,9 +3,11 @@
 
 import type { ChartSpec } from './types';
 
-/** Fixed SVG viewBox width; charts scale responsively to their container. */
+/** Default SVG viewBox width, used until the card's real width is measured. */
 export const CHART_WIDTH = 760;
-export const PAD = { l: 54, r: 18, t: 18, b: 34 } as const;
+export const PAD = { l: 54, r: 18, t: 18, b: 60 } as const;
+/** Horizontal-bar charts label only the bottom axis, so they need far less room below the plot. */
+export const PAD_B_HORIZONTAL = 20;
 
 /** The inner plotting rectangle (axes excluded) for a given height and gutters. */
 export interface PlotBox {
@@ -21,23 +23,27 @@ export function plotBox(
 	height: number,
 	padLeft: number = PAD.l,
 	padRight: number = PAD.r,
+	padBottom: number = PAD.b,
+	width: number = CHART_WIDTH,
 ): PlotBox {
 	return {
 		x0: padLeft,
-		x1: CHART_WIDTH - padRight,
-		y0: height - PAD.b,
+		x1: width - padRight,
+		y0: height - padBottom,
 		y1: PAD.t,
-		w: CHART_WIDTH - padLeft - padRight,
-		h: height - PAD.b - PAD.t,
+		w: width - padLeft - padRight,
+		h: height - padBottom - PAD.t,
 	};
 }
 
 /** Horizontal-bar charts grow with row count; every other type has a fixed height. */
 export function chartHeight(spec: ChartSpec): number {
 	if (spec.type === 'hbar' || spec.type === 'delta') {
-		return Math.max(140, Math.min(560, PAD.t + PAD.b + spec.data.length * 32));
+		return Math.max(110, Math.min(1400, PAD.t + PAD_B_HORIZONTAL + spec.data.length * 32));
 	}
-	return 290;
+	// Several lines or bar groups on one plot need room to be told apart.
+	if (spec.series.length >= 3 && (spec.type === 'line' || spec.type === 'area')) return 440;
+	return 308;
 }
 
 /** Project a value onto the vertical axis (y grows downward). */

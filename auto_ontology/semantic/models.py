@@ -19,6 +19,9 @@ class ProcessTableResult:
     attr_names: list[str] = field(default_factory=list)
     sql_attr_names: list[str] = field(default_factory=list)
     sql_attr_failed_terms: list[str] = field(default_factory=list)
+    # Columns that kept their column names because their Term follow-up call
+    # failed, skipped them, or was not made after a cancellation.
+    unlabelled_columns: list[str] = field(default_factory=list)
 
 
 class TermColumnRef(BaseModel):
@@ -81,6 +84,39 @@ class RawTableTermsResult(BaseModel):
     )
 
 
+class RawColumnAssignment(BaseModel):
+    """LLM output: one more column of a table, assigned to an existing Term."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    source_column: str = Field(
+        ...,
+        description="Physical column name — must match a candidate column.",
+    )
+    term: str = Field(
+        ...,
+        description="Name of the Term the column belongs to, exactly as listed.",
+    )
+    display_name: str = Field(
+        ...,
+        description=(
+            "User-friendly ColumnAttribute label with spaces between words "
+            "(e.g. Order Date, Total Amount)."
+        ),
+    )
+
+
+class RawColumnAssignments(BaseModel):
+    """LLM output: further columns of a table assigned to its proposed Terms."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    assignments: list[RawColumnAssignment] = Field(
+        default_factory=list,
+        description="One entry per candidate column.",
+    )
+
+
 class TermProposal(BaseModel):
     """Sanitized Term with resolved ColumnAttribute assignments."""
 
@@ -97,6 +133,10 @@ class TableTermsResult(BaseModel):
     # Why these Terms are a deterministic placeholder rather than the model's
     # proposal; ``None`` when the model produced them.
     fallback_reason: str | None = None
+    # Columns past the first batch that keep their column names because their
+    # follow-up call failed, skipped them, or was not made after a cancellation.
+    # The other assignments, and the Terms, are still the model's.
+    unlabelled_columns: list[str] = Field(default_factory=list)
 
 
 class SeedSelectionResult(BaseModel):
@@ -148,6 +188,27 @@ class ColumnDescriptionResult(BaseModel):
     )
 
 
+class DescriptionValues(BaseModel):
+    """The values a column's description lists, and the passages listing them."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    column_name: str = Field(..., description="Physical column name, as given.")
+    values: list[str] = Field(
+        default_factory=list,
+        description="Each value the description lists, verbatim, without duplicates.",
+    )
+    value_text: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Every passage of the description that lists the values, copied "
+            "character for character including its label and trailing period, "
+            'e.g. "Possible values: Minor, Moderate, Severe.". A repeated '
+            "passage is listed once."
+        ),
+    )
+
+
 class PotentialFkSuggestion(BaseModel):
     """One column the LLM suspects is a foreign key."""
 
@@ -172,6 +233,10 @@ class PotentialFkResult(BaseModel):
         default_factory=list,
         description="Suspected FK columns; empty when none apply.",
     )
+    name_rule_only: set[str] = Field(
+        default_factory=set,
+        description="Columns nominated solely by the table-name rule.",
+    )
     pk_column_names: list[str] = Field(
         default_factory=list,
         description="Columns inferred to be the table's own primary key.",
@@ -189,6 +254,12 @@ class PotentialFkResult(BaseModel):
         description=(
             "Columns whose description says they carry no useful information; "
             "None when the model gave no answer."
+        ),
+    )
+    description_values: list[DescriptionValues] = Field(
+        default_factory=list,
+        description=(
+            "Values listed in column descriptions; empty unless they were asked for."
         ),
     )
 
@@ -225,6 +296,17 @@ class FkAndPkResult(BaseModel):
         description=(
             "Columns whose provided description states they carry no useful "
             "information. Usually empty."
+        ),
+    )
+
+
+class FkAndPkWithValuesResult(FkAndPkResult):
+    """:class:`FkAndPkResult` plus the values column descriptions list."""
+
+    description_values: list[DescriptionValues] = Field(
+        default_factory=list,
+        description=(
+            "Columns whose description lists the values they hold. Empty when none do."
         ),
     )
 

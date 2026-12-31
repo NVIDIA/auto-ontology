@@ -18,6 +18,7 @@ import {
 	type ConnectionFieldKey,
 } from '@/enums/connection';
 import type { Connection, ConnectionInput, ConnectionParams } from '@/types/connection';
+import { effectiveSetting } from './effectiveSetting';
 
 const TYPE_STEP = 'Select Connector';
 const CONNECT_STEP = 'Connect';
@@ -30,11 +31,16 @@ const SCHEMA_STEP = 'Select Schemas';
  */
 const SCHEMA_SELECTION_TYPES: ReadonlySet<ConnectionType> = new Set([
 	ConnectionType.DATABRICKS,
+	ConnectionType.POSTGRESQL,
+	ConnectionType.REDSHIFT,
 	ConnectionType.SNOWFLAKE,
 	ConnectionType.KYUUBI,
 	ConnectionType.TRINO,
+	ConnectionType.PRESTO,
 	ConnectionType.FABRIC,
 	ConnectionType.ORACLE,
+	ConnectionType.ATHENA,
+	ConnectionType.ODBC,
 ]);
 
 type FieldValues = Partial<Record<ConnectionFieldKey, string>>;
@@ -63,6 +69,24 @@ const toFieldValue = (raw: unknown): string => {
  */
 const toBooleanFieldValue = (raw: unknown): string =>
 	raw === true || ['1', 'true', 'yes'].includes(String(raw).trim().toLowerCase()) ? 'true' : '';
+
+/**
+ * Settings an edit can change while a blank credential still means "keep the
+ * stored one": the connection's identity and what it ingests. Any other setting
+ * may change who receives the credential, so the backend refuses a blank one
+ * once it differs (see `_NOT_DESTINATION` in the connections service).
+ */
+const KEEPS_STORED_CREDENTIAL: ReadonlySet<string> = new Set([
+	'database',
+	'schema',
+	'schemas',
+	'datasets',
+	'project',
+	'location',
+	'sso_federation',
+	'table_allow_regex',
+	'table_deny_regex',
+]);
 
 const toFieldValues = (params: ConnectionParams): FieldValues => {
 	const stored = params as Record<string, unknown>;
@@ -138,10 +162,31 @@ export const ConnectionModal = ({
 	/**
 	 * Credentials are stripped from everything the API hands back, so an edit
 	 * form cannot show them. Blank therefore means "keep the stored one", which
-	 * is how the backend reads it too.
+	 * is how the backend reads it too, until a server setting or the user
+	 * changes: then the backend refuses a blank credential and it has to be
+	 * entered again.
 	 */
 	const keepCurrentKeys = useMemo<ReadonlySet<ConnectionFieldKey>>(() => {
 		if (connection == null) return new Set();
+		const initial = toFieldValues(connection.connection);
+		const serverSettingsChanged = connectionFieldsFor(connection.connection.type).some(
+			(field) =>
+				field.secret !== true &&
+				!KEEPS_STORED_CREDENTIAL.has(field.key) &&
+				effectiveSetting(
+					connection.connection.type,
+					field.key,
+					values[field.key],
+					values.host,
+				) !==
+					effectiveSetting(
+						connection.connection.type,
+						field.key,
+						initial[field.key],
+						initial.host,
+					),
+		);
+		if (serverSettingsChanged) return new Set();
 		const stored = connection.connection as Record<string, unknown>;
 		const bigQueryUsesAdc =
 			connection.connection.type === ConnectionType.BIGQUERY &&
@@ -156,7 +201,7 @@ export const ConnectionModal = ({
 				)
 				.map((field) => field.key),
 		);
-	}, [connection]);
+	}, [connection, values]);
 
 	const readOnlyKeys = useMemo<ReadonlySet<ConnectionFieldKey>>(
 		() => (editing ? new Set<ConnectionFieldKey>(['database']) : new Set()),

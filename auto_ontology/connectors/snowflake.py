@@ -336,7 +336,8 @@ class SnowflakeDatabase(SQLDatabase):
             SELECT
                 TABLE_SCHEMA AS "table_schema",
                 TABLE_NAME   AS "table_name",
-                TABLE_TYPE   AS "table_type"
+                TABLE_TYPE   AS "table_type",
+                NULLIF(COMMENT, '') AS "description"
             FROM INFORMATION_SCHEMA.TABLES
             WHERE TABLE_SCHEMA != 'INFORMATION_SCHEMA'
             ORDER BY TABLE_SCHEMA, TABLE_NAME
@@ -361,7 +362,8 @@ class SnowflakeDatabase(SQLDatabase):
                     ELSE DATA_TYPE
                 END              AS "data_type",
                 IS_NULLABLE = 'YES' AS "is_nullable",
-                ORDINAL_POSITION AS "ordinal_position"
+                ORDINAL_POSITION AS "ordinal_position",
+                NULLIF(COMMENT, '') AS "description"
             FROM INFORMATION_SCHEMA.COLUMNS
             WHERE TABLE_SCHEMA != 'INFORMATION_SCHEMA'
             ORDER BY TABLE_SCHEMA, TABLE_NAME, ORDINAL_POSITION
@@ -470,8 +472,12 @@ class SnowflakeDatabase(SQLDatabase):
                 "pk_schema_name": "referenced_schema",
                 "pk_table_name": "referenced_table",
                 "pk_column_name": "referenced_column",
+                "fk_name": "constraint_name",
             }
-        )[
+        )
+        if "constraint_name" not in df.columns:
+            df["constraint_name"] = None
+        df = df[
             [
                 "table_schema",
                 "table_name",
@@ -479,6 +485,7 @@ class SnowflakeDatabase(SQLDatabase):
                 "referenced_schema",
                 "referenced_table",
                 "referenced_column",
+                "constraint_name",
             ]
         ]
         return self._filter_by_schema(df)

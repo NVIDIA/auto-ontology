@@ -21,7 +21,6 @@ from typing import Any
 from sqlalchemy import (
     ColumnElement,
     FromClause,
-    Select,
     and_,
     any_,
     bindparam,
@@ -38,7 +37,10 @@ from sqlalchemy.dialects.postgresql import ARRAY, aggregate_order_by, insert
 
 from auto_ontology.dal import schema as s
 from auto_ontology.dal.column_attribute_reviews import review_status, with_review
-from auto_ontology.dal.datasources import fetch_col_table_contexts
+from auto_ontology.dal.datasources import (
+    fetch_col_table_contexts,
+    fetch_composite_foreign_keys,
+)
 from auto_ontology.dal.session import IN_QUERY_BATCH, store, write_transaction
 from auto_ontology.dal.sql_attribute_reviews import CERTIFIED_STATUSES
 from auto_ontology.dal.tags import PII_TAG_NAME
@@ -651,6 +653,18 @@ def fetch_value_key_candidates(database_name: str) -> list[dict[str, Any]]:
     Rows carry ``attribute_id``, ``column_id``, ``column_name``, ``data_type``,
     ``distinct_values``, ``table_id``, ``table_name`` and ``schema_name``.
     """
+    owners = (
+        s.column__has_attribute.join(
+            s.catalog_column,
+            s.catalog_column.c.id == s.column__has_attribute.c.column_id,
+        )
+        .join(s.catalog_table, s.catalog_table.c.id == s.catalog_column.c.table_id)
+        .join(s.catalog_schema, s.catalog_schema.c.id == s.catalog_table.c.schema_id)
+        .join(
+            s.catalog_database,
+            s.catalog_database.c.id == s.catalog_schema.c.database_id,
+        )
+    )
     statement = (
         select(
             func.min(s.column__has_attribute.c.attribute_id).label("attribute_id"),
@@ -662,20 +676,7 @@ def fetch_value_key_candidates(database_name: str) -> list[dict[str, Any]]:
             s.catalog_table.c.name.label("table_name"),
             s.catalog_schema.c.name.label("schema_name"),
         )
-        .select_from(
-            s.column__has_attribute.join(
-                s.catalog_column,
-                s.catalog_column.c.id == s.column__has_attribute.c.column_id,
-            )
-            .join(s.catalog_table, s.catalog_table.c.id == s.catalog_column.c.table_id)
-            .join(
-                s.catalog_schema, s.catalog_schema.c.id == s.catalog_table.c.schema_id
-            )
-            .join(
-                s.catalog_database,
-                s.catalog_database.c.id == s.catalog_schema.c.database_id,
-            )
-        )
+        .select_from(owners)
         .where(
             s.catalog_database.c.name == database_name,
             s.catalog_column.c.is_unique.is_(True),
@@ -862,7 +863,8 @@ def fetch_attributes_to_describe(database_name: str) -> list[dict[str, Any]]:
     everything a description is written from: ``attribute_id``,
     ``attribute_name``, ``term_name``, ``term_description``, ``table_id``,
     ``table_name``, ``table_description``, ``column_id``, ``column_name``,
-    ``column_description``, ``data_type``, ``sample_values``, ``format`` and
+    ``column_description``, ``data_type``, ``sample_values``,
+    ``sample_values_complete``, ``format``, ``value_notes`` and
     ``family_prefix``.
     """
     blank = func.trim(func.coalesce(s.column_attribute.c.description, "")) == ""
@@ -880,7 +882,9 @@ def fetch_attributes_to_describe(database_name: str) -> list[dict[str, Any]]:
             s.catalog_column.c.description.label("column_description"),
             s.catalog_column.c.data_type,
             s.catalog_column.c.sample_values,
+            s.catalog_column.c.sample_values_complete,
             s.catalog_column.c.format,
+            s.catalog_column.c.value_notes,
             attribute_family_prefix(s.column_attribute.c.id).label("family_prefix"),
         )
         .select_from(
@@ -1110,6 +1114,9 @@ def merge_semantic_fk(
     src_column_id: str,
     tgt_attr_id: str,
     evidence: SemanticFkEvidence | None = None,
+    *,
+    expected_owner: str | None = None,
+    expected_declarations: frozenset[str] = frozenset(),
 ) -> bool:
     """Point a column at the attribute it references. Idempotent.
 
@@ -1125,8 +1132,40 @@ def merge_semantic_fk(
     Refuses as well when either end is a column flagged ``is_not_useful``.
 
     *evidence* is stored with a new edge only; an existing edge keeps the
-    evidence it was written with.
+    evidence it was written with. If a warehouse check supplied an owner,
+    hold that link through insertion. A concurrent replacement must either
+    finish first (and invalidate this proof) or see the new inference.
     """
+    with write_transaction():
+        if expected_owner is not None:
+            owners = s.column__has_attribute
+            # Read declarations and ownership in the same statement. Main
+            # resolution can fall back from a known, unattributed FK target,
+            # so the declarations must match those seen at nomination.
+            fk = s.column__foreign_key
+            rows = store().query_read(
+                select(owners.c.column_id, fk.c.target_column_id)
+                .select_from(
+                    owners.outerjoin(fk, fk.c.source_column_id == src_column_id)
+                )
+                .where(owners.c.attribute_id == tgt_attr_id)
+                .order_by(owners.c.column_id)
+                .with_for_update(read=True, key_share=True, of=owners)
+            )
+            if expected_owner not in {row["column_id"] for row in rows}:
+                return False
+            if {
+                row["target_column_id"]
+                for row in rows
+                if row["target_column_id"] is not None
+            } != expected_declarations:
+                return False
+        return _store_semantic_fk(src_column_id, tgt_attr_id, evidence)
+
+
+def _store_semantic_fk(
+    src_column_id: str, tgt_attr_id: str, evidence: SemanticFkEvidence | None
+) -> bool:
     if not _same_database(src_column_id, tgt_attr_id):
         logger.warning(
             "merge_semantic_fk: refusing cross-database edge %s -> %s",
@@ -1218,7 +1257,9 @@ def fetch_semantic_fk_join_groups(database_name: str) -> list[dict[str, Any]]:
             .join(target_table, target_table.c.id == target_column.c.table_id)
             .join(target_schema, target_schema.c.id == target_table.c.schema_id)
         )
-        .where(source_database.c.name == database_name)
+        .where(
+            source_database.c.name == database_name,
+        )
         .order_by(
             source_table.c.id,
             s.column__semantic_fk.c.attribute_id,
@@ -1232,12 +1273,12 @@ def fetch_semantic_fk_join_groups(database_name: str) -> list[dict[str, Any]]:
 def set_semantic_fk_join_defaults(
     edges: list[tuple[str, str]],
     enabled: set[tuple[str, str]],
-) -> None:
-    """Atomically enable exactly *enabled* among the ``(column_id, attribute_id)`` *edges*."""
+) -> bool:
+    """Set this batch atomically. False means no row was updated; recheck the election."""
     if not enabled <= set(edges):
         raise ValueError("Enabled semantic FKs must be among the edges being set")
     if not edges:
-        return
+        return True
     edge_key = tuple_(
         s.column__semantic_fk.c.column_id, s.column__semantic_fk.c.attribute_id
     )
@@ -1251,7 +1292,7 @@ def set_semantic_fk_join_defaults(
         )
     )
     with write_transaction():
-        store().query_write(statement)
+        return bool(store().query_write(statement.returning(literal(1))))
 
 
 def _column_path_select(link_table):
@@ -1760,108 +1801,98 @@ def find_join_path(anchor_col_id: str, dest_col_id: str) -> list[dict]:
     col_ids = list(dict.fromkeys(col_id for hop in hop_pairs for col_id in hop[:2]))
     names, types, padded = _join_columns(col_ids)
     contexts = fetch_col_table_contexts(col_ids)
+    composite = _composite_key_pairs(
+        {contexts.get(col_id, {}).get("table_id") for col_id in col_ids} - {None}
+    )
 
     hops: list[dict] = []
     for source_id, target_id, method in hop_pairs:
         source_context = contexts.get(source_id, {})
         target_context = contexts.get(target_id, {})
-        hops.append(
-            {
-                "source_database": source_context.get("database_name", ""),
-                "source_schema": source_context.get("schema_name", ""),
-                "source_table": source_context.get("table_name", ""),
-                "source_column": names.get(source_id, ""),
-                "source_type": types.get(source_id, ""),
-                "target_database": target_context.get("database_name", ""),
-                "target_schema": target_context.get("schema_name", ""),
-                "target_table": target_context.get("table_name", ""),
-                "target_column": names.get(target_id, ""),
-                "target_type": types.get(target_id, ""),
-                "trim": source_id in padded or target_id in padded,
-                "method": method,
-            }
-        )
+        hop = {
+            "source_database": source_context.get("database_name", ""),
+            "source_schema": source_context.get("schema_name", ""),
+            "source_table": source_context.get("table_name", ""),
+            "source_column": names.get(source_id, ""),
+            "source_type": types.get(source_id, ""),
+            "target_database": target_context.get("database_name", ""),
+            "target_schema": target_context.get("schema_name", ""),
+            "target_table": target_context.get("table_name", ""),
+            "target_column": names.get(target_id, ""),
+            "target_type": types.get(target_id, ""),
+            "trim": source_id in padded or target_id in padded,
+            "method": method,
+        }
+        if also := composite.get((source_id, target_id)):
+            hop["also"] = also
+        hops.append(hop)
     return hops
 
 
-def fetch_direct_join_edges(table_ids: list[str]) -> list[dict[str, str]]:
-    """Every one-hop join between two of *table_ids*, declared or semantic.
+def _composite_key_pairs(
+    table_ids: set[str],
+) -> dict[tuple[str, str], list[dict[str, Any]]]:
+    """For each column pair of a declared composite key among *table_ids*, the
+    key's other pairs, oriented the same way.
 
-    One row per column pair, so two tables joined by more than one key (an
-    order's billing and shipping customer) come back as several rows. Only
-    semantic FKs marked ``use_in_join_paths`` count. Returns ``[]`` on failure.
+    Keyed both ways round, since a route may cross the key from either end.
+    Each other pair is ``{source_column, source_type, target_column,
+    target_type, trim}``: joining on one pair alone matches rows the key does
+    not. ``trim`` is the pair's own, as padding in one key column says nothing
+    about another.
     """
-    ids = list(dict.fromkeys(table_ids))
-    if len(ids) < 2:
-        return []
-
-    def _edge_select(
-        kind: str,
-        edges: FromClause,
-        fk_col_id: ColumnElement[str],
-        owner_col_id: ColumnElement[str],
-    ) -> Select[Any]:
-        return (
-            select(
-                literal(kind).label("kind"),
-                _fk_table.c.id.label("source_table_id"),
-                _fk_table.c.name.label("source_table"),
-                _fk_column.c.name.label("source_column"),
-                _owner_table.c.id.label("target_table_id"),
-                _owner_table.c.name.label("target_table"),
-                _owner_column.c.name.label("target_column"),
-            )
-            .select_from(
-                edges.join(_fk_column, _fk_column.c.id == fk_col_id)
-                .join(_fk_table, _fk_table.c.id == _fk_column.c.table_id)
-                .join(_owner_column, _owner_column.c.id == owner_col_id)
-                .join(_owner_table, _owner_table.c.id == _owner_column.c.table_id)
-            )
-            .where(
-                _fk_table.c.id.in_(ids),
-                _owner_table.c.id.in_(ids),
-                _fk_table.c.id != _owner_table.c.id,
+    keys = fetch_composite_foreign_keys(sorted(table_ids))
+    _, _, padded = _join_columns(
+        list(
+            dict.fromkeys(
+                col_id
+                for key in keys
+                for pair in key["pairs"]
+                for col_id in (pair["source_column_id"], pair["target_column_id"])
             )
         )
-
-    declared = _edge_select(
-        "declared",
-        s.column__foreign_key,
-        s.column__foreign_key.c.source_column_id,
-        s.column__foreign_key.c.target_column_id,
     )
-    semantic = _edge_select(
-        "semantic",
-        s.column__semantic_fk.join(
-            s.column__has_attribute,
-            s.column__has_attribute.c.attribute_id
-            == s.column__semantic_fk.c.attribute_id,
-        ),
-        s.column__semantic_fk.c.column_id,
-        s.column__has_attribute.c.column_id,
-    ).where(s.column__semantic_fk.c.use_in_join_paths.is_(True))
-    statement = declared.union(semantic)
-    try:
-        rows = store().query_read(statement)
-    except Exception:
-        logger.warning("fetch_direct_join_edges: query failed", exc_info=True)
-        return []
-    # A key both declared and inferred is one join, not two.
-    edges: dict[tuple[str, str, str, str], dict[str, str]] = {}
-    for row in sorted(
-        (dict(row) for row in rows), key=lambda r: r["kind"] != "declared"
-    ):
-        pair = (
-            row["source_table_id"],
-            row["source_column"],
-            row["target_table_id"],
-            row["target_column"],
-        )
-        edges.setdefault(pair, row)
-    return sorted(
-        edges.values(),
-        key=lambda r: (r["source_table"], r["source_column"], r["target_column"]),
-    )
+    # A pair two keys share (``region`` in (origin_code, region) and
+    # (dest_code, region), or ``x`` in fk_x (x) and fk_xy (x, y)) cannot say
+    # which key a route crossing it means, so a hop on it alone gets no other
+    # pairs; each key's own pair still does.
+    found: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    for key in keys:
+        pairs = key["pairs"]
+        for pair in pairs:
+            forward = (pair["source_column_id"], pair["target_column_id"])
+            if pair.get("shared"):
+                continue
+            rest = [
+                (
+                    other,
+                    other["source_column_id"] in padded
+                    or other["target_column_id"] in padded,
+                )
+                for other in pairs
+                if other is not pair
+            ]
+            found[forward] = [
+                {
+                    "source_column": other["source_column"] or "",
+                    "source_type": other["source_type"] or "",
+                    "target_column": other["target_column"] or "",
+                    "target_type": other["target_type"] or "",
+                    "trim": trim,
+                }
+                for other, trim in rest
+            ]
+            found[forward[::-1]] = [
+                {
+                    "source_column": other["target_column"] or "",
+                    "source_type": other["target_type"] or "",
+                    "target_column": other["source_column"] or "",
+                    "target_type": other["source_type"] or "",
+                    "trim": trim,
+                }
+                for other, trim in rest
+            ]
+    return found
 
 
 def find_shared_hub_bridge(col_a_id: str, col_b_id: str) -> dict:
