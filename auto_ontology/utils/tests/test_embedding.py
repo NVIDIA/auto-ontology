@@ -361,7 +361,7 @@ def test_embed_frame_reports_a_failure_instead_of_raising(endpoint) -> None:
     ("status", "settings"), [(401, True), (403, True), (404, True), (400, False)]
 )
 def test_embed_frame_tells_a_wrong_setting_apart(
-    endpoint, status: int, settings: bool
+    endpoint: Endpoint, status: int, settings: bool
 ) -> None:
     endpoint(lambda request: httpx.Response(status, json={"error": "no"}))
 
