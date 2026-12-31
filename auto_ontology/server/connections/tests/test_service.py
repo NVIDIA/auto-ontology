@@ -1071,6 +1071,82 @@ def test_delete_connection_clears_the_stored_record() -> None:
     assert result == {"database_name": "database"}
 
 
+def test_delete_reports_unconfirmed_cleanup_on_old_ingestion_service() -> None:
+    import httpx
+    from auto_ontology.server.ingestion import proxy
+
+    try:
+        with (
+            patch.object(
+                service, "_stored_connection", return_value=_snowflake_connection()
+            ),
+            patch.object(service, "is_vault_configured", return_value=False),
+            patch.object(service, "clear_connection") as clear,
+            patch.object(service, "_refresh_connection_caches"),
+            patch.object(proxy, "_DISCONNECT_RETRY_DELAYS_S", (60.0,)),
+            patch(
+                "auto_ontology.server.ingestion.proxy.httpx.post",
+                return_value=httpx.Response(
+                    404, request=httpx.Request("POST", "http://testserver")
+                ),
+            ) as post,
+        ):
+            result = service.delete_connection("database")
+        clear.assert_called_once_with(database_name="database")
+        assert result and "still disconnected" in result["cleanup_warning"]
+        post.assert_called_once()
+        assert post.call_args.args[0].endswith("/ingest/delete-disconnected")
+        assert "database" in proxy._pending_disconnect_cleanups
+    finally:
+        proxy.cancel_disconnect_cleanup_retries()
+
+
+def test_failed_disconnect_cleanup_retries_until_accepted() -> None:
+    import httpx
+    from auto_ontology.server.ingestion import proxy
+
+    responses = iter(
+        [
+            httpx.Response(404, request=httpx.Request("POST", "http://testserver")),
+            httpx.Response(503, request=httpx.Request("POST", "http://testserver")),
+            httpx.Response(202, request=httpx.Request("POST", "http://testserver")),
+        ]
+    )
+    scheduled: list[str] = []
+
+    try:
+        with (
+            patch.object(proxy, "_DISCONNECT_RETRY_DELAYS_S", (15.0, 30.0)),
+            patch.object(
+                proxy,
+                "_arm_disconnect_retry_timer_locked",
+                side_effect=lambda: scheduled.append("armed"),
+            ),
+            patch.object(
+                proxy.httpx, "post", side_effect=lambda *a, **kw: next(responses)
+            ) as post,
+        ):
+            assert proxy.trigger_reset("Sales") is False
+            assert proxy._pending_disconnect_cleanups == {"Sales": 0}
+            assert len(scheduled) == 1
+
+            # First retry fails (503) and advances backoff.
+            proxy._retry_pending_disconnect_cleanups()
+            assert proxy._pending_disconnect_cleanups == {"Sales": 1}
+
+            # Second retry succeeds (202) and drains pending cleanups.
+            proxy._retry_pending_disconnect_cleanups()
+            assert proxy._pending_disconnect_cleanups == {}
+
+        assert post.call_count == 3
+        assert all(
+            call.args[0].endswith("/ingest/delete-disconnected")
+            for call in post.call_args_list
+        )
+    finally:
+        proxy.cancel_disconnect_cleanup_retries()
+
+
 def test_delete_connection_removes_the_vault_secret_before_the_row() -> None:
     """`list_connections` prefers a Vault secret over the row, so clearing the
     row first would resurrect the connection if the secret delete then failed."""

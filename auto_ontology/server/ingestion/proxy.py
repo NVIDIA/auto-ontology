@@ -169,9 +169,20 @@ def trigger_semantic_reset(database_name: str | None = None) -> None:
         logger.exception("Failed to trigger semantic reset via %s", url)
 
 
-def trigger_reset(database_name: str) -> None:
-    """Ask the ingestion service to reset a database's data (best-effort)."""
-    url = f"{_base_url()}/ingest/delete"
+# Backoff schedule for retrying failed guarded disconnect cleanups. Each retry
+# still targets /ingest/delete-disconnected (only_if_disconnected=True), so a
+# database reconnected in the meantime is skipped safely.
+_DISCONNECT_RETRY_DELAYS_S: tuple[float, ...] = (15.0, 30.0, 60.0, 120.0, 240.0)
+_disconnect_retry_lock = threading.Lock()
+_pending_disconnect_cleanups: dict[str, int] = {}
+_disconnect_retry_timer: threading.Timer | None = None
+
+
+def _post_delete_disconnected(database_name: str) -> bool:
+    """Send one guarded disconnect-cleanup request; never fall back to /ingest/delete."""
+    # An old worker must reject this request, not ignore a new query parameter
+    # and perform an unconditional reset during a rolling upgrade.
+    url = f"{_base_url()}/ingest/delete-disconnected"
     try:
         httpx.post(
             url,
@@ -179,5 +190,88 @@ def trigger_reset(database_name: str) -> None:
             headers=gateway_headers(),
             timeout=_REQUEST_TIMEOUT,
         ).raise_for_status()
+        return True
     except Exception:
         logger.exception("Failed to trigger reset via %s", url)
+        return False
+
+
+def _arm_disconnect_retry_timer_locked() -> None:
+    """Schedule the shared daemon timer for the soonest pending retry."""
+    global _disconnect_retry_timer
+    if _disconnect_retry_timer is not None or not _pending_disconnect_cleanups:
+        return
+    if not _DISCONNECT_RETRY_DELAYS_S:
+        return
+    delay = min(
+        _DISCONNECT_RETRY_DELAYS_S[min(attempt, len(_DISCONNECT_RETRY_DELAYS_S) - 1)]
+        for attempt in _pending_disconnect_cleanups.values()
+    )
+    timer = threading.Timer(delay, _retry_pending_disconnect_cleanups)
+    timer.name = "disconnect-cleanup-retry"
+    timer.daemon = True
+    _disconnect_retry_timer = timer
+    timer.start()
+
+
+def _schedule_disconnect_cleanup_retry(database_name: str) -> None:
+    """Queue *database_name* for bounded background cleanup retries."""
+    if not _DISCONNECT_RETRY_DELAYS_S:
+        return
+    with _disconnect_retry_lock:
+        _pending_disconnect_cleanups[database_name] = 0
+        _arm_disconnect_retry_timer_locked()
+
+
+def _retry_pending_disconnect_cleanups() -> None:
+    """Attempt queued disconnect cleanups once and reschedule failures with backoff."""
+    global _disconnect_retry_timer
+    with _disconnect_retry_lock:
+        _disconnect_retry_timer = None
+        batch = list(_pending_disconnect_cleanups.items())
+
+    for database_name, attempt in batch:
+        if _post_delete_disconnected(database_name):
+            with _disconnect_retry_lock:
+                _pending_disconnect_cleanups.pop(database_name, None)
+            continue
+        next_attempt = attempt + 1
+        with _disconnect_retry_lock:
+            if _pending_disconnect_cleanups.get(database_name) != attempt:
+                continue
+            if next_attempt < len(_DISCONNECT_RETRY_DELAYS_S):
+                _pending_disconnect_cleanups[database_name] = next_attempt
+            else:
+                _pending_disconnect_cleanups.pop(database_name, None)
+                logger.warning(
+                    "Giving up automatic disconnect cleanup retries for %s after %d attempts",
+                    database_name,
+                    next_attempt,
+                )
+
+    with _disconnect_retry_lock:
+        _arm_disconnect_retry_timer_locked()
+
+
+def cancel_disconnect_cleanup_retries() -> None:
+    """Cancel any armed retry timer and clear pending disconnect cleanups."""
+    global _disconnect_retry_timer
+    with _disconnect_retry_lock:
+        if _disconnect_retry_timer is not None:
+            _disconnect_retry_timer.cancel()
+            _disconnect_retry_timer = None
+        _pending_disconnect_cleanups.clear()
+
+
+def trigger_reset(database_name: str) -> bool:
+    """Queue cleanup after disconnect, without resetting a replacement.
+
+    Returns ``True`` when the ingestion service accepted the guarded cleanup
+    immediately, or ``False`` after scheduling background retries.
+    """
+    if _post_delete_disconnected(database_name):
+        with _disconnect_retry_lock:
+            _pending_disconnect_cleanups.pop(database_name, None)
+        return True
+    _schedule_disconnect_cleanup_retry(database_name)
+    return False

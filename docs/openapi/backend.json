@@ -1652,6 +1652,19 @@
         "title": "DataResponse[DataExplorationGraph]",
         "type": "object"
       },
+      "DataResponse_DeletedConnection_": {
+        "additionalProperties": true,
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/DeletedConnection"
+          }
+        },
+        "required": [
+          "data"
+        ],
+        "title": "DataResponse[DeletedConnection]",
+        "type": "object"
+      },
       "DataResponse_DeletedConversationUpload_": {
         "additionalProperties": true,
         "properties": {
@@ -2100,6 +2113,43 @@
           "id"
         ],
         "title": "DatabaseSummary",
+        "type": "object"
+      },
+      "DeletedConnection": {
+        "additionalProperties": true,
+        "properties": {
+          "cleanup_warning": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cleanup Warning"
+          },
+          "connection": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Connection"
+          },
+          "database_name": {
+            "title": "Database Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "database_name"
+        ],
+        "title": "DeletedConnection",
         "type": "object"
       },
       "DeletedConversationUpload": {
@@ -8005,7 +8055,7 @@
     },
     "/api/connections/{database_name}": {
       "delete": {
-        "description": "Remove a connection, echoing the database name it tore down.\n\n404 when no connection carries that ``database_name``. The connection\nrecord is removed synchronously, but deleting the data already ingested\nfrom it is handed to the ingestion service and is best-effort \u2014 a 200 means\nthe connection is gone, not that its graph is.",
+        "description": "Remove a connection, echoing the database name it tore down.\n\n404 when no connection carries that ``database_name``. The connection\nrecord is removed synchronously, but deleting the data already ingested\nfrom it is handed to the ingestion service and is best-effort \u2014 a 200 means\nthe connection is gone. A cleanup_warning indicates that the ingestion\nservice did not confirm the cleanup request immediately and retries were\nscheduled in the background.",
         "operationId": "delete_connection_api_connections__database_name__delete",
         "parameters": [
           {
@@ -8025,7 +8075,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/DataResponse_PublicConnection_"
+                  "$ref": "#/components/schemas/DataResponse_DeletedConnection_"
                 }
               }
             },

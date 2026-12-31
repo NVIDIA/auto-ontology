@@ -1309,6 +1309,10 @@ class PublicConnection(ApiModel):
     connection: dict[str, Any] | None = None
 
 
+class DeletedConnection(PublicConnection):
+    cleanup_warning: str | None = None
+
+
 class SsoFederationState(ApiModel):
     """The one flag ``PATCH /connections/{database_name}/sso-federation`` sets.
 

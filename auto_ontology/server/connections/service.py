@@ -709,6 +709,11 @@ def delete_connection(database_name: str) -> dict[str, str] | None:
 
     _refresh_connection_caches()
 
-    trigger_reset(database_name)
-
-    return {"database_name": database_name}
+    result = {"database_name": database_name}
+    if not trigger_reset(database_name):
+        result["cleanup_warning"] = (
+            f"Removed connection {database_name!r}, but cleanup could not be confirmed yet. "
+            "Cleanup will be retried automatically in the background; if data remains, "
+            "check the ingestion service and reset this database only if it is still disconnected."
+        )
+    return result

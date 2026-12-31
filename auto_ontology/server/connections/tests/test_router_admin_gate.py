@@ -76,9 +76,10 @@ def test_an_admin_may_delete(
     monkeypatch.setattr(
         connections_router.service,
         "delete_connection",
-        lambda name: {"database_name": name, "connection": {}},
+        lambda name: {"database_name": name, "cleanup_warning": "Cleanup pending"},
     )
     response = client.delete(
         "/connections/Sales", headers={INTERNAL_USER_HEADER: "admin-1"}
     )
     assert response.status_code == 200
+    assert response.json()["data"]["cleanup_warning"] == "Cleanup pending"
