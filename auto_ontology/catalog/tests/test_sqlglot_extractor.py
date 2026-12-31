@@ -6,9 +6,16 @@
 
 from __future__ import annotations
 
+from typing import Any
 from unittest.mock import MagicMock
-import pandas as pd
 
+import pandas as pd
+import pytest
+from sqlglot import exp
+from sqlglot.optimizer.qualify import qualify
+
+from auto_ontology.catalog.model.schema import Schema
+from auto_ontology.catalog.parsers import sqlglot_extractor
 from auto_ontology.catalog.parsers.sqlglot_extractor import (
     JoinPair,
     extract_tables_and_columns,
@@ -372,3 +379,67 @@ def test_join_comparison_follows_canonical_column_order() -> None:
         sql = f"SELECT * FROM orders o JOIN limits l ON o.amount {op} l.minimum"
         (pair,) = extract_tables_and_columns(sql, ["postgres"], {}).joins
         assert pair == JoinPair("limits", "minimum", "orders", "amount", inverse)
+
+
+def _catalog(*tables: tuple[str, list[str]]) -> dict[str, Schema]:
+    names = [name for name, _ in tables]
+    return {
+        "sales": Schema(
+            db_node=None,
+            schema_tables_df=pd.DataFrame(
+                {"table_schema": "sales", "table_name": names}
+            ),
+            schema_columns_df=pd.DataFrame(
+                [
+                    {
+                        "table_schema": "sales",
+                        "table_name": name,
+                        "column_name": column,
+                        "data_type": "text",
+                    }
+                    for name, columns in tables
+                    for column in columns
+                ]
+            ),
+            schema_name="sales",
+            is_creation_mode=False,
+        )
+    }
+
+
+def test_only_the_named_tables_are_read_from_the_catalog(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The cost of a statement must not grow with the tables it does not name."""
+    given: list[dict] = []
+
+    def spy(statement: exp.Expression, **kwargs: Any) -> exp.Expression:
+        given.append(kwargs["schema"])
+        return qualify(statement, **kwargs)
+
+    monkeypatch.setattr(sqlglot_extractor, "qualify", spy)
+    schemas = _catalog(
+        ("Orders", ["id", "Amount"]),
+        ("customers", ["id", "name"]),
+        ("audit_log", ["id", "amount"]),
+    )
+    result = extract_tables_and_columns(
+        "SELECT name, amount FROM orders o JOIN sales.customers c ON c.id = o.id",
+        ["postgres"],
+        schemas,
+    )
+
+    assert set(given[0]) == {"orders", "customers"}
+    assert result.tables["orders"].columns == {"id", "amount"}
+    assert result.tables["sales.customers"].columns == {"id", "name"}
+
+
+def test_table_missing_from_the_catalog_gets_no_guessed_columns() -> None:
+    """A catalog that lacks the table is not the same as having no catalog."""
+    schemas = _catalog(("customers", ["id", "name"]))
+    sql = "SELECT total FROM invoices"
+
+    known = extract_tables_and_columns(sql, ["postgres"], schemas)
+    assert known.tables["invoices"].columns == set()
+    unknown = extract_tables_and_columns(sql, ["postgres"], {})
+    assert unknown.tables["invoices"].columns == {"total"}
