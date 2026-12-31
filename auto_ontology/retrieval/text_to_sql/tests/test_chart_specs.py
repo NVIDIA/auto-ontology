@@ -255,7 +255,7 @@ def test_kpi_of_a_lone_money_value_is_marked_currency() -> None:
 
     assert spec is not None
     assert spec["kpis"] == [
-        {"label": "TotalRevenue", "value": "1,234,567.5", "format": "currency"}
+        {"label": "TotalRevenue", "value": "1,234,567.50", "format": "currency"}
     ]
 
 
