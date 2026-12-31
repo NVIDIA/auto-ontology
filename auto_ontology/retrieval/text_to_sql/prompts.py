@@ -26,6 +26,13 @@ _SQLITE_DIALECT_RULES = (
     "arrays. Do NOT use json_extract on non-JSON text — inspect the value shape "
     "and parse with substr()/instr()/CAST as needed.\n"
     "- Prefer built-in aggregate/math functions and window functions only.\n\n"
+    "**SQLite result types**\n"
+    "- Return numeric metrics as numbers, not quoted strings. For a metric "
+    "requested to N decimal places, use ROUND(value, N) if rounding is needed, "
+    "or return the numeric value as-is if it already has the requested precision. "
+    "Do not use printf(), format(), or CAST(... AS TEXT) for numeric output: "
+    "they return text. Keep identifiers that are stored as text (e.g., '002') "
+    "as text, and use text formatting only when text output is explicitly requested.\n\n"
 )
 
 

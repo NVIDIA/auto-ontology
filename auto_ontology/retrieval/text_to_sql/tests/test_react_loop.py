@@ -472,6 +472,9 @@ def test_dialect_rules_reach_the_model(ctx: ToolContext, dialect: str) -> None:
     assert system == (f"{base}\n\n{rules}" if rules else base)
     assert ("Do NOT CAST a computed value" in system) == (dialect == "mysql")
     assert ("There is no LIMIT" in system) == (dialect == "fabric")
+    assert ("ROUND(value, N) if rounding is needed" in system) == (dialect == "sqlite")
+    assert ("Do not use printf(), format()" in system) == (dialect == "sqlite")
+    assert ("identifiers that are stored as text" in system) == (dialect == "sqlite")
 
 
 @pytest.mark.parametrize("dialect", ["fabric", "tsql", "TSQL"])
