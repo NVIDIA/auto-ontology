@@ -36,6 +36,11 @@ def parse_timeout_seconds(pages: int = 0) -> int:
     return max(PARSE_TIMEOUT_SECONDS, pages * _SECONDS_PER_PAGE)
 
 
+def megabytes(size: int) -> str:
+    """*size* in bytes as a message gives it: ``50 MB``."""
+    return f"{size / (1024 * 1024):g} MB"
+
+
 def processing_dir() -> Path:
     """Where uploads wait while they are processed."""
     configured = os.environ.get("DOCUMENTS_PROCESSING_DIR", "").strip()

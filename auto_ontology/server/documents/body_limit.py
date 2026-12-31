@@ -54,7 +54,8 @@ def _bounded(receive: Receive, limit: int) -> Receive:
         while message["type"] == "http.request" and message.get("more_body"):
             message = await receive()
         raise HTTPException(
-            status_code=413, detail=f"The file is larger than {limit} bytes."
+            status_code=413,
+            detail=f"The file is larger than {limits.megabytes(limit)}.",
         )
 
     return bounded

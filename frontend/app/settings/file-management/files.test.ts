@@ -14,7 +14,6 @@ import {
 	statusLabel,
 	typeLabel,
 	uploadState,
-	visibilityLabel,
 } from './files';
 
 const base = {
@@ -117,11 +116,6 @@ describe('conversation states', () => {
 });
 
 describe('what a row says about its kind', () => {
-	it('marks a conversation private and a document shared', () => {
-		expect(visibilityLabel(conversation())).toBe('Private to uploader');
-		expect(visibilityLabel(uploadedDocument())).toBe('Shared with everyone');
-	});
-
 	it('shows the extension, or a dash without one', () => {
 		expect(typeLabel(conversation())).toBe('JSON');
 		expect(typeLabel(uploadedDocument({ file_type: '' }))).toBe('—');

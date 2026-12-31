@@ -25,6 +25,7 @@ from auto_ontology.utils import embedding
 from auto_ontology.utils.embedding import (
     EmbedParams,
     _embed_frame,
+    SETTINGS_ERROR_ATTR,
     _is_fatal,
     _embed_with_retry,
     batch_embed,
@@ -354,6 +355,19 @@ def test_embed_frame_reports_a_failure_instead_of_raising(endpoint) -> None:
     assert not any(m.get("embedding") for m in out["metadata"])
     assert "AuthenticationError" in out.attrs["embed_error"]
     assert out.attrs["embed_error_fatal"] is True
+
+
+@pytest.mark.parametrize(
+    ("status", "settings"), [(401, True), (403, True), (404, True), (400, False)]
+)
+def test_embed_frame_tells_a_wrong_setting_apart(
+    endpoint, status: int, settings: bool
+) -> None:
+    endpoint(lambda request: httpx.Response(status, json={"error": "no"}))
+
+    out = _embed_frame(pd.DataFrame(_rows("a")), _params())
+
+    assert out.attrs[SETTINGS_ERROR_ATTR] is settings
 
 
 def test_empty_rows_short_circuit_without_calling_the_endpoint(endpoint) -> None:

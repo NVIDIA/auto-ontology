@@ -145,7 +145,9 @@ async def _write(out: BinaryIO, body: AsyncIterator[bytes]) -> tuple[int, str]:
     async for chunk in body:
         size_bytes += len(chunk)
         if size_bytes > limit:
-            raise FileTooLargeError(f"The file is larger than {limit} bytes.")
+            raise FileTooLargeError(
+                f"The file is larger than {limits.megabytes(limit)}."
+            )
         digest.update(chunk)
         await run_in_threadpool(out.write, chunk)
     await run_in_threadpool(out.flush)
