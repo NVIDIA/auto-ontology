@@ -547,10 +547,12 @@ def _write_graph(
     still_ours: StillOurs | None = None,
 ) -> list[dict[str, Any]]:
     """Replace the stored graph, and return the nodes that landed with their ids."""
+    from auto_ontology.vdb import get_conversation_semantic_vdb, get_one_hop_path_vdb
+
     _check_writable(graph.nodes)
     name_of = {normalise_name(node.name): node for node in graph.nodes}
 
-    # A reset wipes this transcript's vectors at the embed, so there is nothing
+    # A reset clears this transcript's vectors all at once, so there is nothing
     # to find.
     stale_nodes, stale_paths = (
         ([], [])
@@ -562,8 +564,23 @@ def _write_graph(
     with _held(still_ours, conversation_id):
         node_ids = _replace_graph(graph, name_of, database_name, conversation_id)
     # After the write rather than before it: a failed write rolls back to the
-    # old graph, which still needs its vectors.
-    if stale_nodes or stale_paths:
+    # old graph, which still needs its vectors. And not left to the reset at the
+    # embed, which comes after more model calls and may never succeed: until then
+    # a search would match rows that are gone, in place of other transcripts'.
+    if reset_vectors:
+        for what, get_vdb in (
+            ("node", get_conversation_semantic_vdb),
+            ("path", get_one_hop_path_vdb),
+        ):
+            _clear_vectors(
+                get_vdb,
+                what,
+                database_name=database_name,
+                conversation_id=conversation_id,
+                reset=True,
+                still_ours=still_ours,
+            )
+    elif stale_nodes or stale_paths:
         with _held(still_ours, conversation_id):
             _forget_vectors(
                 database_name=database_name,

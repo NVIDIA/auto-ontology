@@ -225,6 +225,7 @@ class _Store:
         self,
         *,
         exists: bool = False,
+        only_adds: bool = False,
         in_progress: bool = False,
         discard_fails: bool = False,
         owners: dict[str, str | None] | None = None,
@@ -232,6 +233,8 @@ class _Store:
         files: dict[str, str] | None = None,
     ) -> None:
         self.exists = exists
+        #: Whether the upload leaves every stored turn as it is.
+        self.only_adds = only_adds
         #: Who owns each transcript in the scope being uploaded to.
         self.owners = owners or {}
         #: ``(owner, scope, conversation_id[, file_name])`` of files uploaded
@@ -254,6 +257,7 @@ class _Store:
         monkeypatch.setattr(dal, "fail_upload", self.fail)
         monkeypatch.setattr(dal, "delete_conversation_graph", self.drop_graph)
         monkeypatch.setattr(service, "_forget_vectors", self.forget)
+        monkeypatch.setattr(service, "only_adds_turns", lambda *_a: self.only_adds)
         monkeypatch.setattr(service, "delete_conversation_upload", self.discard)
         monkeypatch.setattr(
             service.ingestion,
@@ -610,6 +614,18 @@ def test_replacing_drops_the_old_graph_before_the_turns_are_renumbered(
         "launch_plan",
         {"include_turns": False},
     )
+
+
+def test_replacing_keeps_the_old_graph_when_turns_are_only_added(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store = _Store(exists=True, only_adds=True)
+    store.install(monkeypatch)
+    monkeypatch.setattr(service, "run_conversation_ingest", lambda c, **_: len(c.turns))
+
+    _upload(replace=True)
+
+    assert store.names() == ["start", "finish", "trigger_build"]
 
 
 @pytest.mark.parametrize("discard_fails", [False, True])

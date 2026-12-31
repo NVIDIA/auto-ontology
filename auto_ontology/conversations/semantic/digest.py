@@ -16,8 +16,8 @@ These notes do. A model reads a span of turns in order and writes what
 happened in it, as dated lines that keep the concrete facts -- figures,
 versions, names, dates, what changed and why. It is the idea behind Mastra's
 Observational Memory, built once per span instead of rewritten as the
-conversation grows: the transcript here is complete before anything is asked
-of it, so there is nothing to keep up to date.
+conversation grows. A transcript that grew is built again, and until then its
+notes stop short of the new turns.
 
 A span is a slice of one session rather than a whole one. A BEAM session runs
 to 290,000 characters, past where a model reads every turn with equal care,
@@ -31,6 +31,7 @@ from collections.abc import Callable, Iterable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import date
+from itertools import groupby
 from typing import Any
 
 from langchain_core.messages import HumanMessage, SystemMessage
@@ -43,6 +44,7 @@ from auto_ontology.conversations.store import (
     Owner,
     fetch_turns,
     in_memory,
+    last_turns,
     owned_by,
     transcript_column,
 )
@@ -390,7 +392,9 @@ def build_digests(
     are sized against the stored top notes of the rest, which they are listed
     beside. All the notes are written in one
     transaction after every one of them is back, so a failed call leaves the
-    previous notes in place rather than half of a new set.
+    previous notes in place rather than half of a new set. A transcript whose
+    turns changed or first came while they were written is left out, its stored
+    notes untouched: they, or the build its upload queued, are on newer turns.
 
     *still_ours*, when given, is asked inside that transaction and the write
     is skipped, returning 0, once it answers ``False``.
@@ -401,11 +405,22 @@ def build_digests(
         if conversation_ids is None
         else [(str(c), -(2**31), 2**31 - 1) for c in conversation_ids]
     )
-    spans = spans_of(fetch_turns(database_name, owner=EVERYONE, spans=windows))
+
+    def read() -> list[dict[str, Any]]:
+        return fetch_turns(database_name, owner=EVERYONE, spans=windows)
+
+    turns = read()
+    spans = spans_of(turns)
     with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
         digests = list(pool.map(_write_note, spans))
     others = 0 if conversation_ids is None else _others_size(database_name, windows)
     digests += levels_above(digests, workers=workers, others=others)
+    changed: set[str] = set()
+
+    def left_out() -> set[str]:
+        changed.update(_changed(turns, read()))
+        return changed
+
     written = _store(
         database_id,
         database_name,
@@ -413,11 +428,26 @@ def build_digests(
         conversation_ids=conversation_ids or (),
         everything=conversation_ids is None,
         still_ours=still_ours,
+        left_out=left_out,
     )
-    if written:
-        logger.info("Wrote %d notes for %s", len(digests), database_name)
-        return len(digests)
-    return 0
+    if not written:
+        return 0
+    digests = [d for d in digests if d.conversation_id not in changed]
+    logger.info("Wrote %d notes for %s", len(digests), database_name)
+    return len(digests)
+
+
+def _changed(
+    turns: Sequence[dict[str, Any]], now: Sequence[dict[str, Any]]
+) -> set[str]:
+    """The transcripts that do not start *now* with their *turns*, as they were read."""
+    was, are = (
+        {c: list(said) for c, said in groupby(x, lambda t: str(t["conversation_id"]))}
+        for x in (turns, now)
+    )
+    return {
+        c for c in was | are if c not in was or are.get(c, [])[: len(was[c])] != was[c]
+    }
 
 
 def _others_size(
@@ -440,12 +470,33 @@ def _others_size(
 def build_levels(database_name: str, *, workers: int = 4) -> int:
     """Rewrite the levels above *database_name*'s notes on turns, keeping those.
 
-    Returns the number of notes written above the turns.
+    Returns the number of notes written above the turns. A transcript whose
+    notes on turns went or were replaced meanwhile is left out: a level above
+    the old ones would repeat what they said.
     """
     database_id = _database_id(database_name)
-    turns = [d for d in fetch_digests(database_name, owner=EVERYONE) if d.level == 0]
+
+    def read() -> list[Digest]:
+        notes = fetch_digests(database_name, owner=EVERYONE)
+        return [d for d in notes if d.level == 0]
+
+    turns = read()
     above = levels_above(turns, workers=workers)
-    _store(database_id, database_name, above, from_level=1, everything=True)
+    changed: set[str] = set()
+
+    def left_out() -> set[str]:
+        changed.update(d.conversation_id for d in set(turns) ^ set(read()))
+        return changed
+
+    _store(
+        database_id,
+        database_name,
+        above,
+        from_level=1,
+        everything=True,
+        left_out=left_out,
+    )
+    above = [d for d in above if d.conversation_id not in changed]
     logger.info("Wrote %d notes above the turns for %s", len(above), database_name)
     return len(above)
 
@@ -470,13 +521,17 @@ def _store(
     conversation_ids: Iterable[str] = (),
     everything: bool = False,
     still_ours: Callable[[], bool] | None = None,
+    left_out: Callable[[], set[str]] | None = None,
 ) -> bool:
     """Replace the notes from *from_level* up, under the database read at the start.
 
     Replaced for the conversations in *digests* and in *conversation_ids*, the
     latter for ones left with none, or for every conversation with
     *everything*. Raises when the database is no longer the one read, renamed
-    or replaced while the notes were written. Returns whether it wrote.
+    or replaced while the notes were written. *left_out* names conversations
+    to leave as they are, and is asked once the database row is locked: an
+    edit takes that lock to delete its notes, so it is either seen by the
+    answer or deletes what is written here. Returns whether it wrote.
     """
     d = s.conversation_digest
     with write_transaction():
@@ -497,15 +552,28 @@ def _store(
                 f"database {database_name!r} was renamed or replaced while its "
                 "notes were written; build them again"
             )
+        skip = left_out() if left_out is not None else set()
+        if skip:
+            logger.warning(
+                "Left out the notes for %s of %s: changed while they were written",
+                ", ".join(sorted(skip)),
+                database_name,
+            )
+        digests = [x for x in digests if x.conversation_id not in skip]
         if everything:
             handle.query_write(
                 delete(d).where(
-                    and_(d.c.database_id == database_id, d.c.level >= from_level)
+                    and_(
+                        d.c.database_id == database_id,
+                        d.c.level >= from_level,
+                        d.c.conversation_id.notin_(skip),
+                    )
                 )
             )
         else:
             conversations = {x.conversation_id for x in digests}
-            for conversation_id in sorted(conversations | set(conversation_ids)):
+            conversations |= set(conversation_ids) - skip
+            for conversation_id in sorted(conversations):
                 handle.query_write(
                     delete(d).where(
                         and_(
@@ -708,6 +776,46 @@ def deepest_fitting(
     return [d for c in levels for d in levels[c][chosen[c]]]
 
 
+#: Transcripts named in the line on turns that have no note yet.
+_BEHIND_NAMED = 5
+
+
+def _not_yet_noted(
+    database_name: Memory, owner: Owner, digests: Sequence[Digest]
+) -> str:
+    """A line saying which turns *digests* do not reach; empty if there are none.
+
+    Turns added to a transcript keep its notes until the build that follows, or
+    until one succeeds, and the notes are read as covering all that was said.
+    A transcript with no note at all is named too, or the line would read as
+    the whole list of what is missing.
+    """
+    noted: dict[str, int] = {}
+    for d in digests:
+        noted[d.conversation_id] = max(d.last_turn, noted.get(d.conversation_id, -1))
+    try:
+        said = last_turns(database_name, owner=owner) if noted else {}
+    except Exception:  # noqa: BLE001 - as the notes themselves
+        logger.exception("Could not read how far %s goes", database_name)
+        return ""
+    behind = [c for c in sorted(said) if said[c] > noted.get(c, -1)]
+    if not behind:
+        return ""
+    where = ", ".join(
+        " ".join(
+            ([f"in conversation {c}"] if len(said) > 1 or c not in noted else [])
+            + ([f"after turn {noted[c]}"] if c in noted else [])
+        )
+        for c in behind[:_BEHIND_NAMED]
+    )
+    if len(behind) > _BEHIND_NAMED:
+        where += f" and in {len(behind) - _BEHIND_NAMED} more"
+    return (
+        f"\n\n[No notes are written yet on the turns {where}. Search for those "
+        "with purpose=conversation.]"
+    )
+
+
 def _out_of_range(digests: Sequence[Digest], start: str, end: str) -> str:
     days = sorted(
         day for d in digests if (day := parse_anchor(d.time_anchor)) is not None
@@ -736,6 +844,7 @@ def digest_listing(
     an unreadable one comes back as an error to restate rather than as every
     note, which would read as an answer to the range. Of the notes in range,
     the listing holds the most detailed level that fits it: :func:`deepest_fitting`.
+    Turns the notes do not reach yet are named at its end.
     """
     start, end = (start or "").strip(), (end or "").strip()
     bounds = {"start": start, "end": end}
@@ -751,16 +860,22 @@ def digest_listing(
     except Exception:  # noqa: BLE001 - notes are never worth an episode
         logger.exception("Could not read the notes for %s", database_name)
         digests = []
+    behind = _not_yet_noted(database_name, owner, digests)
+    if len(behind) > limit // 2:
+        # The notes matter more than where they stop.
+        behind = ""
+    limit -= len(behind)
     if digests and (start or end):
         chosen = within(digests, days["start"], days["end"])
         if not chosen:
-            return _out_of_range(digests, start, end)
+            return _out_of_range(digests, start, end) + behind
         digests = chosen
         # Asked for a note's dates, the model is opening it: give the level
         # under it, trimmed, rather than the note it already has.
         highest = max(0, max(d.level for d in chosen) - 1)
-        return format_digests(deepest_fitting(digests, limit, highest=highest), limit)
-    return format_digests(deepest_fitting(digests, limit), limit)
+        listed = deepest_fitting(digests, limit, highest=highest)
+        return format_digests(listed, limit) + behind
+    return format_digests(deepest_fitting(digests, limit), limit) + behind
 
 
 def main(argv: Sequence[str] | None = None) -> None:
