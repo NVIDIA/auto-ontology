@@ -78,7 +78,7 @@ class ScopeBusyError(Exception):
 
 def document_path(document: Mapping[str, Any]) -> Path:
     """Where the document's uploaded file is while it is processed."""
-    return limits.tmp_dir() / f"{document['id']}.{document['file_type']}"
+    return limits.processing_dir() / f"{document['id']}.{document['file_type']}"
 
 
 async def receive_document(
@@ -159,7 +159,7 @@ def remove_stray_files() -> int:
     it waited. A file whose upload is still in flight has no row yet either,
     and is left alone.
     """
-    directory = limits.tmp_dir()
+    directory = limits.processing_dir()
     if not directory.is_dir():
         return 0
     needed = dal.processing_document_ids()

@@ -124,7 +124,7 @@ def embedded(collection: str, monkeypatch: pytest.MonkeyPatch) -> list[str]:
 @pytest.fixture
 def directory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     path = tmp_path / "uploads"
-    monkeypatch.setenv("DOCUMENTS_TMP_DIR", str(path))
+    monkeypatch.setenv("DOCUMENTS_PROCESSING_DIR", str(path))
     return path
 
 

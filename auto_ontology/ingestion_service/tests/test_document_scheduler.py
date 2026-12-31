@@ -58,7 +58,7 @@ class _Queue:
 
 @pytest.fixture
 def queue(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _Queue:
-    monkeypatch.setenv("DOCUMENTS_TMP_DIR", str(tmp_path / "uploads"))
+    monkeypatch.setenv("DOCUMENTS_PROCESSING_DIR", str(tmp_path / "uploads"))
     fake = _Queue(tmp_path / "uploads")
     monkeypatch.setattr(mod.dal, "claim_next_document", fake.claim)
     monkeypatch.setattr(mod.dal, "heartbeat_document", fake.beat)

@@ -36,9 +36,9 @@ def parse_timeout_seconds(pages: int = 0) -> int:
     return max(PARSE_TIMEOUT_SECONDS, pages * _SECONDS_PER_PAGE)
 
 
-def tmp_dir() -> Path:
+def processing_dir() -> Path:
     """Where uploads wait while they are processed."""
-    configured = os.environ.get("DOCUMENTS_TMP_DIR", "").strip()
+    configured = os.environ.get("DOCUMENTS_PROCESSING_DIR", "").strip()
     if configured:
         return Path(configured)
     return Path(tempfile.gettempdir()) / "auto-ontology-documents"
