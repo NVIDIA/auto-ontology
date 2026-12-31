@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { z } from 'zod';
-import { errorSchema, promptSchema } from '@/lib/openapiSchemas';
+import { errorSchema, promptDatabaseSchema, promptSchema } from '@/lib/openapiSchemas';
 import type { OpenApiRoute } from '@/types/openapi';
 
 const pathParams = z.object({
@@ -22,11 +22,15 @@ export const openapi: OpenApiRoute = {
 		path: pathParams,
 		body: {
 			description:
-				'Only `content` is writable; a non-string value is ignored. Changed content makes every database’s next semantic compile digest it again.',
-			schema: z.object({ content: z.string().optional() }),
+				'`content` and `database` are writable; an omitted field keeps its value and a non-string `content` is ignored. A changed text or scope makes the next semantic compile of every database in scope digest it again, and a database left out of scope drops what it gave.',
+			schema: z.object({
+				content: z.string().optional(),
+				database: promptDatabaseSchema.optional(),
+			}),
 		},
 		responses: {
 			200: { description: 'The updated prompt.', schema: promptSchema },
+			400: { description: '`database` is neither a string nor null.', schema: errorSchema },
 			404: { description: 'No prompt with that id.', schema: errorSchema },
 			409: {
 				description:

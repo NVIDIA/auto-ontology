@@ -9,6 +9,10 @@ Input page. The digest (``auto_ontology.semantic.supplements``) reads the ones
 a database has not digested yet, records each database's digest in the row's
 ``digests`` map, and stores the definitions it finds as ``supplement_note``
 rows; nothing here decides what a Supplement means.
+
+A Supplement whose ``database`` is set is about that database alone: no other
+database digests it, and what it left in another one is removed as if it had
+been deleted. One without ``database`` is about every database.
 """
 
 from __future__ import annotations
@@ -51,6 +55,7 @@ _PROMPTS = table(
     column("id"),
     column("content", Text),
     column("digests", JSONB),
+    column("database", Text),
     schema=FRONTEND_SCHEMA,
 )
 
@@ -63,29 +68,54 @@ _COLUMNS = table(
 )
 
 
+def _prompts_has_column(name: str) -> bool:
+    """Whether the frontend has created ``prompts`` with column *name*.
+
+    Checked before a query names it: inside a transaction a failed query
+    aborts it.
+    """
+    rows = store().query_read(
+        select(func.count().label("n")).where(
+            _COLUMNS.c.table_schema == FRONTEND_SCHEMA,
+            _COLUMNS.c.table_name == "prompts",
+            _COLUMNS.c.column_name == name,
+        )
+    )
+    return bool(rows[0]["n"])
+
+
 def fetch_undigested_supplements(database_name: str) -> list[dict[str, Any]]:
     """The Supplements *database_name* has not digested in their current text, oldest first.
 
     Rows carry ``id``, ``content`` and ``previous``: the ``digests`` entry for
     *database_name* — what a failed digest of this text left, or ``None``.
     Blank ones are left out, and so are those whose entry has
-    ``digested_at``. An instance whose frontend has not created the table or
-    its ``digests`` column yet has nothing to digest.
+    ``digested_at`` and those scoped to another database. An instance whose
+    frontend has not created the table or its ``digests`` column yet has
+    nothing to digest.
     """
     digested = func.coalesce(
         _PROMPTS.c.digests[database_name].has_key("digested_at"), false()
     )
+    conditions = [
+        not_(digested),
+        func.trim(func.coalesce(_PROMPTS.c.content, "")) != "",
+    ]
     try:
+        if _prompts_has_column("database"):
+            conditions.append(
+                or_(
+                    _PROMPTS.c.database.is_(None),
+                    _PROMPTS.c.database == database_name,
+                )
+            )
         return store().query_read(
             select(
                 cast(_PROMPTS.c.id, Text).label("id"),
                 _PROMPTS.c.content,
                 _PROMPTS.c.digests[database_name].label("previous"),
             )
-            .where(
-                not_(digested),
-                func.trim(func.coalesce(_PROMPTS.c.content, "")) != "",
-            )
+            .where(*conditions)
             .order_by(_PROMPTS.c.id)
         )
     except ProgrammingError:
@@ -150,15 +180,7 @@ def clear_supplement_digests(database_name: str | None = None) -> int:
     the next compile digests every Supplement again. Returns how many
     Supplements had an entry cleared.
     """
-    # Checked first: inside the reset's transaction a failed query aborts it.
-    has_digests = store().query_read(
-        select(func.count().label("n")).where(
-            _COLUMNS.c.table_schema == FRONTEND_SCHEMA,
-            _COLUMNS.c.table_name == "prompts",
-            _COLUMNS.c.column_name == "digests",
-        )
-    )
-    if not has_digests[0]["n"]:
+    if not _prompts_has_column("digests"):
         return 0
     if database_name is None:
         cleared = _PROMPTS.c.digests != cast(literal("{}"), JSONB)
@@ -242,40 +264,69 @@ def mark_supplement_failed(
     return _record_digest(prompt_id, database_name, content, entry)
 
 
-def _live_prompt_ids(prompt_ids: Iterable[str]) -> set[str]:
-    """Those of *prompt_ids* that still name a Supplement; a blank one is as good as deleted."""
+def _live_prompts(prompt_ids: Iterable[str]) -> dict[str, str | None]:
+    """Those of *prompt_ids* that still name a Supplement, each with the database it is scoped to.
+
+    A blank one is as good as deleted; ``None`` scopes one to every database.
+    """
     ids = list(prompt_ids)
     if not ids:
-        return set()
+        return {}
     exists = store().query_read(
         select(func.to_regclass(f"{FRONTEND_SCHEMA}.prompts").is_not(None).label("ok"))
     )
     if not exists[0]["ok"]:
-        return set()
+        return {}
+    scope = (
+        _PROMPTS.c.database if _prompts_has_column("database") else literal(None, Text)
+    )
     rows = store().query_read(
-        select(cast(_PROMPTS.c.id, Text).label("id")).where(
+        select(cast(_PROMPTS.c.id, Text).label("id"), scope.label("database")).where(
             cast(_PROMPTS.c.id, Text).in_(ids),
             func.trim(func.coalesce(_PROMPTS.c.content, "")) != "",
         )
     )
-    return {row["id"] for row in rows}
+    return {row["id"]: row["database"] for row in rows}
+
+
+def _orphaned(live: dict[str, str | None], prompt_id: str, database_name: str) -> bool:
+    """Whether what *prompt_id* left in *database_name* no longer has a Supplement to say it."""
+    if prompt_id not in live:
+        return True
+    scope = live[prompt_id]
+    return scope is not None and scope != database_name
 
 
 def delete_orphan_supplement_notes() -> list[str]:
-    """Delete the notes of Supplements that were deleted; returns their table ids, one per note."""
-    prompt_ids = {
-        row["prompt_id"]
-        for row in store().query_read(select(s.supplement_note.c.prompt_id).distinct())
-    }
-    gone = prompt_ids - _live_prompt_ids(prompt_ids)
+    """Delete the notes of Supplements deleted or scoped to another database.
+
+    Returns their table ids, one per note.
+    """
+    note = s.supplement_note
+    rows = store().query_read(
+        select(
+            note.c.id, note.c.prompt_id, s.catalog_database.c.name.label("database")
+        ).select_from(
+            note.join(s.catalog_table, s.catalog_table.c.id == note.c.table_id)
+            .join(
+                s.catalog_schema, s.catalog_schema.c.id == s.catalog_table.c.schema_id
+            )
+            .join(
+                s.catalog_database,
+                s.catalog_database.c.id == s.catalog_schema.c.database_id,
+            )
+        )
+    )
+    live = _live_prompts({row["prompt_id"] for row in rows})
+    gone = [
+        row["id"] for row in rows if _orphaned(live, row["prompt_id"], row["database"])
+    ]
     if not gone:
         return []
-    rows = store().query_write(
-        delete(s.supplement_note)
-        .where(s.supplement_note.c.prompt_id.in_(gone))
-        .returning(s.supplement_note.c.table_id)
+    deleted = store().query_write(
+        delete(note).where(note.c.id.in_(gone)).returning(note.c.table_id)
     )
-    return [row["table_id"] for row in rows]
+    return [row["table_id"] for row in deleted]
 
 
 def link_supplement_sql_attribute(
@@ -348,17 +399,19 @@ def fetch_supplement_sql_attributes(prompt_id: str, database_name: str) -> list[
 
 
 def fetch_orphan_supplement_sql_attributes() -> list[str]:
-    """Ids of the uncurated SqlAttributes written for Supplements that were deleted."""
+    """Ids of the uncurated SqlAttributes of Supplements deleted or scoped to another database."""
     link = s.supplement_sql_attribute
     rows = store().query_read(
-        select(link.c.prompt_id, link.c.attribute_id).where(
+        select(link.c.prompt_id, link.c.database_name, link.c.attribute_id).where(
             link.c.attribute_id.not_in(_curated_sql_attributes())
         )
     )
-    gone = {row["prompt_id"] for row in rows} - _live_prompt_ids(
-        row["prompt_id"] for row in rows
-    )
-    return [row["attribute_id"] for row in rows if row["prompt_id"] in gone]
+    live = _live_prompts({row["prompt_id"] for row in rows})
+    return [
+        row["attribute_id"]
+        for row in rows
+        if _orphaned(live, row["prompt_id"], row["database_name"])
+    ]
 
 
 def fetch_supplement_catalog(database_name: str) -> list[dict[str, Any]]:

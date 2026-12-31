@@ -72,10 +72,10 @@ class EntitySpec:
     natural_key: tuple[str, ...] = field(default_factory=tuple)
     #: ``ON CONFLICT`` target, when the unique index is on an *expression*
     #: rather than the columns themselves. ``sql_query`` is unique on
-    #: ``md5(sql_full_query)``, because statement text can exceed the btree row
-    #: limit — so the conflict target has to name the same expression or
-    #: Postgres cannot match it to an index.
-    conflict_expression: object | None = None
+    #: ``(md5(sql_full_query), database_name)``, because statement text can
+    #: exceed the btree row limit — so the conflict target has to name the same
+    #: expressions or Postgres cannot match it to an index.
+    conflict_expression: tuple[object, ...] | None = None
     #: Natural-key parts compared through a function instead of directly, for
     #: the same reason as ``conflict_expression`` and it must agree with it: an
     #: index on ``md5(sql_full_query)`` cannot serve ``sql_full_query = $1``.
@@ -124,8 +124,13 @@ ENTITIES: dict[str, EntitySpec] = {
         label=Labels.SQL,
         table=s.sql_query,
         columns=_cols(s.sql_query),
-        natural_key=("sql_full_query",),
-        conflict_expression=func.md5(s.sql_query.c.sql_full_query),
+        # A caller that does not name a database matches the NULL one: query
+        # history, which keeps merging statements by their text alone.
+        natural_key=("sql_full_query", "database_name"),
+        conflict_expression=(
+            func.md5(s.sql_query.c.sql_full_query),
+            s.sql_query.c.database_name,
+        ),
         key_expressions={"sql_full_query": func.md5},
     ),
     Labels.CUSTOM_ANALYSIS: EntitySpec(
@@ -154,7 +159,8 @@ ENTITIES: dict[str, EntitySpec] = {
         label=LABEL_SQL_ATTRIBUTE,
         table=s.sql_attribute,
         columns=_cols(s.sql_attribute),
-        natural_key=("name",),
+        # Unique by name within a database, not across all of them.
+        natural_key=("name", "database_name"),
     ),
 }
 

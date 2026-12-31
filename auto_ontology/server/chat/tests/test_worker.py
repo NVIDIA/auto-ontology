@@ -75,7 +75,8 @@ def _run_loop(
         "auto_ontology.server.chat.settings_dal.fetch_acronyms", lambda: []
     )
     monkeypatch.setattr(
-        "auto_ontology.server.chat.settings_dal.fetch_custom_prompts", lambda: ""
+        "auto_ontology.server.chat.settings_dal.fetch_custom_prompts",
+        lambda target_db=None: "",
     )
     monkeypatch.setattr(
         "auto_ontology.retrieval.text_to_sql.main.stream_agent_response", fake_stream
@@ -398,7 +399,8 @@ def test_reused_worker_forwards_citations_without_leaking_to_next_turn(
         "auto_ontology.server.chat.settings_dal.fetch_acronyms", lambda: []
     )
     monkeypatch.setattr(
-        "auto_ontology.server.chat.settings_dal.fetch_custom_prompts", lambda: ""
+        "auto_ontology.server.chat.settings_dal.fetch_custom_prompts",
+        lambda target_db=None: "",
     )
     monkeypatch.setattr(
         "auto_ontology.infra.feature_flags.is_flag_enabled", lambda _key: True
@@ -443,6 +445,8 @@ def test_reused_worker_forwards_citations_without_leaking_to_next_turn(
     out_q = _FakeQueue()
     worker_module._worker_loop(in_q, out_q)
 
+    assert not [val for tag, val in out_q.puts if tag == worker_module._TAG_ERROR]
     events = [val for tag, val in out_q.puts if tag == worker_module._TAG_EVENT]
+    assert len(events) == 2
     assert events[0]["answer"]["citations"] == checked
     assert "citations" not in events[1]["answer"]

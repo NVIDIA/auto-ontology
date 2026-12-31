@@ -17,9 +17,11 @@ from typing import TYPE_CHECKING, Any
 from auto_ontology.catalog.store.queries import add_query
 from auto_ontology.catalog.model import CatalogNode
 from auto_ontology.catalog.constants import Props
+from auto_ontology.catalog.model.query import Query
 
 from auto_ontology.connectors import get_connectors
 from auto_ontology.dal import sql_attributes as sql_attr_dal
+from auto_ontology.dal.datasources import fetch_databases
 from auto_ontology.dal.pii import realign_sql_attribute_pii
 from auto_ontology.dal.session import write_transaction
 from auto_ontology.dal.sql_attribute_baselines import validate_for_review
@@ -32,6 +34,7 @@ from auto_ontology.dal.sql_attributes import (
     delete_sql_attribute_node,
     detach_existing_sql_edges,
     fetch_sql_attribute_docs,
+    fetch_database_name_of_tables,
     find_attr_by_expression,
     find_attr_by_name,
     get_full_sql_attribute_by_id,
@@ -87,9 +90,9 @@ def _resolve_connector(connector: str) -> str:
 
 
 def _resolve_database_name(connector: str | None) -> str | None:
-    """Resolve which database to validate SQL against.
+    """Resolve the default validation scope for a new attribute.
 
-    The public create/update/validate API never asks the client for a
+    The public create/validate API never asks the client for a
     connector (see ``auto_ontology/connectors/registry.py`` — connectors are a
     server-side concept). When *connector* is omitted we resolve it
     automatically: with exactly one configured connector there's no
@@ -109,13 +112,76 @@ def _resolve_database_name(connector: str | None) -> str | None:
     return None
 
 
+def _attribute_database(connector: str | None, query_obj: Any) -> str | None:
+    """The database a SqlAttribute belongs to, which scopes its name.
+
+    The connector when the caller names one; otherwise the one database the
+    validated SQL reads, and failing that the only configured connector.
+    """
+    if connector is not None:
+        return _resolve_connector(connector)
+    return fetch_database_name_of_tables(
+        query_obj.get_tables_ids()
+    ) or _resolve_database_name(None)
+
+
+def _validate_sql_in_database(expression: str, database_name: str) -> Query:
+    try:
+        query = validate_sql(
+            expression, get_dialects(database_name), get_schemas(database_name)
+        )
+    except SqlAttributeSqlError as exc:
+        raise SqlAttributeSqlError(f"In database {database_name!r}: {exc}") from exc
+    if query.unresolved_tables:
+        raise SqlAttributeSqlError(
+            f"SQL references unknown tables in database {database_name!r}: "
+            f"{', '.join(query.unresolved_tables)}."
+        )
+    return query
+
+
+def _validate_edit_sql(
+    expression: str, connector: str | None, stored_database: str | None
+) -> tuple[str, Query]:
+    """Use the existing scope unless the caller explicitly supplies a connector."""
+    database_name = (
+        _resolve_connector(connector) if connector is not None else stored_database
+    )
+    if database_name is not None:
+        return database_name, _validate_sql_in_database(expression, database_name)
+
+    # Legacy rows can be unscoped. A combined catalog loses the provenance of
+    # same-named tables, so test each source and require one complete binding.
+    match: tuple[str, Query] | None = None
+    for database in fetch_databases():
+        database_name = database["name"]
+        try:
+            query = _validate_sql_in_database(expression, database_name)
+        except SqlAttributeSqlError:
+            continue
+        if match is not None:
+            raise SqlAttributeSqlError(
+                "SQL resolves in more than one database for this unscoped attribute. "
+                "Use SQL that identifies a single catalog source."
+            )
+        match = database_name, query
+    if match is None:
+        raise SqlAttributeSqlError("SQL doesn't fully resolve in any catalog database.")
+    return match
+
+
 def _persist_attr_with_sql(
     attr_node: CatalogNode,
     sql: str,
     query_obj: Any,
+    database_name: str | None,
 ) -> dict[str, Any]:
     """Create the Sql node via add_query and link it to the SqlAttribute."""
-    query_obj.sql_node.match_props = {"sql_full_query": sql}
+    query_obj.sql_node.match_props = {
+        "sql_full_query": sql,
+        "database_name": database_name,
+    }
+    query_obj.sql_node.add_property("database_name", database_name)
 
     edge_props = {Props.ANALYSIS_ID: attr_node.get_id()}
     query_obj.edges.append((attr_node, query_obj.sql_node, edge_props))
@@ -126,6 +192,7 @@ def _persist_attr_with_sql(
     return {
         "id": attr_node.get_id(),
         "name": props["name"],
+        "database_name": database_name,
         "description": props.get("description", ""),
         "expression": props.get("expression", ""),
         "source": props.get("source", ""),
@@ -168,33 +235,40 @@ def validate_sql_attribute(
     """Validate a SQL expression against the catalog.
 
     Does not persist anything — used by the "Validate SQL" step before a
-    SqlAttribute is created or updated. The connector is resolved
-    server-side (see :func:`_resolve_database_name`) — callers never need
-    to pass one.
+    SqlAttribute is created or updated. For edits, uses the same database
+    resolution as :func:`update_sql_attribute`.
 
     When *term_id* is given, also checks that no other SqlAttribute of the
-    same term already uses an equivalent expression (*attribute_id*, when
-    editing an existing attribute, excludes it from that check).
+    same term and database already uses an equivalent expression
+    (*attribute_id*, when editing an existing attribute, excludes it from that
+    check).
 
     Raises :class:`SqlAttributeExpressionConflict` on a duplicate SQL
     snippet. Raises :class:`SqlAttributeSqlError` when the SQL can't be
     resolved.
     """
+    existing = get_full_sql_attribute_by_id(attribute_id) if attribute_id else None
+    if existing is not None:
+        database_name, _ = _validate_edit_sql(
+            expression, connector, existing.get("database_name")
+        )
+    else:
+        validation_database = _resolve_database_name(connector)
+        query_obj = validate_sql(
+            expression,
+            get_dialects(validation_database),
+            get_schemas(validation_database),
+        )
+        database_name = _attribute_database(connector, query_obj)
     if term_id is not None:
         conflict = find_attr_by_expression(
             term_id=term_id,
             expression=expression,
             exclude_id=attribute_id,
+            database_name=database_name,
         )
         if conflict is not None:
             raise SqlAttributeExpressionConflict("SQL snippet already exists")
-
-    database_name = _resolve_database_name(connector)
-    validate_sql(
-        expression,
-        get_dialects(database_name),
-        get_schemas(database_name),
-    )
     return {"valid": True, "expression": expression}
 
 
@@ -209,7 +283,13 @@ def _reembed_sql_attribute(attr_id: str, database_name: str | None) -> None:
     )
 
 
-def _relink_reviewed_sql(attr_id: str, name: str, expression: str, query: Any) -> None:
+def _relink_reviewed_sql(
+    attr_id: str,
+    name: str,
+    expression: str,
+    query: Any,
+    database_name: str | None,
+) -> None:
     """Rebuild the statement's catalog links, which a source reset cascades away.
 
     The attribute row already exists, so ``add_query`` leaves it untouched.
@@ -220,7 +300,7 @@ def _relink_reviewed_sql(attr_id: str, name: str, expression: str, query: Any) -
         props={"name": name},
         existing_id=attr_id,
     )
-    _persist_attr_with_sql(attr_node, expression, query)
+    _persist_attr_with_sql(attr_node, expression, query, database_name)
 
 
 # ---------------------------------------------------------------------------
@@ -248,16 +328,27 @@ def create_sql_attribute(
     ``created_by`` is the user id from the gateway. Compilation leaves it
     unset, which the panel shows as Auto Generated.
 
-    Raises :class:`SqlAttributeNameConflict` when ``name`` is already used.
+    Raises :class:`SqlAttributeNameConflict` when ``name`` is already used in
+    the attribute's database; another database may use it too.
     Raises :class:`SqlAttributeSqlError` when the SQL can't be resolved.
     Raises ``ValueError`` when the Term doesn't exist.
     """
-    database_name = _resolve_database_name(connector)
+    validation_database = _resolve_database_name(connector)
+    # Parsed first: the tables it reads decide the database, which scopes the
+    # name and expression checks.
+    query_obj = validate_sql(
+        expression,
+        get_dialects(validation_database),
+        get_schemas(validation_database),
+    )
+    database_name = _attribute_database(connector, query_obj)
 
-    conflict = find_attr_by_name(name, exclude_id=None)
+    conflict = find_attr_by_name(name, exclude_id=None, database_name=database_name)
     if conflict is not None:
         raise SqlAttributeNameConflict(
-            f"SqlAttribute with name {name!r} already exists (id={conflict['id']!r})"
+            f"SqlAttribute with name {name!r} already exists"
+            f"{f' in {database_name!r}' if database_name else ''} "
+            f"(id={conflict['id']!r})"
         )
 
     term = get_slim_term_by_id(term_id)
@@ -268,18 +359,14 @@ def create_sql_attribute(
         term_id=term_id,
         expression=expression,
         exclude_id=None,
+        database_name=database_name,
     )
     if expression_conflict is not None:
         raise SqlAttributeExpressionConflict("SQL snippet already exists")
 
-    query_obj = validate_sql(
-        expression,
-        get_dialects(database_name),
-        get_schemas(database_name),
-    )
-
     props = {
         "name": name,
+        "database_name": database_name,
         "description": description,
         "expression": expression,
         "source": source,
@@ -292,15 +379,14 @@ def create_sql_attribute(
         name=name,
         label=LABEL_SQL_ATTRIBUTE,
         props=props,
-        match_props={"name": name},
+        match_props={"name": name, "database_name": database_name},
     )
 
-    row = _persist_attr_with_sql(attr_node, expression, query_obj)
+    row = _persist_attr_with_sql(attr_node, expression, query_obj, database_name)
     link_to_term(row["id"], term_id)
     row["review_status"] = "pending"
     row["term_name"] = term["name"]
     row["term_id"] = term_id
-    row["database_name"] = database_name
 
     vdb = get_semantic_vdb()
     _embed_sql_attribute(
@@ -338,8 +424,9 @@ def update_sql_attribute(
     certification flag only. The certification flag carries no embedding
     content, so a certification-only patch skips the VDB refresh.
 
-    The connector is resolved server-side (see
-    :func:`_resolve_database_name`) — callers never need to pass one.
+    Expression edits use the attribute's stored database unless an internal
+    caller supplies a connector. An unscoped attribute must resolve in one
+    database.
 
     Returns the updated row or ``None`` when no SqlAttribute with
     ``attr_id`` exists.
@@ -358,29 +445,30 @@ def update_sql_attribute(
         next_description = (
             description if description is not None else existing.get("description", "")
         )
-        database_name = _resolve_database_name(connector)
+        stored_database = existing.get("database_name")
 
         name_changed = (existing.get("name") or "").strip() != next_name
         expression_changed = (
             existing.get("expression") or ""
         ).strip() != expression.strip()
 
-        conflict = find_attr_by_name(next_name, exclude_id=attr_id)
+        database_name, query_obj = _validate_edit_sql(
+            expression, connector, stored_database
+        )
+
+        conflict = find_attr_by_name(
+            next_name, exclude_id=attr_id, database_name=database_name
+        )
         if conflict is not None:
             raise SqlAttributeNameConflict(
-                f"SqlAttribute with name {next_name!r} already exists "
+                f"SqlAttribute with name {next_name!r} already exists"
+                f"{f' in {database_name!r}' if database_name else ''} "
                 f"(id={conflict['id']!r})"
             )
 
         term = get_slim_term_by_id(term_id)
         if not term:
             raise ValueError(f"Term with id {term_id!r} not found")
-
-        query_obj = validate_sql(
-            expression,
-            get_dialects(database_name),
-            get_schemas(database_name),
-        )
 
         attr_node = CatalogNode(
             name=next_name,
@@ -396,20 +484,29 @@ def update_sql_attribute(
         )
 
         with write_transaction():
-            # Update the owner row first, acquiring the same lock as approval.
+            if connector is None:
+                locked = lock_review_target(attr_id)
+                if locked is None:
+                    return None
+                if locked["database_name"] != stored_database:
+                    raise SqlAttributeSqlError(
+                        "The attribute's database changed while editing; retry the edit."
+                    )
             sql_attr_dal.update_sql_attribute(
                 attr_id,
                 name=next_name,
                 description=next_description,
                 expression=expression,
                 source=source,
+                database_name=database_name,
+                set_database=True,
                 modified_by=modified_by,
                 touch=touch,
             )
             detach_existing_sql_edges(attr_id)
             if name_changed or expression_changed:
                 clear_sql_attribute_description_suggestion(attr_id)
-            _persist_attr_with_sql(attr_node, expression, query_obj)
+            _persist_attr_with_sql(attr_node, expression, query_obj, database_name)
             link_to_term(attr_id, term_id)
             if expression_changed:
                 pii_tag = get_tag_by_name(PII_TAG_NAME)
@@ -418,8 +515,7 @@ def update_sql_attribute(
                     str(pii_tag["id"]) if pii_tag else None,
                 )
         _reembed_sql_attribute(attr_id, database_name)
-        row = get_full_sql_attribute_by_id(attr_id)
-        return {**row, "database_name": database_name} if row is not None else None
+        return get_full_sql_attribute_by_id(attr_id)
 
     next_name = name.strip() if name is not None else existing.get("name", "")
     if not next_name:
@@ -441,11 +537,15 @@ def update_sql_attribute(
     ):
         return existing
 
+    database_name = existing.get("database_name")
     if name_changed:
-        conflict = find_attr_by_name(next_name, exclude_id=attr_id)
+        conflict = find_attr_by_name(
+            next_name, exclude_id=attr_id, database_name=database_name
+        )
         if conflict is not None:
             raise SqlAttributeNameConflict(
-                f"SqlAttribute with name {next_name!r} already exists "
+                f"SqlAttribute with name {next_name!r} already exists"
+                f"{f' in {database_name!r}' if database_name else ''} "
                 f"(id={conflict['id']!r})"
             )
 
@@ -464,7 +564,7 @@ def update_sql_attribute(
                 raise ValueError(
                     "The SQL changed while it was being reviewed; review it again"
                 )
-            _relink_reviewed_sql(attr_id, next_name, reviewed_sql, query)
+            _relink_reviewed_sql(attr_id, next_name, reviewed_sql, query, database_name)
             record_review(
                 attr_id, reviewed_sql, query.get_tables_ids(), query.get_column_ids()
             )

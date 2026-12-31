@@ -166,6 +166,9 @@ class ModelSemanticFk(BaseModel):
 class ModelSqlAttribute(BaseModel):
     id: str
     name: str = ""
+    # The database whose tables the SQL reads; names are unique per database.
+    # Legacy documents can omit it if their SQL resolves in one candidate DB.
+    database_name: str = ""
     description: str = ""
     sql: str = ""
     sql_column_is: list[str] = Field(default_factory=list)

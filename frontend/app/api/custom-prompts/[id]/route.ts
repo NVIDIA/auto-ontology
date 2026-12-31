@@ -5,7 +5,12 @@
 import { NextResponse } from 'next/server';
 import { getPrisma } from '@/lib/prisma';
 import { withPermission } from '@/auth/with-auth';
-import { PROMPT_FIELDS, clearsDigest } from '@/lib/customPrompts';
+import {
+	PROMPT_FIELDS,
+	clearsDigest,
+	isDatabaseField,
+	normalizeDatabase,
+} from '@/lib/customPrompts';
 
 type Ctx = { params: Promise<{ id: string }> };
 
@@ -27,32 +32,42 @@ export const GET = withPermission<Ctx>({ prompt: ['read'] })(async (_req, { para
 	return NextResponse.json(prompt);
 });
 
-// Update a custom prompt's text. `content` is the only writable field, and a
-// body without it leaves the prompt unchanged. Changed content empties the
-// digests, so every database's next semantic compile digests the new text. The
-// write applies only while the stored text is the one compared, so a save
-// racing another cannot keep digests of text that is no longer there.
+// Update a custom prompt's text and the database it is scoped to. `content`
+// and `database` are the writable fields; a field left out keeps its value,
+// and a null or blank `database` scopes the prompt to every database. A
+// changed text or scope empties the digests, so the next semantic compile of
+// each database in scope digests it again, and those left out of scope drop
+// what it gave them. The write applies only while the stored text and scope
+// are the ones compared, so a save racing another cannot keep digests that no
+// longer hold.
 export const PATCH = withPermission<Ctx>({ prompt: ['update'] })(async (req, { params }) => {
 	const prisma = getPrisma();
 	const { id } = await params;
 	const body = await req.json();
+	if (!isDatabaseField(body.database)) {
+		return NextResponse.json({ error: 'database must be a string or null' }, { status: 400 });
+	}
 
 	for (let attempt = 0; attempt < SAVE_ATTEMPTS; attempt++) {
 		const current = await prisma.prompt.findUnique({ where: { id }, select: PROMPT_FIELDS });
 		if (!current) {
 			return notFound();
 		}
-		if (typeof body.content !== 'string') {
+		const hasContent = typeof body.content === 'string';
+		if (!hasContent && body.database === undefined) {
 			return NextResponse.json(current);
 		}
+		const next = {
+			content: hasContent ? (body.content as string) : current.content,
+			database:
+				body.database === undefined ? current.database : normalizeDatabase(body.database),
+		};
 		const { count } = await prisma.prompt.updateMany({
-			where: { id, content: current.content },
-			data: clearsDigest(current.content, body.content)
-				? { content: body.content, digests: {} }
-				: { content: body.content },
+			where: { id, content: current.content, database: current.database },
+			data: clearsDigest(current, next) ? { ...next, digests: {} } : next,
 		});
 		if (count === 1) {
-			return NextResponse.json({ id, content: body.content });
+			return NextResponse.json({ id, ...next });
 		}
 	}
 	return NextResponse.json(

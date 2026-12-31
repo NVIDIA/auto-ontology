@@ -8,7 +8,10 @@ import type { Prompt } from '@/api/settings';
  * The prompt fields the API returns. `digests` stays out: it names the
  * catalog tables and columns the compile derived from the text.
  */
-export const PROMPT_FIELDS = { id: true, content: true } as const;
+export const PROMPT_FIELDS = { id: true, content: true, database: true } as const;
+
+/** What a save compares to decide whether the digests still hold. */
+export type PromptScope = Pick<Prompt, 'content' | 'database'>;
 
 /**
  * The list to adopt after a create failed, or `null` to keep the current one.
@@ -24,6 +27,14 @@ export const promptsAfterFailedCreate = (current: Prompt[], content: string): Pr
 /**
  * Whether saving `next` over `current` voids the prompt's digests, so the next
  * semantic compile of each database digests the text again. Saving the same
- * text does not.
+ * text for the same database does not.
  */
-export const clearsDigest = (current: string, next: string): boolean => current !== next;
+export const clearsDigest = (current: PromptScope, next: PromptScope): boolean =>
+	current.content !== next.content || current.database !== next.database;
+
+/** Whether a request body's `database` is absent, `null` or a string. */
+export const isDatabaseField = (value: unknown): value is string | null | undefined =>
+	value === undefined || value === null || typeof value === 'string';
+
+/** The stored scope of a `database` field: a blank name means every database. */
+export const normalizeDatabase = (value: string | null): string | null => value?.trim() || null;

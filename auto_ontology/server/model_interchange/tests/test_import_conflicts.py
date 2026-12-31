@@ -74,7 +74,7 @@ def catalog() -> Iterator[Catalog]:
             "table_id",
             "source",
         ),
-        "sql_attribute": ("id", "imported_id", "name"),
+        "sql_attribute": ("id", "imported_id", "name", "database_name"),
         "custom_analysis": ("id", "imported_id", "name"),
         "table__term": ("table_id", "term_id"),
         "sql_attribute__sql": ("attribute_id", "sql_query_id"),
@@ -660,7 +660,8 @@ def test_matched_sql_owner_names_are_retained(catalog: Catalog, entity: str) -> 
         doc.semantic_layer.custom_analyses.append(
             ModelCustomAnalysis(id="one", name="Taken")
         )
-    dal._preflight_import(doc, replace=False)
+    check_sql_attributes = dal._preflight_import(doc, replace=False)
+    check_sql_attributes({}, {})
     with engine.connect() as connection:
         assert dict(
             connection.execute(select(tables[entity].c.id, tables[entity].c.name)).all()

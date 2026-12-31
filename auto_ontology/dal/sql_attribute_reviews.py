@@ -103,10 +103,11 @@ def review_sources(attr_id: str, expression: str) -> list[tuple[str, str | None]
 def lock_review_target(attr_id: str) -> dict[str, Any] | None:
     """Serialize a review with expression edits on the same attribute.
 
-    Returns the locked row's ``expression``, or None when the attribute is gone.
+    Returns the locked row's ``expression`` and ``database_name``, or None
+    when the attribute is gone.
     """
     rows = store().query_read(
-        select(_attribute.c.expression)
+        select(_attribute.c.expression, _attribute.c.database_name)
         .where(_attribute.c.id == attr_id)
         .with_for_update()
     )

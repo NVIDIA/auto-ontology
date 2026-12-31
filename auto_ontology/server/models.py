@@ -744,8 +744,9 @@ class ColumnAttribute(ApiModel):
 class SqlAttribute(ApiModel):
     """A SqlAttribute with its owning Term and the SQL text behind it.
 
-    ``zones`` is resolved only by the single-attribute read; ``sql_id`` and
-    ``database_name`` only by the create/update writes.
+    ``zones`` is resolved only by the single-attribute read; ``sql_id`` only by
+    the create/update writes. ``database_name`` scopes ``name``: two databases
+    may each have an attribute of the same name.
     """
 
     id: str

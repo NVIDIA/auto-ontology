@@ -44,21 +44,31 @@ def prompts():
         "content text NOT NULL DEFAULT '', "
         "digests jsonb NOT NULL DEFAULT '{}'::jsonb)"
     )
+    store().query_write(
+        "ALTER TABLE frontend.prompts ADD COLUMN IF NOT EXISTS database text"
+    )
     store().query_write("DELETE FROM frontend.prompts")
     yield
     store().query_write("DELETE FROM frontend.prompts")
 
 
-def _prompt(content: str, digests: str = "{}") -> str:
+def _prompt(content: str, digests: str = "{}", database: str | None = None) -> str:
     pid = str(uuid.uuid4())
     store().query_write(
         text(
-            "INSERT INTO frontend.prompts (id, content, digests) "
-            "VALUES (CAST(:id AS uuid), :c, CAST(:d AS jsonb))"
+            "INSERT INTO frontend.prompts (id, content, digests, database) "
+            "VALUES (CAST(:id AS uuid), :c, CAST(:d AS jsonb), :db)"
         ),
-        {"id": pid, "c": content, "d": digests},
+        {"id": pid, "c": content, "d": digests, "db": database},
     )
     return pid
+
+
+def _scope(pid: str, database: str | None) -> None:
+    store().query_write(
+        text("UPDATE frontend.prompts SET database = :db WHERE id = CAST(:id AS uuid)"),
+        {"id": pid, "db": database},
+    )
 
 
 def _digests(pid: str) -> dict:
@@ -162,6 +172,15 @@ def test_only_supplements_this_database_has_not_digested_are_pulled(prompts) -> 
         elsewhere: "About db b.",
         failed: "Failed.",
     }
+
+
+def test_a_scoped_supplement_is_pulled_by_its_database_alone(prompts) -> None:
+    everywhere = _prompt("About every database.")
+    mine = _prompt("About a.", database="a")
+    _prompt("About b.", database="b")
+
+    assert sorted(_undigested("a")) == sorted([everywhere, mine])
+    assert _undigested("c") == [everywhere]
 
 
 def test_each_database_records_its_own_digest(prompts) -> None:
@@ -356,6 +375,26 @@ def test_notes_of_a_blanked_supplement_are_purged(world, prompts) -> None:
     assert sup.delete_orphan_supplement_notes() == [table]
 
 
+def test_notes_in_a_database_out_of_scope_are_purged(world, prompts) -> None:
+    table = world.tables["zones"]
+    moved, here, everywhere = (
+        _prompt("moved"),
+        _prompt("here", database=world.prefix),
+        _prompt("everywhere"),
+    )
+    for pid in (moved, here, everywhere):
+        sup.replace_supplement_notes(
+            pid, [table], [{"table_id": table, "column_id": None, "text": pid}]
+        )
+    _scope(moved, "another database")
+
+    assert sup.delete_orphan_supplement_notes() == [table]
+    assert {n["text"] for n in sup.fetch_notes_for_tables([table])[table]} == {
+        here,
+        everywhere,
+    }
+
+
 def test_notes_of_an_older_text_do_not_replace_the_newer(world, prompts) -> None:
     table = world.tables["zones"]
     pid = _prompt("new text")
@@ -413,6 +452,22 @@ def test_sql_attributes_are_linked_per_database_and_orphans_found(
 
     assert sup.fetch_supplement_sql_attributes(kept, "gfn") == [mine]
     assert sup.fetch_orphan_supplement_sql_attributes() == [gone]
+
+
+def test_sql_attributes_in_a_database_out_of_scope_are_orphans(
+    prompts, sql_attributes
+) -> None:
+    pid = _prompt("x", database="gfn")
+    mine, elsewhere = (
+        sql_attributes(f"supp_link_{uuid.uuid4().hex}") for _ in range(2)
+    )
+    sup.link_supplement_sql_attribute(pid, "gfn", mine)
+    sup.link_supplement_sql_attribute(pid, "other", elsewhere)
+
+    assert sup.fetch_orphan_supplement_sql_attributes() == [elsewhere]
+
+    _scope(pid, None)
+    assert sup.fetch_orphan_supplement_sql_attributes() == []
 
 
 def test_a_deleted_sql_attribute_drops_its_link(prompts, sql_attributes) -> None:

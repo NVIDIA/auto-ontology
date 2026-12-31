@@ -55,6 +55,31 @@ def test_falls_back_when_there_are_no_connectors(mock_connectors: MagicMock) -> 
     assert sql_utils.get_dialects() == sql_utils._DEFAULT_DIALECTS
 
 
+@patch("auto_ontology.server.sql_utils.fetch_schema_ids_for_database", return_value=[])
+@patch("auto_ontology.server.sql_utils.get_schemas_by_ids")
+def test_missing_database_never_loads_the_unscoped_catalog(
+    mock_catalog: MagicMock, mock_ids: MagicMock
+) -> None:
+    assert sql_utils.get_schemas("missing") == {}
+    mock_ids.assert_called_once_with("missing")
+    mock_catalog.assert_not_called()
+
+
+@patch(
+    "auto_ontology.server.sql_utils.fetch_schema_ids_for_database", return_value=["s"]
+)
+@patch(
+    "auto_ontology.retrieval.data_access.graph_schemas.fetch_schemas_by_ids",
+    return_value=[],
+)
+def test_database_with_no_catalog_columns_has_no_resolvable_schema(
+    mock_rows: MagicMock, mock_ids: MagicMock
+) -> None:
+    assert sql_utils.get_schemas("empty") == {}
+    mock_ids.assert_called_once_with("empty")
+    mock_rows.assert_called_once_with(["s"])
+
+
 def test_sql_naming_no_catalog_table_asks_for_a_full_query() -> None:
     with patch.object(sql_utils, "parse_query_single", return_value=None):
         with pytest.raises(sql_utils.SqlParseError) as raised:

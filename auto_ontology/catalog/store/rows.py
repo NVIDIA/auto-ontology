@@ -221,7 +221,7 @@ def _conflict_target(spec: registry.EntitySpec) -> list:
     specification", because Postgres matches the target against an index.
     """
     if spec.conflict_expression is not None:
-        return [spec.conflict_expression]
+        return list(spec.conflict_expression)
     if not spec.natural_key:
         return []
     columns = [

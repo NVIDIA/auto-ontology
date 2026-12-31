@@ -184,7 +184,7 @@ def _worker_loop(
                 is_follow_up,
                 processing_question,
             )
-            custom_prompts = fetch_custom_prompts()
+            custom_prompts = fetch_custom_prompts(target_db)
 
             agent_payload = {
                 "question": question,

@@ -137,6 +137,7 @@ def _attribute_select():
         select(
             s.sql_attribute.c.id,
             s.sql_attribute.c.name,
+            s.sql_attribute.c.database_name,
             s.sql_attribute.c.description,
             s.sql_attribute.c.description_suggestion,
             s.sql_attribute.c.expression,
@@ -374,14 +375,22 @@ def count_sql_attributes_by_term_id(
     return int(rows[0]["total"]) if rows else 0
 
 
-def find_attr_by_name(name: str, exclude_id: str | None) -> dict[str, str] | None:
-    """Another SqlAttribute already using *name*, or ``None``.
+def find_attr_by_name(
+    name: str,
+    exclude_id: str | None,
+    *,
+    database_name: str | None = None,
+) -> dict[str, str] | None:
+    """Another SqlAttribute of *database_name* already using *name*, or ``None``.
 
-    *exclude_id* is the attribute being edited — without it, renaming an
-    attribute to its own name reports a conflict with itself.
+    Names are unique per database, so an attribute of another database with
+    the same name is no conflict. *exclude_id* is the attribute being edited —
+    without it, renaming an attribute to its own name reports a conflict with
+    itself.
     """
     statement = select(s.sql_attribute.c.id, s.sql_attribute.c.name).where(
-        s.sql_attribute.c.name == name
+        s.sql_attribute.c.name == name,
+        s.sql_attribute.c.database_name.is_not_distinct_from(database_name),
     )
     if exclude_id is not None:
         statement = statement.where(s.sql_attribute.c.id != exclude_id)
@@ -394,13 +403,15 @@ def find_attr_by_expression(
     term_id: str,
     expression: str,
     exclude_id: str | None,
+    database_name: str | None = None,
 ) -> dict[str, str] | None:
-    """A same-term SqlAttribute with equivalent SQL, or ``None``.
+    """A same-term SqlAttribute of *database_name* with equivalent SQL, or ``None``.
 
     Equivalence is :func:`sql_equivalence_key`: formatting and keyword or
     identifier case are ignored, string literals are not. Compared in Python
     because the key comes from parsing the SQL, which costs one full scan of a
-    single term's attributes.
+    single term's attributes. A Term spans databases, and the same SQL over
+    another database's tables is another attribute.
     """
     normalized = sql_equivalence_key(expression)
     statement = (
@@ -415,7 +426,10 @@ def find_attr_by_expression(
                 s.sql_attribute__term.c.attribute_id == s.sql_attribute.c.id,
             )
         )
-        .where(s.sql_attribute__term.c.term_id == term_id)
+        .where(
+            s.sql_attribute__term.c.term_id == term_id,
+            s.sql_attribute.c.database_name.is_not_distinct_from(database_name),
+        )
     )
     if exclude_id is not None:
         statement = statement.where(s.sql_attribute.c.id != exclude_id)
@@ -427,6 +441,26 @@ def find_attr_by_expression(
         if sql_equivalence_key(candidate) == normalized:
             return {"id": row["id"], "name": row["name"]}
     return None
+
+
+def fetch_database_name_of_tables(table_ids: list[str]) -> str | None:
+    """The one database *table_ids* all belong to; ``None`` for none or several."""
+    if not table_ids:
+        return None
+    rows = store().query_read(
+        select(s.catalog_database.c.name)
+        .select_from(
+            s.catalog_table.join(
+                s.catalog_schema, s.catalog_schema.c.id == s.catalog_table.c.schema_id
+            ).join(
+                s.catalog_database,
+                s.catalog_database.c.id == s.catalog_schema.c.database_id,
+            )
+        )
+        .where(s.catalog_table.c.id.in_(list(table_ids)))
+        .distinct()
+    )
+    return rows[0]["name"] if len(rows) == 1 else None
 
 
 def get_sql_attribute_by_id(attr_id: str) -> str | None:
@@ -488,10 +522,16 @@ def update_sql_attribute(
     certified: bool | None = None,
     owner_id: str | None = None,
     set_owner: bool = False,
+    database_name: str | None = None,
+    set_database: bool = False,
     modified_by: str | None = None,
     touch: bool = False,
 ) -> None:
-    """Set properties on an existing attribute; omitted fields are untouched."""
+    """Set properties on an existing attribute; omitted fields are untouched.
+
+    *database_name* is written only with *set_database*, as ``None`` is a value
+    it can take.
+    """
     values: dict[str, Any] = {
         "name": func.coalesce(name, s.sql_attribute.c.name),
         "description": func.coalesce(description, s.sql_attribute.c.description),
@@ -515,6 +555,11 @@ def update_sql_attribute(
             certified=func.coalesce(certified, s.sql_attribute.c.certified),
             owner_id=(
                 literal(owner_id, String) if set_owner else s.sql_attribute.c.owner_id
+            ),
+            database_name=(
+                literal(database_name, String)
+                if set_database
+                else s.sql_attribute.c.database_name
             ),
         )
     )
@@ -803,6 +848,7 @@ __all__ = [
     "count_sql_attributes_by_term_id",
     "delete_sql_attribute_node",
     "detach_existing_sql_edges",
+    "fetch_database_name_of_tables",
     "fetch_sql_attribute_counts",
     "fetch_sql_attribute_docs",
     "fetch_sql_attribute_docs_by_id",
