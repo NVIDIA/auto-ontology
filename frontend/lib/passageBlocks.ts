@@ -2,9 +2,7 @@
 // All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-export type PassageBlock =
-	| { type: 'text'; text: string }
-	| { type: 'table'; header: string[]; rows: string[][] };
+import type { PassageBlock } from '@/types/documents';
 
 const SEPARATOR_CELL = /^:?-+:?$/;
 

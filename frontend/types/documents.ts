@@ -126,3 +126,11 @@ export type DocumentUploadInput = {
 	/** Replace the conversation or document if it is already uploaded. */
 	replace?: boolean;
 };
+
+/** A markdown table of a document passage, its cells as plain text. */
+export type PassageTableContent = { header: string[]; rows: string[][] };
+
+/** A run of a document passage: its own text, or a table in it. */
+export type PassageBlock =
+	| { type: 'text'; text: string }
+	| ({ type: 'table' } & PassageTableContent);

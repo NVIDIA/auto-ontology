@@ -12,6 +12,7 @@ import { Modal } from '@/common/modal';
 import { ButtonTheme, Size } from '@/enums/button';
 import { passageBlocks } from '@/lib/passageBlocks';
 import type { DocumentCitation } from '@/types/chat';
+import type { PassageTableContent } from '@/types/documents';
 
 const CHANGED =
 	'This document was updated after the answer was written, and the cited text is no longer in it.';
@@ -20,7 +21,7 @@ const DISABLED = 'Sources cannot be opened while Documents in Chat is off.';
 const NOT_SHOWN = { changed: CHANGED, unavailable: UNAVAILABLE, disabled: DISABLED };
 const FAILED = 'The passage could not be opened. Please try again.';
 
-const PassageTable = ({ header, rows }: { header: string[]; rows: string[][] }) => (
+const PassageTable = ({ header, rows }: PassageTableContent) => (
 	<div className="overflow-x-auto rounded-lg border border-divider">
 		{/* The columns run in the direction of the table's own text. */}
 		<table dir="auto" className="w-full border-collapse text-start text-sm">
