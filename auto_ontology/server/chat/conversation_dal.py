@@ -213,15 +213,23 @@ def persist_assistant_result(
                 (message_id, conversation_str, response, sql_code, target_db),
             )
             if document_citations:
-                # On its own, so that only an answer with citations needs the
-                # column: the frontend adds it, and may be upgraded second.
-                cur.execute(
-                    f"""
-                    UPDATE {FRONTEND_SCHEMA}.messages
-                    SET document_citations = %s WHERE id = %s
-                    """,
-                    (Jsonb(document_citations), message_id),
-                )
+                # On its own and in a savepoint: the frontend adds the column,
+                # and may be upgraded second. Until then the answer is kept
+                # without its citations rather than lost with them.
+                try:
+                    with conn.transaction():
+                        cur.execute(
+                            f"""
+                            UPDATE {FRONTEND_SCHEMA}.messages
+                            SET document_citations = %s WHERE id = %s
+                            """,
+                            (Jsonb(document_citations), message_id),
+                        )
+                except psycopg.errors.UndefinedColumn:
+                    logger.warning(
+                        "messages.document_citations does not exist yet; saved "
+                        "an answer without its citations"
+                    )
             cur.execute(
                 f"""
                 UPDATE {FRONTEND_SCHEMA}.conversation_analytics

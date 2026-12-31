@@ -878,7 +878,7 @@ _CITED = {"document_key": "k1", "ordinal": 2, "content_hash": "h"}
 
 @pytest.fixture
 def chat_uses_documents(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(files_router, "is_flag_enabled", lambda _key: True)
+    monkeypatch.setattr(files_service, "is_flag_enabled", lambda _key: True)
 
 
 @pytest.mark.usefixtures("chat_uses_documents")
@@ -921,14 +921,15 @@ def test_anyone_in_chat_opens_a_cited_passage(
 def test_a_passage_stays_closed_while_chat_does_not_use_documents(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(files_router, "is_flag_enabled", lambda _key: False)
+    monkeypatch.setattr(files_service, "is_flag_enabled", lambda _key: False)
     monkeypatch.setitem(READERS, "document", lambda *_a: pytest.fail("read"))
 
     response = client.get(
         "/api/documents/passage", params=_CITED, headers={_USER_HEADER: "user-7"}
     )
 
-    assert response.json()["data"]["status"] == "unavailable"
+    # Not "unavailable": the document may well still exist.
+    assert response.json()["data"]["status"] == "disabled"
 
 
 def test_a_passage_is_not_opened_for_no_one(client: TestClient) -> None:

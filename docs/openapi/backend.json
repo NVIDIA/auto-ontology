@@ -2175,7 +2175,7 @@
       },
       "DocumentPassage": {
         "additionalProperties": true,
-        "description": "The passage an answer cited, as the documents hold it now.\n\n``text`` is set only when ``status`` is ``current``: the passage still says\nwhat the answer was based on. ``changed`` means the document was updated and\nno longer has that text. ``unavailable`` means the document was deleted, or\nchat no longer answers from documents.",
+        "description": "The passage an answer cited, as the documents hold it now.\n\n``text`` is set only when ``status`` is ``current``: the passage still says\nwhat the answer was based on. ``changed`` means the document was updated and\nno longer has that text. ``unavailable`` means the document was deleted.\n``disabled`` means chat does not answer from documents now, so the document\nwas not looked for.",
         "properties": {
           "label": {
             "anyOf": [
@@ -2192,7 +2192,8 @@
             "enum": [
               "current",
               "changed",
-              "unavailable"
+              "unavailable",
+              "disabled"
             ],
             "title": "Status",
             "type": "string"
@@ -9140,7 +9141,7 @@
     },
     "/api/documents/passage": {
       "get": {
-        "description": "Open the passage of a document that a chat answer cites.\n\nThe three parameters are those of one of the answer's `document_citations`.\nFor anyone who uses chat, while **Documents in Chat** is on. Text that has\nchanged since is never returned in place of the text cited.",
+        "description": "Open the passage of a document that a chat answer cites.\n\nThe three parameters are those of one of the answer's `document_citations`.\nFor anyone who uses chat. While **Documents in Chat** is off the status is\n`disabled`, whether or not the document still exists. Text that has\nchanged since is never returned in place of the text cited.",
         "operationId": "get_cited_passage_api_documents_passage_get",
         "parameters": [
           {

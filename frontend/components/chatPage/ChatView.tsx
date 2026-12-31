@@ -280,7 +280,8 @@ export const ChatView = () => {
 					// Without result rows there is no chart step to wait for. An answer that
 					// says it could not answer counts as failed, like a run that errored.
 					if (!event.answer.sql_response_from_db) {
-						finish(saysCouldNotAnswer(event.answer.response) ? 'failed' : 'success');
+						const { response, document_citations: citations } = event.answer;
+						finish(saysCouldNotAnswer(response, citations) ? 'failed' : 'success');
 					}
 				},
 				onCharts: () => finish(),

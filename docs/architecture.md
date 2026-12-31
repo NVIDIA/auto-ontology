@@ -399,9 +399,10 @@ its text, split into chunks, and their embeddings are kept.
   An answer in words that searched only the documents and cites no passage it was
   shown is sent back once; if it still cites none, the user is told "I couldn't
   find an answer in the uploaded documents that I can verify."
+  One that only says which documents there are cites the list instead.
   `GET /api/documents/passage` opens one for anyone who uses chat: it returns the
-  text while the document still has it, and otherwise says that it changed or is
-  unavailable. Deleting a document does not remove answers already given from it.
+  text while the document still has it, and otherwise says that it changed, is
+  unavailable, or that the setting is off. Deleting a document does not remove answers already given from it.
 - **Not read:** hidden slides, reviewer comments, files with macros, and files
   that need a password.
 - **Personal data:** PII detection covers table columns only. Text in uploaded

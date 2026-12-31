@@ -437,3 +437,77 @@ def test_a_long_list_of_documents_says_how_many_are_left_out(
     listed = shown.count("- file-")
     assert 0 < listed < 5000
     assert f"… {5000 - listed} more not shown." in shown
+
+
+def test_an_empty_catalog_search_is_no_other_source(
+    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _found(monkeypatch, _hit())
+    ctx.calculation_answers = True
+    assert loop._retrieve(ctx, " ", None, "sql").startswith("Error")
+
+    result = _episode(ctx, NONE, NONE)
+
+    assert result.submission.response == view.UNVERIFIED
+
+
+def _searched_then_listed(ctx: ToolContext, monkeypatch: pytest.MonkeyPatch) -> None:
+    _found(monkeypatch, _hit())
+    monkeypatch.setattr(view, "ready_document_names", lambda: ["handbook.md"])
+    view.documents(ctx, "refunds")
+    view.documents(ctx, "")
+
+
+def test_an_answer_from_the_list_is_kept_when_it_cites_the_list(
+    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _searched_then_listed(ctx, monkeypatch)
+    answer = "There is handbook.md."
+
+    first, refused = loop.submit(ctx, response=answer)
+    second, submission = loop.submit(ctx, response=answer, cited=["list"])
+
+    assert refused is None and "which documents there are, cite list" in first
+    assert second == "Accepted." and submission.response == answer
+    # Nothing to open, so nothing the user is shown as a source.
+    assert view.document_citations(ctx) == []
+
+
+def test_having_seen_the_list_does_not_excuse_an_answer_from_a_passage(
+    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _searched_then_listed(ctx, monkeypatch)
+
+    loop.submit(ctx, response="Over $500.")
+    _, submission = loop.submit(ctx, response="Over $500.")
+
+    assert submission.response == view.UNVERIFIED
+
+
+def test_a_list_that_was_never_shown_cannot_be_cited(
+    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _found(monkeypatch, _hit())
+    listed = {"response": "Over $500.", "cited": ["list"]}
+
+    result = _episode(ctx, listed, listed)
+
+    assert result.submission.response == view.UNVERIFIED
+
+
+@pytest.mark.parametrize(
+    ("answer", "note"),
+    [
+        ("336 rentals. rental-policy.md says 5 days.", ""),
+        ("336 rentals, late after 5 days under the rental policy.", ""),
+        ("336 rentals.", "This answer also uses: rental-policy.md."),
+    ],
+)
+def test_a_cited_document_the_answer_does_not_name_is_added(
+    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch, answer: str, note: str
+) -> None:
+    _found(monkeypatch, _hit(label="rental-policy.md, section Late"))
+    view.documents(ctx, "late")
+    ctx.citations = loop.citations(ctx, ["d1"])
+
+    assert view.unnamed_sources_note(ctx, answer) == note

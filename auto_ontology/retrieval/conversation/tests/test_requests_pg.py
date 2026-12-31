@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import uuid
 from collections.abc import Iterator
@@ -19,6 +20,8 @@ from auto_ontology.dal.schema import ConversationOrigin, ConversationUploadStatu
 from auto_ontology.dal.session import store
 from auto_ontology.dal.uploaded_files import UPLOADS_SCOPE
 from auto_ontology.retrieval.conversation.requests import standing_requests
+
+logger = logging.getLogger(__name__)
 
 
 def _database_id(name: str) -> str | None:
@@ -69,6 +72,7 @@ def owner() -> Iterator[str]:
     try:
         store().query_read("SELECT 1 FROM conversation_node LIMIT 1")
     except Exception as exc:  # noqa: BLE001
+        logger.warning("No auto_ontology schema to test against", exc_info=True)
         pytest.skip(f"auto_ontology schema unavailable (alembic upgrade head): {exc}")
     had_uploads = _database_id(UPLOADS_SCOPE) is not None
     user = f"u-{uuid.uuid4().hex[:8]}"

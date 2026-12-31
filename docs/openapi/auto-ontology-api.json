@@ -12129,7 +12129,7 @@
       },
       "DocumentPassage": {
         "additionalProperties": true,
-        "description": "The passage an answer cited, as the documents hold it now.\n\n``text`` is set only when ``status`` is ``current``: the passage still says\nwhat the answer was based on. ``changed`` means the document was updated and\nno longer has that text. ``unavailable`` means the document was deleted, or\nchat no longer answers from documents.",
+        "description": "The passage an answer cited, as the documents hold it now.\n\n``text`` is set only when ``status`` is ``current``: the passage still says\nwhat the answer was based on. ``changed`` means the document was updated and\nno longer has that text. ``unavailable`` means the document was deleted.\n``disabled`` means chat does not answer from documents now, so the document\nwas not looked for.",
         "properties": {
           "label": {
             "anyOf": [
@@ -12143,7 +12143,7 @@
             "title": "Label"
           },
           "status": {
-            "enum": ["current", "changed", "unavailable"],
+            "enum": ["current", "changed", "unavailable", "disabled"],
             "title": "Status",
             "type": "string"
           },

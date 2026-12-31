@@ -33,7 +33,11 @@ from auto_ontology.retrieval.text_to_sql.react.answer_synthesis import (
 )
 from auto_ontology.retrieval.text_to_sql.react.config import answer_synthesis_enabled
 from auto_ontology.retrieval.text_to_sql.react.context import ToolContext
-from auto_ontology.retrieval.text_to_sql.react.documents import document_citations
+from auto_ontology.retrieval.text_to_sql.react.documents import (
+    cited_passages,
+    document_citations,
+    unnamed_sources_note,
+)
 from auto_ontology.retrieval.text_to_sql.react.loop import run_episode
 from auto_ontology.retrieval.text_to_sql.react.mode import ToolName, episode_mode
 from auto_ontology.retrieval.text_to_sql.react.provenance import custom_analyses_used
@@ -281,7 +285,11 @@ class ReactSQLAgent(BaseAgent):
                     "relevant_tables": path_state["relevant_tables"],
                     "custom_analyses_used": analyses_used,
                 },
+                documents=[(p.label, p.text) for p in cited_passages(ctx)],
             )
+            if note := unnamed_sources_note(ctx, answer):
+                # Its rows-only fallback names no document at all.
+                answer = f"{answer}\n\n{note}"
         else:
             # Off by default: the answer is what the model wrote at ``submit``.
             # A stub draft is no answer at all: it falls back to the result

@@ -575,3 +575,29 @@ def test_non_dict_result_answer_degrades_cleanly_without_citations() -> None:
 
     assert result.data.answer == ""
     assert result.data.citations is None
+
+
+def test_forwards_the_document_passages_an_answer_uses() -> None:
+    citation = {
+        "label": "rental-policy.md, section Late",
+        "document_key": "k1",
+        "ordinal": 0,
+        "content_hash": "h",
+    }
+    answer = {**_ANSWER, "document_citations": [citation, {"label": "half"}, "junk"]}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            content=_sse({"type": "result", "answer": answer}).encode(),
+            headers={"content-type": "text/event-stream"},
+        )
+
+    result = _call(_server(handler), {"question": "how many were late?"})
+
+    assert result.structured_content["document_citations"] == [citation]
+
+
+@pytest.mark.parametrize("raw", [None, [], {}, "d1"])
+def test_no_document_citations_is_an_empty_list(raw: Any) -> None:
+    assert chat._parse_document_citations(raw) == []

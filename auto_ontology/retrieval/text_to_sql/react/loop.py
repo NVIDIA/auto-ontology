@@ -448,7 +448,9 @@ def _retrieve(
             f"Use {offered or 'submit'} instead."
         )
     found = retrieve(ctx, query, kinds)
-    ctx.other_source_searched = True
+    # An empty query is refused without a search, so it is no source.
+    if (query or "").strip():
+        ctx.other_source_searched = True
     return found
 
 

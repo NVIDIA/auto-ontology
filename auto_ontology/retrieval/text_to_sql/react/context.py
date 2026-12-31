@@ -67,6 +67,7 @@ class DocumentPassage:
 
     reference: Reference
     label: str
+    text: str = ""
 
 
 @dataclass

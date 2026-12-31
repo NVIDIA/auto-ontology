@@ -1064,7 +1064,8 @@ _CITED_PARAMETER = {
 
 _DOCUMENT_CITED = (
     "a document passage, written as the id of its tag -- a passage tagged "
-    '<document_passage id="d2" ...> is cited as d2'
+    '<document_passage id="d2" ...> is cited as d2 -- or list, for an answer '
+    "that says only which documents there are"
 )
 
 _DOCUMENT_CITED_PARAMETER = {

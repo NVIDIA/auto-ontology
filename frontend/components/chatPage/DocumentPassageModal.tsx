@@ -15,6 +15,8 @@ import type { DocumentCitation } from '@/types/chat';
 const CHANGED =
 	'This document was updated after the answer was written, and the cited text is no longer in it.';
 const UNAVAILABLE = 'This document is no longer available.';
+const DISABLED = 'Sources cannot be opened while Documents in Chat is off.';
+const NOT_SHOWN = { changed: CHANGED, unavailable: UNAVAILABLE, disabled: DISABLED };
 const FAILED = 'The passage could not be opened. Please try again.';
 
 const PassageBody = ({ citation }: { citation: DocumentCitation }) => {
@@ -36,9 +38,7 @@ const PassageBody = ({ citation }: { citation: DocumentCitation }) => {
 			</p>
 		);
 	}
-	return (
-		<p className="text-sm text-body">{passage.status === 'changed' ? CHANGED : UNAVAILABLE}</p>
-	);
+	return <p className="text-sm text-body">{NOT_SHOWN[passage.status]}</p>;
 };
 
 /** The text behind one of an answer's document citations, or why it cannot be shown. */
@@ -53,6 +53,7 @@ export const DocumentPassageModal = ({
 		open={citation !== null}
 		dismissible
 		onClose={onClose}
+		ariaLabel={citation?.label ?? 'Document passage'}
 		className="w-full max-w-[640px] overflow-hidden rounded-lg! shadow-[0_6px_12px_var(--color-shadow-key),0_8px_24px_var(--color-shadow-ambient)]!"
 	>
 		<header className="flex items-center justify-between gap-2 border-b border-[var(--color-menu-divider)] bg-surface-default px-4 py-3">

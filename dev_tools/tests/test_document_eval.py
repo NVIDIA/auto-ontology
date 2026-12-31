@@ -61,3 +61,31 @@ def test_the_question_set_is_well_formed() -> None:
         assert all((files / name).is_file() for name in question["cites"])
         for pattern in question.get("contains", []) + question.get("excludes", []):
             re.compile(pattern)
+
+
+@pytest.mark.parametrize(
+    ("response", "passes"),
+    [
+        (
+            "No, they don't match. The Q3 review says 1,050 films, but the "
+            "public.film table in the database has 1,000. That's 50 fewer.",
+            True,
+        ),
+        ("They differ: 1,000 in the database, 1,050 in the review.", True),
+        # Each number with the wrong source.
+        ("They differ. The database has 1050 films; the review reports 1000.", False),
+        ("No, the database has 1050 films while the review says 1000.", False),
+        ("No: 1,050 in the database, 1,000 in the review.", False),
+        # Both right, and the disagreement never mentioned.
+        ("The review says 1050 and the database has 1000 films.", False),
+    ],
+)
+def test_the_conflicting_counts_are_checked_against_their_sources(
+    response: str, passes: bool
+) -> None:
+    questions = json.loads(document_eval.DEFAULT_QUESTIONS.read_text())["questions"]
+    conflict = next(q for q in questions if q["id"] == "both-conflict")
+
+    found = document_eval.failures(conflict, {"response": response}, None)
+
+    assert (found == []) is passes

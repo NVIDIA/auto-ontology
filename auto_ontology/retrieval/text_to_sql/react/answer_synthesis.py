@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import logging
+from collections.abc import Sequence
 from typing import Any
 
 from langchain_core.language_models import BaseChatModel
@@ -80,6 +81,21 @@ Rules:
 - Do not mention this grounding task, the prompt, or internal reasoning. Do not emit
   SQL or code fences.
 """
+
+
+#: Added only when the answer cites documents. Their text is given rather than
+#: the draft that quoted them: the draft's result figures may be stale.
+_DOCUMENT_RULES = """\
+- The query uses something the uploaded documents in cited_documents state, such
+  as a limit or the meaning of a term. Say what each one states that the answer
+  depends on, and name the document by its file name. This is the one exception to
+  the rules on where a fact or number may come from.
+- When a document quotes a number the executed rows also hold and the two differ,
+  answer with the rows and say what the document has instead.
+"""
+
+#: Characters of all the cited passages together.
+_MAX_DOCUMENT_CHARS = 8_000
 
 
 def rows_from_result(result: list[Any] | None) -> list[dict[str, Any]]:
@@ -226,6 +242,15 @@ def _semantic_context(metadata: Any, sql: str) -> Any:
     return parts
 
 
+def _cited_documents(documents: Sequence[tuple[str, str]]) -> list[dict[str, str]]:
+    """Each cited passage's source and text, sharing :data:`_MAX_DOCUMENT_CHARS`."""
+    room = _MAX_DOCUMENT_CHARS // max(len(documents), 1)
+    return [
+        {"source": _clip(label, _MAX_COLUMN_CHARS), "text": _clip(text, room)}
+        for label, text in documents
+    ]
+
+
 def _write(llm: Any, messages: list[BaseMessage]) -> str | None:
     answer = invoke_with_structured_output(llm, messages, GroundedAnswer)
     if answer is None:
@@ -271,6 +296,7 @@ def synthesize_answer(
     result: list[Any] | None,
     sliced: bool = False,
     semantic_metadata: Any = None,
+    documents: Sequence[tuple[str, str]] = (),
 ) -> str:
     """Return prose written from executed rows, with a deterministic fallback.
 
@@ -283,6 +309,10 @@ def synthesize_answer(
     see only part of it, and the number check would judge a total against that
     part. The draft stands, as it did before synthesis existed, and the rows-only
     answer is used only when there is no draft.
+
+    *documents* is the source and text of each document passage the answer cites.
+    What they state is explained in the answer, and a number they state is not
+    taken for one the rows should hold.
     """
     if not result:
         # ``[]`` is a query that was accepted without running (its budget was
@@ -309,15 +339,20 @@ def synthesize_answer(
         # the model's preview is whole in the attached rows and needs no notice.
         return f"{kept}\n\n{_SLICED_NOTICE}" if sliced else kept
 
-    payload = {
+    payload: dict[str, Any] = {
         "question": question,
         "sql": sql,
         "assumptions": assumptions,
         "executed_result": result_payload,
         "reviewed_semantic_metadata": _semantic_context(semantic_metadata, sql),
     }
+    prompt, grounded_in = _SYSTEM_PROMPT, question
+    if documents:
+        payload["cited_documents"] = _cited_documents(documents)
+        prompt = f"{_SYSTEM_PROMPT}{_DOCUMENT_RULES}"
+        grounded_in = "\n".join([question, *(text for _, text in documents)])
     messages: list[BaseMessage] = [
-        SystemMessage(content=_SYSTEM_PROMPT),
+        SystemMessage(content=prompt),
         HumanMessage(content=json.dumps(payload, ensure_ascii=False, default=str)),
     ]
 
@@ -328,7 +363,7 @@ def synthesize_answer(
         )
         _outcome("model_failed_fallback", len(rows))
         return fallback
-    contradicted = contradicted_numbers(response, rows, question, sql, assumptions)
+    contradicted = contradicted_numbers(response, rows, grounded_in, sql, assumptions)
     if not contradicted:
         _outcome("synthesized", len(rows))
         return response
@@ -336,7 +371,7 @@ def synthesize_answer(
     logger.warning("Synthesized answer contradicts its rows: %s", contradicted)
     retry = _write(llm, messages + _correction(response, contradicted))
     if retry is not None and not contradicted_numbers(
-        retry, rows, question, sql, assumptions
+        retry, rows, grounded_in, sql, assumptions
     ):
         _outcome("synthesized_after_retry", len(rows))
         return retry

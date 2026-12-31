@@ -691,11 +691,12 @@ class DocumentPassage(ApiModel):
 
     ``text`` is set only when ``status`` is ``current``: the passage still says
     what the answer was based on. ``changed`` means the document was updated and
-    no longer has that text. ``unavailable`` means the document was deleted, or
-    chat no longer answers from documents.
+    no longer has that text. ``unavailable`` means the document was deleted.
+    ``disabled`` means chat does not answer from documents now, so the document
+    was not looked for.
     """
 
-    status: Literal["current", "changed", "unavailable"]
+    status: Literal["current", "changed", "unavailable", "disabled"]
     label: str | None = None
     text: str | None = None
 

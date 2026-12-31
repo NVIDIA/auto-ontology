@@ -51,6 +51,7 @@ from auto_ontology.retrieval.evidence import (
 )
 from auto_ontology.retrieval.text_to_sql.react import config
 from auto_ontology.retrieval.text_to_sql.react.context import ToolContext
+from auto_ontology.retrieval.text_to_sql.react.documents import listing_reference
 from auto_ontology.retrieval.text_to_sql.react.information import _clip, _cut, _fit
 
 #: Turns shown in full; the rest get one line.
@@ -641,6 +642,8 @@ def _cited_reference(ctx: ToolContext, text: str) -> Reference | None:
     text = (text or "").strip()
     if (passage := ctx.document_passages.get(text.lower())) is not None:
         return passage.reference
+    if (listing := listing_reference(text)) is not None:
+        return listing
     if text.lower() == NOTE_CITATION:
         return Reference(NOTE, memory_label(ctx.memory_scope), "")
     source, separator, number = text.rpartition(_CITATION_SEPARATOR)

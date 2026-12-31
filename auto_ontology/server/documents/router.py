@@ -35,10 +35,6 @@ from auto_ontology.dal.owners import EditSubject
 from auto_ontology.dal.schema import ConversationOrigin, DocumentStatus
 from auto_ontology.dal.uploaded_files import CONVERSATION, DOCUMENT
 from auto_ontology.documents.errors import DocumentError
-from auto_ontology.infra.feature_flags import (
-    DOCUMENT_CHAT_ENABLED_KEY,
-    is_flag_enabled,
-)
 from auto_ontology.server.conversation_uploads import service as conversations
 from auto_ontology.server.documents import service
 from auto_ontology.server.documents.body_limit import BoundedUploadRoute
@@ -366,26 +362,12 @@ def get_cited_passage(
     """Open the passage of a document that a chat answer cites.
 
     The three parameters are those of one of the answer's `document_citations`.
-    For anyone who uses chat, while **Documents in Chat** is on. Text that has
+    For anyone who uses chat. While **Documents in Chat** is off the status is
+    `disabled`, whether or not the document still exists. Text that has
     changed since is never returned in place of the text cited.
     """
     resolve_internal_user(request, required=True)
-    if not is_flag_enabled(DOCUMENT_CHAT_ENABLED_KEY):
-        return {"data": {"status": "unavailable"}}
-    # Importing the reader is what registers it.
-    from auto_ontology.documents.evidence import DOCUMENT as DOCUMENT_REFERENCE
-    from auto_ontology.retrieval.evidence import Reference, resolve
-
-    excerpt = resolve(
-        Reference(DOCUMENT_REFERENCE, document_key, str(ordinal), content_hash),
-        scope=None,
-        owner=None,
-    )
-    if excerpt is None:
-        return {"data": {"status": "unavailable"}}
-    if excerpt.truncated:
-        return {"data": {"status": "changed", "label": excerpt.label}}
-    return {"data": {"status": "current", "label": excerpt.label, "text": excerpt.text}}
+    return {"data": service.cited_passage(document_key, ordinal, content_hash)}
 
 
 @router.get(

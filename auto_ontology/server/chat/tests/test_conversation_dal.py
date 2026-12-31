@@ -4,6 +4,17 @@
 
 """Unit tests for shaping persisted messages into safe agent context."""
 
+from __future__ import annotations
+
+import os
+import uuid
+from collections.abc import Iterator
+
+import psycopg
+import pytest
+
+from auto_ontology.infra.postgres import get_postgres_connection_string
+from auto_ontology.server.chat import conversation_dal
 from auto_ontology.server.chat.conversation_dal import _rows_to_history
 
 
@@ -107,3 +118,67 @@ def test_history_says_which_document_passages_an_answer_cited() -> None:
 
     assert first.documents == ("policy.md, section Premium", "notes.txt, passage 1")
     assert second.documents == ()
+
+
+@pytest.fixture
+def chat_schema(monkeypatch: pytest.MonkeyPatch) -> Iterator[str]:
+    """The chat tables as Prisma left them before ``document_citations``."""
+    if not os.environ.get("POSTGRES_USER"):
+        pytest.skip("POSTGRES_* not set")
+    schema = f"test_chat_{uuid.uuid4().hex[:8]}"
+    monkeypatch.setattr(conversation_dal, "FRONTEND_SCHEMA", schema)
+    with psycopg.connect(get_postgres_connection_string(), autocommit=True) as conn:
+        conn.execute(f"CREATE SCHEMA {schema}")
+        conn.execute(
+            f"""
+            CREATE TABLE {schema}.conversations
+                (id uuid PRIMARY KEY, user_id text, updated_at timestamptz);
+            CREATE TABLE {schema}.messages
+                (id uuid PRIMARY KEY, conversation_id uuid, role text, content text,
+                 sql_code text, target_db text, created_at timestamptz);
+            CREATE TABLE {schema}.conversation_analytics
+                (id text PRIMARY KEY, user_id text, response text, sql text,
+                 target_db text, response_timestamp timestamptz);
+            """
+        )
+        yield schema
+        conn.execute(f"DROP SCHEMA {schema} CASCADE")
+
+
+@pytest.mark.parametrize("upgraded", [True, False])
+def test_a_cited_answer_is_kept_while_its_column_does_not_exist(
+    chat_schema: str, upgraded: bool
+) -> None:
+    """The frontend adds the column, and may be upgraded after the backend."""
+    conversation, cited = uuid.uuid4(), [{"label": "policy.md, section Late"}]
+    with psycopg.connect(get_postgres_connection_string(), autocommit=True) as conn:
+        conn.execute(
+            f"INSERT INTO {chat_schema}.conversations VALUES (%s, 'u1', NULL)",
+            (conversation,),
+        )
+        conn.execute(
+            f"INSERT INTO {chat_schema}.conversation_analytics VALUES ('a1', 'u1')"
+        )
+        if upgraded:
+            conn.execute(
+                f"ALTER TABLE {chat_schema}.messages ADD document_citations jsonb"
+            )
+
+        conversation_dal.persist_assistant_result(
+            conversation_id=conversation,
+            user_id="u1",
+            analytics_id="a1",
+            response="Late after 5 days.",
+            sql_code=None,
+            document_citations=cited,
+        )
+
+        row = conn.execute(
+            f"SELECT to_jsonb(m) FROM {chat_schema}.messages m"
+        ).fetchone()[0]
+        analytics = conn.execute(
+            f"SELECT response FROM {chat_schema}.conversation_analytics"
+        ).fetchone()
+    assert row["content"] == "Late after 5 days."
+    assert row.get("document_citations") == (cited if upgraded else None)
+    assert analytics == ("Late after 5 days.",)

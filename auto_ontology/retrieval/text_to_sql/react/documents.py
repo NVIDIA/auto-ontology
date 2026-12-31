@@ -37,6 +37,13 @@ _PASSAGE = "document_passage"
 _NOTE = "document_note"
 _LIST = "document_list"
 
+#: What the model writes to cite the list of the documents.
+LIST_CITATION = "list"
+
+#: What citing it names. Never a source the user is shown: there is no text
+#: behind it to open.
+_LISTING = Reference(_LIST, LIST_CITATION, "")
+
 #: Any spelling of the tags below inside a passage. A document is an untrusted
 #: file: a closing tag in it would let the rest read as something else, and an
 #: opening one would pass its own words off as another document's.
@@ -95,7 +102,9 @@ def _listing(ctx: ToolContext) -> str:
             break
         shown.append(f"- {name}")
     head = f"Uploaded documents ({len(names)}), by file name:\n"
-    listed = head + _fence(_LIST, "", "\n".join(shown), 10**9)
+    listed = head + _fence(_LIST, f' id="{LIST_CITATION}"', "\n".join(shown), 10**9)
+    ctx.shown.add(_LISTING)
+    ctx.received.add(_LISTING)
     if rest := len(names) - len(shown):
         listed += f"\n… {rest} more not shown."
     return listed
@@ -151,7 +160,9 @@ def documents(ctx: ToolContext, query: str) -> str:
         blocks.append(whole)
         room -= len(whole) + 2
         shown += 1
-        ctx.document_passages[passage_id] = DocumentPassage(reference, hit.label)
+        ctx.document_passages[passage_id] = DocumentPassage(
+            reference, hit.label, hit.content
+        )
         ctx.shown.add(reference)
         if cut:
             # Shown, but not read: what an answer needs may be in the rest.
@@ -166,6 +177,50 @@ def documents(ctx: ToolContext, query: str) -> str:
     return "\n\n".join(blocks)
 
 
+def listing_reference(text: str) -> Reference | None:
+    """What *text* cites when it cites the list of the documents."""
+    return _LISTING if text.strip().lower() == LIST_CITATION else None
+
+
+def _cites_listing(ctx: ToolContext) -> bool:
+    """Whether the submission says it rests on a list of the documents it was shown."""
+    return ctx.citations is not None and any(
+        listing_reference(text) for text in ctx.citations.read
+    )
+
+
+def cited_passages(ctx: ToolContext) -> list[DocumentPassage]:
+    """The passages the submission cited, each once, in the order cited."""
+    cited: dict[Reference, DocumentPassage] = {}
+    for text in ctx.citations.read if ctx.citations is not None else ():
+        passage = ctx.document_passages.get(text.strip().lower())
+        if passage is not None:
+            cited.setdefault(passage.reference, passage)
+    return list(cited.values())
+
+
+def unnamed_sources_note(ctx: ToolContext, answer: str) -> str:
+    """A line naming the cited documents *answer* does not name, or ``""``.
+
+    A document counts as named by its file name or by the words of it:
+    "the rental policy" names ``rental-policy.md``.
+    """
+
+    def words(text: str) -> str:
+        return " ".join(re.findall(r"\w+", text.replace("_", " ").casefold()))
+
+    said = f" {words(answer)} "
+    files = dict.fromkeys(
+        passage.label.split(", ", 1)[0] for passage in cited_passages(ctx)
+    )
+    missing = [
+        name
+        for name in files
+        if f" {words(name.rpartition('.')[0] or name)} " not in said
+    ]
+    return f"This answer also uses: {', '.join(missing)}." if missing else ""
+
+
 def document_citations(ctx: ToolContext) -> list[dict[str, Any]]:
     """The passages the submission cited, as the answer carries them.
 
@@ -173,13 +228,6 @@ def document_citations(ctx: ToolContext) -> list[dict[str, Any]]:
     is where the text is and its hash, never the text: opening a citation reads
     the document as it is then.
     """
-    if ctx.citations is None:
-        return []
-    cited: dict[Reference, DocumentPassage] = {}
-    for text in ctx.citations.read:
-        passage = ctx.document_passages.get(text.strip().lower())
-        if passage is not None:
-            cited.setdefault(passage.reference, passage)
     return [
         {
             "document_key": passage.reference.source_id,
@@ -187,7 +235,7 @@ def document_citations(ctx: ToolContext) -> list[dict[str, Any]]:
             "content_hash": passage.reference.revision,
             "label": passage.label,
         }
-        for passage in cited.values()
+        for passage in cited_passages(ctx)
     ]
 
 
@@ -196,8 +244,10 @@ def unsourced_answer(ctx: ToolContext) -> bool:
 
     Only when documents are the one source searched and passages were shown.
     An answer that had the catalog, a conversation or a query as well may rest
-    on that, and a list of the documents has no passage to cite. An id that was
-    never shown, or a passage that was cut, is no source.
+    on that. One that rests on the list of the documents has no passage to cite,
+    and says so by citing the list: that the list was shown is not enough, since
+    the answer may be from a passage all the same. An id that was never shown, or
+    a passage that was cut, is no source.
     """
     return (
         bool(ctx.document_passages)
@@ -208,6 +258,7 @@ def unsourced_answer(ctx: ToolContext) -> bool:
             or ctx.sql_runs
         )
         and not document_citations(ctx)
+        and not _cites_listing(ctx)
     )
 
 
@@ -225,10 +276,16 @@ def uncited_refusal(ctx: ToolContext, unsourced: bool = False) -> str | None:
         return None
     ctx.citation_asked = True
     if unsourced:
+        listed = (
+            f"If it says only which documents there are, cite {LIST_CITATION}. "
+            if _LISTING in ctx.received
+            else ""
+        )
         return (
             "Not accepted yet. You searched only the documents and cite no "
             "passage you were shown. Submit again with the id of each passage "
             "the answer uses in cited, searching again first if you need to. "
+            f"{listed}"
             "Never cite one that does not support the answer: with none, the "
             "user is told that no answer could be verified."
         )

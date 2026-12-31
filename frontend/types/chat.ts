@@ -13,7 +13,7 @@ export type DocumentCitation = {
 
 /** What a citation opens. `text` is there only while the document still has the text cited. */
 export type DocumentPassage = {
-	status: 'current' | 'changed' | 'unavailable';
+	status: 'current' | 'changed' | 'unavailable' | 'disabled';
 	label: string | null;
 	text: string | null;
 };

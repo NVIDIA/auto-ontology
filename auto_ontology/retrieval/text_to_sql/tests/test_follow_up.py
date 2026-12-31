@@ -6,6 +6,7 @@
 
 from types import SimpleNamespace
 
+from langchain_core.messages import BaseMessage
 from pytest import MonkeyPatch
 
 from auto_ontology.retrieval.text_to_sql import follow_up
@@ -76,9 +77,8 @@ def test_an_answer_from_documents_is_marked_for_the_rewrite(
 ) -> None:
     prompts: list[str] = []
 
-    def record(_llm, messages, _schema):
-        prompts.append(messages[0].content)
-        return None
+    def record(_llm: object, messages: list[BaseMessage], _schema: object) -> None:
+        prompts.append(str(messages[0].content))
 
     monkeypatch.setattr(follow_up, "invoke_with_structured_output", record)
     cited = {**_HISTORY[0], "documents": ["rental\npolicy.md, section Premium titles"]}

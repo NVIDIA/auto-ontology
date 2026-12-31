@@ -631,3 +631,52 @@ def test_react_error_and_no_citation_reply_clear_stale_incoming_citations(
     assert fresh["decision"] == "information_answer"
     assert "react_citations" not in fresh["path_state"]
     assert "citations" not in fresh["path_state"]["final_response"]
+
+
+@pytest.mark.parametrize(
+    ("written", "expected"),
+    [
+        (
+            "336 rentals were late: over 5 days, per rental-policy.md.",
+            "336 rentals were late: over 5 days, per rental-policy.md.",
+        ),
+        ("336.", "336.\n\nThis answer also uses: rental-policy.md."),
+    ],
+)
+def test_a_synthesized_answer_names_the_document_it_uses(
+    monkeypatch: pytest.MonkeyPatch, written: str, expected: str
+) -> None:
+    from auto_ontology.retrieval.evidence import Citations, Reference
+    from auto_ontology.retrieval.text_to_sql.react.context import DocumentPassage
+
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_ANSWER_SYNTHESIS", "true")
+    submission = Submission(
+        "SELECT count(*) FROM rental",
+        "draft",
+        "",
+        QueryResponse(result=['[{"count": 336}]'], sliced=False),
+    )
+    seen = {}
+
+    def episode(_llm: object, ctx: object, *a: object, **k: object) -> EpisodeResult:
+        ctx.document_passages["d1"] = DocumentPassage(
+            Reference("document", "k1", "0", "h"),
+            "rental-policy.md, section Late",
+            "Late after 5 days.",
+        )
+        ctx.citations = Citations(("d1",), ("d1",), (), (), ())
+        return _episode(submission, "submitted")
+
+    def synthesize(*_a: object, documents: list, **_k: object) -> str:
+        seen["documents"] = documents
+        return written
+
+    monkeypatch.setattr(agent_module, "run_episode", episode)
+    monkeypatch.setattr(agent_module, "synthesize_answer", synthesize)
+
+    result = agent_module.ReactSQLAgent().execute(_state())
+
+    assert seen["documents"] == [
+        ("rental-policy.md, section Late", "Late after 5 days.")
+    ]
+    assert result["path_state"]["sql_generation_result"].response == expected

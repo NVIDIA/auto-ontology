@@ -160,7 +160,7 @@ Add a pair to `$columns` whenever such a write starts naming a new Prisma column
 Runs after auto-ontology.waitForDeps, so Postgres is reachable.
 */}}
 {{- define "auto-ontology.waitForFrontendColumns" -}}
-{{- $columns := list "messages.target_db" "conversation_analytics.target_db" -}}
+{{- $columns := list "messages.target_db" "messages.document_citations" "conversation_analytics.target_db" -}}
 {{- $pairs := list -}}
 {{- range $columns -}}
 {{- $parts := splitList "." . -}}
