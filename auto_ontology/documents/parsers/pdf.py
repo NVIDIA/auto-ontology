@@ -37,12 +37,12 @@ from auto_ontology.documents.model import (
 )
 from auto_ontology.documents.parsers.nemotron_parse import (
     MAX_IMAGE_SIZE,
+    PARSER_NAME,
     NoAnswerError,
     ParseClient,
     fit_image,
     is_blank,
     parse_model,
-    parser_name,
     to_elements,
 )
 from auto_ontology.documents.parsers.pdf_file import open_pdf
@@ -70,7 +70,7 @@ class PdfParser:
 
     def parse(self, path: Path) -> ParsedDocument:
         elements: list[Element] = []
-        parser, parser_version = parser_name(), parse_model()
+        parser, parser_version = PARSER_NAME, parse_model()
         with ParseClient() as client, open_pdf(path) as document:
             page_count = len(document)
             if page_count > limits.MAX_PDF_PAGES:

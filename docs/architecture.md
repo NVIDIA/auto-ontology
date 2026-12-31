@@ -384,7 +384,7 @@ its text, split into chunks, and their embeddings are kept.
   A single page on which the model finds nothing also gets its stored text, if it
   has any.
   The document's `parser` says how it was read: `docling` (docx, pptx, html),
-  `text` (txt, md), `json`, and for a pdf `nemotron-parse`, `vision-model`, or
+  `text` (txt, md), `json`, and for a pdf `nemotron-parse` or
   `pdf-stored-text` when any page came from the stored text.
 - **Replacing:** `replace=true` uploads a new version. The current one stays
   searchable until the new one is ready, and text that did not change keeps its
@@ -412,12 +412,10 @@ The `PARSE` model reads pdf pages and the pictures inside docx and pptx files.
   includes a shared `sk-` key when `DEFAULT_MODELS_ENDPOINT` is another
   provider's: that key is not sent to NVIDIA. Set `PARSE_API_KEY` or your own
   `PARSE_ENDPOINT`.
-- **Your own server:** set `PARSE_ENDPOINT` to its OpenAI-compatible base URL,
+- **Your own server:** it must serve Nemotron Parse, since no other model is
+  supported. Set `PARSE_ENDPOINT` to its OpenAI-compatible base URL,
   such as `https://parse.internal:8000/v1`, and `PARSE_MODEL` to the model's name
   there. An endpoint that ends in `/parse` is taken for NVIDIA's hosted API.
-- **Another model:** a `PARSE_MODEL` without `parse` in its name is taken for a
-  general model that reads images, and is asked for markdown. It needs an
-  OpenAI-compatible endpoint, and can change or leave out a word.
 
 Restart the backend and the ingestion service after a change. Files that were
 already read stay as they are until you upload them again with `replace=true`.
