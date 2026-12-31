@@ -8,14 +8,16 @@ import contextlib
 import logging
 import os
 import random
+import re
 import threading
 import time
 import weakref
-from typing import Iterator, Type, TypeVar
+from typing import Any, Callable, Iterator, Type, TypeVar
 
 import requests as _requests
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
+from langchain_core.runnables import RunnableBinding
 from pydantic import BaseModel, ConfigDict, ValidationError, model_validator
 
 from auto_ontology.utils.model_config import resolve
@@ -528,27 +530,130 @@ def _is_hosted_chat_nvidia(llm: object) -> bool:
     return False
 
 
-def _structured_thinking_kwargs(llm: BaseChatModel, *, hosted: bool) -> dict:
-    """Pass the thinking switch only to structured calls that opt into it."""
-    setting = os.getenv("STRUCTURED_ENABLE_THINKING", "auto").strip().lower()
-    if setting not in {"auto", "on", "off"}:
-        raise ValueError("STRUCTURED_ENABLE_THINKING must be auto, on or off")
-    if _is_claude(llm) or (setting == "auto" and not hosted):
-        return {}
+class _ThinkingSupport:
+    """Only the first structured request for an endpoint needs to probe."""
 
-    options = {"enable_thinking": setting == "on"}
-    if not hosted:
-        from langchain_openai import ChatOpenAI
+    def __init__(self) -> None:
+        self.supported: bool | None = None
+        self.lock = threading.Lock()
 
-        client = getattr(llm, "bound", llm)
-        if isinstance(client, ChatOpenAI):
-            body = dict(client.extra_body or {})
-            body["chat_template_kwargs"] = {
-                **(body.get("chat_template_kwargs") or {}),
-                **options,
-            }
-            return {"extra_body": body}
-    return {"chat_template_kwargs": options}
+
+_THINKING_SUPPORT: dict[tuple[str, str], _ThinkingSupport] = {}
+_THINKING_LOCK = threading.Lock()
+
+
+def _rejects_thinking(exc: Exception) -> bool:
+    """Only a rejection of this extension may change later requests."""
+    response = getattr(exc, "response", None)
+    status = getattr(exc, "status_code", None) or getattr(response, "status_code", None)
+    # ChatNVIDIA renders the HTTP status into a plain Exception.
+    if status is None and (match := re.match(r"^\[(400|422)\]", str(exc))):
+        status = int(match[1])
+    if status not in (400, 422):
+        return False
+    message = str(getattr(exc, "body", None) or getattr(response, "text", None) or exc)
+    # Validation errors can echo the entire request under 'input'. An unrelated
+    # parameter must not disable the switch for every caller of this model.
+    message = re.split(r"""["']input["']\s*:""", message, maxsplit=1)[0]
+    if not re.search(r"\b(chat_template_kwargs|enable_thinking)\b", message, re.I):
+        return False
+    return bool(
+        re.search(
+            r"unknown|unrecognized|unsupported|unexpected|extra_forbidden|not (?:allowed|permitted|supported)",
+            message,
+            re.I,
+        )
+    )
+
+
+def _with_thinking_off(
+    endpoint: str, model: str, body: dict, send: Callable[[dict], Any]
+) -> Any:
+    """Try the real request with thinking off. Never replace an explicit choice."""
+    template = body.get("chat_template_kwargs", {})
+    if (
+        not isinstance(template, dict)
+        or "enable_thinking" in template
+        or "thinking" in template
+        or "thinking" in body
+    ):
+        return send(body)
+    key = (endpoint.rstrip("/"), model)
+    with _THINKING_LOCK:
+        if key not in _THINKING_SUPPORT:
+            _THINKING_SUPPORT[key] = _ThinkingSupport()
+        support = _THINKING_SUPPORT[key]
+
+    def attempt() -> Any:
+        try:
+            answer = send(
+                {
+                    **body,
+                    "chat_template_kwargs": {**template, "enable_thinking": False},
+                }
+            )
+        except Exception as exc:
+            if not _rejects_thinking(exc):
+                raise
+            support.supported = False
+            return send(body)
+        if support.supported is None:
+            support.supported = True
+        return answer
+
+    if support.supported is None:
+        with support.lock:
+            if support.supported is None:
+                return attempt()
+    return attempt() if support.supported else send(body)
+
+
+def _structured_nvidia(llm: BaseChatModel) -> BaseChatModel:
+    """Retry the same NVIDIA payload before the SDK tries a different format."""
+    from langchain_nvidia_ai_endpoints import ChatNVIDIA
+
+    if isinstance(llm, RunnableBinding):
+        return llm.model_copy(update={"bound": _structured_nvidia(llm.bound)})
+    if not isinstance(llm, ChatNVIDIA) or _is_claude(llm):
+        return llm
+    transport = llm._client
+
+    def get_req(payload: dict, **kwargs: Any) -> Any:
+        return _with_thinking_off(
+            transport.base_url,
+            payload["model"],
+            payload,
+            lambda body: transport.get_req(payload=body, **kwargs),
+        )
+
+    # The SDK catches every exception inside with_structured_output. Scope the
+    # transport hook to this invocation so other uses of the client are untouched.
+    structured = llm.model_copy()
+    structured._client = transport.model_copy(update={"get_req": get_req})
+    return structured
+
+
+def _invoke_structured_once(
+    llm: BaseChatModel, messages: list[BaseMessage], schema: Type[T]
+) -> T | None:
+    from langchain_openai import ChatOpenAI
+
+    if _is_hosted_chat_nvidia(llm):
+        return _invoke_guided_json(llm, messages, schema)
+    runnable = llm.with_structured_output(schema, **_structured_output_kwargs(llm))
+    # with_structured_output is delegated to the underlying model. Forward
+    # any call options that were bound on the wrapper.
+    options = dict(llm.kwargs) if isinstance(llm, RunnableBinding) else {}
+    client = llm.bound if isinstance(llm, RunnableBinding) else llm
+    if isinstance(client, ChatOpenAI) and not _is_claude(client):
+        body = {**(client.extra_body or {}), **(options.pop("extra_body", None) or {})}
+        return _with_thinking_off(
+            str(client.root_client.base_url),
+            options.get("model", client.model_name),
+            body,
+            lambda body: runnable.invoke(messages, **options, extra_body=body),
+        )
+    return runnable.invoke(messages, **options)
 
 
 def _response_text(response: object) -> str:
@@ -563,7 +668,7 @@ def _response_text(response: object) -> str:
 
 
 def _invoke_guided_json(
-    llm: BaseChatModel, messages: list[BaseMessage], schema: Type[T], **kwargs: object
+    llm: BaseChatModel, messages: list[BaseMessage], schema: Type[T]
 ) -> T | None:
     """Structured call for ``ChatNVIDIA`` with ``guided_json`` at the payload top level.
 
@@ -584,9 +689,7 @@ def _invoke_guided_json(
     budget and the request timeout reasoning before it writes any JSON, which
     comes back as empty content or a timeout.
     """
-    response = llm.bind(guided_json=schema.model_json_schema(), **kwargs).invoke(
-        messages
-    )
+    response = llm.bind(guided_json=schema.model_json_schema()).invoke(messages)
     text = _response_text(response).strip()
     if text.startswith("```"):
         text = text.split("\n", 1)[1] if "\n" in text else ""
@@ -667,20 +770,13 @@ def safe_invoke_with_structured_output(
     """LLM structured call with retry."""
     current_messages = _ensure_non_system_message(messages.copy())
     schema_name = getattr(schema, "__name__", str(schema))
-    structured_kwargs = _structured_output_kwargs(llm)
-    guided_json = _is_hosted_chat_nvidia(llm)
-    thinking = _structured_thinking_kwargs(llm, hosted=guided_json)
+    llm = _structured_nvidia(llm)
 
     for attempt in range(RETRY_MAX_ATTEMPTS):
         try:
             ordered = _system_messages_first(llm, current_messages)
-            if guided_json:
-                with _inflight_guard():
-                    result = _invoke_guided_json(llm, ordered, schema, **thinking)
-            else:
-                model_llm = llm.with_structured_output(schema, **structured_kwargs)
-                with _inflight_guard():
-                    result = model_llm.invoke(ordered, **thinking)
+            with _inflight_guard():
+                result = _invoke_structured_once(llm, ordered, schema)
         except _requests.exceptions.ReadTimeout:
             logger.error(
                 "LLM invoke timed out after %ds on attempt %d/%d for %s",

@@ -362,13 +362,13 @@ that support structured output, and keep the embedding model the same for
 ingestion and queries. [`.env.example`](./.env.example) documents every
 variable.
 
-For structured calls such as generating column descriptions,
-`STRUCTURED_ENABLE_THINKING=auto` (the default) disables thinking on the
-hosted NVIDIA API and leaves other endpoints to their defaults. If your
-self-hosted hybrid model spends its token budget before producing JSON, set
-`STRUCTURED_ENABLE_THINKING=off`. Use `on` to request thinking explicitly.
-Both overrides require a server that accepts `chat_template_kwargs.enable_thinking`.
-Claude models skip this switch.
+For structured calls such as generating column descriptions, Auto Ontology
+asks NVIDIA and OpenAI-compatible endpoints to disable thinking via
+`chat_template_kwargs.enable_thinking=false`. Claude and explicit client
+settings are left alone. If an endpoint rejects the field with HTTP 400 or
+422, the same request is retried once without it. The process remembers that
+choice for the endpoint and model. A server that silently ignores the field
+can still spend tokens on reasoning.
 
 ### Predictions
 
