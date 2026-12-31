@@ -301,6 +301,7 @@ def conversation(ctx: ToolContext, query: str) -> str:
             bounds=bounds,
         )
     ctx.conversation_retrieved = True
+    ctx.conversation_searches += 1
     limited = ""
     if ctx.recorded_cutoff is not None:
         hits, limited = _within_cutoff(hits, ctx.recorded_cutoff, anchors, bounds)

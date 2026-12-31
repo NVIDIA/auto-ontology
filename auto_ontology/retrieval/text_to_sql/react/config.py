@@ -58,6 +58,7 @@ def max_sql_runs() -> int:
 _OBSERVATION_CAP = "TEXT_TO_SQL_REACT_MAX_OBSERVATION_CHARS"
 _CONVERSATION_CAP = "TEXT_TO_SQL_REACT_MAX_CONVERSATION_OBSERVATION_CHARS"
 _DOCUMENT_CAP = "TEXT_TO_SQL_REACT_MAX_DOCUMENT_OBSERVATION_CHARS"
+_WHOLE_NOTES_CAP = "TEXT_TO_SQL_REACT_MAX_WHOLE_NOTES_CHARS"
 
 
 def max_observation_chars() -> int:
@@ -114,6 +115,35 @@ def max_document_observation_chars() -> int:
     else:
         ceiling = 24000
     return max(ceiling, MIN_DOCUMENT_OBSERVATION_CHARS)
+
+
+def max_whole_notes_chars() -> int:
+    """Ceiling on the session notes read without dates.
+
+    A long transcript's detailed notes run well past the conversation
+    ceiling, which would then only ever show the coarser level above them,
+    where a topic raised a few times in a session is gone. A summary needs
+    every topic. A caller that set either observation ceiling meant it, as
+    :func:`max_conversation_observation_chars` honours, so that still decides.
+    """
+    if os.environ.get(_WHOLE_NOTES_CAP, "").strip():
+        return _int_env(_WHOLE_NOTES_CAP, 150_000)
+    if (
+        os.environ.get(_CONVERSATION_CAP, "").strip()
+        or os.environ.get(_OBSERVATION_CAP, "").strip()
+    ):
+        return max_conversation_observation_chars()
+    return 150_000
+
+
+def max_standing_requests_chars() -> int:
+    """Ceiling on the standing requests added to every system prompt.
+
+    A transcript holds a handful of them, a sentence each; the room is for
+    several transcripts, and the cap keeps one with hundreds from crowding
+    the prompt every question pays for.
+    """
+    return _int_env("TEXT_TO_SQL_REACT_MAX_STANDING_REQUESTS_CHARS", 4000)
 
 
 def max_result_rows() -> int:

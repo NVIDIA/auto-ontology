@@ -126,6 +126,23 @@ export const auth = betterAuth({
 				};
 			}
 
+			if (ctx.path === '/sso/register') {
+				// @better-auth/sso mounts this with only `sessionMiddleware` — any
+				// signed-in user, viewer included, can otherwise register an OIDC
+				// provider of their own choosing (see access.json: `sso: manage` is
+				// admin-only, but nothing short of this hook enforces it on the
+				// plugin's native route).
+				const session = await getAuthoritativeSessionFromCtx(ctx);
+				if (!session) throw new APIError('UNAUTHORIZED');
+				const sessionRoles = session.user.role?.split(',') ?? [];
+				if (!sessionRoles.includes(Role.Admin)) {
+					throw new APIError('FORBIDDEN', {
+						message: 'Registering an SSO provider requires the admin role.',
+					});
+				}
+				return;
+			}
+
 			const body = ctx.body;
 			if (!isPlainObject(body)) return;
 
