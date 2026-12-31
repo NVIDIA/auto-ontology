@@ -9,7 +9,11 @@ import type { Database } from '../../types/datasources';
 import type { Owner } from '../../types/owners';
 
 export const connectorKey = (database: Database): string =>
-	isConnectionType(database.dialect) ? database.dialect : '';
+	isConnectionType(database.connector_type)
+		? database.connector_type
+		: isConnectionType(database.dialect)
+			? database.dialect
+			: '';
 
 export const connectorLabel = (key: string): string =>
 	isConnectionType(key) ? connectionDisplayName[key] : 'Other';

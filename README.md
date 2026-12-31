@@ -149,7 +149,7 @@ flowchart LR
     ing["Ingestion and semantic compilation (FastAPI, port 3002)"]
     pg[("Postgres + pgvector: app data, catalog, ontology, embeddings")]
   end
-  src[("Source databases: 13 connectors")]
+  src[("Source databases")]
   models["Model endpoints: NVIDIA NIM or OpenAI-compatible (reasoning, non-reasoning, embed, rerank)"]
   vault["Vault (optional): connection credentials"]
   kumo["KumoRFM (optional): predictions"]
@@ -324,6 +324,7 @@ skill for the full workflow.
 Auto Ontology supports these data sources:
 
 - PostgreSQL
+- [Hologres 4.0+](./docs/connections.md#hologres)
 - MySQL
 - Oracle
 - Databricks

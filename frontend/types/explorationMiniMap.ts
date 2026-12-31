@@ -4,10 +4,10 @@
 
 import type { NodeType } from '@/components/explorationPage/graph/nodeTypeColors';
 
-/** `kind` is what a Data-layer node is (table, view, materialized view); Terms have none. */
+/** `kind` is what a Data-layer node is (table, dynamic table, view, materialized view); Terms have none. */
 export type Neighbour = { id: string; name: string; kind?: NodeType };
 
-export type DataKind = Extract<NodeType, 'table' | 'view' | 'materializedView'>;
+export type DataKind = Extract<NodeType, 'table' | 'view' | 'materializedView' | 'dynamicTable'>;
 
 /** Which Exploration layer a mini-map opens on: Terms as discs, or the Data layer's tables as squares. */
 export type MiniMapLayer = 'semantic' | 'data';

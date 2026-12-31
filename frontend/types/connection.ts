@@ -36,6 +36,20 @@ export type PostgresConnectionParams = {
 	schemas?: string[];
 };
 
+export type HologresConnectionParams = {
+	type: ConnectionType.HOLOGRES;
+	sslmode?: 'require' | 'verify-ca' | 'verify-full';
+	host: string;
+	port: string;
+	user: string;
+	password: string;
+	database: string;
+	schema?: string;
+	schemas?: string[];
+	include_query_history?: boolean;
+	include_foreign_tables?: boolean;
+};
+
 export type RedshiftConnectionParams = {
 	type: ConnectionType.REDSHIFT;
 	host: string;
@@ -186,6 +200,7 @@ export type TableFilterParams = {
 export type ConnectionParams = (
 	| DatabricksConnectionParams
 	| PostgresConnectionParams
+	| HologresConnectionParams
 	| RedshiftConnectionParams
 	| MySqlConnectionParams
 	| OracleConnectionParams

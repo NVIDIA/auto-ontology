@@ -12,5 +12,6 @@ export const catalogNodeInfo: Record<DataModels | TableType, { icon: IconName; t
 	[DataModels.TABLE]: { icon: IconName.Table, title: 'base table' },
 	[DataModels.VIEW]: { icon: IconName.View, title: 'view' },
 	[DataModels.MATERIALIZED_VIEW]: { icon: IconName.MaterializedView, title: 'materialized view' },
+	[DataModels.DYNAMIC_TABLE]: { icon: IconName.Table, title: 'Dynamic Table' },
 	[DataModels.COLUMN]: { icon: IconName.Column, title: 'column' },
 };

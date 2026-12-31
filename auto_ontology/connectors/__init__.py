@@ -12,6 +12,7 @@ from auto_ontology.connectors.databricks import DatabricksDatabase
 from auto_ontology.connectors.duckdb import DuckDBDatabase
 from auto_ontology.connectors.fabric import FabricDatabase
 from auto_ontology.connectors.heavydb import HeavyDBDatabase
+from auto_ontology.connectors.hologres import HologresDatabase
 from auto_ontology.connectors.kyuubi import KyuubiDatabase
 from auto_ontology.connectors.mysql import MySQLDatabase
 from auto_ontology.connectors.oracle import OracleDatabase
@@ -35,6 +36,7 @@ __all__ = [
     "DuckDBDatabase",
     "FabricDatabase",
     "HeavyDBDatabase",
+    "HologresDatabase",
     "KyuubiDatabase",
     "MySQLDatabase",
     "OracleDatabase",

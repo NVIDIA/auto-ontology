@@ -31,6 +31,7 @@ const SCHEMA_STEP = 'Select Schemas';
  */
 const SCHEMA_SELECTION_TYPES: ReadonlySet<ConnectionType> = new Set([
 	ConnectionType.DATABRICKS,
+	ConnectionType.HOLOGRES,
 	ConnectionType.POSTGRESQL,
 	ConnectionType.REDSHIFT,
 	ConnectionType.SNOWFLAKE,
@@ -173,6 +174,11 @@ export const ConnectionModal = ({
 			(field) =>
 				field.secret !== true &&
 				!KEEPS_STORED_CREDENTIAL.has(field.key) &&
+				!(
+					connection.connection.type === ConnectionType.HOLOGRES &&
+					(field.key === 'include_query_history' ||
+						field.key === 'include_foreign_tables')
+				) &&
 				effectiveSetting(
 					connection.connection.type,
 					field.key,

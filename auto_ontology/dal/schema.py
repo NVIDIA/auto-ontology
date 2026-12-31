@@ -189,6 +189,7 @@ catalog_database = Table(
     # name is the lookup key -- there is no separate reference field).
     Column("connection", JSONB, nullable=True),
     Column("dialect", Text, nullable=True),
+    Column("connector_type", Text, nullable=True),
     # A database and a schema each carry a curated description, as tables and
     # columns do. Without them `patch_catalog_node` silently dropped the write
     # and still answered 200, so the UI reported success and the text was gone

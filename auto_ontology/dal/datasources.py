@@ -110,6 +110,7 @@ def fetch_databases(zone_ids: list[str] | None = None) -> list[dict[str, Any]]:
             s.catalog_database.c.name,
             s.catalog_database.c.owner_id,
             s.catalog_database.c.dialect,
+            s.catalog_database.c.connector_type,
             s.catalog_database.c.created,
             s.catalog_database.c.pulled,
             func.count(s.catalog_schema.c.id).label("schema_count"),
@@ -125,6 +126,7 @@ def fetch_databases(zone_ids: list[str] | None = None) -> list[dict[str, Any]]:
             s.catalog_database.c.name,
             s.catalog_database.c.owner_id,
             s.catalog_database.c.dialect,
+            s.catalog_database.c.connector_type,
             s.catalog_database.c.created,
             s.catalog_database.c.pulled,
         )
@@ -147,6 +149,7 @@ def fetch_databases(zone_ids: list[str] | None = None) -> list[dict[str, Any]]:
             "description": None,
             "owner_id": r["owner_id"],
             "dialect": r["dialect"],
+            **({"connector_type": r["connector_type"]} if r["connector_type"] else {}),
             "created": r["created"],
             "pulled": r["pulled"],
             "num_of_schemas": int(r["schema_count"]),

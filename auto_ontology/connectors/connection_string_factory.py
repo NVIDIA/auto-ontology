@@ -18,6 +18,8 @@ from typing import Any, Mapping
 from urllib.parse import quote
 
 DEFAULT_POSTGRES_PORT = "5432"
+DEFAULT_HOLOGRES_PORT = "80"
+DEFAULT_HOLOGRES_SSLMODE = "require"
 DEFAULT_REDSHIFT_PORT = "5439"
 DEFAULT_REDSHIFT_SSL_MODE = "require"
 DEFAULT_MYSQL_PORT = "3306"
@@ -28,6 +30,19 @@ DEFAULT_TRINO_PORT = "8080"
 DEFAULT_CLICKHOUSE_PORT = "8123"
 DEFAULT_FABRIC_PORT = "1433"
 DEFAULT_HEAVYDB_PROTOCOL = "binary"
+
+
+def hologres_sslmode(value: object) -> str:
+    """Require TLS even for private endpoints without a matching DNS name."""
+    if value is None:
+        return DEFAULT_HOLOGRES_SSLMODE
+    if not isinstance(value, str) or value not in (
+        "require",
+        "verify-ca",
+        "verify-full",
+    ):
+        raise ValueError("Hologres sslmode must be require, verify-ca or verify-full")
+    return value
 
 
 def _require(connection: Mapping[str, Any], key: str) -> str:
@@ -136,6 +151,38 @@ def _encode_private_key(pem: str) -> str:
 def build_connection_string(connection: Mapping[str, Any]) -> str:
     """Return a connector connection string for a structured *connection*."""
     conn_type = str(connection.get("type") or "").strip().lower()
+
+    if conn_type == "hologres":
+        host = _require(connection, "host")
+        if not re.fullmatch(r"[a-zA-Z0-9._-]+", host):
+            raise ValueError("Invalid Hologres hostname")
+        raw = connection.get("port")
+        port = DEFAULT_HOLOGRES_PORT if raw is None or raw == "" else str(raw).strip()
+        if not re.fullmatch(r"[0-9]{1,5}", port) or not 1 <= int(port) <= 65535:
+            raise ValueError("Hologres port must be between 1 and 65535")
+        user = _enc(_require(connection, "user"))
+        password = _enc(_require(connection, "password"))
+        database = _enc(_require(connection, "database"))
+        flags = []
+        for key, default in (
+            ("include_query_history", True),
+            ("include_foreign_tables", False),
+        ):
+            value = str(connection.get(key, default)).lower()
+            if value not in {"true", "false"}:
+                raise ValueError(f"{key} must be true or false")
+            flags.append(f"{key}={value}")
+        flags.append("sslmode=" + hologres_sslmode(connection.get("sslmode")))
+        schemas = connection.get("schemas")
+        if schemas is not None and (
+            not isinstance(schemas, list)
+            or not schemas
+            or not all(isinstance(item, str) and item.strip() for item in schemas)
+        ):
+            raise ValueError("Supply a non-empty Hologres schema list or omit schemas")
+        return f"hologres://{user}:{password}@{host}:{port}/{database}?" + "&".join(
+            flags
+        )
 
     if conn_type in ("postgresql", "postgres"):
         host = _require(connection, "host").rstrip("/")

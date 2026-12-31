@@ -12,6 +12,7 @@ import { pqlAnalyses } from '@/api/pqlAnalyses';
 import { sqlAttributesApi } from '@/api/sqlAttributes';
 import { tagsApi } from '@/api/tags';
 import { termsApi } from '@/api/terms';
+import { isViewTableType } from '@/common/globalSearchMeta';
 import { IconName } from '@/common/icons';
 import { Tag } from '@/common/Tag';
 import { catalogNodeInfo } from '@/components/dataPage/catalog-node-utils';
@@ -424,7 +425,7 @@ export const TableBody = ({ item }: { item: GlobalSearchItem }) => {
 			<OwnerCard
 				loading={table.isLoading || owners.isLoading}
 				title={
-					item.table_type != null && item.table_type !== 'base table'
+					isViewTableType(detail?.table_type ?? item.table_type)
 						? 'View Owner'
 						: 'Table Owner'
 				}

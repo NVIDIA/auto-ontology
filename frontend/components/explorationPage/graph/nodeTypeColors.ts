@@ -2,13 +2,14 @@
 // All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { TableType } from '@/enums/datasources';
+import { TableType } from '../../../enums/datasources';
 
 export type NodeType =
 	| 'term'
 	| 'table'
 	| 'view'
 	| 'materializedView'
+	| 'dynamicTable'
 	| 'schema'
 	| 'column'
 	| 'columnAttribute'
@@ -42,6 +43,7 @@ export const NODE_TYPE_ACCENT_COLOR: Record<NodeType, string> = {
 	table: TABLE_OBJECT_ICON_COLOR,
 	view: VIEW_OBJECT_ICON_COLOR,
 	materializedView: MATERIALIZED_VIEW_OBJECT_ICON_COLOR,
+	dynamicTable: '#0d9488',
 	schema: SCHEMA_OBJECT_ICON_COLOR,
 	column: COLUMN_OBJECT_ICON_COLOR,
 	columnAttribute: COLUMN_ATTRIBUTE_OBJECT_ICON_COLOR,
@@ -59,6 +61,7 @@ export const NODE_TYPE_ACCENT_COLOR_DARK: Record<NodeType, string> = {
 	table: '#f4aa90', // AO obj-table
 	view: '#70c1d7', // System Tag "View" (dark)
 	materializedView: '#2da9d7', // Figma Exploration nodes: Materialized View
+	dynamicTable: '#0d9488',
 	schema: '#90dec4', // AO obj-schema
 	column: '#e34ba0', // AO obj-column
 	columnAttribute: '#5d8fb3', // AO obj-visualization
@@ -76,6 +79,7 @@ export const NODE_TYPE_TAG_TEXT_COLOR: Record<NodeType, string> = {
 	table: '#b94714',
 	view: '#377750',
 	materializedView: '#2da9d7',
+	dynamicTable: '#0d9488',
 	schema: '#287b49',
 	column: '#b62171',
 	columnAttribute: '#4361ae',
@@ -90,6 +94,7 @@ export const NODE_TYPE_TAG_TEXT_COLOR_DARK: Record<NodeType, string> = {
 	table: '#f4aa90',
 	view: '#70c1d7',
 	materializedView: '#2da9d7',
+	dynamicTable: '#0d9488',
 	schema: '#90dec4',
 	column: '#ea77b7',
 	columnAttribute: '#7ca5c2',
@@ -100,12 +105,14 @@ export const NODE_TYPE_TAG_TEXT_COLOR_DARK: Record<NodeType, string> = {
 
 /** The Exploration kind of a Data-layer node. */
 export const dataNodeKind = (tableType: TableType): NodeType =>
-	tableType === TableType.VIEW
-		? 'view'
-		: tableType === TableType.MATERIALIZED_VIEW
-			? 'materializedView'
-			: 'table';
+	tableType === TableType.DYNAMIC_TABLE
+		? 'dynamicTable'
+		: tableType === TableType.VIEW
+			? 'view'
+			: tableType === TableType.MATERIALIZED_VIEW
+				? 'materializedView'
+				: 'table';
 
 /** Data objects are drawn as rounded squares; everything else is a circle. */
 export const isSquareKind = (kind: NodeType): boolean =>
-	kind === 'table' || kind === 'view' || kind === 'materializedView';
+	kind === 'dynamicTable' || kind === 'table' || kind === 'view' || kind === 'materializedView';

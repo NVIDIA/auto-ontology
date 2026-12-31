@@ -14,6 +14,7 @@ import {
 	SEARCH_TYPE_TAG_CLASS,
 	searchObjectTypeFromHit,
 } from '@/common/globalSearchMeta';
+import { TableType } from '@/enums/datasources';
 import { HeaderIcon } from '@/common/HeaderIcon';
 import { Hint } from '@/common/Hint';
 import { OwnerAvatar } from '@/common/OwnerLabel';
@@ -355,7 +356,10 @@ export const GlobalSearchResults = ({
 				const crumbs = isAttributeCard ? [] : item.breadcrumbs;
 				const href = hrefForGlobalSearchItem(item);
 				const typeIcon = SEARCH_TYPE_ICON[kind] ?? IconName.Table;
-				const typeLabel = SEARCH_TYPE_LABEL[kind] ?? kind;
+				const typeLabel =
+					item.table_type === TableType.DYNAMIC_TABLE
+						? 'Dynamic Table'
+						: (SEARCH_TYPE_LABEL[kind] ?? kind);
 				const hasDetail = item.synonyms != null && item.synonyms.length > 0;
 				// A matching description can help explain the hit even when another field matches.
 				const snippet =

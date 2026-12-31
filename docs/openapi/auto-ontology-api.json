@@ -11092,6 +11092,17 @@
         "additionalProperties": true,
         "description": "One catalog database. ``schemas`` is always empty — the tree is lazy.",
         "properties": {
+          "connector_type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Connector Type"
+          },
           "created": {
             "anyOf": [
               {

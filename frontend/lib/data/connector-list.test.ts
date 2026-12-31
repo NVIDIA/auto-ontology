@@ -4,7 +4,8 @@
 
 import { describe, expect, it } from 'vitest';
 import type { Database } from '../../types/datasources';
-import { connectorsToCsv, searchConnectors } from './connector-list';
+import { ConnectionType, connectionFieldsFor } from '../../enums/connection';
+import { connectorKey, connectorsToCsv, searchConnectors } from './connector-list';
 
 const db = (name: string, extra: Partial<Database> = {}): Database => ({
 	id: name,
@@ -41,5 +42,23 @@ describe('connectorsToCsv', () => {
 
 	it('neutralises spreadsheet formulas', () => {
 		expect(connectorsToCsv([db('=SUM(A1)')], [])).toContain(`"'=SUM(A1)"`);
+	});
+});
+
+describe('Hologres', () => {
+	it('separates engine identity from the Postgres dialect', () => {
+		const source = db('orders', { connector_type: 'hologres', dialect: 'postgres' });
+		expect(connectorKey(source)).toBe(ConnectionType.HOLOGRES);
+		expect(connectorsToCsv([source], [])).toContain('"Hologres"');
+		expect(connectorKey(db('pg', { dialect: 'postgresql' }))).toBe(ConnectionType.POSTGRESQL);
+	});
+	it('enables query history alone for a new Hologres source', () => {
+		const fields = connectionFieldsFor(ConnectionType.HOLOGRES);
+		expect(
+			fields.filter((f) => f.boolean && f.defaultValue === 'true').map((f) => f.key),
+		).toEqual(['include_query_history']);
+		expect(fields.find((f) => f.key === 'include_foreign_tables')?.boolean).toBe(true);
+		expect(fields.find((f) => f.key === 'password')?.secret).toBe(true);
+		expect(fields.find((f) => f.key === 'port')?.defaultValue).toBe('80');
 	});
 });

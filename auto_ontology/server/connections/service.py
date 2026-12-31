@@ -18,6 +18,8 @@ from auto_ontology.connectors.connection_string_factory import (
     DEFAULT_FABRIC_PORT,
     DEFAULT_HEAVYDB_PORT,
     DEFAULT_HEAVYDB_PROTOCOL,
+    DEFAULT_HOLOGRES_PORT,
+    DEFAULT_HOLOGRES_SSLMODE,
     DEFAULT_KYUUBI_PORT,
     DEFAULT_MYSQL_PORT,
     DEFAULT_ORACLE_PORT,
@@ -150,6 +152,7 @@ _NOT_DESTINATION = frozenset(
 _DEFAULT_PORTS = {
     "postgres": DEFAULT_POSTGRES_PORT,
     "postgresql": DEFAULT_POSTGRES_PORT,
+    "hologres": DEFAULT_HOLOGRES_PORT,
     "redshift": DEFAULT_REDSHIFT_PORT,
     "mysql": DEFAULT_MYSQL_PORT,
     "oracle": DEFAULT_ORACLE_PORT,
@@ -213,6 +216,8 @@ def _setting(source: Mapping[str, Any], key: str) -> str:
             return _DEFAULT_PORTS.get(conn_type, "")
         if key == "protocol" and conn_type == "heavydb":
             return DEFAULT_HEAVYDB_PROTOCOL
+        if key == "sslmode" and conn_type == "hologres":
+            return DEFAULT_HOLOGRES_SSLMODE
         # Redshift's form always sends it; a row stored without it connected
         # with this. Scoped to Redshift: Postgres's own default is "prefer".
         if key == "ssl_mode" and conn_type == "redshift":
@@ -244,6 +249,9 @@ def _changed_settings(
     keys = {str(key) for key in (*connection, *stored)}
     keys |= {"port", "protocol", *_SETTING_DEFAULTS}
     keys -= SECRET_FIELDS | _NOT_DESTINATION
+    if str(stored.get("type", "")).strip().lower() == "hologres":
+        # These flags only control ingestion. Keep TLS and identity checks intact.
+        keys -= {"include_query_history", "include_foreign_tables"}
     return sorted(
         key for key in keys if _setting(connection, key) != _setting(stored, key)
     )
@@ -316,6 +324,10 @@ def _with_stored_secrets(
     stored_type = str(stored.get("type") or "").strip().lower()
     keeps_token = stored_type in KEY_PAIR_TYPES and not pair_replaced
     reusable = SECRET_FIELDS if keeps_token else SECRET_FIELDS - {"session_token"}
+    if stored_type == "hologres":
+        for key in ("include_query_history", "include_foreign_tables", "sslmode"):
+            if key in stored:
+                merged.setdefault(key, stored[key])
     changed = _changed_destination(merged, stored)
     if changed:
         blank = sorted(
@@ -490,7 +502,10 @@ def test_connection(
     _validate_required_fields(connection)
 
     connection_string = build_connection_string(connection)
-    connector = create_connector(connection_string)
+    if requested_schema and str(connection.get("type", "")).lower() == "hologres":
+        connector = create_connector(connection_string, schemas=[requested_schema])
+    else:
+        connector = create_connector(connection_string)
     try:
         # ``get_schemas`` runs a real query, so it validates connectivity and
         # credentials just like ``ping`` while also returning the schema list.
@@ -515,7 +530,7 @@ def test_connection(
 def _validate_required_fields(connection: dict[str, Any]) -> None:
     """Reject invalid connection settings before testing or persisting."""
     conn_type = str(connection.get("type") or "").strip().lower()
-    if conn_type == "fabric":
+    if conn_type in {"fabric", "hologres"}:
         build_connection_string(connection)
     elif conn_type in KEY_PAIR_TYPES:
         # Saving does not go through ``test_connection``, so a record the
@@ -628,6 +643,8 @@ def update_connection(
         },
         stored,
     )
+    if str(updated.get("type", "")).lower() == "hologres":
+        from_connection(updated)
     _validate_required_fields(updated)
     _check_odbc_connects(updated)
 

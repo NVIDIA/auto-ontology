@@ -2,7 +2,7 @@
 // All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { TableType } from '@/enums/datasources';
+import { TableType } from '../../enums/datasources';
 
 const KNOWN_TABLE_TYPES = new Set<string>(Object.values(TableType));
 
