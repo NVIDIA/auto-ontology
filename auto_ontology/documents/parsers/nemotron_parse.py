@@ -33,6 +33,7 @@ import logging
 import random
 import re
 import threading
+import unicodedata
 from collections import deque
 from collections.abc import Iterable, Iterator
 from concurrent.futures import Future, ThreadPoolExecutor
@@ -45,6 +46,7 @@ from urllib.parse import urlsplit
 import httpx
 import numpy as np
 from PIL import Image, ImageDraw
+from scipy import ndimage
 
 from auto_ontology.documents.errors import ParseFailedError, ParserUnavailableError
 from auto_ontology.documents.model import Element, ElementKind, Locator
@@ -96,8 +98,19 @@ _MAX_TILT = 0.02
 # What counts as ink on the way of a cut. Where lines of text are so close that
 # the blur around their letters touches, only the second leaves a gap.
 _CUT_CONTRASTS = (_INK_CONTRAST, 64)
-# An unbroken vertical line this long, in pixels, is a table's rule, not text.
+# An unbroken straight line this long, in pixels, is a table's rule, not text.
 _RULE_PIXELS = 60
+
+# An answer with fewer letters than this share of those on the page has left out
+# part of it. On 58 scanned pages the six that had lost a large part were at 0.27
+# to 0.56, and most of the others at 0.8 to 1.1.
+_MIN_LETTERS_READ = 0.6
+# Below this many letters on the page the share says little.
+_MIN_LETTERS = 100
+# How far from the background a letter is, and its height in pixels. Lower
+# than this are dots and dashes, and higher are drawings.
+_LETTER_CONTRAST = 90
+_LETTER_HEIGHTS = (6, 80)
 
 
 class PageReaderDownError(ParseFailedError):
@@ -298,6 +311,58 @@ def _vertical_rules(ink: np.ndarray) -> np.ndarray:
     )
 
 
+def _share_read(regions: list[Region], content: str, image: Image.Image) -> float:
+    """About how much of the text on *image* is in its answer, 1 being all.
+
+    An estimate: letters that touch are told apart by their width only. 1 if
+    there is too little to compare.
+    """
+    text = _plain_text(regions)
+    # Each of these is drawn as several shapes, so the two cannot be compared.
+    wide = sum(unicodedata.east_asian_width(character) in "WF" for character in text)
+    read = _letters_read(regions)
+    if wide * 2 > read:
+        return 1.0
+    shown = _letters(image, _silent_pictures(content))
+    return read / shown if shown >= _MIN_LETTERS else 1.0
+
+
+def _plain_text(regions: list[Region]) -> str:
+    texts = (element.text for element in to_elements(regions, Locator()))
+    return _LATEX_COMMAND.sub("", " ".join(texts))
+
+
+def _letters_read(regions: list[Region]) -> int:
+    return sum(character.isalnum() for character in _plain_text(regions))
+
+
+def _letters(image: Image.Image, pictures: Iterable[Box] = ()) -> int:
+    """About how many letters and digits *image* shows outside *pictures*."""
+    grey = np.asarray(image.convert("L")).astype(np.int16)
+    ink = abs(grey - np.bincount(grey.ravel()).argmax()) > _LETTER_CONTRAST
+    ink &= ~(_vertical_rules(ink) | _vertical_rules(ink.T).T)
+    height, width = ink.shape
+    for x1, y1, x2, y2 in pictures:
+        ink[
+            int(y1 * height) : int(y2 * height) + 1,
+            int(x1 * width) : int(x2 * width) + 1,
+        ] = False
+    shapes = ndimage.find_objects(ndimage.label(ink, np.ones((3, 3)))[0])
+    if not shapes:
+        return 0
+    heights = np.array([rows.stop - rows.start for rows, _ in shapes])
+    widths = np.array([columns.stop - columns.start for _, columns in shapes])
+    least, most = _LETTER_HEIGHTS
+    sized = (heights >= least) & (heights < most)
+    single = sized & (widths * 0.4 <= heights)
+    if not single.any():
+        return 0
+    usual = np.median(heights[single])
+    # Letters that touch are one shape, as wide as all of them.
+    counts = np.maximum(1, np.rint(widths / (usual * 0.8)))
+    return int(counts[sized & (heights >= usual * 0.6)].sum())
+
+
 class ParseClient:
     """Reads images over a bounded number of concurrent requests.
 
@@ -375,23 +440,50 @@ class ParseClient:
     def read(self, image: Image.Image) -> list[Region]:
         """The regions of one image, already fitted by :func:`fit_image`.
 
-        The model can fall into a loop, on rows of dashes for one, and write
-        until it runs out of room. Such an image is read again in two halves. If
-        there is no place to cut it, or a half is cut off too, the whole image
-        gets one more try, since a loop does not happen every time. That makes
-        four requests at most, and then the image fails: part of it must not
-        pass for all of it.
+        An answer can stop short of the whole image in two ways. The model can
+        fall into a loop, on rows of dashes for one, and write until it runs out
+        of room; or it can leave out a table or a column and end as if it were
+        done. Either way the image is read again in two halves.
+
+        A cut-off answer is never used, since part of an image must not pass for
+        all of it. If there is no place to cut the image, or a half is cut off
+        too, the whole of it gets one more try, as a loop does not happen every
+        time, and then it fails. That makes four requests at most.
+
+        Whether text was left out is only an estimate, so that never fails an
+        image: the fuller of the two answers is used.
         """
         try:
-            return self._read_whole(image)
+            content = self._read_whole(image)
         except CutOffError:
             logger.warning("An answer was cut off; trying the image in two halves")
+        else:
+            regions = split_regions(content)
+            share = _share_read(regions, content, image)
+            if share >= _MIN_LETTERS_READ:
+                return regions
+            return self._fuller(image, regions, share)
         if halves := _halves(image):
             try:
                 return self._read_halves(halves)
             except CutOffError:
                 logger.warning("Half an image was cut off too; trying all of it again")
-        return self._read_whole(image)
+        return split_regions(self._read_whole(image))
+
+    def _fuller(
+        self, image: Image.Image, regions: list[Region], share: float
+    ) -> list[Region]:
+        """*regions*, or those of the two halves if they have more text."""
+        logger.warning(
+            "An answer has about %.0f%% of the text; trying the image in two halves",
+            share * 100,
+        )
+        try:
+            halves = self._read_halves(_halves(image))
+        except ParseFailedError as exc:
+            logger.warning("Kept the first answer: %s", exc)
+            return regions
+        return max(regions, halves, key=_letters_read)
 
     def _read_halves(
         self, halves: list[tuple[Image.Image, float, float]]
@@ -402,7 +494,7 @@ class ParseClient:
             # The model makes up text for an empty image.
             if is_blank(half):
                 continue
-            for region in self._read_whole(half):
+            for region in split_regions(self._read_whole(half)):
                 if region.box is not None:
                     x1, y1, x2, y2 = region.box
                     box = (x1, top + y1 * height, x2, top + y2 * height)
@@ -410,12 +502,13 @@ class ParseClient:
                 regions.append(region)
         return regions
 
-    def _read_whole(self, image: Image.Image) -> list[Region]:
+    def _read_whole(self, image: Image.Image) -> str:
+        """The model's answer for *image*, which it has finished."""
         buffer = io.BytesIO()
         image.save(buffer, format="PNG")
         return self._answer(self._request(buffer.getvalue()))
 
-    def _answer(self, body: Any) -> list[Region]:
+    def _answer(self, body: Any) -> str:
         try:
             if self._hosted:
                 content, finish = body["content"], body["finish_reason"]
@@ -431,7 +524,7 @@ class ParseClient:
             raise CutOffError("There is too much on it to read in one pass.")
         if not isinstance(content, str):
             raise ParseFailedError("The page reader returned no text.")
-        return split_regions(content)
+        return content
 
     def _request(self, png: bytes) -> Any:
         """The decoded answer, retrying what may pass on its own."""
@@ -532,6 +625,21 @@ _REGION = re.compile(
 _STRAY_TOKENS = re.compile(
     r"<[xy]_[\d.]+>|<class_[^>]+>|<tbc>|\\<\|unk\|\\>|\\unknown\b"
 )
+
+
+_LATEX_COMMAND = re.compile(r"\\[a-zA-Z]+")
+
+
+def _silent_pictures(content: str) -> list[Box]:
+    """Where the answer has a picture without any text: a photo, not lost text."""
+    boxes = []
+    for x1, y1, text, x2, y2, label in _REGION.findall(content):
+        if label == "Picture" and not text.strip():
+            try:
+                boxes.append((float(x1), float(y1), float(x2), float(y2)))
+            except ValueError:
+                continue
+    return boxes
 
 
 def split_regions(content: str) -> list[Region]:

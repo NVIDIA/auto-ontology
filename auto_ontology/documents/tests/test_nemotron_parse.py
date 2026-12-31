@@ -386,6 +386,87 @@ def test_a_half_the_reader_does_not_answer_for_is_not_covered_up() -> None:
     assert len(sent) == 2
 
 
+# --- answers that leave text out ---------------------------------------------
+
+
+def _text_page(rows: int = 20) -> Image.Image:
+    """A made-up page of 20 letters a row."""
+    image = Image.new("RGB", (800, rows * 40), "white")
+    draw = ImageDraw.Draw(image)
+    for row in range(rows):
+        for column in range(20):
+            x, y = 40 + column * 30, row * 40 + 10
+            draw.rectangle((x, y, x + 9, y + 15), outline="black", width=3)
+    return image
+
+
+def _said(letters: int) -> httpx.Response:
+    return _hosted(f"<x_0><y_0>{'a' * letters}<x_1><y_1><class_Text>")
+
+
+def test_letters_are_counted_without_rules_dashes_and_dots() -> None:
+    page = _text_page()
+    assert nemotron_parse._letters(page) == 400
+    draw = ImageDraw.Draw(page)
+    draw.line((20, 0, 20, 800), fill="black", width=3)
+    draw.line((0, 35, 800, 35), fill="black", width=3)
+    for x in range(650, 780, 20):
+        draw.rectangle((x, 60, x + 8, 62), fill="black")
+        draw.rectangle((x, 100, x + 2, 102), fill="black")
+    assert nemotron_parse._letters(page) == 400
+    assert nemotron_parse._letters(Image.new("RGB", (100, 100), "white")) == 0
+
+
+@pytest.mark.parametrize("letters", [240, 400])
+def test_a_page_with_most_of_its_text_takes_one_request(letters: int) -> None:
+    client, sent = _reader(_said(letters))
+    with client:
+        client.read(_text_page())
+    assert len(sent) == 1
+
+
+def test_a_page_that_lost_text_is_read_in_halves() -> None:
+    client, sent = _reader(_said(100), _said(200), _said(190))
+    with client:
+        regions = client.read(_text_page())
+    assert [len(region.text) for region in regions] == [200, 190]
+    assert len(sent) == 3
+
+
+@pytest.mark.parametrize(
+    ("halves", "requests"),
+    [
+        ([_said(40), _said(40)], 3),
+        ([_said(200), _hosted("a" * 900, "length")], 3),
+        ([httpx.Response(401)], 2),
+    ],
+    ids=["less text", "cut off", "refused"],
+)
+def test_the_first_answer_is_kept_if_the_halves_are_no_better(
+    halves: list[httpx.Response], requests: int
+) -> None:
+    client, sent = _reader(_said(100), *halves)
+    with client:
+        (region,) = client.read(_text_page())
+    assert len(region.text) == 100
+    assert len(sent) == requests
+
+
+def test_a_photo_does_not_count_as_lost_text() -> None:
+    photo = "<x_0><y_0><x_1><y_1><class_Picture>"
+    client, sent = _reader(_hosted(photo))
+    with client:
+        assert client.read(_text_page()) == []
+    assert len(sent) == 1
+
+
+def test_a_script_drawn_in_many_strokes_is_not_compared() -> None:
+    client, sent = _reader(_hosted("\u6771" * 50))
+    with client:
+        client.read(_text_page())
+    assert len(sent) == 1
+
+
 @pytest.mark.parametrize("body", [b"<html>", b"[]", b'{"content": "x"}'])
 def test_an_unknown_answer_is_a_failure(body: bytes) -> None:
     with (
