@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { splitBacktickFences } from '@/lib/markdownFences';
+import { splitCodeFences } from '@/lib/markdownFences';
 import {
 	CHART_COLORS,
 	CHART_TYPES,
@@ -269,7 +269,7 @@ export function parseKpiSpec(raw: string): KpiOnlySpec | null {
  */
 export function fenceBareSpecs(markdown: string): string {
 	if (!markdown.includes('{')) return markdown;
-	return Array.from(splitBacktickFences(markdown), (chunk) => {
+	return Array.from(splitCodeFences(markdown), (chunk) => {
 		if (chunk.kind === 'code') return chunk.text;
 		return chunk.text
 			.split('\n')

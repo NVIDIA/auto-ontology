@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import type { MarkdownChunk } from '@/types/markdown';
-import { splitBacktickFences } from './markdownFences';
+import { splitCodeFences } from './markdownFences';
 
 export enum MessageType {
 	TEXT = 'text',
@@ -110,7 +110,7 @@ const formatCode = (inner: string): ContentSegment => {
  */
 export const formatAndModifyContent = (input: string): ContentSegment[] => {
 	const formattedText = input.trimStart().replace(/\.+$/, '');
-	return Array.from(splitBacktickFences(formattedText)).flatMap<ContentSegment>((chunk) =>
+	return Array.from(splitCodeFences(formattedText)).flatMap<ContentSegment>((chunk) =>
 		chunk.kind === 'code' ? [formatCode(chunk.inner)] : formatTextChunk(chunk),
 	);
 };
@@ -183,7 +183,7 @@ export const firstMarkdownTable = (
 export const splitAtMarkdownTable = (input: string): { prose: string; table: string } | null => {
 	let start = -1;
 	let end = -1;
-	for (const chunk of splitBacktickFences(input)) {
+	for (const chunk of splitCodeFences(input)) {
 		if (chunk.kind === 'code') continue;
 
 		const lines = chunk.text.split('\n');
