@@ -90,6 +90,10 @@ _ERROR_ATTR = "embed_error"
 # Set when retrying cannot help: the request is wrong (bad key, unknown model,
 # wrong path), not the endpoint busy.
 _FATAL_ATTR = "embed_error_fatal"
+#: Set when the endpoint, key or model is wrong, so that only an administrator
+#: can fix it. Not every fatal error is one: a refused text is not.
+SETTINGS_ERROR_ATTR = "embed_error_settings"
+_SETTINGS_STATUSES = (401, 403, 404)
 
 
 @dataclass(frozen=True)
@@ -371,6 +375,9 @@ def _embed_frame(frame: "pd.DataFrame", params: EmbedParams) -> "pd.DataFrame":
     except Exception as exc:
         out.attrs[_ERROR_ATTR] = f"{type(exc).__name__}: {exc}"
         out.attrs[_FATAL_ATTR] = _is_fatal(exc)
+        out.attrs[SETTINGS_ERROR_ATTR] = (
+            isinstance(exc, APIStatusError) and exc.status_code in _SETTINGS_STATUSES
+        )
         return out
     for metadata, vector in zip(out["metadata"], vectors):
         if vector is not None:
