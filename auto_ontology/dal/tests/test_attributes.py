@@ -14,6 +14,8 @@ from __future__ import annotations
 
 import json
 import os
+import re
+from contextlib import closing
 from typing import Any
 import uuid
 
@@ -2039,6 +2041,93 @@ def test_documented_scales_survive_attribute_generation_and_scoped_retrieval(
         "Timeliness and delay risk use the same cutoffs in opposite directions." in text
     )
     assert vendor in text
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_water_tiers_from_the_persisted_description(
+    world: World, monkeypatch: pytest.MonkeyPatch, reverse: bool
+) -> None:
+    from auto_ontology.retrieval.text_to_sql.react import information, loop
+    from auto_ontology.retrieval.text_to_sql.tests.react_fakes import SQLiteConnector
+    from auto_ontology.semantic import attribute_descriptions
+
+    rule = (
+        "Turbidity in NTU. Clarity is High below 3, Medium from 3 through 6, Low at 7 or above. "
+        "Cloudiness is Low below 3, Medium from 3 through 6, High at 7 or above. "
+        "The measures run in opposite directions."
+    )
+    columns = ["turbidity", "station"]
+    if reverse:
+        columns.reverse()
+    world.table("water_samples")
+    term = world.term("Water")
+    for position, name in enumerate(columns, 1):
+        world.column(
+            "water_samples",
+            name,
+            position,
+            data_type="INT",
+            description=rule if name == "turbidity" else "Monitoring station code.",
+        )
+        attr = world.attribute(name, owner=f"water_samples.{name}")
+        _link(s.column_attribute__term, attribute_id=attr, term_id=term)
+    monkeypatch.setattr(
+        attribute_descriptions,
+        "describe_columns",
+        lambda *_a, **_kw: {
+            "turbidity": "Cloudiness is high at 7 or above.",
+            "station": "Station code.",
+        },
+    )
+    db = f"{world.prefix}-shopdb"
+    assert attribute_descriptions.describe_column_attributes(db) == 2
+    attr_id = world.attributes["turbidity"]
+    stored = store().query_read(
+        select(s.column_attribute.c.description).where(
+            s.column_attribute.c.id == attr_id
+        )
+    )
+    assert stored[0]["description"] == rule
+
+    reader = ToolContext(connectors=[], database_name=db)
+    other = ToolContext(connectors=[], database_name="other")
+    hits = [{"label": react_catalog.LABEL_COLUMN_ATTRIBUTE, "id": attr_id}]
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_MAX_INFORMATION_DESCRIPTION_CHARS", "200")
+    evidence = information.render_hits(reader, "water", hits)
+    assert rule in evidence
+    assert rule not in information.render_hits(other, "water", hits)
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_MAX_INFORMATION_DESCRIPTION_CHARS", "80")
+    assert rule[:79] + "…" in information.render_hits(reader, "water", hits)
+
+    # A deterministic reader takes both the bounds and labels from what it saw.
+    connector = SQLiteConnector(f"CREATE TABLE water_samples ({', '.join(columns)});")
+    connector.database_name = db
+    reader.connectors.append(connector)
+    reader.show_table("public", "water_samples")
+    with closing(connector._conn) as conn:
+        conn.executemany(
+            "INSERT INTO water_samples (turbidity) VALUES (?)",
+            [(v,) for v in (1, 2, 3, 3, 5, 6, 7, 9, 10, 11, 14)],
+        )
+        for measure, expected in [("Clarity", [2, 4, 5]), ("Cloudiness", [5, 4, 2])]:
+            match = re.search(
+                rf"{measure} is (High|Low) below (\d+), Medium from \d+ through (\d+), (High|Low) at",
+                evidence,
+            )
+            assert match
+            low, start, end, high = match.groups()
+            sql = (
+                "SELECT tier, COUNT(*) AS n FROM (SELECT CASE "
+                f"WHEN turbidity < {start} THEN '{low}' WHEN turbidity > {end} THEN '{high}' "
+                "ELSE 'Medium' END AS tier FROM water_samples) t GROUP BY tier"
+            )
+            observation, answer = loop.submit(reader, sql)
+            assert answer is not None, observation
+            counts = {
+                row["tier"]: row["n"]
+                for row in json.loads("".join(answer.db_response.result))
+            }
+            assert [counts[tier] for tier in ("High", "Medium", "Low")] == expected
 
 
 @pytest.mark.parametrize("target_format", [None, "YYMMDD"])
