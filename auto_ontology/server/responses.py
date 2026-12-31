@@ -36,6 +36,7 @@ from auto_ontology.server.models import (
     CustomAnalysis,
     DataExplorationGraph,
     DatabaseSummary,
+    DeletedConnection,
     DeletedConversationUpload,
     GlobalSearchItem,
     ExplorationEdge,
@@ -97,6 +98,7 @@ __all__ = [
     "DataExplorationGraphResponse",
     "DataResponse",
     "DatabaseListResponse",
+    "DeletedConnectionResponse",
     "DeletedConversationUploadResponse",
     "DescriptionSuggestionResponse",
     "EnvConnectionListResponse",
@@ -400,6 +402,7 @@ TableZonesResponse = DataResponse[dict[str, list[ZoneChip]]]
 
 # Connections
 ConnectionResponse = DataResponse[PublicConnection]
+DeletedConnectionResponse = DataResponse[DeletedConnection]
 ConnectionListResponse = ListResponse[PublicConnection]
 EnvConnectionListResponse = ListResponse[str]
 SsoFederationResponse = DataResponse[SsoFederationState]

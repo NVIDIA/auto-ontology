@@ -19,6 +19,7 @@ from auto_ontology.server.responses import (
     ConnectionListResponse,
     ConnectionResponse,
     ConnectionTestResponse,
+    DeletedConnectionResponse,
     EnvConnectionListResponse,
     SsoFederationResponse,
 )
@@ -209,7 +210,7 @@ def set_sso_federation(
     return {"data": row}
 
 
-@router.delete("/connections/{database_name}", response_model=ConnectionResponse)
+@router.delete("/connections/{database_name}", response_model=DeletedConnectionResponse)
 def delete_connection(
     request: Request,
     database_name: str = Path(
@@ -223,7 +224,9 @@ def delete_connection(
     404 when no connection carries that ``database_name``. The connection
     record is removed synchronously, but deleting the data already ingested
     from it is handed to the ingestion service and is best-effort — a 200 means
-    the connection is gone, not that its graph is.
+    the connection is gone. A cleanup_warning indicates that the ingestion
+    service did not confirm the cleanup request immediately and retries were
+    scheduled in the background.
     """
     require_admin(request)
     try:

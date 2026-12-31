@@ -3,12 +3,19 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import json
+from collections.abc import Iterator
+from contextlib import contextmanager, nullcontext
 from unittest.mock import MagicMock, patch
 
 import pytest
 
 from auto_ontology.server.connections import service
 from auto_ontology.server.connections.router import _serialize_connection
+
+
+@pytest.fixture(autouse=True)
+def _stub_scope_lock(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(service, "share_scope", lambda _: nullcontext())
 
 
 def _snowflake_connection() -> dict[str, object]:
@@ -1069,6 +1076,377 @@ def test_delete_connection_clears_the_stored_record() -> None:
     clear_connection.assert_called_once_with(database_name="database")
     trigger_reset.assert_called_once_with("database")
     assert result == {"database_name": "database"}
+
+
+def test_delete_reports_unconfirmed_cleanup_on_old_ingestion_service() -> None:
+    import httpx
+    from auto_ontology.server.ingestion import proxy
+
+    try:
+        with (
+            patch.object(
+                service, "_stored_connection", return_value=_snowflake_connection()
+            ),
+            patch.object(service, "is_vault_configured", return_value=False),
+            patch.object(service, "clear_connection") as clear,
+            patch.object(service, "_refresh_connection_caches"),
+            patch.object(proxy, "_DISCONNECT_RETRY_DELAYS_S", (60.0,)),
+            patch(
+                "auto_ontology.server.ingestion.proxy.httpx.post",
+                return_value=httpx.Response(
+                    404, request=httpx.Request("POST", "http://testserver")
+                ),
+            ) as post,
+        ):
+            result = service.delete_connection("database")
+        clear.assert_called_once_with(database_name="database")
+        assert result and "still disconnected" in result["cleanup_warning"]
+        post.assert_called_once()
+        assert post.call_args.args[0].endswith("/ingest/delete-disconnected")
+        assert "database" in proxy._pending_disconnect_cleanups
+    finally:
+        proxy.cancel_disconnect_cleanup_retries()
+
+
+def test_failed_disconnect_cleanup_retries_until_accepted() -> None:
+    import httpx
+    from auto_ontology.server.ingestion import proxy
+
+    responses = iter(
+        [
+            httpx.Response(404, request=httpx.Request("POST", "http://testserver")),
+            httpx.Response(503, request=httpx.Request("POST", "http://testserver")),
+            httpx.Response(202, request=httpx.Request("POST", "http://testserver")),
+        ]
+    )
+    now = [100.0]
+    scheduled: list[str] = []
+
+    try:
+        with (
+            patch.object(proxy, "_DISCONNECT_RETRY_DELAYS_S", (15.0, 30.0)),
+            patch.object(proxy.time, "monotonic", side_effect=lambda: now[0]),
+            patch.object(
+                proxy,
+                "_arm_disconnect_retry_timer_locked",
+                side_effect=lambda: scheduled.append("armed"),
+            ),
+            patch.object(
+                proxy.httpx, "post", side_effect=lambda *a, **kw: next(responses)
+            ) as post,
+        ):
+            assert proxy.trigger_reset("Sales") is False
+            entry = proxy._pending_disconnect_cleanups["Sales"]
+            assert entry.attempt == 0
+            assert entry.next_retry_at == 115.0
+            assert len(scheduled) == 1
+
+            # Before the deadline, nothing is retried.
+            now[0] = 110.0
+            proxy._retry_pending_disconnect_cleanups()
+            assert post.call_count == 1
+            assert proxy._pending_disconnect_cleanups["Sales"].attempt == 0
+
+            # First retry fails (503) and advances backoff.
+            now[0] = 115.0
+            proxy._retry_pending_disconnect_cleanups()
+            entry = proxy._pending_disconnect_cleanups["Sales"]
+            assert entry.attempt == 1
+            assert entry.next_retry_at == 145.0
+
+            # Second retry succeeds (202) and drains pending cleanups.
+            now[0] = 145.0
+            proxy._retry_pending_disconnect_cleanups()
+            assert proxy._pending_disconnect_cleanups == {}
+
+        assert post.call_count == 3
+        assert all(
+            call.args[0].endswith("/ingest/delete-disconnected")
+            for call in post.call_args_list
+        )
+    finally:
+        proxy.cancel_disconnect_cleanup_retries()
+
+
+def test_disconnect_cleanup_per_entry_deadlines_preempt_longer_timers() -> None:
+    import httpx
+    from auto_ontology.server.ingestion import proxy
+
+    now = [100.0]
+    armed: list[tuple[float, MagicMock]] = []
+
+    def fake_timer(delay: float, _fn: object, **_kwargs: object) -> MagicMock:
+        timer = MagicMock()
+        armed.append((delay, timer))
+        return timer
+
+    try:
+        with (
+            patch.object(proxy, "_DISCONNECT_RETRY_DELAYS_S", (15.0, 240.0)),
+            patch.object(proxy.time, "monotonic", side_effect=lambda: now[0]),
+            patch.object(proxy.threading, "Timer", side_effect=fake_timer),
+            patch.object(
+                proxy.httpx,
+                "post",
+                return_value=httpx.Response(
+                    503, request=httpx.Request("POST", "http://testserver")
+                ),
+            ) as post,
+        ):
+            assert proxy.trigger_reset("SlowDb") is False
+            assert armed[-1][0] == 15.0
+
+            # First retry for SlowDb fails at t=115 -> schedules 240s (t=355).
+            now[0] = 115.0
+            proxy._retry_pending_disconnect_cleanups()
+            assert proxy._pending_disconnect_cleanups["SlowDb"].next_retry_at == 355.0
+            long_timer = armed[-1][1]
+            assert armed[-1][0] == 240.0
+
+            # At t=120, FastDb fails -> due at t=135, so it cancels the 240s timer
+            # and rearms for 15s.
+            now[0] = 120.0
+            assert proxy.trigger_reset("FastDb") is False
+            long_timer.cancel.assert_called_once()
+            assert armed[-1][0] == 15.0
+
+            # At t=135, only FastDb is due; SlowDb is NOT retried early.
+            now[0] = 135.0
+            post.reset_mock()
+            proxy._retry_pending_disconnect_cleanups()
+            assert post.call_count == 1
+            assert post.call_args.kwargs["params"] == {"database_name": "FastDb"}
+            assert proxy._pending_disconnect_cleanups["SlowDb"].attempt == 1
+            assert proxy._pending_disconnect_cleanups["FastDb"].attempt == 1
+    finally:
+        proxy.cancel_disconnect_cleanup_retries()
+
+
+@pytest.mark.parametrize("stale_succeeds", [True, False])
+def test_stale_retry_does_not_overwrite_newer_disconnect(
+    stale_succeeds: bool,
+) -> None:
+    import httpx
+    from auto_ontology.server.ingestion import proxy
+
+    now = [100.0]
+    replaced = False
+
+    def post_side_effect(*_args: object, **_kwargs: object) -> httpx.Response:
+        nonlocal replaced
+        if not replaced:
+            replaced = True
+            # Initial trigger_reset fails -> queues entry 1.
+            return httpx.Response(
+                503, request=httpx.Request("POST", "http://testserver")
+            )
+        # During the stale retry POST, a newer disconnect replaces the queued entry.
+        proxy._schedule_disconnect_cleanup_retry("Sales")
+        return httpx.Response(
+            202 if stale_succeeds else 503,
+            request=httpx.Request("POST", "http://testserver"),
+        )
+
+    try:
+        with (
+            patch.object(proxy, "_DISCONNECT_RETRY_DELAYS_S", (15.0, 30.0)),
+            patch.object(proxy.time, "monotonic", side_effect=lambda: now[0]),
+            patch.object(proxy, "_arm_disconnect_retry_timer_locked"),
+            patch.object(proxy.httpx, "post", side_effect=post_side_effect),
+        ):
+            assert proxy.trigger_reset("Sales") is False
+            first_token = proxy._pending_disconnect_cleanups["Sales"].token
+
+            now[0] = 115.0
+            proxy._retry_pending_disconnect_cleanups()
+
+            newer = proxy._pending_disconnect_cleanups.get("Sales")
+            assert newer is not None
+            assert newer.token is not first_token
+            assert newer.attempt == 0
+    finally:
+        proxy.cancel_disconnect_cleanup_retries()
+
+
+def test_stale_trigger_reset_does_not_drop_newer_disconnect_retry() -> None:
+    import httpx
+    from auto_ontology.server.ingestion import proxy
+
+    now = [100.0]
+
+    def slow_success(*_args: object, **_kwargs: object) -> httpx.Response:
+        # While this older trigger_reset POST is in flight, a newer disconnect
+        # fails and schedules a fresh retry entry.
+        proxy._schedule_disconnect_cleanup_retry("Sales")
+        return httpx.Response(202, request=httpx.Request("POST", "http://testserver"))
+
+    try:
+        with (
+            patch.object(proxy, "_DISCONNECT_RETRY_DELAYS_S", (15.0, 30.0)),
+            patch.object(proxy.time, "monotonic", side_effect=lambda: now[0]),
+            patch.object(proxy, "_arm_disconnect_retry_timer_locked"),
+            patch.object(proxy.httpx, "post", side_effect=slow_success),
+        ):
+            assert proxy.trigger_reset("Sales") is True
+            assert "Sales" in proxy._pending_disconnect_cleanups
+            assert proxy._pending_disconnect_cleanups["Sales"].attempt == 0
+    finally:
+        proxy.cancel_disconnect_cleanup_retries()
+
+
+def test_in_flight_retry_is_not_rearmed_or_resent_while_running() -> None:
+    import httpx
+    from auto_ontology.server.ingestion import proxy
+
+    now = [100.0]
+    armed: list[float] = []
+    sent: list[str] = []
+
+    def fake_timer(delay: float, _fn: object, **_kwargs: object) -> MagicMock:
+        armed.append(delay)
+        return MagicMock()
+
+    def post_side_effect(*_args: object, **kwargs: object) -> httpx.Response:
+        db_name = kwargs["params"]["database_name"]
+        sent.append(db_name)
+        if db_name == "DbA" and len(sent) == 2:
+            # While DbA's retry POST is in flight, DbB fails and arms a timer.
+            # DbA must NOT cause a 0s timer or a second overlapping POST.
+            now[0] = 116.0
+            proxy._schedule_disconnect_cleanup_retry("DbB")
+            proxy._retry_pending_disconnect_cleanups()
+        return httpx.Response(503, request=httpx.Request("POST", "http://testserver"))
+
+    try:
+        with (
+            patch.object(proxy, "_DISCONNECT_RETRY_DELAYS_S", (15.0,)),
+            patch.object(proxy.time, "monotonic", side_effect=lambda: now[0]),
+            patch.object(proxy.threading, "Timer", side_effect=fake_timer),
+            patch.object(proxy.httpx, "post", side_effect=post_side_effect),
+        ):
+            assert proxy.trigger_reset("DbA") is False
+            assert armed == [15.0]
+
+            now[0] = 115.0
+            proxy._retry_pending_disconnect_cleanups()
+
+            # DbA was only sent once initially + once on retry (not resent while in flight).
+            assert sent == ["DbA", "DbA"]
+            # Scheduling DbB during DbA's in-flight POST armed a 15s timer (not 0s).
+            assert armed[1] == 15.0
+            # DbA exhausted its single retry budget; DbB remains queued.
+            assert list(proxy._pending_disconnect_cleanups) == ["DbB"]
+            assert proxy._in_flight_disconnect_cleanups == {}
+    finally:
+        proxy.cancel_disconnect_cleanup_retries()
+
+
+def test_overlapping_batches_keep_per_attempt_in_flight_reservations() -> None:
+    import threading
+
+    import httpx
+    from auto_ontology.server.ingestion import proxy
+
+    now = [100.0]
+    sent: list[str] = []
+    workers: list[threading.Thread] = []
+    batch2_in_flight = threading.Event()
+    allow_batch2_finish = threading.Event()
+    batch1_done = threading.Event()
+
+    def post_side_effect(*_args: object, **kwargs: object) -> httpx.Response:
+        db_name = kwargs["params"]["database_name"]
+        sent.append(db_name)
+        if db_name == "DbB" and len(sent) == 4:
+            # Batch 1 already failed DbA (advancing it to attempt 1) and is now
+            # processing DbB. Advance time and start Batch 2 for DbA attempt 1.
+            now[0] = 145.0
+            worker = threading.Thread(
+                target=proxy._retry_pending_disconnect_cleanups, daemon=True
+            )
+            workers.append(worker)
+            worker.start()
+            assert batch2_in_flight.wait(timeout=3)
+            # Let Batch 1 finish and run its finally block while Batch 2 is still in flight.
+            return httpx.Response(
+                202, request=httpx.Request("POST", "http://testserver")
+            )
+        if db_name == "DbA" and len(sent) == 5:
+            batch2_in_flight.set()
+            assert batch1_done.wait(timeout=3)
+            # Batch 1's finally must NOT have cleared Batch 2's in-flight reservation.
+            assert "DbA" in proxy._in_flight_disconnect_cleanups
+            # A third overlapping callback must NOT resend DbA.
+            proxy._retry_pending_disconnect_cleanups()
+            allow_batch2_finish.set()
+            return httpx.Response(
+                202, request=httpx.Request("POST", "http://testserver")
+            )
+        return httpx.Response(503, request=httpx.Request("POST", "http://testserver"))
+
+    try:
+        with (
+            patch.object(proxy, "_DISCONNECT_RETRY_DELAYS_S", (15.0, 30.0)),
+            patch.object(proxy.time, "monotonic", side_effect=lambda: now[0]),
+            patch.object(proxy, "_arm_disconnect_retry_timer_locked"),
+            patch.object(proxy.httpx, "post", side_effect=post_side_effect),
+        ):
+            assert proxy.trigger_reset("DbA") is False
+            assert proxy.trigger_reset("DbB") is False
+
+            now[0] = 115.0
+            proxy._retry_pending_disconnect_cleanups()
+            batch1_done.set()
+            assert allow_batch2_finish.wait(timeout=3)
+            for worker in workers:
+                worker.join(timeout=3)
+                assert not worker.is_alive()
+
+        # DbA: initial + batch1 attempt0 + batch2 attempt1 (never duplicated).
+        assert sent.count("DbA") == 3
+        assert sent.count("DbB") == 2
+        assert proxy._in_flight_disconnect_cleanups == {}
+    finally:
+        proxy.cancel_disconnect_cleanup_retries()
+
+
+def test_create_connection_holds_share_scope_around_persistence() -> None:
+    events: list[str] = []
+
+    @contextmanager
+    def record_scope(database_name: str) -> Iterator[None]:
+        events.append(f"enter:{database_name}")
+        try:
+            yield
+        finally:
+            events.append(f"exit:{database_name}")
+
+    with (
+        patch.object(service, "share_scope", record_scope),
+        patch.object(service, "_database_already_connected", return_value=False),
+        patch.object(service, "is_vault_configured", return_value=True),
+        patch.object(
+            service, "write_secret", side_effect=lambda *_: events.append("vault")
+        ),
+        patch.object(
+            service,
+            "insert_connection",
+            side_effect=lambda **_: events.append("catalog"),
+        ),
+        patch.object(service, "_refresh_connection_caches"),
+        patch.object(
+            service, "trigger_ingest", side_effect=lambda *_: events.append("ingest")
+        ),
+    ):
+        service.create_connection(connection=_snowflake_connection())
+
+    assert events == [
+        "enter:database",
+        "vault",
+        "catalog",
+        "exit:database",
+        "ingest",
+    ]
 
 
 def test_delete_connection_removes_the_vault_secret_before_the_row() -> None:

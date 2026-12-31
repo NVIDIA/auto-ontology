@@ -4,7 +4,7 @@
 
 'use client';
 
-import { type ReactNode, useState } from 'react';
+import { type ReactNode, useState, useSyncExternalStore } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Placeholders } from '@/assets/images/placeholders';
 import { Button } from '@/common/Button';
@@ -34,6 +34,71 @@ export type ConnectionsViewProps = {
 	envSection?: ReactNode;
 };
 
+const CLEANUP_WARNINGS_STORAGE_KEY = 'ao.connectionCleanupWarnings';
+const EMPTY_CLEANUP_WARNINGS: string[] = [];
+const cleanupWarningListeners = new Set<() => void>();
+let cachedWarningsRaw: string | null = null;
+let cachedWarningsValue: string[] = EMPTY_CLEANUP_WARNINGS;
+
+const subscribeCleanupWarnings = (listener: () => void): (() => void) => {
+	cleanupWarningListeners.add(listener);
+	const handleStorage = (event: StorageEvent) => {
+		if (event.key === CLEANUP_WARNINGS_STORAGE_KEY) {
+			listener();
+		}
+	};
+	window.addEventListener('storage', handleStorage);
+	return () => {
+		cleanupWarningListeners.delete(listener);
+		window.removeEventListener('storage', handleStorage);
+	};
+};
+
+const getCleanupWarningsSnapshot = (): string[] => {
+	let raw: string | null;
+	try {
+		raw = window.sessionStorage.getItem(CLEANUP_WARNINGS_STORAGE_KEY);
+	} catch {
+		return cachedWarningsValue;
+	}
+	if (raw === cachedWarningsRaw) return cachedWarningsValue;
+	cachedWarningsRaw = raw;
+	if (!raw) {
+		cachedWarningsValue = EMPTY_CLEANUP_WARNINGS;
+		return cachedWarningsValue;
+	}
+	try {
+		const parsed: unknown = JSON.parse(raw);
+		cachedWarningsValue = Array.isArray(parsed)
+			? parsed.filter((item): item is string => typeof item === 'string')
+			: EMPTY_CLEANUP_WARNINGS;
+	} catch {
+		cachedWarningsValue = EMPTY_CLEANUP_WARNINGS;
+	}
+	return cachedWarningsValue;
+};
+
+const getServerCleanupWarningsSnapshot = (): string[] => EMPTY_CLEANUP_WARNINGS;
+
+const writeStoredCleanupWarnings = (warnings: string[]): void => {
+	const nextWarnings = warnings.length === 0 ? EMPTY_CLEANUP_WARNINGS : warnings;
+	try {
+		if (nextWarnings.length === 0) {
+			window.sessionStorage.removeItem(CLEANUP_WARNINGS_STORAGE_KEY);
+			cachedWarningsRaw = null;
+			cachedWarningsValue = EMPTY_CLEANUP_WARNINGS;
+		} else {
+			const serialized = JSON.stringify(nextWarnings);
+			window.sessionStorage.setItem(CLEANUP_WARNINGS_STORAGE_KEY, serialized);
+			cachedWarningsRaw = serialized;
+			cachedWarningsValue = nextWarnings;
+		}
+	} catch {
+		cachedWarningsValue = nextWarnings;
+	}
+	cleanupWarningListeners.forEach((listener) => listener());
+};
+
 export const ConnectionsView = ({ envSection = null }: ConnectionsViewProps) => {
 	const queryClient = useQueryClient();
 
@@ -55,7 +120,16 @@ export const ConnectionsView = ({ envSection = null }: ConnectionsViewProps) => 
 	const [editingConnection, setEditingConnection] = useState<Connection | null>(null);
 	const [deletingConnection, setDeletingConnection] = useState<string | null>(null);
 	const [deleting, setDeleting] = useState(false);
+	const cleanupWarnings = useSyncExternalStore(
+		subscribeCleanupWarnings,
+		getCleanupWarningsSnapshot,
+		getServerCleanupWarningsSnapshot,
+	);
 	const [deleteError, setDeleteError] = useState<string | null>(null);
+
+	const updateCleanupWarnings = (updater: (previous: string[]) => string[]) => {
+		writeStoredCleanupWarnings(updater(getCleanupWarningsSnapshot()));
+	};
 	const [ssoFederationPending, setSsoFederationPending] = useState<string | null>(null);
 	const [ssoError, setSsoError] = useState<string | null>(null);
 
@@ -132,6 +206,10 @@ export const ConnectionsView = ({ envSection = null }: ConnectionsViewProps) => 
 			return;
 		}
 
+		const warning = res.data.cleanup_warning;
+		if (warning) {
+			updateCleanupWarnings((previous) => [...new Set([...previous, warning])]);
+		}
 		await patchConnections((prev) =>
 			prev.filter((c) => c.database_name !== deletingConnection),
 		);
@@ -195,6 +273,27 @@ export const ConnectionsView = ({ envSection = null }: ConnectionsViewProps) => 
 		<>
 			{header}
 			<div className="flex w-full min-w-0 flex-col">
+				{cleanupWarnings.map((warning) => (
+					<div
+						key={warning}
+						role="alert"
+						className="mb-3 flex items-start justify-between gap-3 rounded-lg border border-divider bg-surface px-3 py-2 text-sm text-body"
+					>
+						<p>{warning}</p>
+						<button
+							type="button"
+							aria-label="Dismiss cleanup warning"
+							className="shrink-0 text-xs text-secondary hover:text-heading"
+							onClick={() =>
+								updateCleanupWarnings((previous) =>
+									previous.filter((item) => item !== warning),
+								)
+							}
+						>
+							Dismiss
+						</button>
+					</div>
+				))}
 				<SettingsSection
 					title="Your Connections"
 					hint="Databases this workspace can read from. Passwords are stored securely and never shown."
