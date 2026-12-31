@@ -533,33 +533,59 @@ def _declared_column_aliases(
     return None
 
 
-def _enclosing_join_under(
-    expr: exp.Expression | None, select_expr: exp.Expression
-) -> exp.Join | None:
-    """Return the direct ``JOIN`` of *select_expr* containing *expr*, if any."""
-    node = expr
-    while node is not None and node is not select_expr:
-        if isinstance(node, exp.Join) and node.parent is select_expr:
-            return node
-        node = node.parent
-    return None
+# T-SQL built-in table-valued functions whose positional arguments name tables
+# (which sqlglot parses as Column expressions) rather than scalar column values.
+_SQL_SERVER_TABLE_ARG_TVFS: dict[str, tuple[int, ...]] = {
+    "containstable": (0,),
+    "freetexttable": (0,),
+    "semantickeyphrasetable": (0,),
+    "semanticsimilaritytable": (0,),
+    "semanticsimilaritydetailstable": (0, 3),
+}
 
 
 def _enclosing_on_join_under(
     expr: exp.Expression | None, select_expr: exp.Expression
 ) -> exp.Join | None:
-    """Return the direct ``JOIN`` of *select_expr* whose ``ON`` clause holds *expr*."""
+    """Return the innermost ``JOIN`` under *select_expr* whose ``ON`` clause holds *expr*."""
     node = expr
     while node is not None and node is not select_expr:
         parent = node.parent
-        if (
-            isinstance(parent, exp.Join)
-            and parent.parent is select_expr
-            and parent.args.get("on") is node
-        ):
+        if isinstance(parent, exp.Join) and parent.args.get("on") is node:
             return parent
         node = parent
     return None
+
+
+def _source_visible_in_on_join(
+    source_node: exp.Expression | None,
+    on_join: exp.Join,
+    select_expr: exp.Expression,
+) -> bool:
+    """True when *source_node* is bound at or before *on_join* in its join group.
+
+    Handles both direct ``SELECT`` joins and joins attached to the leading
+    ``Table`` or ``Subquery`` of a parenthesized ``FROM`` / ``JOIN`` group.
+    """
+    owner = on_join.parent
+    if owner is None or source_node is None:
+        return False
+    joins = owner.args.get("joins") or []
+    if on_join not in joins:
+        return True
+    cutoff = joins.index(on_join)
+    if source_node is owner:
+        return True
+    child: exp.Expression | None = source_node
+    while child is not None and child is not select_expr:
+        if child.parent is owner:
+            if child in joins:
+                return joins.index(child) <= cutoff
+            if owner is select_expr:
+                return child is select_expr.args.get("from_")
+            return child is owner.this
+        child = child.parent
+    return False
 
 
 def _visible_sources_for_dot(
@@ -580,22 +606,20 @@ def _visible_sources_for_dot(
     current_scope: Scope | None = scope
     origin_expr: exp.Expression = dot
     while current_scope is not None:
-        # In SQL Server, a JOIN ... ON condition can only see FROM sources and
-        # joins bound at or before that JOIN; sources joined later are out of scope.
-        excluded_joins: set[int] = set()
-        if isinstance(current_scope.expression, exp.Select):
-            on_join = _enclosing_on_join_under(origin_expr, current_scope.expression)
-            if on_join is not None:
-                joins = current_scope.expression.args.get("joins") or []
-                if on_join in joins:
-                    cutoff = joins.index(on_join)
-                    excluded_joins = {id(j) for j in joins[cutoff + 1 :]}
+        # In SQL Server, a JOIN ... ON condition can only see sources bound at
+        # or before that JOIN within its join group; later joins (including in
+        # parenthesized FROM groups) and outside groups are out of scope.
+        on_join = (
+            _enclosing_on_join_under(origin_expr, current_scope.expression)
+            if isinstance(current_scope.expression, exp.Select)
+            else None
+        )
 
         for name, (node, src) in current_scope.selected_sources.items():
-            if excluded_joins:
-                src_join = _enclosing_join_under(node, current_scope.expression)
-                if src_join is not None and id(src_join) in excluded_joins:
-                    continue
+            if on_join is not None and not _source_visible_in_on_join(
+                node, on_join, current_scope.expression
+            ):
+                continue
             sources.setdefault(key(name), (node, src))
         parent_selected = (
             current_scope.parent.selected_sources
@@ -776,14 +800,36 @@ def catalog_scope_problems(
             )
     if not is_sql_server:
         return list(dict.fromkeys(problems))[:_MAX_PROBLEMS]
-    # Table-valued function arguments such as FREETEXTTABLE(OtherDb.dbo.docs, ...)
-    # parse three-part table names as Column(db=OtherDb, table=dbo, this=docs)
-    # under Table(this=Func) or Lateral(this=Func), and four-part references set
-    # Column.catalog. Enforce the bound catalog on both.
+    # Table-referencing TVFs such as FREETEXTTABLE(OtherDb.dbo.docs, ...) parse
+    # three-part table names as Column(db=OtherDb, table=dbo, this=docs) in
+    # specific table-argument positions. Decode only those positions as table
+    # references so scalar column arguments (e.g. STRING_SPLIT(dbo.orders.tags, ','))
+    # go through ordinary four-part column validation below.
+    tvf_table_arg_ids: set[int] = set()
     for container in statement.find_all((exp.Table, exp.Lateral)):
-        if not isinstance(container.this, exp.Func):
+        func = container.this
+        if not isinstance(func, exp.Func):
             continue
-        for arg in container.this.find_all(exp.Column):
+        func_name = (
+            func.name.lower()
+            if isinstance(func, exp.Anonymous)
+            else func.sql_name().lower()
+        )
+        arg_positions = _SQL_SERVER_TABLE_ARG_TVFS.get(func_name)
+        if not arg_positions:
+            continue
+        func_args = (
+            list(func.expressions)
+            if isinstance(func, exp.Anonymous)
+            else list(func.iter_expressions())
+        )
+        for pos in arg_positions:
+            if pos >= len(func_args):
+                continue
+            arg = func_args[pos]
+            if not isinstance(arg, exp.Column):
+                continue
+            tvf_table_arg_ids.add(id(arg))
             if arg.catalog:
                 problems.append(
                     "Not allowed: SQL Server table references must omit the server name."
@@ -798,7 +844,7 @@ def catalog_scope_problems(
                         "catalog out or use it."
                     )
     for column in statement.find_all(exp.Column):
-        if not column.catalog:
+        if id(column) in tvf_table_arg_ids or not column.catalog:
             continue
         col_cat = normalize(column.catalog)
         if col_cat != bound_name:

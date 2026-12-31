@@ -1074,16 +1074,24 @@ def test_sql_server_table_function_same_or_unqualified_catalog_allowed() -> None
         "SELECT ft.[KEY] FROM FREETEXTTABLE(Shop.dbo.docs, body, 'needle') AS ft",
         "SELECT ft.[KEY] FROM FREETEXTTABLE(dbo.docs, body, 'needle') AS ft",
         "SELECT SUM(dbo.orders.amount) FROM dbo.orders",
+        "SELECT s.value FROM dbo.orders CROSS APPLY STRING_SPLIT(dbo.orders.tags, ',') AS s",
+        "SELECT s.value FROM dbo.orders AS o CROSS APPLY STRING_SPLIT(o.tags, ',') AS s",
     ):
         statement = parse_one(sql, read="tsql")
         assert tool.sql_server_catalog_scope_problems(statement, connector) == []
 
+    # Scalar TVF arguments with a four-part foreign column reference are still rejected.
+    foreign_scalar_arg = parse_one(
+        "SELECT s.value FROM dbo.orders CROSS APPLY STRING_SPLIT(OtherDb.dbo.orders.tags, ',') AS s",
+        read="tsql",
+    )
+    problems = tool.sql_server_catalog_scope_problems(foreign_scalar_arg, connector)
+    assert any("OtherDb" in problem for problem in problems)
 
-def test_sql_server_join_on_condition_cannot_use_later_join_alias_to_exempt_foreign_call() -> (
-    None
-):
-    connector = _SQLServerConnector(SHOP_SCRIPT)
-    bypass = parse_one(
+
+@pytest.mark.parametrize(
+    "sql",
+    [
         """
         SELECT 1
         FROM (SELECT 1 AS id) AS a
@@ -1091,22 +1099,59 @@ def test_sql_server_join_on_condition_cannot_use_later_join_alias_to_exempt_fore
           ON OtherDb.dbo.fn_x(1) = 1
         CROSS JOIN (SELECT 1 AS dbo) AS OtherDb
         """,
-        read="tsql",
-    )
+        """
+        SELECT 1
+        FROM (
+            dbo.orders AS a
+            JOIN dbo.orders AS b
+              ON OtherDb.dbo.fn_x(1) = 1
+            CROSS JOIN (SELECT 1 AS dbo) AS OtherDb
+        )
+        """,
+        """
+        SELECT 1
+        FROM (
+            (dbo.orders AS a JOIN dbo.orders AS b ON OtherDb.dbo.fn_x(1) = 1)
+            CROSS JOIN (SELECT 1 AS dbo) AS OtherDb
+        )
+        """,
+        """
+        SELECT 1
+        FROM (SELECT 1 AS dbo) AS OtherDb
+        JOIN (dbo.orders AS a JOIN dbo.orders AS b ON OtherDb.dbo.fn_x(1) = 1)
+          ON 1 = 1
+        """,
+    ],
+)
+def test_sql_server_join_on_condition_cannot_use_out_of_scope_join_alias_to_exempt_foreign_call(
+    sql: str,
+) -> None:
+    connector = _SQLServerConnector(SHOP_SCRIPT)
+    bypass = parse_one(sql, read="tsql")
     problems = tool.sql_server_catalog_scope_problems(bypass, connector)
     assert any("OtherDb" in problem for problem in problems)
 
-    # Column method on an earlier source in ON stays allowed.
-    valid = parse_one(
+    # Column method on an earlier source in ON stays allowed (direct and parenthesized).
+    for valid_sql in (
         """
         SELECT 1
         FROM (SELECT CAST('<a/>' AS xml) AS payload) AS o
         JOIN (SELECT 1 AS id) AS b
           ON o.payload.value('(/a)[1]', 'int') = b.id
         """,
-        read="tsql",
-    )
-    assert (
-        tool.sql_server_catalog_scope_problems(valid, connector, schema_catalog=CATALOG)
-        == []
-    )
+        """
+        SELECT 1
+        FROM (
+            (SELECT CAST('<a/>' AS xml) AS payload) AS o
+            JOIN (SELECT 1 AS id) AS b
+              ON o.payload.value('(/a)[1]', 'int') = b.id
+        )
+        """,
+    ):
+        valid = parse_one(valid_sql, read="tsql")
+        assert (
+            tool.sql_server_catalog_scope_problems(
+                valid, connector, schema_catalog=CATALOG
+            )
+            == []
+        )
