@@ -79,7 +79,6 @@ from auto_ontology.retrieval.text_to_sql.react.requirements import (
 )
 from auto_ontology.utils.llm_invoke import invoke_with_retry
 from auto_ontology.retrieval.text_to_sql.react.run_sql import (
-    CheckResult,
     check_query,
     connector_for,
     join_fanouts,
@@ -245,18 +244,11 @@ def submit(
                 # A caller that grades runs the query itself and reports its
                 # error; running it here first would be paid for twice.
                 if config.output_column_count_check_enabled() and (
-                    review := output_columns.mismatch(
+                    refusal := output_columns.rejection(
                         ctx, output_columns.explicit_projection_count(check.statement)
                     )
                 ):
-                    if review.missing:
-                        return review.missing_message(resubmit), None
-                    if graded and (
-                        revised := _trim_output(ctx, connector, check, review)
-                    ):
-                        sql, check = revised
-                        response = ""
-                        logger.info("output_column_trim outcome=applied_unrun")
+                    return refusal, None
                 unrun = QueryResponse(result=[], sliced=False)
                 snapshot = replayable.was_sent_back(ctx, check.statement)
                 ctx.evidence_conflicts_applied = evidence_conflict.applied_conflicts(
@@ -292,35 +284,9 @@ def submit(
         ctx, connector, check.statement, db_response, resubmit
     ):
         return rejection, None
-    trimmed_for_grading = False
-    if review := output_columns.mismatch(ctx, db_response.column_count):
-        if review.missing:
-            ctx.output_column_count_result = (sql, connector, db_response)
-            return review.missing_message(resubmit), None
-        graded = ctx.submit_sql is not None
-        if (graded or _can_run_queries(ctx)) and (
-            revised := _trim_output(ctx, connector, check, review)
-        ):
-            revised_sql, revised_check = revised
-            if graded:
-                revised_result = QueryResponse(result=[], sliced=False)
-                trimmed_for_grading = True
-            else:
-                revised_result = _last_run_response(
-                    ctx, revised_sql, connector
-                ) or _run_sql(revised_sql, connector)
-            if graded or (
-                not revised_result.error
-                and revised_result.column_count == len(review.outputs)
-            ):
-                sql, check, db_response = revised_sql, revised_check, revised_result
-                response = ""
-                logger.info(
-                    "output_column_trim outcome=%s",
-                    "applied_unrun" if graded else "applied",
-                )
-            else:
-                logger.info("output_column_trim outcome=execution_failed")
+    if refusal := output_columns.rejection(ctx, db_response.column_count):
+        ctx.output_column_count_result = (sql, connector, db_response)
+        return refusal, None
     response = (response or "").strip()
     ctx.evidence_conflicts_applied = evidence_conflict.applied_conflicts(
         ctx, check.statement
@@ -332,31 +298,7 @@ def submit(
     ctx.submitted_database = getattr(connector, "database_name", None)
     if snapshot:
         return replayable.ACCEPTED_AS_OBSERVATION, submission
-    if trimmed_for_grading:
-        return "Accepted for grading.", submission
     return "Accepted.", submission
-
-
-def _trim_output(
-    ctx: ToolContext,
-    connector: SQLDatabase,
-    check: CheckResult,
-    review: output_columns.ColumnMismatch,
-) -> tuple[str, CheckResult] | None:
-    # Dropping a column from a table-free result can change whether it
-    # represents an earlier empty read. Leave the snapshot logic in charge.
-    if ctx.saw_empty_source_probe and replayable.reads_data(check.statement) is False:
-        return None
-    sql = output_columns.trim_projection(
-        ctx.prediction_llm, check.statement, review, getattr(connector, "dialect", None)
-    )
-    if sql is None:
-        return None
-    revised = check_query(ctx, connector, sql)
-    if revised.problems:
-        logger.info("output_column_trim outcome=validation_failed")
-        return None
-    return sql, revised
 
 
 def _last_run_response(
@@ -631,7 +573,7 @@ def _start_follow_up(ctx: ToolContext, question: str) -> None:
     ctx.requirements = None
     ctx.requirements_checked.clear()
     ctx.requested_output_columns = None
-    ctx.output_column_count_handled = False
+    ctx.output_column_count_refused = False
     ctx.output_column_count_result = None
     ctx.evidence_conflicts = None
     ctx.evidence_denominator_refused.clear()

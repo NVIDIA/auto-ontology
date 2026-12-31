@@ -179,8 +179,8 @@ class ToolContext:
     ``submit`` held back once for missing one of them.
 
     ``requested_output_columns`` caches the explicit output list separately
-    (``()`` means it could not be determined). ``output_column_count_handled``
-    limits automatic trimming or a missing-output refusal to one per question.
+    (``()`` means it could not be determined). ``output_column_count_refused``
+    bounds that format check to one rejection per question.
     ``output_column_count_result`` keeps the rejected SQL, connector and result
     if the query ran, so resubmitting it does not run it again.
 
@@ -314,7 +314,7 @@ class ToolContext:
     requirements: list[Any] | None = None
     requirements_checked: set[str] = field(default_factory=set)
     requested_output_columns: tuple[str, ...] | None = None
-    output_column_count_handled: bool = False
+    output_column_count_refused: bool = False
     output_column_count_result: tuple[str, SQLDatabase, QueryResponse] | None = None
     evidence_conflicts: list[Any] | None = None
     evidence_denominator_refused: set[int] = field(default_factory=set)

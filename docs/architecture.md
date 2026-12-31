@@ -299,27 +299,18 @@ rows): it reads no table, so it can't be recomputed when the data changes. It
 comes back once; submitted again, or on the last answer attempt, it is accepted
 and the answer says it is an observation of the current data.
 
-`TEXT_TO_SQL_REACT_OUTPUT_COLUMN_COUNT_CHECK=true` enables one output-count
-repair per question. A separate text call classifies question phrases by
-role. Only explicitly requested fields and row labels count; filters,
-sort keys, grouping conditions, and formula inputs do not. Each output must
-match a separate span in the question after normalizing typography. The
-call disables thinking for Nemotron Lightning, without changing the SQL
-agent's settings. Logs distinguish accepted extraction, ambiguity, empty
-text, invalid JSON or schema, ungrounded output, and model errors.
-
-AO counts the database result's columns, including for `SELECT *` and empty
-results; an unrun query is checked only when its outer projections can be
-counted statically. For missing outputs, AO asks the SQL agent to add them
-and reuses the original result if the same SQL is resubmitted. For extra
-outputs, a separate call may select existing projections by index. AO
-applies only that deletion and keeps the original SQL if the edit is unsafe
-or fails validation or execution. Examples of unsafe cases include
-`DISTINCT`, wildcards, positional ordering or grouping, and references to a
-removed alias. A grader receives the revised SQL without an extra local
-execution; otherwise AO needs query budget to validate and return the
-revised result. The check does not judge values or reorder fields. It skips
-the last answer attempt and is off by default.
+`TEXT_TO_SQL_REACT_OUTPUT_COLUMN_COUNT_CHECK=true` optionally gives AO one
+chance per question to repair an output-column count mismatch. The extraction
+model reads only the question and returns the explicit output phrases in one
+JSON response, without requiring tool calling. Each phrase must match a
+separate span in the question after normalizing typography. An ambiguous
+list or failed extraction leaves the submission unchanged. AO
+counts the database result's columns, including for `SELECT *` and empty
+results. Resubmitting the same SQL on the same connection after this check
+reuses the result. When a query is not run, only a simple `SELECT` with explicit
+projections is checked; no extra database query is issued. The check does not
+judge column order or values, and does not hold back the last answer attempt.
+It is off by default.
 
 Questions about the data itself (which tables or columns exist, what a term
 means, how tables connect, how a measure is defined) are answered without SQL:
