@@ -221,6 +221,38 @@ def test_review_scale_guard_paraphrases(
     assert stored == ({"attr:measurements.value": expected} if expected else {})
 
 
+def test_only_a_documented_scale_gets_an_owner_label(
+    dal: dict[str, MagicMock],
+) -> None:
+    dated = _row(
+        "orders", "placed", column_description="Format: YYMMDD.", format="YYMMDD"
+    )
+    region = _row("orders", "region", column_description="Delivery area.")
+    score = _row("orders", "score", column_description="High risk above 90 points.")
+    batch = [dated, region, score, _row("orders", "code"), _row("orders", "total")]
+    dal["describe"].return_value = {
+        "placed": "Dates below 240101 are archived.",
+        "region": "High risk above 90 points.",
+        "score": "Delivery risk.",
+        "code": "The order code. Codes above 90 mean priority.",
+        "total": "Total order price.",
+    }
+
+    stage._describe_round(
+        batch, {}, {r["attribute_id"]: ["items.order"] for r in batch}
+    )
+
+    dal["store"].assert_called_once_with(
+        {
+            "attr:orders.placed": "Format: YYMMDD.",
+            "attr:orders.region": "Delivery area.",
+            "attr:orders.score": "Scale of orders.score: High risk above 90 points.",
+            "attr:orders.total": "Total order price.",
+        },
+        scale_sources={"attr:orders.score": score},
+    )
+
+
 @pytest.mark.parametrize("included", [True, False])
 def test_a_documented_cutoff_keeps_the_value_format_once(
     dal: dict[str, MagicMock], included: bool
