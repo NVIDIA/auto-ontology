@@ -19,7 +19,7 @@ from auto_ontology.retrieval.text_to_sql.tests.react_fakes import (
     call,
 )
 
-COLUMNS = ("id", "number", "corrects_id", "recorded_at", "seq", "amount")
+COLUMNS = ("id", "number", "corrects_id", "recorded_at", "seq", "amount", "issued_date")
 FINAL = (
     "WITH preview AS (SELECT ao_original_label, amount FROM ao_locked_versions)"
     " SELECT * FROM preview ORDER BY ao_original_label"
@@ -42,15 +42,15 @@ def episode(monkeypatch: pytest.MonkeyPatch) -> Episode:
     connector = SQLiteConnector("""
         CREATE TABLE invoices(
             id INTEGER PRIMARY KEY, number TEXT, corrects_id INTEGER,
-            recorded_at TEXT, seq INTEGER, amount INTEGER
+            recorded_at TEXT, seq INTEGER, amount INTEGER, issued_date TEXT
         );
         INSERT INTO invoices VALUES
-            (1, 'INV-1', NULL, '2025-01-31', 0, 50),
-            (2, 'correction', 1, '2025-02-01T23:58:00', 1, 42),
-            (3, 'later sequence', 1, '2025-02-01T23:58:00', 2, 40),
-            (4, 'future correction', 1, '2025-02-02', 3, 90),
-            (5, 'INV-2', NULL, '2025-02-01', 0, 70),
-            (6, 'INV-3', NULL, '2025-02-02', 0, 80)
+            (1, 'INV-1', NULL, '2025-01-31', 0, 50, '2025-01-20'),
+            (2, 'correction', 1, '2025-02-01T23:58:00', 1, 42, '2025-01-20'),
+            (3, 'later sequence', 1, '2025-02-01T23:58:00', 2, 40, '2025-01-20'),
+            (4, 'future correction', 1, '2025-02-02', 3, 90, '2025-01-20'),
+            (5, 'INV-2', NULL, '2025-02-01', 0, 70, '2025-01-10'),
+            (6, 'INV-3', NULL, '2025-02-02', 0, 80, '2025-01-20')
     """)
     catalog = FakeCatalog({"invoices": list(COLUMNS)})
     monkeypatch.setattr(run_sql_module, "catalog_for", lambda *_: catalog)
@@ -83,6 +83,57 @@ def test_react_expands_probe_and_submit_and_reuses_the_sql_result(
     ]
 
 
+def test_business_dates_filter_selected_versions_without_reapplying_cutoff(
+    episode: Episode,
+) -> None:
+    ctx, connector = episode
+    sql = (
+        "SELECT ao_original_label, ROUND(amount, 2) AS amount FROM ao_locked_versions "
+        "WHERE issued_date >= '2025-01-15' AND issued_date < '2025-02-01'"
+    )
+    model = ScriptedModel(
+        [AIMessage(content="", tool_calls=[call("submit", "1", sql=sql)])]
+    )
+    output = loop.run_episode(
+        model,
+        ctx,
+        question="Show rounded amounts for issues from January 15 through January 31.",
+        dialect="sqlite",
+    )
+    prompt = model.seen[0][0].content
+    assert "Do not repeat that cutoff or rank versions again." in prompt
+    assert "keeping their exact bounds and inclusivity." in prompt
+    assert "Keep any requested aggregation and rounding." in prompt
+    assert output.submission is not None
+    assert list(
+        connector.execute(output.submission.sql).itertuples(index=False, name=None)
+    ) == [("INV-1", 40)]
+
+
+@pytest.mark.parametrize(
+    ("operator", "expected"),
+    [("UNION ALL", [(40,), (70,)]), ("INTERSECT", [(40,)]), ("EXCEPT", [(70,)])],
+)
+def test_managed_set_operation_with_all_branches_using_the_relation(
+    episode: Episode,
+    operator: str,
+    expected: list[tuple[int]],
+) -> None:
+    ctx, connector = episode
+    right_filter = {"UNION ALL": "< 0", "INTERSECT": "< 50", "EXCEPT": "< 50"}[operator]
+    sql = (
+        f"SELECT amount FROM ao_locked_versions {operator} "
+        f"SELECT amount FROM ao_locked_versions WHERE amount {right_filter} "
+        "ORDER BY amount"
+    )
+    _, submission = loop.submit(ctx, sql)
+    assert submission is not None
+    assert (
+        list(connector.execute(submission.sql).itertuples(index=False, name=None))
+        == expected
+    )
+
+
 @pytest.mark.parametrize(
     "sql",
     [
@@ -91,6 +142,8 @@ def test_react_expands_probe_and_submit_and_reuses_the_sql_result(
         "WITH ao_locked_versions AS (SELECT 1 AS amount) SELECT * FROM ao_locked_versions",
         "SELECT amount FROM main.ao_locked_versions",
         "SELECT amount FROM ao_locked_versions UNION ALL SELECT 1",
+        "SELECT amount FROM ao_locked_versions INTERSECT SELECT 40",
+        "SELECT amount FROM ao_locked_versions EXCEPT SELECT 40",
     ],
 )
 def test_unmanaged_final_query_is_rejected_without_running(

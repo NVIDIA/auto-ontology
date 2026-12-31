@@ -71,7 +71,13 @@ class VersionSelection:
         return (
             f"For this request, use {RELATION} instead of raw "
             f"{_identifier(self.table)} in the final SQL. It contains one latest "
-            f"version per original through {self.cutoff.isoformat()}, inclusive. "
+            f"version per original through the entire day {self.cutoff.isoformat()}, "
+            f"using {_identifier(self.recorded_at)}. The relation already applies "
+            "this version cutoff and chooses the latest eligible version. Do not "
+            "repeat that cutoff or rank versions again. Apply any separate business "
+            "date filters from the question or evidence to the relevant columns "
+            "(such as the issue or transaction date), keeping their exact bounds "
+            "and inclusivity. Keep any requested aggregation and rounding. "
             f"Use {ORIGINAL_ID} to join to keys that identify original records "
             f"and {ORIGINAL_LABEL} to show the original "
             f"{_identifier(self.original_label)}. Use the other columns for "
@@ -157,8 +163,12 @@ def _uses_selection(scope: Scope, seen: frozenset[int]) -> bool:
     if id(scope) in seen:
         return False
     seen = seen | {id(scope)}
-    if scope.union_scopes:
-        return all(_uses_selection(child, seen) for child in scope.union_scopes)
+    # SQLGlot renamed the scope list for UNION, INTERSECT, and EXCEPT.
+    branches = getattr(scope, "set_operation_scopes", None)
+    if branches is None:
+        branches = scope.union_scopes
+    if branches:
+        return all(_uses_selection(child, seen) for child in branches)
     return any(
         (isinstance(source, exp.Table) and source.name.casefold() == RELATION)
         or (isinstance(source, Scope) and _uses_selection(source, seen))
