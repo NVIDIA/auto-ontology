@@ -86,6 +86,7 @@ def _touches_pair(
     keys = {n.casefold() for n in pair.columns}
 
     def side(node: exp.Expression, scope: Scope) -> str:
+        node = node.unnest()
         table = _physical(node, scope, catalog)
         if table is None or table.catalog:
             return ""

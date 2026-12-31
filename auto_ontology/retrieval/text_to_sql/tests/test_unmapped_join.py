@@ -71,6 +71,9 @@ def test_only_ordinal_slots_get_an_execution_hold(
     [
         "r.stop_1 = s.id",
         "s.id = r.stop_2",
+        "s.id = (r.stop_1)",
+        "(s.id) = r.stop_1",
+        "((s.id)) = ((r.stop_1))",
         "r.stop_1 = s.id OR s.id=r.stop_2",
         "s.id IN (r.stop_2,r.stop_1)",
     ],
@@ -104,6 +107,11 @@ def test_no_rows_or_sql_from_guessed_role_even_on_final(
             [1, 2, 3],
         ),
         (
+            "List stations used in either of the two station roles.",
+            "(s.id) IN (r.stop_1,(r.stop_2))",
+            [1, 2, 3],
+        ),
+        (
             "Which stations were associated with rides regardless of their role?",
             "s.id=r.stop_1 OR s.id=r.stop_2",
             [1, 2, 3],
@@ -111,6 +119,11 @@ def test_no_rows_or_sql_from_guessed_role_even_on_final(
         (
             "Use stop_2 as the arrival reference. Which stations are arrivals?",
             "s.id=r.stop_2",
+            [2, 3],
+        ),
+        (
+            "Use stop_2 as the arrival reference. Which stations are arrivals?",
+            "s.id=(r.stop_2)",
             [2, 3],
         ),
     ],
@@ -170,6 +183,7 @@ def test_either_market_is_not_either_relationship(ctx: ToolContext) -> None:
     [
         "SELECT COUNT(*) FROM rides",
         "SELECT r.id FROM rides r JOIN stations s ON r.id=s.id",
+        "SELECT r.id FROM rides r JOIN stations s ON (r.stop_1 + 1)=s.id",
         "SELECT s.id FROM other.rides r JOIN stations s ON r.stop_1=s.id",
     ],
 )
