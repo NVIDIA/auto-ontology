@@ -251,6 +251,15 @@ def test_a_page_that_fails_fails_the_document_by_name(
     assert calls == 2
 
 
+def test_a_page_that_is_always_cut_off_fails_the_document_by_name(
+    tmp_path: Path, reader: Callable[[Handler], None]
+) -> None:
+    cut_off = {"content": "- - -", "finish_reason": "length"}
+    reader(lambda _: httpx.Response(200, json=cut_off))
+    with pytest.raises(ParseFailedError, match="Page 1 could not be read.*too much"):
+        PdfParser(FileType.PDF).parse(_pdf(tmp_path / "a.pdf", ["one"]))
+
+
 def test_pages_the_reader_does_not_answer_for_come_from_the_stored_text(
     tmp_path: Path,
     reader: Callable[[Handler], None],

@@ -76,6 +76,7 @@ dependencies = [
     "pypdfium2>=5.16.0",
     "pillow>=13.0.0",
     "slack-sdk>=3.53.0",
+    "scipy>=1.18.1",
 ]
 
 [project.optional-dependencies]
