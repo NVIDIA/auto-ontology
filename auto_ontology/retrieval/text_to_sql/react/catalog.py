@@ -57,6 +57,7 @@ import sqlglot
 from sqlglot import exp
 
 from auto_ontology.catalog.constants import Labels
+from auto_ontology.dal import search
 from auto_ontology.dal.attributes import (
     fetch_attr_column_contexts,
     find_join_path,
@@ -276,7 +277,9 @@ def _names_found(
     ]
 
 
-def _name_hits(ctx: ToolContext, query: str, labels: list[str]) -> list[dict]:
+def _name_hits(
+    ctx: ToolContext, query: str, labels: list[str], *, whole_only: bool = False
+) -> list[dict]:
     """Substring hits on names: the whole query, then each name in it.
 
     The whole query has to match every token in one name or one description,
@@ -299,7 +302,7 @@ def _name_hits(ctx: ToolContext, query: str, labels: list[str]) -> list[dict]:
     }
     query_quoted = [name.lower() for name in _quoted_names(query)]
     episode_quoted: list[str] = []
-    if not ctx.quoted_names_searched:
+    if not whole_only and not ctx.quoted_names_searched:
         ctx.quoted_names_searched = True
         episode_quoted = [
             name.lower() for name in _quoted_names(f"{ctx.question}\n{ctx.evidence}")
@@ -318,7 +321,10 @@ def _name_hits(ctx: ToolContext, query: str, labels: list[str]) -> list[dict]:
     )
 
     raw: list[dict] = []
-    for token_lists, include_description, object_types in searches:
+    # A failed qualified lookup must not retry either quoted part by itself.
+    for token_lists, include_description, object_types in (
+        searches[:1] if whole_only else searches
+    ):
         for tokens in token_lists:
             found = _names_found(
                 tokens,
@@ -339,6 +345,34 @@ def _name_hits(ctx: ToolContext, query: str, labels: list[str]) -> list[dict]:
         hit.update(fields or {})
         enriched.append(hit)
     return enriched
+
+
+# Exact catalog spelling, not SQL dialect parsing.
+_NAME_PART = r'(?:[A-Za-z_][A-Za-z_0-9]*|"(?:[^"]|"")+"|`(?:[^`]|``)+`)'
+_TWO_PART_NAME = re.compile(rf"({_NAME_PART})\.({_NAME_PART})")
+
+
+def _two_part_hits(
+    ctx: ToolContext, query: str, labels: list[str]
+) -> list[dict] | None:
+    """None: ordinary search. Empty: misqualified table. Multiple: ambiguous."""
+    if not ctx.database_name or LABEL_TERM not in labels:
+        return None
+    match = _TWO_PART_NAME.fullmatch(query)
+    if not match:
+        return None
+
+    def spelling(part: str) -> str:
+        quote = part[0]
+        return part[1:-1].replace(quote * 2, quote) if quote in '"`' else part
+
+    owner, name = map(spelling, match.groups())
+    hits = search.fetch_two_part_name_hits(ctx.database_name, owner, name)
+    if hits is None or (hits and not any(h["label"] == Labels.TABLE for h in hits)):
+        return None  # Views and table.column use ordinary retrieval.
+    if len(hits) == 1:
+        hits[0]["explicit_table"] = True
+    return hits
 
 
 def _merge_hits(*searches: list[dict]) -> list[dict]:
@@ -1196,16 +1230,26 @@ def retrieve(ctx: ToolContext, query: str, kinds: list[str] | None = None) -> st
     if not query:
         return "Error: query is empty. Say what you are looking for."
     labels = resolve_kinds(kinds)
-    hits = _merge_hits(
-        _meaning_hits(ctx, query, labels),
-        _uncovered_physical_hits(ctx, query, labels),
-        _name_hits(ctx, query, labels),
+    exact = _two_part_hits(ctx, query, labels)
+    if exact and len(exact) > 1:
+        return (
+            "Ambiguous catalog name. Specify whether you mean the table or a "
+            "column (for a column, retrieve its owning table)."
+        )
+    hits = exact or _merge_hits(
+        [] if exact == [] else _meaning_hits(ctx, query, labels),
+        [] if exact == [] else _uncovered_physical_hits(ctx, query, labels),
+        _name_hits(ctx, query, labels, whole_only=exact == []),
     )
 
     table_ids, matched = _resolve_tables(ctx, hits)
     new_ids = [tid for tid in table_ids if tid not in ctx.seen_tables]
     # Filtered before the limit, so a table from another database never takes
     # the place of one from this database.
+    if len(hits) == 1 and hits[0].get("explicit_table"):
+        reopen = str(hits[0]["id"])
+        if reopen not in new_ids:
+            new_ids.insert(0, reopen)
     fetched = {
         str(t["id"]): _with_own_descriptions(_without_flagged_columns(t))
         for t in fetch_tables_by_ids(new_ids)

@@ -387,6 +387,57 @@ def _is_view():
     )
 
 
+def fetch_two_part_name_hits(
+    database_name: str, owner: str, name: str
+) -> list[dict] | None:
+    """Exact physical interpretations of owner.name, bounded for disambiguation.
+
+    A table.column spelling is not an instruction to open a schema.table.
+    One column witness suffices; two table ids already rule out a unique hit.
+    """
+    t, sc, db, c = (
+        s.catalog_table,
+        s.catalog_schema,
+        s.catalog_database,
+        s.catalog_column,
+    )
+    tables = t.join(sc, t.c.schema_id == sc.c.id).join(db, sc.c.database_id == db.c.id)
+    table_hits = (
+        select(
+            t.c.id,
+            case((_is_view(), SEARCH_TYPE_VIEW), else_=Labels.TABLE).label("label"),
+        )
+        .select_from(tables)
+        .where(
+            db.c.name == database_name,
+            sc.c.name == owner,
+            t.c.name == name,
+        )
+        .limit(2)
+    )
+    column_hit = (
+        select(c.c.id, literal(Labels.COLUMN).label("label"))
+        .select_from(tables.join(c, c.c.table_id == t.c.id))
+        .where(db.c.name == database_name, t.c.name == owner, c.c.name == name)
+        .limit(1)
+    )
+    hits = store().query_read(table_hits.union_all(column_hit))
+    if hits:
+        return [dict(r) for r in hits]
+    # A lone component could open a real but misqualified table in ordinary
+    # (case-insensitive) search. Never promote that table to an exact hit.
+    partial = (
+        select(t.c.id)
+        .select_from(tables)
+        .where(
+            db.c.name == database_name,
+            func.lower(t.c.name).in_([owner.lower(), name.lower()]),
+        )
+        .limit(1)
+    )
+    return [] if store().query_read(partial) else None
+
+
 def _all_of(*clauses):
     """``and_`` of the clauses that are not ``None``.
 

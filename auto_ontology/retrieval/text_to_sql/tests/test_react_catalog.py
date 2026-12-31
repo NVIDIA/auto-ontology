@@ -195,6 +195,53 @@ def _ctx() -> ToolContext:
     return ToolContext(connectors=[], database_name="shop")
 
 
+@pytest.mark.parametrize(
+    "query",
+    [
+        "orders",
+        "find sales.orders",
+        "db.sales.orders",
+        "SELECT * FROM sales.orders",
+        "sales.orders AS o",
+        '"sales.orders"',
+    ],
+)
+def test_only_a_standalone_pair_changes_the_search(calls, query) -> None:
+    tool.retrieve(_ctx(), query)
+    assert calls["meaning"][0][0] == query
+
+
+def test_exact_lookup_needs_a_selected_database_and_table_kind(calls) -> None:
+    tool.retrieve(ToolContext(connectors=[]), "sales.orders")
+    tool.retrieve(_ctx(), "sales.orders", kinds=["attribute"])
+    assert [query for query, _, _ in calls["meaning"]] == ["sales.orders"] * 2
+
+
+def test_two_part_column_keeps_the_original_query(calls, monkeypatch) -> None:
+    monkeypatch.setattr(
+        tool.search,
+        "fetch_two_part_name_hits",
+        lambda *_: [{"id": "c-order-id", "label": "Column"}],
+    )
+    tool.retrieve(_ctx(), "orders.order_id")
+    assert calls["meaning"][0][0] == "orders.order_id"
+
+
+def test_exact_hit_dropped_for_space_does_not_grant_visibility(
+    calls, monkeypatch
+) -> None:
+    monkeypatch.setattr(
+        tool.search,
+        "fetch_two_part_name_hits",
+        lambda *_: [{"id": "t-orders", "label": "Table"}],
+    )
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_MAX_OBSERVATION_CHARS", "30")
+    ctx = _ctx()
+    assert "TABLE sales.orders" not in tool.retrieve(ctx, "sales.orders")
+    assert not ctx.was_shown("sales", "orders")
+    assert not ctx.seen_tables
+
+
 def test_definition_comes_back_with_its_sql_and_its_table(calls: dict) -> None:
     text = tool.retrieve(_ctx(), "how is revenue calculated")
 
