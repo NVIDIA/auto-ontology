@@ -143,6 +143,15 @@ yet, so terms you've edited are kept.
 | Embed tables and columns into pgvector | `EMBED` | On | `EMBED_*` |
 | Replay tagging rules (only when compilation is off) | Rules | On when rules exist | **Settings → Rules** |
 
+An ingest that doesn't fail ends with one of two log lines for the database.
+`Data ingestion finished successfully` means no stored table or column was left
+waiting for an embedding; `0 embedding row(s)` then means nothing needed one. It
+is also logged, with `0 table(s)`, when the source returned no tables and the
+catalog from an earlier ingest was kept. `Data ingestion was incomplete` means
+some rows that needed embedding were not embedded, or no usable tables are stored
+for the database, and says which. The next ingest tries those rows again. The
+scheduled pass counts these databases as `incomplete`, separately from `failed`.
+
 ### Per-table pass
 
 `auto_ontology/semantic/visit_enter.py` (`process_table`), three tables at a

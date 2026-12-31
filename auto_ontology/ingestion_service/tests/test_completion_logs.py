@@ -19,8 +19,10 @@ from __future__ import annotations
 import asyncio
 import logging
 import threading
+from types import SimpleNamespace
 from typing import Any
 
+import pandas as pd
 import pytest
 
 from auto_ontology.ingestion_service.data_scheduler import DataScheduler
@@ -100,6 +102,143 @@ def test_run_ingest_logs_the_empty_embed_case(
         run_ingest(_Connector("pagila"))
 
     assert "nothing written to pgvector" in _messages(caplog)
+
+
+def test_run_ingest_with_a_plain_row_count_is_complete(_stub_ingest: None) -> None:
+    from auto_ontology.ingestion_service.ingest import run_ingest
+
+    assert run_ingest(_Connector("pagila")) is None
+
+
+class _Vdb:
+    """An empty store that accepts every row it is given."""
+
+    def fetch_rows_for_diff(self, database: str, labels: list[str]) -> dict[str, Any]:
+        return {}
+
+    def delete_by_ids(self, ids: list[str]) -> int:
+        return 0
+
+    def delete_superseded(self, old_rows: dict[str, list[str]]) -> int:
+        return 0
+
+    def run(self, records: list, *, upsert: bool = False) -> int:
+        return sum(len(batch) for batch in records)
+
+
+def _real_sync(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    embeds: int = 0,
+    tables: bool = True,
+    columns: bool = True,
+) -> None:
+    """Run the real embedding sync over one table with two columns.
+
+    *embeds* of its three rows come back from the endpoint with a vector.
+    """
+    import auto_ontology.ingestion_service.ingest as ingest_mod
+    import auto_ontology.utils.catalog_embed_sync as sync_mod
+
+    table = {"id": "t1", "table_name": "film", "table_schema": "public"}
+    column = {"table_name": "film", "table_schema": "public", "data_type": "int"}
+    frames = (
+        pd.DataFrame([table] if tables else []),
+        pd.DataFrame(
+            [{**column, "id": c, "column_name": c} for c in ("c1", "c2")]
+            if columns
+            else []
+        ),
+    )
+
+    def embed(rows: list[dict[str, Any]], params: Any, label: str = "") -> Any:
+        done = [
+            {**r, "metadata": {**r["metadata"], "embedding": [0.1]}}
+            for r in rows[:embeds]
+        ]
+        yield pd.DataFrame(done + rows[embeds:])
+
+    monkeypatch.setattr(
+        ingest_mod, "get_embed_params", lambda: SimpleNamespace(model_name="m")
+    )
+    monkeypatch.setattr(
+        ingest_mod, "sync_catalog_embeddings", sync_mod.sync_catalog_embeddings
+    )
+    monkeypatch.setattr(
+        sync_mod, "fetch_tables_and_columns_by_database", lambda db: frames
+    )
+    monkeypatch.setattr(sync_mod, "get_data_vdb", _Vdb)
+    monkeypatch.setattr(sync_mod, "batch_embed_chunks", embed)
+
+
+@pytest.mark.parametrize(
+    ("sync", "reason", "written"),
+    [
+        (
+            {"embeds": 0},
+            "3 of 3 row(s) of pagila that needed embedding were not embedded",
+            0,
+        ),
+        (
+            {"embeds": 1},
+            "2 of 3 row(s) of pagila that needed embedding were not embedded",
+            1,
+        ),
+        ({"tables": False}, "No tables are stored for database pagila", 0),
+        (
+            {"columns": False},
+            "Database pagila has 1 stored table(s) but no columns",
+            0,
+        ),
+    ],
+    ids=["none-embedded", "some-embedded", "no-tables", "no-columns"],
+)
+def test_run_ingest_says_why_it_was_incomplete(
+    _stub_ingest: None,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    sync: dict[str, Any],
+    reason: str,
+    written: int,
+) -> None:
+    """An outage used to read exactly like a catalog with nothing to embed."""
+    from auto_ontology.ingestion_service.ingest import run_ingest
+
+    _real_sync(monkeypatch, **sync)
+
+    with caplog.at_level(logging.INFO):
+        result = run_ingest(_Connector("pagila"))
+
+    text = _messages(caplog)
+    assert "finished successfully" not in text
+    assert "expected when the catalog is unchanged" not in text
+    verdict = [
+        r for r in caplog.records if "Data ingestion was incomplete" in r.getMessage()
+    ]
+    assert [r.levelno for r in verdict] == [logging.WARNING]
+    assert f"for database pagila — {reason}" in verdict[0].getMessage()
+    assert f"{written} embedding row(s)" in verdict[0].getMessage()
+    # Rows that did get a vector are still reported as written.
+    assert (f"{written} rows written to pgvector" in text) is bool(written)
+    assert result == reason
+
+
+def test_run_ingest_is_complete_when_every_row_is_embedded(
+    _stub_ingest: None,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    from auto_ontology.ingestion_service.ingest import run_ingest
+
+    _real_sync(monkeypatch, embeds=3)
+
+    with caplog.at_level(logging.INFO):
+        assert run_ingest(_Connector("pagila")) is None
+
+    text = _messages(caplog)
+    assert "3 embedding row(s)" in text
+    assert "Data ingestion finished successfully for database pagila" in text
+    assert "incomplete" not in text
 
 
 def test_run_ingest_logs_no_success_when_extraction_raises(
@@ -260,6 +399,25 @@ def test_trigger_ingest_re_applies_the_rules(
     assert pii_runs == [True]
 
 
+def test_trigger_ingest_re_applies_the_rules_after_an_incomplete_ingest(
+    _stub_ingest: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The tables are catalogued either way, so they still need their tags."""
+    import auto_ontology.ingestion_service.ingest as mod
+
+    monkeypatch.setattr(mod, "invalidate_connectors_cache", lambda: None)
+    monkeypatch.setattr(mod, "get_connectors", lambda: [_Connector("pagila")])
+    _real_sync(monkeypatch, embeds=0)
+    ran = _stub_rules(monkeypatch)
+
+    mod.trigger_ingest({"database": "pagila"})
+    for thread in threading.enumerate():
+        if thread.name == "ingest-pagila":
+            thread.join(timeout=10)
+
+    assert ran == [True]
+
+
 # --------------------------------------------------------------------------
 # DataScheduler
 # --------------------------------------------------------------------------
@@ -327,6 +485,86 @@ def test_data_scheduler_partial_failure_is_reported_as_such(
     text = _messages(caplog)
     assert "finished successfully" not in text
     assert "1 of 2 connection(s) succeeded, 1 failed" in text
+
+
+def test_data_scheduler_counts_an_incomplete_ingest_separately(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    reasons = {"b": "7 of 7 row(s) of b were not embedded", "c": "No tables for c"}
+    _patch_data_scheduler(
+        monkeypatch,
+        [_Connector("a"), _Connector("b"), _Connector("c")],
+        lambda c: reasons.get(c.database_name),
+    )
+
+    with caplog.at_level(logging.INFO):
+        asyncio.run(DataScheduler()._run_once())
+
+    text = _messages(caplog)
+    assert "finished successfully" not in text
+    assert "finished with errors" not in text
+    assert "ingest: finished with incomplete updates" in text
+    assert "1 of 3 connection(s) succeeded, 2 incomplete, 0 failed" in text
+    # Which ones and why, so the tally alone answers it.
+    assert "7 of 7 row(s) of b were not embedded; No tables for c" in text
+    tally = [r for r in caplog.records if "ingest: finished" in r.getMessage()]
+    assert [r.levelno for r in tally] == [logging.WARNING]
+
+
+def test_the_tally_counts_what_the_real_ingest_reports(
+    _stub_ingest: None,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The scheduler reads run_ingest's result, so the two are tested together."""
+    from auto_ontology.ingestion_service.ingest import run_ingest
+
+    _real_sync(monkeypatch, embeds=1)
+    _patch_data_scheduler(monkeypatch, [_Connector("pagila")], run_ingest)
+
+    with caplog.at_level(logging.INFO):
+        asyncio.run(DataScheduler()._run_once())
+        _real_sync(monkeypatch, embeds=3)
+        asyncio.run(DataScheduler()._run_once())
+
+    tallies = [
+        r.getMessage() for r in caplog.records if "ingest: finished" in r.getMessage()
+    ]
+    assert "0 of 1 connection(s) succeeded, 1 incomplete, 0 failed" in tallies[0]
+    assert "2 of 3 row(s) of pagila" in tallies[0]
+    assert "finished successfully — 1 connection(s) ingested" in tallies[1]
+
+
+def test_an_incomplete_ingest_does_not_hide_a_failed_one(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    def _run(connector: Any) -> str:
+        if connector.database_name == "b":
+            raise RuntimeError("nope")
+        return "7 of 7 row(s) of a were not embedded"
+
+    _patch_data_scheduler(monkeypatch, [_Connector("a"), _Connector("b")], _run)
+
+    with caplog.at_level(logging.INFO):
+        asyncio.run(DataScheduler()._run_once())
+
+    text = _messages(caplog)
+    assert "ingest: finished with errors" in text
+    assert "0 of 2 connection(s) succeeded, 1 incomplete, 1 failed" in text
+
+
+def test_an_incomplete_pass_still_replays_the_rules_and_calls_back(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    finished: list[bool] = []
+    ran = _patch_data_scheduler(
+        monkeypatch, [_Connector("a")], lambda c: "1 of 1 row(s) of a"
+    )
+
+    asyncio.run(DataScheduler(on_finished=lambda: finished.append(True))._run_once())
+
+    assert ran == [True]
+    assert finished == [True]
 
 
 def test_every_ingest_pass_calls_back_when_it_ends(

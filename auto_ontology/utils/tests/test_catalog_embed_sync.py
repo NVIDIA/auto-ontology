@@ -366,6 +366,96 @@ def test_an_incomplete_sync_is_an_error_only_when_asked_to_be(
     assert e.value.retryable is True
 
 
+def test_a_sync_with_nothing_to_embed_is_complete(
+    catalog: dict[str, list], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _use(monkeypatch, _Vdb(catalog))
+    _embed_everything(monkeypatch)
+
+    result = mod.sync_catalog_embeddings("db", _params())
+
+    assert result == 0
+    assert result.incomplete is None
+
+
+def test_a_sync_that_embeds_everything_is_complete(
+    monkeypatch: pytest.MonkeyPatch, catalog: dict[str, list]
+) -> None:
+    _use(monkeypatch, _Vdb({}))
+    _embed_everything(monkeypatch)
+
+    result = mod.sync_catalog_embeddings("db", _params())
+
+    assert result == len(catalog)
+    assert result.incomplete is None
+
+
+@pytest.mark.parametrize("embeds", [0, 1], ids=["none", "some"])
+def test_a_sync_reports_the_rows_it_did_not_embed(
+    catalog: dict[str, list], monkeypatch: pytest.MonkeyPatch, embeds: int
+) -> None:
+    _use(monkeypatch, _Vdb({}))
+
+    def embed(rows: Any, params: Any, label: str = "") -> Any:
+        yield pd.DataFrame(
+            [
+                {**r, "metadata": {**r["metadata"], "embedding": [0.1]}}
+                for r in rows[:embeds]
+            ]
+        )
+
+    monkeypatch.setattr(mod, "batch_embed_chunks", embed)
+
+    result = mod.sync_catalog_embeddings("db", _params())
+
+    assert result == embeds
+    # Still a number to callers that only print or add it.
+    assert f"{result} {result:d} {'%d' % result}" == f"{embeds} {embeds} {embeds}"
+    assert result.incomplete == (
+        f"{4 - embeds} of 4 row(s) of db that needed embedding were not embedded"
+    )
+
+
+def test_a_shortfall_is_counted_against_the_rows_that_needed_embedding(
+    catalog: dict[str, list], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One refused text among embedded rows must not read as "nothing is embedded"."""
+    del catalog["c1"]
+    _use(monkeypatch, _Vdb(catalog))
+    monkeypatch.setattr(
+        mod, "batch_embed_chunks", lambda rows, params, label="": iter(())
+    )
+
+    result = mod.sync_catalog_embeddings("db", _params())
+
+    assert result.incomplete == (
+        "1 of 1 row(s) of db that needed embedding were not embedded"
+    )
+
+
+@pytest.mark.parametrize(
+    ("tables", "reason"),
+    [
+        (0, "No tables are stored for database db"),
+        (2, "Database db has 2 stored table(s) but no columns"),
+    ],
+)
+def test_a_sync_reports_a_catalog_read_it_does_not_trust(
+    monkeypatch: pytest.MonkeyPatch, tables: int, reason: str
+) -> None:
+    stored_tables, columns = _frames()
+    monkeypatch.setattr(
+        mod,
+        "fetch_tables_and_columns_by_database",
+        lambda db: (stored_tables.iloc[:tables], columns.iloc[0:0]),
+    )
+
+    result = mod.sync_catalog_embeddings("db", _params())
+
+    assert result == 0
+    assert result.incomplete == reason
+
+
 def test_a_complete_strict_sync_is_not_an_error(
     catalog: dict[str, list], monkeypatch: pytest.MonkeyPatch
 ) -> None:
