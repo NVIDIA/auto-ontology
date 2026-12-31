@@ -15,7 +15,7 @@ import { useSession } from '@/auth/auth-client';
 import { UserAvatar } from '@/common/UserAvatar';
 import { downloadCsvText, tableToCsv } from '@/components/ResultChart';
 import { printChartAsPdf } from '@/components/ResultChart/export-pdf';
-import { firstMarkdownTable } from '@/lib/formatMessageContent';
+import { firstMarkdownTable, splitAtMarkdownTable } from '@/lib/formatMessageContent';
 import { DocumentPassageModal } from './DocumentPassageModal';
 import { DynamicTable } from './DynamicTable';
 import { FormattedContent } from './FormattedContent';
@@ -240,13 +240,24 @@ export const MessageBubble = ({
 	const sources = useMemo(() => (message.sql ? sourcesOf(message.sql) : []), [message.sql]);
 
 	const citations = message.documentCitations ?? [];
+	const hasSources = sources.length + citations.length > 0;
 
-	const cardRef = useRef<HTMLDivElement>(null);
-	// A table written into the answer text gets the same PDF/CSV actions a chart has.
-	const answerTable = useMemo(
-		() => (isUser || showCharts ? null : firstMarkdownTable(message.content)),
-		[isUser, showCharts, message.content],
-	);
+	// The PDF takes the whole answer, the written text and the table, not the table alone.
+	const answerRef = useRef<HTMLDivElement>(null);
+	// A table written into the answer text gets its own card, with the same PDF/CSV actions a
+	// chart has; the rest of the text stays in the answer card above it.
+	// The split counts only when its table parses, so the answer never goes blank.
+	const answerSplit = useMemo(() => {
+		if (isUser || showCharts) return null;
+		const parts = splitAtMarkdownTable(message.content);
+		const table = parts ? firstMarkdownTable(parts.table) : null;
+		return parts && table ? { parts, table } : null;
+	}, [isUser, showCharts, message.content]);
+	const answerParts = answerSplit?.parts ?? null;
+	// CSV exports the very table the card shows, parsed from the same split.
+	const answerTable = answerSplit?.table ?? null;
+	const proseText = answerParts ? answerParts.prose : message.content;
+	const showProse = showText && Boolean(proseText.trim());
 
 	if (isUser) {
 		const name = data?.user?.name ?? '';
@@ -260,7 +271,7 @@ export const MessageBubble = ({
 						onBadgeClick={onSelectQuestion}
 						badgeActive={questionActive}
 					/>
-					<div className="max-w-full rounded-[20px] rounded-tr-md bg-action-selected p-4 dark:bg-divider text-sm text-body">
+					<div className="max-w-full rounded-[20px] rounded-tr-md bg-action-selected p-4 dark:bg-divider text-sm font-semibold text-body">
 						<FormattedContent content={message.content} className="text-sm" />
 					</div>
 					{/* Shown while the row is hovered or focused; the space is kept so nothing shifts. */}
@@ -298,64 +309,80 @@ export const MessageBubble = ({
 							<MessageMeta name="AO Agent" timestamp={message.timestamp} />
 						</div>
 					)}
-					<div
-						ref={cardRef}
-						className="relative flex flex-col gap-4 rounded-[20px] rounded-tl-md bg-surface-default p-4 text-body"
-					>
-						{answerTable && (
-							<div
-								className="absolute top-4 right-4 flex items-center gap-2"
-								data-chart-screen-only
-							>
-								<Hint text="Download the Answer as PDF">
-									<Button
-										theme={ButtonTheme.SecondaryClear}
-										size={Size.REGULAR}
-										iconPosition="left"
-										onClick={() => {
-											if (cardRef.current)
-												printChartAsPdf(cardRef.current, 'AO Agent answer');
-										}}
-									>
-										<Icon name={IconName.Pdf} className="h-6 w-6" />
-										PDF
-									</Button>
-								</Hint>
-								<Hint text="Download the Table as CSV">
-									<Button
-										theme={ButtonTheme.SecondaryClear}
-										size={Size.REGULAR}
-										iconPosition="left"
-										onClick={() => exportTable(answerTable, message.timestamp)}
-									>
-										<Icon name={IconName.Download} className="h-6 w-6" />
-										CSV
-									</Button>
-								</Hint>
+					<div ref={answerRef} className="flex flex-col">
+						{(showProse || showQueryResults || !answerParts) && (
+							<div className="relative flex flex-col gap-4 rounded-[20px] rounded-tl-md bg-surface-default p-4 text-body">
+								{showProse && (
+									<FormattedContent content={proseText} className="text-sm" />
+								)}
+								{showQueryResults && (
+									<QueryResultsSection
+										sqlResponse={message.sqlResponse}
+										parsedTable={parsedTable}
+										singleCell={singleCellResult}
+										timestamp={message.timestamp}
+										title={message.content.trim() || question?.trim()}
+									/>
+								)}
+								{!answerParts && hasSources && (
+									<SourceLinks sources={sources} citations={citations} />
+								)}
 							</div>
 						)}
-						{showText && (
-							<FormattedContent
-								content={message.content}
-								// The title shares the actions' row: it clears them and centres on them.
-								className={
-									answerTable
-										? 'text-sm [&>:first-child]:block [&>:first-child]:leading-9 [&>:first-child]:min-h-9 [&>:first-child]:mb-2 [&>:first-child]:pr-52'
-										: 'text-sm'
-								}
-							/>
-						)}
-						{showQueryResults && (
-							<QueryResultsSection
-								sqlResponse={message.sqlResponse}
-								parsedTable={parsedTable}
-								singleCell={singleCellResult}
-								timestamp={message.timestamp}
-								title={message.content.trim() || question?.trim()}
-							/>
-						)}
-						{sources.length + citations.length > 0 && (
-							<SourceLinks sources={sources} citations={citations} />
+						{answerParts && answerTable && (
+							<div
+								className={`flex flex-col gap-4 rounded-[20px] bg-surface-default p-4 text-body ${
+									showProse ? 'mt-2' : 'rounded-tl-md'
+								}`}
+							>
+								<div className="flex items-center justify-between gap-3">
+									<span className="line-clamp-2 min-w-0 text-base leading-6 font-semibold text-heading">
+										{question?.trim() || 'Answer table'}
+									</span>
+									<div
+										className="flex shrink-0 items-center gap-2"
+										data-chart-screen-only
+									>
+										<Hint text="Download the Answer as PDF">
+											<Button
+												theme={ButtonTheme.SecondaryClear}
+												size={Size.REGULAR}
+												iconPosition="left"
+												onClick={() => {
+													if (answerRef.current)
+														printChartAsPdf(
+															answerRef.current,
+															'AO Agent answer',
+														);
+												}}
+											>
+												<Icon name={IconName.Pdf} className="h-6 w-6" />
+												PDF
+											</Button>
+										</Hint>
+										<Hint text="Download the Table as CSV">
+											<Button
+												theme={ButtonTheme.SecondaryClear}
+												size={Size.REGULAR}
+												iconPosition="left"
+												onClick={() =>
+													exportTable(answerTable, message.timestamp)
+												}
+											>
+												<Icon
+													name={IconName.Download}
+													className="h-6 w-6"
+												/>
+												CSV
+											</Button>
+										</Hint>
+									</div>
+								</div>
+								<FormattedContent content={answerParts.table} className="text-sm" />
+								{hasSources && (
+									<SourceLinks sources={sources} citations={citations} />
+								)}
+							</div>
 						)}
 					</div>
 					{(showText || onRetry) && (

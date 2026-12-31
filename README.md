@@ -406,6 +406,12 @@ to the legacy `NVIDIA_API_KEY`. `PARSE` shares only the key; see
 structured output, and keep the embedding model the same for ingestion and
 queries. [`.env.example`](./.env.example) documents every variable.
 
+An [OpenRouter](https://openrouter.ai) key (`sk-or-v1-...`) defaults the roles
+to OpenRouter instead: `anthropic/claude-opus-5.6` for `REASONING`,
+`anthropic/claude-sonnet-5.6` for `NON_REASONING`, and the same Nemotron embed
+and rerank models. `PARSE` has no OpenRouter default, so set its own key and
+endpoint to read pdf files.
+
 ### Predictions
 
 Set `KUMO_RFM_API_URL` (and `KUMO_RFM_API_KEY` if your endpoint requires

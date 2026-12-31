@@ -105,6 +105,21 @@ def test_chatnvidia_client_gets_the_configured_timeout(monkeypatch: Any) -> None
     assert client._client.timeout == 321
 
 
+def test_openrouter_gets_an_openai_client_at_its_base_url() -> None:
+    from langchain_openai import ChatOpenAI
+
+    client = llm_invoke._build_client(
+        model="anthropic/claude-sonnet-5.6",
+        api_key="sk-or-v1-test",
+        base_url="https://openrouter.ai/api/v1/chat/completions",
+        temperature=0.0,
+        max_tokens=16,
+    )
+
+    assert isinstance(client, ChatOpenAI)
+    assert client.openai_api_base == "https://openrouter.ai/api/v1"
+
+
 def _interleaved() -> list[BaseMessage]:
     """An interleaved shape: system, user, system, system, user."""
     return [

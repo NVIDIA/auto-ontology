@@ -5915,6 +5915,49 @@
         "title": "SsoFederationState",
         "type": "object"
       },
+      "StarterQuestionItem": {
+        "additionalProperties": true,
+        "properties": {
+          "kind": {
+            "enum": [
+              "trend",
+              "ranking",
+              "comparison",
+              "kpi"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "text"
+        ],
+        "title": "StarterQuestionItem",
+        "type": "object"
+      },
+      "StarterQuestionsResponse": {
+        "additionalProperties": true,
+        "description": "Questions for the empty chat, built from the connected semantic layer.",
+        "properties": {
+          "questions": {
+            "items": {
+              "$ref": "#/components/schemas/StarterQuestionItem"
+            },
+            "title": "Questions",
+            "type": "array"
+          }
+        },
+        "required": [
+          "questions"
+        ],
+        "title": "StarterQuestionsResponse",
+        "type": "object"
+      },
       "StatusResponse": {
         "additionalProperties": true,
         "description": "``{\"status\": \"ok\"}`` or ``{\"status\": \"accepted\"}`` for async triggers.",
@@ -8096,6 +8139,28 @@
           }
         },
         "summary": "Chat Completions",
+        "tags": [
+          "chat"
+        ]
+      }
+    },
+    "/api/chat/starter-questions": {
+      "get": {
+        "description": "Suggested first questions for the empty chat.\n\nBuilt from the connected semantic layer (real measures, dates and entities\njoined by foreign keys), one per visual: a trend, a ranking, a comparison\nand a single total. Empty when the semantic layer has not been calculated.",
+        "operationId": "chat_starter_questions_api_chat_starter_questions_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StarterQuestionsResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Chat Starter Questions",
         "tags": [
           "chat"
         ]

@@ -29,6 +29,7 @@ import { Icon, IconName } from '@/common/icons';
 import { Size, ButtonTheme } from '@/enums/button';
 import { MessageList } from './MessageList';
 import { ChatInput } from './ChatInput';
+import { StarterQuestions } from './StarterQuestions';
 import { SemanticNotReady } from './SemanticNotReady';
 
 type QuestionAnswer = {
@@ -89,6 +90,14 @@ export const ChatView = () => {
 	// null = still checking; false = semantic layer missing (block the chat area).
 	const [semanticReady, setSemanticReady] = useState<boolean | null>(null);
 	const loadedFocusRef = useRef<string | null>(null);
+	// Advances on every focus change, so a slow load for a conversation that was left and returned
+	// to is told apart from the load under way for it now.
+	const loadSeqRef = useRef(0);
+	// The conversation the latest send created, so a refusal can tell it from one the user chose.
+	const firstSendConvRef = useRef<string | null>(null);
+	// Text a refused first question leaves behind: its input has unmounted by then, so the input
+	// that mounts in its place takes the text back.
+	const [refusedDraft, setRefusedDraft] = useState<string | null>(null);
 	// Chats left behind while their answer was still being worked on. The agent keeps running
 	// server-side, so each is watched on its own stream just to know when it is done, which
 	// lets the history list show it as busy meanwhile.
@@ -219,18 +228,21 @@ export const ChatView = () => {
 
 	useEffect(() => {
 		if (!focusId) {
+			if (loadedFocusRef.current !== null) loadSeqRef.current += 1;
 			loadedFocusRef.current = null;
 			return;
 		}
 		if (loadedFocusRef.current === focusId) return;
 		loadedFocusRef.current = focusId;
+		loadSeqRef.current += 1;
+		const loadSeq = loadSeqRef.current;
 		clearConversation();
 
 		// A load belongs to the conversation it was asked for, not to this run of the effect:
 		// the effect also re-runs when a callback's identity changes, and that run returns early
 		// because the load is already under way. Cancelling by run would drop its result and
 		// leave the skeleton up for good, so a load is stale only once the focus has moved on.
-		const isStale = () => loadedFocusRef.current !== focusId;
+		const isStale = () => loadSeqRef.current !== loadSeq;
 		const loadFocused = async () => {
 			setMessageListLoading(true);
 			try {
@@ -302,7 +314,14 @@ export const ChatView = () => {
 		};
 	}, []);
 
+	// Counts new-chat sessions: New chat starts a fresh one, so a creation still in flight for
+	// an earlier session neither blocks the new session's first send nor switches the view.
+	const chatSessionRef = useRef(0);
 	const handleNewChat = useCallback(async () => {
+		chatSessionRef.current += 1;
+		// Clearing `loadedFocusRef` below would let the focus effect skip its own bump, so a load
+		// still pending for the conversation being left must be dropped here.
+		loadSeqRef.current += 1;
 		keepWatchingInBackground(activeConvId);
 		clearConversation();
 		setActiveConvId(null);
@@ -317,6 +336,15 @@ export const ChatView = () => {
 		refreshConversations,
 		updateFocusInUrl,
 	]);
+
+	// Following a link to /chat (the side nav icon, the breadcrumb) drops the `focus` of the
+	// conversation that is open: that means "back to the empty chat", same as New chat.
+	const lastFocusRef = useRef(focusId);
+	useEffect(() => {
+		const previous = lastFocusRef.current;
+		lastFocusRef.current = focusId;
+		if (previous && !focusId && activeConvId) void handleNewChat();
+	}, [focusId, activeConvId, handleNewChat]);
 
 	const handleSelectConversation = useCallback(
 		async (id: string) => {
@@ -335,9 +363,14 @@ export const ChatView = () => {
 				return next;
 			});
 			clearConversation();
+			// Opening a chat here supersedes any load the URL started for another one: it would
+			// otherwise land after this one and replace it. A second pick supersedes this one too.
+			loadSeqRef.current += 1;
+			const loadSeq = loadSeqRef.current;
 			setMessageListLoading(true);
 			try {
 				const detail: ConversationDetail = await conversationsApi.get(id);
+				if (loadSeqRef.current !== loadSeq) return;
 				const conv = toConversation(detail);
 				loadedFocusRef.current = id;
 				setActiveConvId(id);
@@ -349,7 +382,7 @@ export const ChatView = () => {
 			} catch {
 				// ignore fetch errors
 			} finally {
-				setMessageListLoading(false);
+				if (loadSeqRef.current === loadSeq) setMessageListLoading(false);
 			}
 		},
 		[
@@ -381,7 +414,10 @@ export const ChatView = () => {
 		async (id: string) => {
 			try {
 				await conversationsApi.delete(id);
-				if (activeConvId === id) {
+				if (activeConvId === id || loadedFocusRef.current === id) {
+					// A history read for this chat may still be in flight; it must not bring the
+					// deleted transcript back once the marker is cleared.
+					loadSeqRef.current += 1;
 					clearConversation();
 					setActiveConvId(null);
 					loadedFocusRef.current = null;
@@ -398,7 +434,13 @@ export const ChatView = () => {
 	const handleDeleteMany = useCallback(
 		async (ids: string[]) => {
 			await Promise.allSettled(ids.map((id) => conversationsApi.delete(id)));
-			if (activeConvId && ids.includes(activeConvId)) {
+			const focused = loadedFocusRef.current;
+			if (
+				(activeConvId && ids.includes(activeConvId)) ||
+				(focused && ids.includes(focused))
+			) {
+				// See handleDelete: drop any history read still in flight for a deleted chat.
+				loadSeqRef.current += 1;
 				clearConversation();
 				setActiveConvId(null);
 				loadedFocusRef.current = null;
@@ -409,7 +451,11 @@ export const ChatView = () => {
 		[activeConvId, clearConversation, refreshConversations, updateFocusInUrl],
 	);
 
-	const activeTitle = conversations.find((c) => c.id === activeConvId)?.title ?? 'New chat';
+	// A chat that is being opened has no name until the list or the chat itself arrives; showing
+	// "New chat" meanwhile would flash a wrong title, so the header stays blank until then.
+	const knownTitle = conversations.find((c) => c.id === activeConvId)?.title;
+	const titlePending = !knownTitle && focusId != null && (sidebarLoading || messageListLoading);
+	const activeTitle = knownTitle ?? (titlePending ? '' : 'New chat');
 
 	// The top bar's trail names the open conversation after "Chat"; a new chat has no name yet.
 	const trailTitle = conversations.find((c) => c.id === activeConvId)?.title;
@@ -440,25 +486,59 @@ export const ChatView = () => {
 		setRenaming(false);
 	}, [titleDraft, activeConvId, activeTitle, handleRename]);
 
+	// The new-chat session whose first conversation is being created, so a typed question and
+	// a starter card can't each create one.
+	const creatingSessionRef = useRef<number | null>(null);
 	const handleSend = useCallback(
 		async (text: string): Promise<boolean> => {
 			let convId = activeConvId;
 			if (!convId) {
+				const session = chatSessionRef.current;
+				if (creatingSessionRef.current === session) return false;
+				creatingSessionRef.current = session;
 				try {
 					const title = text.slice(0, 200) || 'New conversation';
 					const created = await conversationsApi.create(title);
+					if (chatSessionRef.current !== session) {
+						// The user started another new chat meanwhile; this one stays in the sidebar only.
+						refreshConversations();
+						return false;
+					}
 					convId = created.id;
+					firstSendConvRef.current = convId;
 					loadedFocusRef.current = convId;
 					setActiveConvId(convId);
 					updateFocusInUrl(convId);
 					refreshConversations();
 				} catch {
 					return false;
+				} finally {
+					if (creatingSessionRef.current === session) creatingSessionRef.current = null;
 				}
 			}
 			return sendMessage(text, convId);
 		},
 		[activeConvId, sendMessage, refreshConversations, updateFocusInUrl],
+	);
+
+	const handleInputSend = useCallback(
+		async (text: string): Promise<boolean> => {
+			// A refused question goes back only to the view it was typed in: the new chat, or the
+			// conversation this send created, or the conversation it was sent to. If the user has
+			// moved to another conversation meanwhile, its composer is not the place for it.
+			const origin = activeConvIdRef.current;
+			const session = chatSessionRef.current;
+			firstSendConvRef.current = null;
+			const accepted = await handleSend(text);
+			if (!accepted && chatSessionRef.current === session) {
+				const now = activeConvIdRef.current;
+				const sameView =
+					now === origin || (origin === null && now === firstSendConvRef.current);
+				if (sameView) setRefusedDraft(text);
+			}
+			return accepted;
+		},
+		[handleSend],
 	);
 
 	// Asks a failed answer's question again: drops that answer and its question, then sends it anew.
@@ -557,10 +637,13 @@ export const ChatView = () => {
 								</>
 							) : (
 								<>
-									<h1 className="truncate py-1 text-xl leading-7 font-semibold text-heading">
+									<h1
+										className="truncate py-1 text-xl leading-7 font-semibold text-heading"
+										aria-busy={titlePending}
+									>
 										{activeTitle}
 									</h1>
-									{activeConvId && (
+									{activeConvId && !titlePending && (
 										<Hint text="Rename conversation">
 											<Button
 												theme={ButtonTheme.IconNeutral}
@@ -648,18 +731,25 @@ export const ChatView = () => {
 										};
 									}}
 									emptyInput={
-										<ChatInput
-											variant="hero"
-											onSend={handleSend}
-											onStop={stopGeneration}
-											isLoading={isLoading}
-										/>
+										<div className="flex flex-col gap-8">
+											<ChatInput
+												variant="hero"
+												onSend={handleInputSend}
+												draft={refusedDraft}
+												onDraftUsed={() => setRefusedDraft(null)}
+												onStop={stopGeneration}
+												isLoading={isLoading}
+											/>
+											<StarterQuestions onAsk={handleSend} />
+										</div>
 									}
 								/>
 
 								{!isEmptyState && (
 									<ChatInput
-										onSend={handleSend}
+										onSend={handleInputSend}
+										draft={refusedDraft}
+										onDraftUsed={() => setRefusedDraft(null)}
 										onStop={stopGeneration}
 										isLoading={isLoading}
 										placeholder="Ask a follow-up about this…"
