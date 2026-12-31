@@ -19,10 +19,11 @@ another stays a fact to search for rather than an instruction to the agent.
 Not from the uploads memory either. Uploaded files share one memory, read
 beside whichever database is chosen, and nothing records which database an
 uploaded chat was about: "leave out test rows in this database" would filter
-every other one too. What was said there is still found by search. An app chat
-is remembered under the database it was asked of, so its requests hold there.
-Left out by memory rather than by the ``upload`` origin, which a transcript
-uploaded under its own database, before uploads shared one, also has.
+every other one too. What was said there is still found by search, whose
+result says that its rules do not apply. An app chat is remembered under the
+database it was asked of, so its requests hold there. Left out by memory
+rather than by the ``upload`` origin, which a transcript uploaded under its
+own database, before uploads shared one, also has.
 
 The list is short -- about fifteen sentences a transcript -- and its cost is
 paid on every question, which is the price of a request that has to hold

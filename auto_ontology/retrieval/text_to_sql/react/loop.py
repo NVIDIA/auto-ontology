@@ -63,6 +63,7 @@ from auto_ontology.retrieval.text_to_sql.react.conversation import (
     cutoff_refusal,
     read_turn,
     unread_refusal,
+    with_uploads_caution,
 )
 from auto_ontology.retrieval.text_to_sql.react.documents import (
     UNVERIFIED,
@@ -422,7 +423,7 @@ def _retrieve(
     ):
         # The search sets conversation_retrieved itself: a refused query or a
         # missing database returns without searching, and is not evidence.
-        return conversation(ctx, query)
+        return with_uploads_caution(ctx, conversation(ctx, query))
     if purpose == "document" and prompts.document_answers_offered(ctx.document_answers):
         return documents(ctx, query)
     if purpose != "sql" or not ctx.calculation_answers:
@@ -740,12 +741,14 @@ def _dispatch(
         ToolName.RETRIEVE: lambda query="", kinds=None, purpose=first_purpose, recorded_through=None, recorded_before=None: (
             _retrieve(ctx, query, kinds, purpose, recorded_through, recorded_before)
         ),
-        ToolName.READ_TURN: lambda conversation="", turn=0: read_turn(
-            ctx, conversation, turn
+        ToolName.READ_TURN: lambda conversation="", turn=0: with_uploads_caution(
+            ctx, read_turn(ctx, conversation, turn), conversation
         ),
         ToolName.SUBJECTS: lambda: _subjects(ctx),
-        ToolName.OUTLINE: lambda: _outline(ctx),
-        ToolName.NOTES: lambda start="", end="": _notes(ctx, start, end),
+        ToolName.OUTLINE: lambda: with_uploads_caution(ctx, _outline(ctx)),
+        ToolName.NOTES: lambda start="", end="": with_uploads_caution(
+            ctx, _notes(ctx, start, end)
+        ),
         ToolName.RUN_SQL: lambda sql="": run_sql(ctx, sql),
         ToolName.GREP: lambda page=0, pattern="", offset=0: grep(
             ctx, page, pattern, offset
