@@ -364,6 +364,24 @@ def test_a_table_that_cannot_be_read_stops_the_prediction() -> None:
     assert "could not be read" in answer["response"]
 
 
+def test_table_from_unavailable_database_never_falls_back_to_first_connector() -> None:
+    """Tables belonging to an unloaded database must not be queried on another connector."""
+    predictor._GRAPH_CACHE.clear()
+    warehouse = _Warehouse()
+    unavailable_catalog = [
+        {**CATALOG[0], "database_name": "hr"},
+    ]
+
+    answer = predictor.build_prediction_context(
+        [warehouse], unavailable_catalog, None, []
+    )
+
+    assert isinstance(answer, dict)
+    assert "hr" in answer["response"]
+    assert "currently unavailable" in answer["response"]
+    assert warehouse.queries == []
+
+
 def test_a_table_that_reads_back_empty_is_not_a_failure() -> None:
     """Empty is an answer; unreadable is not. They must not be conflated."""
 

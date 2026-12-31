@@ -3193,3 +3193,41 @@ def test_a_read_that_finishes_after_the_key_is_tagged_pii_is_dropped(
     (probe,) = fk_run.breaker._probes["shop"].values()
     assert probe.result() is None
     fk_run.store.assert_not_called()
+
+
+def test_compile_blocks_unavailable_database_while_keeping_catalog_only_and_healthy() -> (
+    None
+):
+    from auto_ontology.connectors.registry import ConnectorSnapshot
+    from auto_ontology.semantic import visit_enter
+
+    live = MagicMock(database_name="Live")
+    snapshot = ConnectorSnapshot((live,), ("Sales", ""))
+    for module in (semantic_fk, visit_enter):
+        with patch.object(module, "get_connector_snapshot", return_value=snapshot):
+            with pytest.raises(RuntimeError, match="Connector unavailable"):
+                module._resolve_connector("sales")
+            assert module._resolve_connector("live") is live
+            # An unrelated catalog-only database still compiles despite a bad/pending env source.
+            assert module._resolve_connector("catalog_only") is None
+
+
+def test_failed_connector_stops_inference_before_any_fk_is_written() -> None:
+    from auto_ontology.connectors.registry import ConnectorSnapshot
+
+    with (
+        patch.object(
+            semantic_fk, "find_unlinked_fk_columns", return_value=[{"id": "col"}]
+        ),
+        patch.object(semantic_fk, "is_flag_enabled", return_value=True),
+        patch.object(semantic_fk, "_build_retriever", return_value=MagicMock()),
+        patch.object(
+            semantic_fk,
+            "get_connector_snapshot",
+            return_value=ConnectorSnapshot((), ("Sales",)),
+        ),
+        patch.object(semantic_fk, "merge_semantic_fk") as merge,
+        pytest.raises(RuntimeError, match="Connector unavailable"),
+    ):
+        semantic_fk.resolve_semantic_fks("Sales")
+    merge.assert_not_called()

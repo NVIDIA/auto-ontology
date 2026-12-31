@@ -590,3 +590,39 @@ def test_unsupported_origins_are_refused_before_graph_build(
     assert message in observation
     assert kumo_calls["build"] is None
     assert kumo_calls["run"] is None
+
+
+def test_predict_refuses_when_target_or_seen_database_is_unavailable(
+    kumo_calls: dict[str, Any],
+) -> None:
+    """Unavailable targets must never fall back to another loaded connector."""
+    healthy = SimpleNamespace(database_name="sales", dialect="sqlite")
+    hr_table = {"id": "t2", "name": "employees", "database_name": "hr"}
+
+    # Explicit target database is unavailable.
+    ctx_explicit = ToolContext(
+        connectors=[healthy],
+        question="Which employees will churn next month?",
+        database_name="hr",
+        database_chosen=True,
+        unavailable_connectors=["hr"],
+        seen_tables={"t2": hr_table},
+    )
+    obs, prediction = predict(ctx_explicit)
+    assert prediction is None
+    assert "currently unavailable" in obs
+    assert kumo_calls["build"] is None
+
+    # Unscoped episode whose shown tables live on an unavailable database.
+    ctx_unscoped = ToolContext(
+        connectors=[healthy],
+        question="Which employees will churn next month?",
+        database_name=None,
+        database_chosen=False,
+        unavailable_connectors=["hr"],
+        seen_tables={"t2": hr_table},
+    )
+    obs, prediction = predict(ctx_unscoped)
+    assert prediction is None
+    assert "currently unavailable" in obs
+    assert kumo_calls["build"] is None

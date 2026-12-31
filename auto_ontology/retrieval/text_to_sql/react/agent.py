@@ -127,6 +127,7 @@ class ReactSQLAgent(BaseAgent):
             database_chosen=path_state.get(
                 "target_db_chosen", bool(path_state.get("target_db"))
             ),
+            unavailable_connectors=list(state.get("unavailable_connectors") or []),
             memory_owner=state.get("memory_owner"),
             slack_memory=sources["conversation"]
             and is_flag_enabled(SLACK_CONVERSATION_ENABLED_KEY),

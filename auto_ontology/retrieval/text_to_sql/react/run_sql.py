@@ -28,6 +28,7 @@ import sqlglot
 from sqlglot import exp
 
 from auto_ontology.connectors.base import SQLDatabase
+from auto_ontology.connectors.registry import ConnectorSnapshot
 from auto_ontology.dal.datasources import (
     fetch_all_schema_ids,
     fetch_schema_ids_for_database,
@@ -429,29 +430,49 @@ def connector_for(ctx: ToolContext, sql: str | None = None) -> SQLDatabase | Non
     """The database the episode's SQL runs on.
 
     The target database when the caller named one; otherwise the only one
-    configured, or the connector that owns the tables ``retrieve`` has shown.
-    When those span several databases, *sql* decides: the one database
-    holding every table it reads.
+    configured (when no other configured connector is unavailable), or the
+    connector that owns the tables ``retrieve`` has shown. When those span
+    several databases, *sql* decides: the one database holding every table it
+    reads.
     """
     if ctx.database_name:
-        for connector in ctx.connectors:
-            if getattr(connector, "database_name", None) == ctx.database_name:
-                return connector
-    if len(ctx.connectors) == 1:
+        return ConnectorSnapshot(
+            tuple(ctx.connectors), tuple(ctx.unavailable_connectors)
+        ).resolve(ctx.database_name)
+    if len(ctx.connectors) == 1 and not ctx.unavailable_connectors:
         return ctx.connectors[0]
     return resolve_connector_for_sql(
-        list(ctx.seen_tables.values()), ctx.connectors, sql
+        list(ctx.seen_tables.values()),
+        ctx.connectors,
+        sql,
+        allow_single_fallback=not ctx.unavailable_connectors,
     )
 
 
 def no_database_error(ctx: ToolContext, sql: str) -> str:
     """Why :func:`connector_for` found no database for *sql*."""
+    snapshot = ConnectorSnapshot(
+        tuple(ctx.connectors), tuple(ctx.unavailable_connectors)
+    )
+    if ctx.database_name and snapshot.unavailable(ctx.database_name):
+        return (
+            f"Error: database {ctx.database_name!r} is currently unavailable and "
+            "cannot execute SQL."
+        )
     candidates = databases_for_sql(list(ctx.seen_tables.values()), ctx.connectors, sql)
     if len(candidates) > 1:
         return (
             "Error: the tables this query reads are in more than one database "
             f"({', '.join(candidates)}), and the query cannot say which. Use "
             "tables only one of them has."
+        )
+    loaded_names = {
+        str(name) for c in ctx.connectors if (name := getattr(c, "database_name", None))
+    }
+    if len(candidates) == 1 and candidates[0] not in loaded_names:
+        return (
+            f"Error: database {candidates[0]!r} is currently unavailable and "
+            "cannot execute SQL."
         )
     shown = sorted(
         {
@@ -460,6 +481,11 @@ def no_database_error(ctx: ToolContext, sql: str) -> str:
             if (name := t.get("database_name"))
         }
     )
+    if len(shown) == 1 and shown[0] not in loaded_names:
+        return (
+            f"Error: database {shown[0]!r} is currently unavailable and "
+            "cannot execute SQL."
+        )
     if len(shown) > 1:
         return (
             "Error: no single shown database holds every table this query reads. "

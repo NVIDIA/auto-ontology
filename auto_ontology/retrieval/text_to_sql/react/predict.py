@@ -24,7 +24,10 @@ from auto_ontology.catalog.constants import Labels
 from auto_ontology.dal.datasources import fetch_table_by_name
 from auto_ontology.retrieval.text_to_sql.react import config
 from auto_ontology.retrieval.text_to_sql.react.context import ToolContext
-from auto_ontology.retrieval.text_to_sql.react.run_sql import connector_for
+from auto_ontology.retrieval.text_to_sql.react.run_sql import (
+    connector_for,
+    no_database_error,
+)
 from auto_ontology.utils.retriever import get_semantic_objects_retriever
 
 logger = logging.getLogger(__name__)
@@ -222,6 +225,8 @@ def predict(
     examples = fetch_pql_examples(get_semantic_objects_retriever(), ctx.question)
     tables = _with_example_tables(list(ctx.seen_tables.values()), examples)
     connector = connector_for(ctx)
+    if connector is None and (ctx.database_name or ctx.unavailable_connectors):
+        return _refused(ctx, no_database_error(ctx, ""))
     try:
         context = build_prediction_context(
             [connector] if connector is not None else ctx.connectors,

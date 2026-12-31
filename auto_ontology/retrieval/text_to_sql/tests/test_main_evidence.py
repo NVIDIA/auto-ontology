@@ -259,3 +259,21 @@ def test_no_calculation_without_the_submit_tool_is_refused(
         _state_with(main_module, connectors=[], calculation=False, conversation=True)
 
     assert _state_with(main_module)["calculation"] is True
+
+
+def test_build_state_does_not_default_target_db_when_another_connector_is_unavailable(
+    main_module: ModuleType,
+) -> None:
+    unscoped = _state_with(main_module, unavailable_connectors=["hr"])
+    assert "target_db" not in unscoped["path_state"]
+    assert unscoped["path_state"]["target_db_chosen"] is False
+    assert unscoped["unavailable_connectors"] == ["hr"]
+
+    explicit_healthy = _state_with(
+        main_module, target_db="db_test", unavailable_connectors=["hr"]
+    )
+    assert explicit_healthy["path_state"]["target_db"] == "db_test"
+    assert explicit_healthy["path_state"]["target_db_chosen"] is True
+
+    with pytest.raises(ValueError, match="does not match a configured database"):
+        _state_with(main_module, target_db="hr", unavailable_connectors=["hr"])

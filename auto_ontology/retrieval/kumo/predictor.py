@@ -194,9 +194,15 @@ def _load_relevant_frames(
         if not table:
             continue
         schema = str(t.get("schema_name") or "").strip()
-        connector = db_to_connector.get(
-            str(t.get("database_name") or ""), default_connector
-        )
+        table_db = str(t.get("database_name") or "").strip()
+        if table_db:
+            connector = db_to_connector.get(table_db)
+            if connector is None:
+                raise TableUnavailable(
+                    f"Database {table_db!r} for {schema}.{table} is currently unavailable."
+                )
+        else:
+            connector = default_connector
         name = table if table not in frames else f"{schema}_{table}"
         limit = f" LIMIT {_MAX_ROWS_PER_TABLE}" if _MAX_ROWS_PER_TABLE else ""
         logger.info(

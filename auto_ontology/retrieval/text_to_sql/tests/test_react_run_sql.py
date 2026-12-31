@@ -518,3 +518,61 @@ def test_an_unshown_wildcard_is_not_in_view_by_its_shard_name() -> None:
         "Not in view: ga.ga_sessions_20170801. Retrieve it (its exact name works) "
         "before using it."
     ]
+
+
+def test_connector_for_does_not_default_to_sole_survivor_when_another_is_unavailable() -> (
+    None
+):
+    healthy = SQLiteConnector(SHOP_SCRIPT)
+    healthy.database_name = "sales"
+    ctx = ToolContext(
+        connectors=[healthy],
+        database_name=None,
+        database_chosen=False,
+        unavailable_connectors=["hr"],
+    )
+
+    assert tool.connector_for(ctx) is None
+    assert tool.connector_for(ctx, "SELECT 1 FROM employees") is None
+
+    ctx.seen_tables["hr.dbo.employees"] = {
+        "database_name": "hr",
+        "schema_name": "dbo",
+        "name": "employees",
+    }
+    assert tool.connector_for(ctx, "SELECT * FROM dbo.employees") is None
+    assert "currently unavailable" in tool.no_database_error(
+        ctx, "SELECT * FROM dbo.employees"
+    )
+
+    ctx.seen_tables["sales.sales.orders"] = {
+        "database_name": "sales",
+        "schema_name": "sales",
+        "name": "orders",
+    }
+    assert tool.connector_for(ctx, "SELECT * FROM sales.orders") is healthy
+
+    explicit_ctx = ToolContext(
+        connectors=[healthy],
+        database_name="sales",
+        database_chosen=True,
+        unavailable_connectors=["hr"],
+    )
+    assert tool.connector_for(explicit_ctx) is healthy
+
+
+def test_explicit_database_routing_requires_an_unambiguous_available_match() -> None:
+    sales = SQLiteConnector(SHOP_SCRIPT)
+    sales.database_name = "Sales"
+    ctx = ToolContext(connectors=[sales], database_name="sales", database_chosen=True)
+    assert tool.connector_for(ctx) is sales
+    ctx.unavailable_connectors = ["sales"]
+    assert tool.connector_for(ctx) is None
+    assert "currently unavailable" in tool.no_database_error(ctx, "")
+    ctx.unavailable_connectors = []
+    other = SQLiteConnector(SHOP_SCRIPT)
+    other.database_name = "SALES"
+    ctx.connectors.append(other)
+    assert tool.connector_for(ctx) is None
+    ctx.database_name = "Sales"
+    assert tool.connector_for(ctx) is sales
