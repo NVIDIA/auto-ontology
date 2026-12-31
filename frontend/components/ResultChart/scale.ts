@@ -31,8 +31,9 @@ export function computeDomain(
 	const lo = Math.min(...finite);
 	const hi = Math.max(...finite);
 
-	// A line shows movement, not size: when its values sit well above zero, the axis closes in
-	// on them instead of starting at 0.
+	// A plain line shows movement, not size: when its values sit well above zero, the axis closes
+	// in on them instead of starting at 0. Callers ask for this only for lines that are not
+	// shaded: a filled area reads as a quantity, so it keeps the 0 baseline.
 	if (zoom && !percent && lo > 0 && hi > lo && (hi - lo) / hi < 0.6) return zoomDomain(lo, hi);
 
 	if (percent && lo >= 0 && hi <= 1) return { min: 0, max: 1 };
@@ -54,7 +55,9 @@ function zoomDomain(lo: number, hi: number): { min: number; max: number } {
 		const step = unit * magnitude;
 		const min = Math.max(0, Math.floor((lo - pad) / step) * step);
 		const max = Math.ceil((hi + pad) / step) * step;
-		if ((max - min) / step <= 6) return { min, max };
+		// Rounding can leave a candidate that misses the data when the values differ by only a few
+		// floating-point units; such a one is skipped, and the fallback below holds the data.
+		if (max > min && min <= lo && max >= hi && (max - min) / step <= 6) return { min, max };
 	}
 	return { min: 0, max: niceCeil(hi * 1.08) };
 }
@@ -115,6 +118,35 @@ export function formatValue(value: number, format: ValueFormat = 'number'): stri
 		default:
 			return localeNumber(value);
 	}
+}
+
+/** 4_437_119.2 -> "4.44M": two decimals, trailing zeros dropped, for a headline number. */
+function headlineCompact(abs: number): string {
+	const [divisor, suffix] = abs >= 1e9 ? [1e9, 'B'] : abs >= 1e6 ? [1e6, 'M'] : [1e3, 'K'];
+	return `${Number((abs / divisor).toFixed(2))}${suffix}`;
+}
+
+/**
+ * A headline number a reader can scan. A value of a million or more is shortened ("4,437,119.20"
+ * -> "4.44M") and the exact figure is handed back to show beneath it; anything smaller, or
+ * anything that is not a number, comes back as given. A currency format, or a "$" already on the
+ * value, puts "$" in front of both.
+ */
+export function kpiHeadline(raw: string, format?: ValueFormat): { text: string; exact?: string } {
+	// Both "-$950" and "$-950" are read: the signs are taken off independently.
+	const negative = /^\s*(-\s*\$?|\$\s*-)/.test(raw);
+	const cleaned = raw.trim().replace(/[$,]/g, '').replace(/^-/, '');
+	const n = Number(cleaned);
+	if (cleaned === '' || !Number.isFinite(n)) return { text: raw };
+	const money = format === 'currency' || raw.includes('$');
+	const prefix = money ? '$' : '';
+	const sign = negative && n !== 0 ? '-' : '';
+	const plain = raw.trim().replace(/^[-$\s]+/, '');
+	if (n < 1e6) return { text: money ? `${sign}${prefix}${plain}` : raw };
+	return {
+		text: `${sign}${prefix}${headlineCompact(n)}`,
+		exact: `${sign}${prefix}${plain}`,
+	};
 }
 
 /**

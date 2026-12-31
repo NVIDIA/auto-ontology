@@ -14,6 +14,7 @@
 import {
 	type FC,
 	type MouseEvent,
+	type PointerEvent,
 	type ReactNode,
 	useEffect,
 	useId,
@@ -26,8 +27,8 @@ import { seriesColor } from './palette';
 import { toNumber } from './parse';
 import { computeDomain, formatValue } from './scale';
 import { RENDERERS, type Mark } from './renderers';
-import { formatCategories } from './renderers/axis';
-import { ChartToolbar, CsvButton, PdfButton } from './ChartToolbar';
+import { dateRange, formatCategories } from './renderers/axis';
+import { ChartToolbar, ExportMenu, ZoomControls } from './ChartToolbar';
 import { ChartDataTable } from './ChartDataTable';
 import { KpiTiles } from './ChartKpi';
 import type { ChartSpec } from './types';
@@ -45,12 +46,33 @@ const TEXT_CLASS: Record<Extract<Mark, { kind: 'text' }>['variant'], string> = {
 };
 
 interface Tooltip {
+	/** The drawing it was made on: a zoom redraws the marks and leaves this one stale. */
+	layout: unknown;
 	text: string;
 	x: number;
 	y: number;
 }
 
-export const ResultChart: FC<{ spec: ChartSpec }> = ({ spec }) => {
+/** A drag across the plot shorter than this many pixels is a click, not a zoom. */
+const MIN_DRAG_PX = 8;
+
+export const ResultChart: FC<{ spec: ChartSpec }> = ({ spec: fullSpec }) => {
+	// Line and area charts run along an ordered axis, so they can zoom in on it.
+	const zoomable =
+		(fullSpec.type === 'line' || fullSpec.type === 'area') && fullSpec.data.length >= 3;
+	// Fit to data: the value axis closes in on the values instead of starting at 0.
+	const [fit, setFit] = useState(false);
+	// Drag-selected span of rows (inclusive indexes into the full data), or null for all rows.
+	const [range, setRange] = useState<[number, number] | null>(null);
+	const zoomed = zoomable && (fit || range !== null);
+	const spec = useMemo<ChartSpec>(
+		() =>
+			zoomable && range
+				? { ...fullSpec, data: fullSpec.data.slice(range[0], range[1] + 1) }
+				: fullSpec,
+		[fullSpec, zoomable, range],
+	);
+
 	// The drawing is as wide as its card, so it fills the widget without magnifying text or bars.
 	const wrapRef = useRef<HTMLDivElement>(null);
 	const [width, setWidth] = useState(CHART_WIDTH);
@@ -79,7 +101,10 @@ export const ResultChart: FC<{ spec: ChartSpec }> = ({ spec }) => {
 		const { min, max } = computeDomain(
 			values,
 			fmt === 'percent',
-			spec.type === 'line' || spec.type === 'area',
+			// Several plain lines show movement, so their axis closes in on the values. A single
+			// series is shaded down to the baseline and read by its size, so it starts at 0.
+			// Zooming in on a chart (fit or a selected span) asks for the close-up either way.
+			(spec.type === 'line' || spec.type === 'area') && (spec.series.length > 1 || zoomed),
 		);
 		const height = chartHeight(spec);
 		const horizontal = spec.type === 'hbar' || spec.type === 'delta';
@@ -125,8 +150,45 @@ export const ResultChart: FC<{ spec: ChartSpec }> = ({ spec }) => {
 		}
 
 		const marks = RENDERERS[spec.type]({ spec, box, min, max, colors, fmt });
-		return { colors, height, marks };
-	}, [spec, width]);
+		return { colors, height, marks, box };
+	}, [spec, width, zoomed]);
+
+	// Drag across the plot to zoom in on that span of the x-axis.
+	const [drag, setDrag] = useState<{ from: number; to: number } | null>(null);
+	const plotX = (e: PointerEvent<SVGSVGElement>): number => {
+		const rect = e.currentTarget.getBoundingClientRect();
+		const x = ((e.clientX - rect.left) / rect.width) * width;
+		return Math.min(layout.box.x1, Math.max(layout.box.x0, x));
+	};
+	const onPointerDown = (e: PointerEvent<SVGSVGElement>) => {
+		if (!zoomable || e.button !== 0) return;
+		const x = plotX(e);
+		e.currentTarget.setPointerCapture(e.pointerId);
+		setDrag({ from: x, to: x });
+	};
+	const onPointerMove = (e: PointerEvent<SVGSVGElement>) => {
+		if (drag) setDrag({ from: drag.from, to: plotX(e) });
+	};
+	const endDrag = (e: PointerEvent<SVGSVGElement>) => {
+		if (!drag) return;
+		const to = plotX(e);
+		setDrag(null);
+		const rect = e.currentTarget.getBoundingClientRect();
+		if (Math.abs(to - drag.from) * (rect.width / width) < MIN_DRAG_PX) return;
+		// Map the pixels back to row indexes of the rows being shown, then to the full data.
+		const last = spec.data.length - 1;
+		const toIndex = (x: number) => Math.round(((x - layout.box.x0) / layout.box.w) * last);
+		const offset = range ? range[0] : 0;
+		const a = offset + toIndex(Math.min(drag.from, to));
+		const b = offset + toIndex(Math.max(drag.from, to));
+		// Keep at least three rows, so there is still a line to read.
+		if (b - a >= 2) setRange([a, b]);
+	};
+	const resetZoom = () => {
+		setFit(false);
+		setRange(null);
+		setDrag(null);
+	};
 
 	// The series under the pointer (a legend entry or a point on its line): the rest fade back.
 	const [activeSeries, setActiveSeries] = useState<number | null>(null);
@@ -135,24 +197,60 @@ export const ResultChart: FC<{ spec: ChartSpec }> = ({ spec }) => {
 	const dataId = useId();
 	const gradPrefix = `rc${dataId.replace(/:/g, '')}`;
 
+	// The tooltip belongs to the hovered mark: drop it when the chart loses the pointer, the
+	// window loses focus, the page scrolls, or the marks are redrawn (zoom) from under it.
+	const hideTooltip = () => {
+		setTooltip(null);
+		setActiveSeries(null);
+	};
+	useEffect(() => {
+		window.addEventListener('blur', hideTooltip);
+		window.addEventListener('scroll', hideTooltip, true);
+		return () => {
+			window.removeEventListener('blur', hideTooltip);
+			window.removeEventListener('scroll', hideTooltip, true);
+		};
+	}, [layout]);
+
 	const tipHandlers = (text: string) => ({
 		onMouseMove: (e: MouseEvent) => {
 			const rect = wrapRef.current?.getBoundingClientRect();
-			setTooltip({ text, x: e.clientX - (rect?.left ?? 0), y: e.clientY - (rect?.top ?? 0) });
+			setTooltip({
+				layout,
+				text,
+				x: e.clientX - (rect?.left ?? 0),
+				y: e.clientY - (rect?.top ?? 0),
+			});
 		},
 		onMouseLeave: () => setTooltip(null),
 	});
 
 	const actions = (
 		<div className="flex shrink-0 items-center gap-2" data-chart-screen-only>
-			<PdfButton spec={spec} getFigure={() => wrapRef.current} />
-			<CsvButton spec={spec} />
+			{zoomable && (
+				<ZoomControls zoomed={zoomed} onFit={() => setFit(true)} onReset={resetZoom} />
+			)}
+			<ExportMenu spec={fullSpec} getFigure={() => wrapRef.current} />
 		</div>
 	);
 
 	const showYLabel =
 		Boolean(spec.y?.label) &&
 		(spec.type === 'bar' || spec.type === 'line' || spec.type === 'area');
+	// Line and area charts run along a date axis: say which dates, following any zoom.
+	const span =
+		spec.type === 'line' || spec.type === 'area'
+			? dateRange(spec.data.map((row) => String(row[spec.x.key] ?? '')))
+			: undefined;
+	// What the numbers are, under the title: the value unit, the dates, then the subtitle.
+	const subtitle = [
+		showYLabel ? spec.y?.label : undefined,
+		span,
+		spec.subtitle,
+		zoomed && 'zoomed',
+	]
+		.filter(Boolean)
+		.join(' · ');
 	const showLegend = spec.series.length > 1 && spec.type !== 'delta';
 
 	return (
@@ -164,9 +262,8 @@ export const ResultChart: FC<{ spec: ChartSpec }> = ({ spec }) => {
 			<figcaption className="result-chart-head">
 				<div className="result-chart-heading">
 					<span className="result-chart-title">{spec.title}</span>
-					{spec.subtitle && <span className="result-chart-sub">{spec.subtitle}</span>}
+					{subtitle && <span className="result-chart-sub">{subtitle}</span>}
 				</div>
-				{showYLabel && <span className="result-chart-yunit">({spec.y?.label})</span>}
 				{actions}
 			</figcaption>
 			{spec.kpis && <KpiTiles kpis={spec.kpis} />}
@@ -176,7 +273,13 @@ export const ResultChart: FC<{ spec: ChartSpec }> = ({ spec }) => {
 				role="img"
 				aria-label={`${spec.type} chart: ${spec.title}`}
 				data-multi={spec.series.length > 2 ? '' : undefined}
-				className="result-chart-svg block w-full max-w-none"
+				className={`result-chart-svg block w-full max-w-none ${
+					zoomable ? 'cursor-crosshair select-none' : ''
+				}`}
+				onPointerDown={onPointerDown}
+				onPointerMove={onPointerMove}
+				onPointerUp={endDrag}
+				onPointerCancel={() => setDrag(null)}
 			>
 				<defs>
 					{layout.marks.map((mark, i) =>
@@ -195,6 +298,15 @@ export const ResultChart: FC<{ spec: ChartSpec }> = ({ spec }) => {
 						) : null,
 					)}
 				</defs>
+				{drag && (
+					<rect
+						x={Math.min(drag.from, drag.to)}
+						y={layout.box.y1}
+						width={Math.abs(drag.to - drag.from)}
+						height={layout.box.h}
+						className="result-chart-selection pointer-events-none"
+					/>
+				)}
 				{layout.marks.map((mark, i) =>
 					renderMark(mark, i, tipHandlers, gradPrefix, activeSeries, setActiveSeries),
 				)}
@@ -222,7 +334,7 @@ export const ResultChart: FC<{ spec: ChartSpec }> = ({ spec }) => {
 				onToggleData={() => setDataOpen((open) => !open)}
 			/>
 			{dataOpen && <ChartDataTable spec={spec} id={dataId} />}
-			{tooltip && (
+			{tooltip && tooltip.layout === layout && (
 				<div
 					role="tooltip"
 					className="result-chart-tooltip pointer-events-none absolute z-10"
@@ -284,10 +396,10 @@ function renderMark(
 					rx={0}
 					fill={mark.color}
 					className={`result-chart-bar transition-opacity${faded}`}
+					role="img"
+					aria-label={mark.tip}
 					{...tipHandlers(mark.tip)}
-				>
-					<title>{mark.tip}</title>
-				</rect>
+				/>
 			);
 		case 'path':
 			return mark.variant === 'area' ? (
@@ -318,11 +430,11 @@ function renderMark(
 					r={3}
 					fill={mark.color}
 					className="result-chart-dot"
+					role="img"
+					aria-label={mark.tip}
 					{...tipHandlers(mark.tip)}
 					{...focus(mark.series)}
-				>
-					<title>{mark.tip}</title>
-				</circle>
+				/>
 			);
 		case 'text':
 			return (
