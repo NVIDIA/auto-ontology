@@ -68,6 +68,43 @@ def test_an_sk_key_keeps_the_inference_api_defaults(
     )
 
 
+OPENROUTER_DEFAULTS = {
+    ("REASONING", "ENDPOINT"): "https://openrouter.ai/api/v1/chat/completions",
+    ("REASONING", "MODEL"): "anthropic/claude-opus-5.6",
+    ("NON_REASONING", "ENDPOINT"): "https://openrouter.ai/api/v1/chat/completions",
+    ("NON_REASONING", "MODEL"): "anthropic/claude-sonnet-5.6",
+    ("EMBED", "ENDPOINT"): "https://openrouter.ai/api/v1/embeddings",
+    ("EMBED", "MODEL"): "nvidia/nemotron-3.5-embed-1b",
+    ("RERANK", "ENDPOINT"): "https://openrouter.ai/api/v1/rerank",
+    ("RERANK", "MODEL"): "nvidia/nemotron-3.5-rerank-8b",
+    ("PARSE", "ENDPOINT"): "",
+    ("PARSE", "MODEL"): "",
+}
+
+
+@pytest.mark.parametrize(("role", "field"), sorted(OPENROUTER_DEFAULTS))
+def test_an_openrouter_key_selects_the_openrouter_defaults(
+    clean_env: pytest.MonkeyPatch, role: str, field: str
+) -> None:
+    clean_env.setenv("DEFAULT_MODELS_API_KEY", "sk-or-v1-test")
+
+    assert model_config.resolve(role, field) == OPENROUTER_DEFAULTS[(role, field)]
+
+
+def test_an_openrouter_key_on_one_role_leaves_the_others_on_theirs(
+    clean_env: pytest.MonkeyPatch,
+) -> None:
+    clean_env.setenv("DEFAULT_MODELS_API_KEY", "sk-test")
+    clean_env.setenv("RERANK_API_KEY", "sk-or-v1-test")
+
+    assert model_config.resolve("RERANK", "ENDPOINT") == (
+        "https://openrouter.ai/api/v1/rerank"
+    )
+    assert model_config.resolve("EMBED", "ENDPOINT") == (
+        "https://inference-api.nvidia.com/v1"
+    )
+
+
 def test_an_explicit_setting_wins_over_the_default(
     clean_env: pytest.MonkeyPatch,
 ) -> None:
