@@ -5,13 +5,15 @@
 """LLM client construction and structured-output invocation wrappers."""
 
 import contextlib
+from dataclasses import dataclass
 import logging
 import os
 import random
 import threading
 import time
+from urllib.parse import urlparse
 import weakref
-from typing import Iterator, Type, TypeVar
+from typing import Any, Iterator, Type, TypeVar
 
 import requests as _requests
 from langchain_core.language_models import BaseChatModel
@@ -202,6 +204,9 @@ _RETRYABLE_EXCEPTION_TYPES = frozenset(
         "APITimeoutError",
         "RateLimitError",
         "ServiceUnavailableError",
+        "ConnectionError",
+        "ConnectTimeout",
+        "ReadTimeout",
     }
 )
 
@@ -241,6 +246,110 @@ _NON_REASONING_MODEL_NAME = resolve("NON_REASONING", "MODEL")
 _NON_REASONING_API_KEY = resolve("NON_REASONING", "API_KEY")
 
 
+_OLLAMA_PREFIX = "ollama/"
+_OPENAI_COMPAT_PREFIXES = ("openai/", "azure/", "aws/")
+_OLLAMA_ROLE_MAP: dict[str, str] = {
+    "system": "system",
+    "human": "user",
+    "ai": "assistant",
+    "tool": "tool",
+}
+
+
+@dataclass(frozen=True)
+class _OllamaConfig:
+    """Connection and generation defaults for an Ollama-backed client."""
+
+    native_base_url: str
+    model: str
+    api_key: str
+    temperature: float
+    max_tokens: int
+
+
+_OLLAMA_CONFIGS: dict[int, _OllamaConfig] = {}
+_OLLAMA_STRONG_REFS: dict[int, object] = {}
+
+
+def _is_ollama_target(model: str, base_url: str) -> bool:
+    """Whether *(model, base_url)* targets an Ollama server (local or cloud).
+
+    An explicit ``ollama/`` model prefix always wins; explicit OpenAI-gateway
+    prefixes (``openai/``, ``azure/``, ``aws/``) always stay on that path.
+    Otherwise plain Ollama model names are auto-detected from standard Ollama
+    endpoints (port ``11434``, hostname ``ollama``, or ``ollama.com``).
+    """
+    if model.startswith(_OLLAMA_PREFIX):
+        return True
+    if model.startswith(_OPENAI_COMPAT_PREFIXES):
+        return False
+    try:
+        parsed = urlparse(base_url)
+        port = parsed.port
+    except ValueError:
+        return False
+    hostname = (parsed.hostname or "").lower()
+    return (
+        port == 11434
+        or hostname == "ollama"
+        or hostname == "ollama.com"
+        or hostname.endswith(".ollama.com")
+    )
+
+
+def _strip_ollama_prefix(model: str) -> str:
+    """Remove a leading ``ollama/`` prefix so Ollama receives the bare model tag."""
+    return model.removeprefix(_OLLAMA_PREFIX)
+
+
+def _ollama_native_base_url(base_url: str) -> str:
+    """Normalize an Ollama endpoint URL to its origin/prefix without API suffix.
+
+    Strips any trailing ``/`` and a single trailing ``/api/chat``, ``/api``, or
+    ``/v1`` suffix so callers can append ``/api/chat`` (native structured calls)
+    or ``/v1`` (OpenAI-compatible chat/tool calls).
+    """
+    normalized = base_url.strip().rstrip("/")
+    for suffix in ("/api/chat", "/api", "/v1"):
+        if normalized.endswith(suffix):
+            return normalized[: -len(suffix)].rstrip("/")
+    return normalized
+
+
+def _remember_ollama(client: object, config: _OllamaConfig) -> None:
+    """Record *client* as Ollama-backed so structured calls use ``/api/chat``."""
+    client_id = id(client)
+    _OLLAMA_CONFIGS[client_id] = config
+    try:
+        weakref.finalize(client, _OLLAMA_CONFIGS.pop, client_id, None)
+    except TypeError:
+        _OLLAMA_STRONG_REFS[client_id] = client
+
+
+def _ollama_config_for(
+    llm: object,
+) -> tuple[_OllamaConfig, dict[str, Any]] | None:
+    """Return ``(config, bound_kwargs)`` when *llm* is an Ollama client or ``.bind()`` wrapper."""
+    bound_kwargs: dict[str, Any] = {}
+    current = llm
+    for _ in range(_MAX_BINDING_DEPTH):
+        client_id = id(current)
+        config = _OLLAMA_CONFIGS.get(client_id)
+        if config is not None:
+            registered = _OLLAMA_STRONG_REFS.get(client_id)
+            if registered is None or registered is current:
+                return config, bound_kwargs
+        raw_kwargs = getattr(current, "kwargs", None)
+        if isinstance(raw_kwargs, dict):
+            for key, value in raw_kwargs.items():
+                bound_kwargs.setdefault(key, value)
+        bound = getattr(current, "bound", None)
+        if bound is None or isinstance(bound, (str, bytes, int, float, bool)):
+            return None
+        current = bound
+    return None
+
+
 def _build_client(
     *,
     model: str,
@@ -251,11 +360,39 @@ def _build_client(
 ) -> BaseChatModel:
     """Build a chat client for the given model/endpoint.
 
+    Ollama targets (``ollama/`` prefix or standard Ollama endpoints) use
+    ``ChatOpenAI`` on ``/v1`` for free-text and ReAct tool calling, while
+    registering native ``/api/chat`` metadata for structured-output calls.
     OpenAI-family models (``openai/``, ``azure/``, ``aws/`` prefixes) go through
-    ``ChatOpenAI``, which supports structured output. Everything else uses
-    ``ChatNVIDIA``.
+    ``ChatOpenAI``. Everything else uses ``ChatNVIDIA``.
     """
-    if model.startswith(("openai/", "azure/", "aws/")):
+    if _is_ollama_target(model, base_url):
+        from langchain_openai import ChatOpenAI
+
+        bare_model = _strip_ollama_prefix(model)
+        native_base = _ollama_native_base_url(base_url)
+        client = ChatOpenAI(
+            model=bare_model,
+            api_key=api_key or "ollama",
+            base_url=f"{native_base}/v1",
+            temperature=temperature,
+            max_tokens=max_tokens,
+            timeout=LLM_INVOKE_TIMEOUT_S,
+            max_retries=0,
+        )
+        _remember_ollama(
+            client,
+            _OllamaConfig(
+                native_base_url=native_base,
+                model=bare_model,
+                api_key=api_key,
+                temperature=temperature,
+                max_tokens=max_tokens,
+            ),
+        )
+        return client
+
+    if model.startswith(_OPENAI_COMPAT_PREFIXES):
         from langchain_openai import ChatOpenAI
 
         return ChatOpenAI(
@@ -300,11 +437,12 @@ def get_llm_client(
     model : str | None
         Override the default ``REASONING_MODEL`` env var for this client.
     """
-    if not _API_KEY:
+    effective_model = model or _MODEL_NAME
+    if not _API_KEY and not _is_ollama_target(effective_model, _BASE_URL):
         raise EnvironmentError("REASONING_API_KEY is not set")
 
     return _build_client(
-        model=model or _MODEL_NAME,
+        model=effective_model,
         api_key=_API_KEY,
         base_url=_BASE_URL,
         temperature=temperature,
@@ -329,11 +467,14 @@ def get_non_reasoning_llm_client(
     model : str | None
         Override the default ``NON_REASONING_MODEL`` env var for this client.
     """
-    if not _NON_REASONING_API_KEY:
+    effective_model = model or _NON_REASONING_MODEL_NAME
+    if not _NON_REASONING_API_KEY and not _is_ollama_target(
+        effective_model, _NON_REASONING_BASE_URL
+    ):
         raise EnvironmentError("NON_REASONING_API_KEY is not set")
 
     client = _build_client(
-        model=model or _NON_REASONING_MODEL_NAME,
+        model=effective_model,
         api_key=_NON_REASONING_API_KEY,
         base_url=_NON_REASONING_BASE_URL,
         temperature=temperature,
@@ -544,6 +685,105 @@ def _response_text(response: object) -> str:
     return content if isinstance(content, str) else str(content)
 
 
+def _strip_markdown_fences(text: str) -> str:
+    """Strip a surrounding Markdown code fence from *text*, if present."""
+    if text.startswith("```"):
+        text = text.split("\n", 1)[1] if "\n" in text else ""
+        text = text.rsplit("```", 1)[0].strip()
+    return text
+
+
+def _ollama_message_role(msg: BaseMessage) -> str:
+    """Map a LangChain message to the role string expected by Ollama ``/api/chat``."""
+    msg_type = getattr(msg, "type", "")
+    if msg_type in _OLLAMA_ROLE_MAP:
+        return _OLLAMA_ROLE_MAP[msg_type]
+    if msg_type == "chat":
+        return str(getattr(msg, "role", "user"))
+    return "user"
+
+
+def _invoke_ollama_structured(
+    config: _OllamaConfig,
+    bound_kwargs: dict[str, Any],
+    messages: list[BaseMessage],
+    schema: Type[T],
+) -> T | None:
+    """Structured call via Ollama's native ``POST /api/chat`` ``format`` parameter.
+
+    Ollama's OpenAI-compatible ``/v1`` endpoint ignores ``response_format`` on
+    many local and ``:cloud`` models, causing ``ChatNVIDIA``/``ChatOpenAI``
+    structured calls to return empty or unformatted text. Sending the JSON
+    schema in ``/api/chat``'s native ``format`` field enforces structured output
+    directly, and strict ``schema.model_validate_json()`` parsing ensures
+    malformed responses raise ``ValidationError`` for the self-correcting retry.
+    """
+    temperature = bound_kwargs.get("temperature")
+    if temperature is None:
+        temperature = config.temperature
+    max_tokens = bound_kwargs.get("max_tokens")
+    if max_tokens is None:
+        max_tokens = config.max_tokens
+
+    payload: dict[str, Any] = {
+        "model": config.model,
+        "messages": [
+            {
+                "role": _ollama_message_role(msg),
+                "content": _response_text(msg),
+            }
+            for msg in messages
+        ],
+        "format": schema.model_json_schema(),
+        "stream": False,
+        "options": {
+            "temperature": temperature,
+            "num_predict": max_tokens,
+        },
+    }
+    headers: dict[str, str] = {"Content-Type": "application/json"}
+    if config.api_key:
+        headers["Authorization"] = f"Bearer {config.api_key}"
+
+    url = f"{config.native_base_url}/api/chat"
+    with _TimeoutSession(LLM_INVOKE_TIMEOUT_S) as session:
+        resp = session.post(url, json=payload, headers=headers)
+
+    if not (200 <= resp.status_code < 300):
+        detail = ""
+        try:
+            body = resp.json()
+            if isinstance(body, dict) and body.get("error"):
+                detail = str(body["error"])
+        except ValueError:
+            pass
+        if not detail:
+            detail = (resp.text or "").strip()[:300]
+        raise RuntimeError(f"[{resp.status_code}] Ollama /api/chat error: {detail}")
+
+    try:
+        data = resp.json()
+    except ValueError as exc:
+        preview = (resp.text or "").strip()[:200]
+        raise RuntimeError(
+            f"Ollama /api/chat returned non-JSON response: {preview}"
+        ) from exc
+
+    if isinstance(data, dict) and data.get("error"):
+        raise RuntimeError(f"Ollama /api/chat error: {data['error']}")
+
+    message = data.get("message") if isinstance(data, dict) else None
+    raw_content = message.get("content") if isinstance(message, dict) else None
+    text = (
+        _strip_markdown_fences(_response_text(raw_content).strip())
+        if raw_content is not None
+        else ""
+    )
+    if not text:
+        return None
+    return schema.model_validate_json(text)
+
+
 def _invoke_guided_json(
     llm: BaseChatModel, messages: list[BaseMessage], schema: Type[T]
 ) -> T | None:
@@ -570,10 +810,7 @@ def _invoke_guided_json(
         guided_json=schema.model_json_schema(),
         chat_template_kwargs={"enable_thinking": False},
     ).invoke(messages)
-    text = _response_text(response).strip()
-    if text.startswith("```"):
-        text = text.split("\n", 1)[1] if "\n" in text else ""
-        text = text.rsplit("```", 1)[0].strip()
+    text = _strip_markdown_fences(_response_text(response).strip())
     if not text:
         return None
     return schema.model_validate_json(text)
@@ -650,13 +887,19 @@ def safe_invoke_with_structured_output(
     """LLM structured call with retry."""
     current_messages = _ensure_non_system_message(messages.copy())
     schema_name = getattr(schema, "__name__", str(schema))
-    structured_kwargs = _structured_output_kwargs(llm)
-    guided_json = _is_hosted_chat_nvidia(llm)
+    ollama_binding = _ollama_config_for(llm)
+    structured_kwargs = (
+        {} if ollama_binding is not None else _structured_output_kwargs(llm)
+    )
+    guided_json = False if ollama_binding is not None else _is_hosted_chat_nvidia(llm)
 
     for attempt in range(RETRY_MAX_ATTEMPTS):
         try:
             ordered = _system_messages_first(llm, current_messages)
-            if guided_json:
+            if ollama_binding is not None:
+                with _inflight_guard():
+                    result = _invoke_ollama_structured(*ollama_binding, ordered, schema)
+            elif guided_json:
                 with _inflight_guard():
                     result = _invoke_guided_json(llm, ordered, schema)
             else:
@@ -742,6 +985,10 @@ def safe_invoke_with_structured_output(
         if isinstance(result, schema):
             return result
         return schema.model_validate(result)
+
+    raise RuntimeError(
+        f"LLM returned None for {schema_name} after {RETRY_MAX_ATTEMPTS} attempts"
+    )
 
 
 def invoke_with_structured_output(
