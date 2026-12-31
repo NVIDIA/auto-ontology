@@ -156,6 +156,15 @@ def test_encrypted_key_without_passphrase_says_so(rsa_key: rsa.RSAPrivateKey) ->
         _parse_connection_string(conn)
 
 
+def test_unencrypted_key_with_passphrase_says_so(rsa_key: rsa.RSAPrivateKey) -> None:
+    conn = _keypair_connection_string(
+        _pem(rsa_key), query="private_key_passphrase=s3cret"
+    )
+
+    with pytest.raises(ValueError, match="not encrypted; omit private_key_passphrase"):
+        _parse_connection_string(conn)
+
+
 def test_missing_both_credentials_is_rejected() -> None:
     with pytest.raises(ValueError, match="password or a private_key"):
         _parse_connection_string("snowflake://user@account?warehouse=wh&database=db")

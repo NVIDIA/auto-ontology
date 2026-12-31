@@ -29,6 +29,7 @@ export type ConnectionConnectStepProps = {
 	readOnlyKeys?: ReadonlySet<ConnectionFieldKey>;
 	/** Blank keeps the stored value, so these are never required. */
 	keepCurrentKeys?: ReadonlySet<ConnectionFieldKey>;
+	changedSetting?: string;
 	loading?: boolean;
 	testSuccessMessage?: string | null;
 	onTestConnection?: () => void;
@@ -42,6 +43,7 @@ export const ConnectionConnectStep = ({
 	onFieldChange,
 	readOnlyKeys = EMPTY_KEYS,
 	keepCurrentKeys = EMPTY_KEYS,
+	changedSetting,
 	loading = false,
 	testSuccessMessage = null,
 	onTestConnection,
@@ -66,6 +68,12 @@ export const ConnectionConnectStep = ({
 			<p className="text-sm text-body dark:text-secondary">
 				Connect to {connectionDisplayName[connectionType]}
 			</p>
+			{changedSetting && fields.some((field) => field.secret) && (
+				<p role="status" className="text-sm text-secondary">
+					You changed {changedSetting}. Re-enter your credentials to test and save this
+					connection.
+				</p>
+			)}
 			<div className="flex w-full flex-col gap-3">
 				{fields.map((field) => {
 					const onChange = ({

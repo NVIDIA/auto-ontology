@@ -4,6 +4,7 @@
 
 import json
 from unittest.mock import MagicMock, patch
+from urllib.parse import urlsplit
 
 import pytest
 
@@ -11,7 +12,7 @@ from auto_ontology.server.connections import service
 from auto_ontology.server.connections.router import _serialize_connection
 
 
-def _snowflake_connection() -> dict[str, object]:
+def _snowflake_connection(**extra: object) -> dict[str, object]:
     return {
         "type": "snowflake",
         "account": "account",
@@ -20,6 +21,16 @@ def _snowflake_connection() -> dict[str, object]:
         "password": "secret",
         "database": "database",
         "schemas": ["GPU_FLEET"],
+        **extra,
+    }
+
+
+def _snowflake_keypair_connection(**extra: object) -> dict[str, object]:
+    return {
+        **_snowflake_connection(),
+        "password": "",
+        "private_key": "-----BEGIN PRIVATE KEY-----\nnew-key\n",
+        **extra,
     }
 
 
@@ -1737,3 +1748,167 @@ def test_the_session_token_is_withheld_from_the_connection_list() -> None:
     serialized = _serialize_connection(_athena_connection())
 
     assert "session_token" not in serialized["connection"]
+
+
+def test_test_connection_accepts_a_fresh_snowflake_key_without_a_password() -> None:
+    stored = _snowflake_connection(account="old-account")
+    with (
+        patch.object(service, "_stored_connection", return_value=stored),
+        patch.object(
+            service, "create_connector", return_value=_StubConnector([])
+        ) as create_connector,
+    ):
+        service.test_connection(
+            _snowflake_keypair_connection(account="new-account"),
+            replacing="database",
+        )
+
+    url = create_connector.call_args.args[0]
+    assert "password" not in url
+    assert "private_key=" in url
+
+
+def test_test_connection_accepts_password_auth_for_a_new_snowflake_account() -> None:
+    stored = {
+        **_snowflake_connection(account="old-account"),
+        "private_key": "stored-key",
+        "private_key_passphrase": "stored-passphrase",
+    }
+    with (
+        patch.object(service, "_stored_connection", return_value=stored),
+        patch.object(
+            service, "create_connector", return_value=_StubConnector([])
+        ) as create_connector,
+    ):
+        service.test_connection(
+            _snowflake_connection(account="new-account", password="fresh-password"),
+            replacing="database",
+        )
+
+    connection_string = create_connector.call_args.args[0]
+    url = urlsplit(connection_string)
+    assert url.password == "fresh-password"
+    assert "private_key=" not in connection_string
+
+
+def test_update_snowflake_keypair_does_not_restore_stored_password() -> None:
+    stored = _snowflake_connection(account="old-account")
+    with (
+        patch.object(service, "_stored_connection", return_value=stored),
+        patch.object(service, "is_vault_configured", return_value=False),
+        patch.object(service, "insert_connection") as insert_connection,
+        patch.object(service, "_refresh_connection_caches"),
+        patch.object(service, "trigger_ingest"),
+    ):
+        updated = service.update_connection(
+            database_name="database",
+            connection=_snowflake_keypair_connection(account="new-account"),
+        )
+
+    assert updated["password"] == ""
+    assert updated["private_key"]
+    saved = json.loads(insert_connection.call_args.kwargs["connection"])
+    assert saved["password"] == ""
+    assert saved["private_key"]
+
+
+def test_update_snowflake_password_does_not_restore_key_for_new_account() -> None:
+    stored = {
+        **_snowflake_connection(account="old-account", password=""),
+        "private_key": "old-key",
+        "private_key_passphrase": "old-passphrase",
+    }
+    with (
+        patch.object(service, "_stored_connection", return_value=stored),
+        patch.object(service, "is_vault_configured", return_value=False),
+        patch.object(service, "insert_connection") as insert_connection,
+        patch.object(service, "_refresh_connection_caches"),
+        patch.object(service, "trigger_ingest"),
+    ):
+        updated = service.update_connection(
+            database_name="database",
+            connection=_snowflake_connection(
+                account="new-account", password="fresh-password"
+            ),
+        )
+
+    assert updated["password"] == "fresh-password"
+    assert "private_key" not in updated
+    assert "private_key_passphrase" not in updated
+    saved = json.loads(insert_connection.call_args.kwargs["connection"])
+    assert saved["password"] == "fresh-password"
+    assert "private_key" not in saved
+    assert "private_key_passphrase" not in saved
+
+
+def test_test_connection_allows_unencrypted_snowflake_key_without_stored_passphrase() -> (
+    None
+):
+    stored = _snowflake_keypair_connection(
+        account="old-account", private_key_passphrase="stored-passphrase"
+    )
+    incoming = _snowflake_keypair_connection(
+        account="new-account",
+        private_key="new-private-key",
+        private_key_passphrase="",
+    )
+
+    updated = service._with_stored_secrets(incoming, stored)
+
+    assert updated["private_key"] == "new-private-key"
+
+
+def test_test_connection_requires_a_passphrase_for_an_encrypted_key() -> None:
+    stored = _snowflake_keypair_connection(
+        account="old-account", private_key_passphrase="stored-passphrase"
+    )
+    incoming = _snowflake_keypair_connection(
+        account="new-account",
+        private_key="-----BEGIN ENCRYPTED PRIVATE KEY-----\nnew-key\n",
+        private_key_passphrase="",
+    )
+
+    with pytest.raises(ValueError, match="private key passphrase is not reused"):
+        service._with_stored_secrets(incoming, stored)
+
+
+def test_test_connection_requires_a_kyuubi_password_for_uploaded_truststores() -> None:
+    stored = _kyuubi_connection()
+    incoming = {
+        **stored,
+        "host": "new-hive.example.com",
+        "truststore": "",
+        "truststore_file": "base64-keystore",
+        "truststore_password": "",
+    }
+
+    with pytest.raises(ValueError, match="truststore password is not reused"):
+        service._with_stored_secrets(incoming, stored)
+
+
+@pytest.mark.parametrize(
+    ("stored", "changes", "label"),
+    [
+        (
+            _snowflake_keypair_connection(),
+            {"account": "other", "private_key": ""},
+            "private key",
+        ),
+        (
+            _databricks_connection(),
+            {"http_path": "/sql/1.0/warehouses/other", "password": ""},
+            "access token",
+        ),
+        (_fabric_connection(), {"host": "other", "password": ""}, "client secret"),
+        (
+            {"type": "bigquery", "credentials_json": "{}"},
+            {"auth_mode": "other", "credentials_json": ""},
+            "service account JSON",
+        ),
+    ],
+)
+def test_credential_error_names_the_missing_secret(
+    stored: dict[str, object], changes: dict[str, object], label: str
+) -> None:
+    with pytest.raises(ValueError, match=label):
+        service._with_stored_secrets({**stored, **changes}, stored)
