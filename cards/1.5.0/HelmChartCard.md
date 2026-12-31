@@ -42,8 +42,8 @@ was released on GitHub on December 22, 2026.
 See the [NGC Catalog listing](https://catalog.ngc.nvidia.com/orgs/nvidia/helm-charts/auto-ontology)
 for available chart versions.
 
-Chart name: `auto-ontology`. Planned chart version: `1.5.0`.
-Planned application version: `1.5.0`.
+Chart name: `auto-ontology`. Chart version: `1.5.0`.
+Application version: `1.5.0`.
 
 ## Deployment Details
 
