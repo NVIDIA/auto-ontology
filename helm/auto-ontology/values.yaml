@@ -38,7 +38,8 @@ pgadminEmail: admin@example.com
 pgadminPassword: admin
 # NVIDIA NIM — default triplet; every model triplet falls back to these per field.
 # Leave endpoint/model empty to auto-derive them from the API key prefix
-# (sk- -> inference-api, nvapi- -> integrate/build.nvidia.com).
+# (sk- -> inference-api, nvapi- -> integrate/build.nvidia.com,
+# sk-or-v1- -> openrouter.ai, which has no PARSE default).
 defaultModelsApiKey: ""
 defaultModelsEndpoint: ""
 defaultModelsModel: ""
@@ -60,6 +61,11 @@ embedModel: ""
 # Output size of embedModel (the pgvector column width). Empty means 2048, the
 # NVIDIA models' size; set it before the first ingest, e.g. 1024 for bge-m3.
 embedDimensions: ""
+# Page reader for uploaded pdf pages and the pictures inside Office files. It uses
+# the default triplet's key. Leave empty to derive both from the key prefix; set
+# them for your own server (docs/architecture.md, "Page reader").
+parseEndpoint: ""
+parseModel: ""
 # Ingestion targets - comma-separated list of PG URLs the worker reads from.
 connectionStrings: ""
 # HashiCorp Vault (AppRole) credentials for pulling secrets at runtime.
@@ -141,7 +147,7 @@ backend:
   # wait-for-catalog-schema init container blocks until public.alembic_version
   # matches it, so new Pods never serve against a schema the migration Job has
   # not finished applying. Bump this with the migration, in the same commit.
-  alembicRevision: a6c1e9d4f203
+  alembicRevision: d7f2a9c35e18
   # The images' published paths, not where the release pushes them. Releases
   # are staged in nvcr.io/nvstaging/gsf and NGC Catalog publishing copies this
   # chart to nvidia unmodified, so it has to name the registry customers
@@ -171,6 +177,7 @@ ingestion:
     # digest: ""  # e.g. sha256:...; overrides tag when set (immutable pin)
   service:
     port: 3002
+  # At most 1: uploaded documents wait on the disk of the pod that received them.
   replicas: 1
   resources:
     requests:

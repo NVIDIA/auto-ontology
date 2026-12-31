@@ -18,7 +18,16 @@ export type Mark =
 			/** Index of the series this mark belongs to, for hover focus. */
 			series?: number;
 	  }
-	| { kind: 'path'; d: string; variant: 'line' | 'area'; color: string; series?: number }
+	| {
+			kind: 'path';
+			d: string;
+			variant: 'line' | 'area';
+			color: string;
+			series?: number;
+			/** For one series that crosses zero: where zero and the plot edges are, so the part above
+			 * zero is drawn in the gain color and the part below it in the loss color. */
+			split?: { zeroY: number; top: number; bottom: number };
+	  }
 	| { kind: 'dot'; cx: number; cy: number; color: string; tip: string; series?: number }
 	| {
 			kind: 'text';

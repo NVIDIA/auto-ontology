@@ -11,9 +11,9 @@ existing database the transcript was attached to, or one created for it.
 
 Removing an upload removes its transcript from all of those. When it was the
 last thing in a scope that nothing else needs -- no schemas, no other
-transcripts, no connection, no zone, nothing curated on the row -- the scope
-row goes too, so a conversation-only scope does not outlive its conversations
-as an empty database in every picker.
+transcripts, no documents, no connection, no zone, nothing curated on the row
+-- the scope row goes too, so a conversation-only scope does not outlive its
+conversations as an empty database in every picker.
 
 **One attempt at a time.** The upload row is the reservation: starting an
 upload takes it under a row lock, and so does starting a delete, which holds
@@ -40,12 +40,10 @@ from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Any, Literal, get_args
+from typing import Any
 
 from sqlalchemy import (
-    ColumnElement,
     and_,
-    case,
     delete,
     exists,
     func,
@@ -57,10 +55,8 @@ from sqlalchemy.dialects.postgresql import insert
 
 from auto_ontology.connectors.vault import has_secret
 from auto_ontology.dal import schema as s
-from auto_ontology.dal.groups import account_name_expr
 from auto_ontology.dal.schema import ConversationOrigin, ConversationUploadStatus
 from auto_ontology.dal.scope_lock import wait_for_reset
-from auto_ontology.dal.sql_fragments import name_contains
 from auto_ontology.dal.session import in_write_transaction, store, write_transaction
 
 logger = logging.getLogger(__name__)
@@ -70,18 +66,17 @@ __all__ = [
     "DELETE_LEASE",
     "INGEST_LEASE",
     "LOCK_WAIT",
-    "NO_FILE_TYPE",
-    "UPLOAD_SORTS",
-    "UPLOAD_STATES",
+    "LockWaitExceeded",
     "BuildSupersededError",
     "DeletedUpload",
     "LostIngestAttempt",
     "NotBuildableError",
     "StartedUpload",
     "UploadConflictError",
+    "bounded_lock_waits",
     "claim_next_build",
-    "count_uploads",
     "delete_conversation_graph",
+    "delete_scope_if_empty",
     "delete_upload",
     "fail_build",
     "fail_delete",
@@ -97,11 +92,10 @@ __all__ = [
     "in_progress",
     "list_uploads",
     "lock_ingest_attempt",
-    "page_uploads",
     "request_rebuild",
+    "scope_in_vault",
     "start_upload",
     "transcript_owners",
-    "upload_summary",
     "uploader_files",
 ]
 
@@ -329,9 +323,9 @@ def _reserve(
     # Not bounded: a reset of the scope is waited out, however long it takes.
     wait_for_reset(database_name)
     try:
-        with _bounded_lock_waits():
+        with bounded_lock_waits():
             return _take_row(database_name, conversation_id, values, replace=replace)
-    except _LockWaitExceeded:
+    except LockWaitExceeded:
         raise UploadConflictError(
             database_name, conversation_id, in_progress=True
         ) from None
@@ -498,13 +492,15 @@ _ATTEMPT = (
 )
 
 
-class _LockWaitExceeded(Exception):
-    """Another transaction kept the row locked longer than :data:`LOCK_WAIT`."""
+class LockWaitExceeded(Exception):
+    """Another transaction kept a lock for longer than this one would wait."""
 
 
 @contextmanager
-def _bounded_lock_waits() -> Iterator[None]:
-    """Wait at most :data:`LOCK_WAIT` on any lock for the rest of the transaction.
+def bounded_lock_waits(wait: timedelta | None = None) -> Iterator[None]:
+    """Wait at most *wait* on any lock for the rest of the transaction.
+
+    :data:`LOCK_WAIT` unless given.
 
     A delete holds its row while it clears vectors in another store, then
     deletes it before committing; a request meeting it -- at the row's lock,
@@ -512,14 +508,13 @@ def _bounded_lock_waits() -> Iterator[None]:
     busy rather than held for that long. A wait cut short ends the
     transaction, so nothing after it in the block runs.
     """
-    store().query_write(
-        select(func.set_config("lock_timeout", f"{_LOCK_WAIT_MS}ms", True))
-    )
+    wait_ms = _LOCK_WAIT_MS if wait is None else int(wait.total_seconds() * 1000)
+    store().query_write(select(func.set_config("lock_timeout", f"{wait_ms}ms", True)))
     try:
         yield
     except OperationalError as exc:
         if getattr(exc.orig, "sqlstate", None) == _LOCK_NOT_AVAILABLE:
-            raise _LockWaitExceeded from exc
+            raise LockWaitExceeded from exc
         raise
 
 
@@ -820,213 +815,6 @@ def list_uploads() -> list[dict[str, Any]]:
     )
 
 
-#: What the uploaded-files page can be ordered by.
-UploadSort = Literal["name", "type", "status", "size", "uploaded_by", "uploaded_at"]
-UPLOAD_SORTS: tuple[str, ...] = get_args(UploadSort)
-
-#: The file-type filter's value for a name without an extension. Types are
-#: upper case, so no extension can be mistaken for it.
-NO_FILE_TYPE = "none"
-
-#: What the page tells apart about an upload, in the order an upload moves
-#: through them; the status sort follows this order. Finer than ``status``: a
-#: failure says whether the ingest or the build failed, an ingest past its
-#: lease is stalled, and a delete that recorded an error has stopped.
-UPLOAD_STATES = (
-    "ingesting",
-    "ingest_stalled",
-    "ingested",
-    "building",
-    "ready",
-    "build_failed",
-    "ingest_failed",
-    "deleting",
-    "delete_failed",
-)
-
-#: The states still on their way somewhere without anyone acting.
-_PROCESSING_STATES = frozenset({"ingesting", "ingested", "building", "deleting"})
-
-
-def _file_type() -> ColumnElement[str]:
-    """The extension in upper case (``CSV``), or :data:`NO_FILE_TYPE`.
-
-    The letters, digits, ``_`` and ``-`` after the last dot, when something
-    precedes the dot: ``.env`` is a name without an extension, as on the page.
-    So is ``report.data,old``, whose type a comma-separated filter could not
-    carry.
-    """
-    return func.coalesce(
-        func.upper(
-            func.substring(s.conversation_upload.c.file_name, _EXTENSION_PATTERN)
-        ),
-        NO_FILE_TYPE,
-    )
-
-
-#: A name ending in an extension, captured; the page reads names the same way.
-_EXTENSION_PATTERN = r"^.+\.([A-Za-z0-9_-]+)$"
-
-
-def _base_name() -> ColumnElement[str]:
-    """The file name without the extension :func:`_file_type` reads."""
-    return func.regexp_replace(
-        s.conversation_upload.c.file_name, r"^(.+)\.[A-Za-z0-9_-]+$", r"\1"
-    )
-
-
-def _state() -> ColumnElement[str]:
-    """The upload's entry in :data:`UPLOAD_STATES`, on the database's clock."""
-    upload = s.conversation_upload.c
-    return case(
-        (
-            and_(
-                upload.status == ConversationUploadStatus.DELETING.value,
-                upload.error.is_not(None),
-            ),
-            "delete_failed",
-        ),
-        (
-            and_(
-                upload.status == ConversationUploadStatus.INGESTING.value,
-                upload.uploaded_at < func.now() - INGEST_LEASE,
-            ),
-            "ingest_stalled",
-        ),
-        (
-            and_(
-                upload.status == ConversationUploadStatus.FAILED.value,
-                upload.turns > 0,
-            ),
-            "build_failed",
-        ),
-        (upload.status == ConversationUploadStatus.FAILED.value, "ingest_failed"),
-        else_=upload.status,
-    )
-
-
-def _uploaded_files(
-    search: str | None, file_types: Sequence[str], states: Sequence[str]
-) -> list[ColumnElement[bool]]:
-    """The WHERE for the uploaded files matching every filter given.
-
-    App chats are left out: the ingestion service keeps them in step with the
-    chats, and the page lists only what someone uploaded.
-    """
-    where = [s.conversation_upload.c.origin == ConversationOrigin.UPLOAD.value]
-    if search and search.strip():
-        where.append(name_contains(s.conversation_upload.c.file_name, search))
-    if file_types:
-        where.append(_file_type().in_(list(file_types)))
-    if states:
-        where.append(_state().in_(list(states)))
-    return where
-
-
-def _upload_order(sort_by: str, descending: bool) -> list[Any]:
-    """The ORDER BY for *sort_by*; ties fall to the newest upload, then the id.
-
-    ``uploaded_by`` orders by the uploader's account name, case-insensitively,
-    with no uploader or a deleted account last either way. Before Prisma has
-    installed the account table it falls back to the id, which groups an
-    uploader's files but is not alphabetical.
-    """
-    if sort_by not in UPLOAD_SORTS:
-        raise ValueError(f"unknown upload sort {sort_by!r}")
-    upload = s.conversation_upload.c
-    if sort_by == "uploaded_at":
-        key: Any = upload.uploaded_at
-        return [key.desc() if descending else key.asc(), upload.id]
-    if sort_by == "uploaded_by":
-        uploader = account_name_expr(upload.uploaded_by)
-        key = upload.uploaded_by if uploader is None else func.lower(uploader)
-    elif sort_by == "name":
-        key = func.lower(_base_name())
-    elif sort_by == "type":
-        key = _file_type()
-    elif sort_by == "size":
-        key = upload.size_bytes
-    else:
-        key = case(
-            {state: rank for rank, state in enumerate(UPLOAD_STATES)},
-            value=_state(),
-            else_=len(UPLOAD_STATES),
-        )
-    return [
-        key.desc().nulls_last() if descending else key.asc().nulls_last(),
-        upload.uploaded_at.desc(),
-        upload.id,
-    ]
-
-
-def page_uploads(
-    *,
-    search: str | None = None,
-    file_types: Sequence[str] = (),
-    states: Sequence[str] = (),
-    sort_by: str = "uploaded_at",
-    descending: bool = True,
-    skip: int = 0,
-    limit: int | None = None,
-) -> list[dict[str, Any]]:
-    """One page of the uploaded files matching the filters, in *sort_by* order.
-
-    *search* is a case-insensitive substring of the file name; *file_types* and
-    *states* keep files of any of the given values. Omitting *limit* returns
-    every match.
-    """
-    query = (
-        _select_uploads()
-        .where(*_uploaded_files(search, file_types, states))
-        .order_by(*_upload_order(sort_by, descending))
-        .offset(skip)
-    )
-    if limit is not None:
-        query = query.limit(limit)
-    return store().query_read(query)
-
-
-def count_uploads(
-    *,
-    search: str | None = None,
-    file_types: Sequence[str] = (),
-    states: Sequence[str] = (),
-) -> int:
-    """How many uploaded files :func:`page_uploads` would page through."""
-    rows = store().query_read(
-        select(func.count().label("n"))
-        .select_from(s.conversation_upload)
-        .where(*_uploaded_files(search, file_types, states))
-    )
-    return int(rows[0]["n"])
-
-
-def upload_summary() -> dict[str, Any]:
-    """What the page needs about every uploaded file, whatever the filters.
-
-    The file types and states present, for the filters to offer, and how many
-    files are still processing, for the page to know whether to look again.
-    """
-    files = (
-        select(_file_type().label("file_type"), _state().label("state"))
-        .where(*_uploaded_files(None, (), ()))
-        .subquery()
-    )
-    rows = store().query_read(
-        select(files.c.file_type, files.c.state, func.count().label("n")).group_by(
-            files.c.file_type, files.c.state
-        )
-    )
-    states = {row["state"] for row in rows}
-    return {
-        "file_types": sorted({row["file_type"] for row in rows}),
-        "states": [state for state in UPLOAD_STATES if state in states],
-        "processing": sum(
-            int(row["n"]) for row in rows if row["state"] in _PROCESSING_STATES
-        ),
-    }
-
-
 def delete_conversation_graph(database_name: str, conversation_id: str) -> int:
     """Delete one transcript's graph nodes and notes; edges cascade. Returns the nodes.
 
@@ -1071,7 +859,7 @@ def hold_for_delete(
     try:
         with write_transaction():
             return _hold_for_delete(upload_id, attempt)
-    except _LockWaitExceeded:
+    except LockWaitExceeded:
         row = get_upload(upload_id)
         raise UploadConflictError(
             "" if row is None else row["database_name"],
@@ -1083,7 +871,7 @@ def hold_for_delete(
 def _hold_for_delete(
     upload_id: str, attempt: Mapping[str, Any] | None
 ) -> dict[str, Any] | None:
-    with _bounded_lock_waits():
+    with bounded_lock_waits():
         rows = store().query_read(
             _select_uploads()
             .where(s.conversation_upload.c.id == upload_id)
@@ -1162,7 +950,7 @@ def delete_upload(held: Mapping[str, Any]) -> DeletedUpload | None:
     database_id = str(database[0]["id"])
     database_name = str(held["database_name"])
     conversation_id = str(held["conversation_id"])
-    keep_scope = database[0]["connection"] is not None or _in_vault(database_name)
+    keep_scope = database[0]["connection"] is not None or scope_in_vault(database_name)
 
     with write_transaction():
         locked = store().query_read(
@@ -1189,7 +977,7 @@ def delete_upload(held: Mapping[str, Any]) -> DeletedUpload | None:
                 s.conversation_upload.c.id == held["id"]
             )
         )
-        scope_removed = not keep_scope and _delete_scope_if_empty(database_id)
+        scope_removed = not keep_scope and delete_scope_if_empty(database_id)
 
     return DeletedUpload(
         database_name=database_name,
@@ -1198,7 +986,7 @@ def delete_upload(held: Mapping[str, Any]) -> DeletedUpload | None:
     )
 
 
-def _in_vault(database_name: str) -> bool:
+def scope_in_vault(database_name: str) -> bool:
     """Whether Vault holds this database's connection, taking "unknown" as yes.
 
     A connection held in Vault leaves ``connection`` null on the row, and the
@@ -1216,7 +1004,7 @@ def _in_vault(database_name: str) -> bool:
         return True
 
 
-def _delete_scope_if_empty(database_id: str) -> bool:
+def delete_scope_if_empty(database_id: str) -> bool:
     """Delete the scope row when nothing else hangs off it. Returns whether it did.
 
     A scope made for an upload holds a name and nothing else. A description,
@@ -1255,6 +1043,7 @@ def _delete_scope_if_empty(database_id: str) -> bool:
                 ~holds(s.conversation),
                 ~holds(s.conversation_node),
                 ~holds(s.conversation_upload),
+                ~holds(s.document),
                 ~holds(s.zone_target),
                 ~holds(s.slack_channel_sync),
             )

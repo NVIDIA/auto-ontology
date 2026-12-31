@@ -50,6 +50,7 @@ def scope(monkeypatch: pytest.MonkeyPatch) -> Iterator[str]:
     monkeypatch.setattr(ingest, "get_embed_params", lambda: None)
     monkeypatch.setattr(search, "shared_vdb", lambda _: vdb)
     monkeypatch.setattr(dal, "has_secret", lambda _: False)
+    monkeypatch.setattr(service, "UPLOADS_SCOPE", name)
     monkeypatch.setattr(
         service.ingestion, "trigger_conversation_graph_build", lambda: None
     )
@@ -66,14 +67,15 @@ def _save(scope: str, name: str, answer: str) -> dict[str, Any]:
         {"role": "user", "content": "Room assignment?"},
         {"role": "assistant", "content": answer},
     ]
-    return service.upload_conversation(
+    upload = service.upload_conversation(
         raw=json.dumps(messages).encode(),
         file_name=f"{name}.json",
-        database_name=scope,
         conversation_id=name,
         replace=True,
         uploaded_by=OWNER,
     )
+    assert upload["database_name"] == scope
+    return upload
 
 
 def _indexed(scope: str) -> dict[tuple[str, int], tuple[str, str]]:

@@ -6,6 +6,7 @@
 
 import {
 	useCallback,
+	useEffect,
 	useRef,
 	useState,
 	type KeyboardEvent,
@@ -23,6 +24,9 @@ type ChatInputProps = {
 	placeholder?: string;
 	/** `hero`: the rounded box inside the empty-state greeting, not the bottom bar. */
 	variant?: 'bar' | 'hero';
+	/** Text a refused send left behind, taken back into the field if it is empty. */
+	draft?: string | null;
+	onDraftUsed?: () => void;
 };
 
 export const ChatInput = ({
@@ -31,6 +35,8 @@ export const ChatInput = ({
 	isLoading,
 	placeholder = 'Ask AO anything about your data...',
 	variant = 'bar',
+	draft = null,
+	onDraftUsed,
 }: ChatInputProps) => {
 	const textareaRef = useRef<HTMLTextAreaElement>(null);
 	// Track whether the textarea currently has any non-whitespace text so the
@@ -39,15 +45,17 @@ export const ChatInput = ({
 	// and only mirror the empty/non-empty flag into React state.
 	const [hasText, setHasText] = useState(false);
 
-	const resetHeight = () => {
+	useEffect(() => {
+		if (draft === null) return;
 		const el = textareaRef.current;
-		if (!el) return;
-		el.style.height = 'auto';
-		el.style.height = `${Math.min(el.scrollHeight, 200)}px`;
-	};
+		if (el && !el.value.trim()) {
+			el.value = draft;
+			setHasText(true);
+		}
+		onDraftUsed?.();
+	}, [draft, onDraftUsed]);
 
 	const handleInput = useCallback((e: FormEvent<HTMLTextAreaElement>) => {
-		resetHeight();
 		setHasText(e.currentTarget.value.trim().length > 0);
 	}, []);
 
@@ -63,7 +71,6 @@ export const ChatInput = ({
 			// back if the backend refused it — a rejected question is never added
 			// to the transcript, so discarding it would lose it entirely.
 			el.value = '';
-			el.style.height = 'auto';
 			setHasText(false);
 
 			const accepted = await onSend(text);
@@ -72,7 +79,6 @@ export const ChatInput = ({
 			const target = textareaRef.current;
 			if (!target || target.value.trim()) return;
 			target.value = text;
-			resetHeight();
 			setHasText(true);
 		},
 		[onSend, isLoading],
@@ -112,9 +118,10 @@ export const ChatInput = ({
 					ref={textareaRef}
 					rows={1}
 					placeholder={placeholder}
+					aria-label={placeholder}
 					onInput={handleInput}
 					onKeyDown={handleKeyDown}
-					className="flex-1 resize-none self-center bg-transparent py-2 text-sm leading-5 text-body outline-none selection:bg-text-edit placeholder:text-secondary group-hover:placeholder:text-body disabled:text-disabled"
+					className="field-sizing-content max-h-[200px] flex-1 resize-none self-center bg-transparent py-2 text-sm leading-5 text-body outline-none selection:bg-text-edit placeholder:text-secondary group-hover:placeholder:text-body disabled:text-disabled"
 				/>
 
 				{isLoading ? (

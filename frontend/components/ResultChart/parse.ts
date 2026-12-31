@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import { splitCodeFences } from '@/lib/markdownFences';
 import {
 	CHART_COLORS,
 	CHART_TYPES,
@@ -80,6 +81,10 @@ function parseKpi(value: unknown): ChartKpi | null {
 	if (value.tone !== undefined) {
 		if (!isKpiTone(value.tone)) return null;
 		kpi.tone = value.tone;
+	}
+	if (value.format !== undefined) {
+		if (!isValueFormat(value.format)) return null;
+		kpi.format = value.format;
 	}
 	return kpi;
 }
@@ -264,23 +269,27 @@ export function parseKpiSpec(raw: string): KpiOnlySpec | null {
  */
 export function fenceBareSpecs(markdown: string): string {
 	if (!markdown.includes('{')) return markdown;
-	let inFence = false;
-	return markdown
-		.split('\n')
-		.map((line) => {
-			if (line.trimStart().startsWith('```')) {
-				inFence = !inFence;
-				return line;
-			}
-			if (inFence) return line;
-			const trimmed = line.trim();
-			if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
-				if (parseCarouselSpec(trimmed)) return '```chart-carousel\n' + trimmed + '\n```';
-				if (parseChartSpec(trimmed) || parseKpiSpec(trimmed)) {
-					return '```chart\n' + trimmed + '\n```';
+	return Array.from(splitCodeFences(markdown), (chunk) => {
+		if (chunk.kind === 'code') return chunk.text;
+		return chunk.text
+			.split('\n')
+			.map((line, index, lines) => {
+				if (
+					(index === 0 && chunk.startsMidLine) ||
+					(index === lines.length - 1 && chunk.endsMidLine)
+				) {
+					return line;
 				}
-			}
-			return line;
-		})
-		.join('\n');
+				const trimmed = line.trim();
+				if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
+					if (parseCarouselSpec(trimmed))
+						return '```chart-carousel\n' + trimmed + '\n```';
+					if (parseChartSpec(trimmed) || parseKpiSpec(trimmed)) {
+						return '```chart\n' + trimmed + '\n```';
+					}
+				}
+				return line;
+			})
+			.join('\n');
+	}).join('');
 }
