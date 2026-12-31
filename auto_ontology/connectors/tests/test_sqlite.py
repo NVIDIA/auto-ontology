@@ -363,3 +363,71 @@ def test_read_only_keeps_a_query_only_setting_the_caller_made(tmp_path: Path) ->
 
     with pytest.raises(sqlite3.OperationalError):
         db.execute("DELETE FROM t")
+
+
+@pytest.mark.parametrize("value", [2**53 + 1, 2**63 - 1, -(2**53) - 1, 7])
+def test_an_integer_column_with_a_null_keeps_exact_values(
+    connector_factory: Callable[[str], SQLiteDatabase], value: int
+) -> None:
+    """pandas would read the column as float64, rounding ids above 2**53."""
+    db = connector_factory(
+        f"CREATE TABLE t (id INTEGER); INSERT INTO t VALUES ({value}), (NULL);"
+    )
+
+    frame = db.execute("SELECT id FROM t ORDER BY rowid")
+
+    assert frame["id"].dtype == "object"
+    assert frame["id"].tolist() == [value, None]
+    assert type(frame["id"].iloc[0]) is int
+
+
+def test_consecutive_large_integer_ids_with_a_null_stay_distinct(
+    connector_factory: Callable[[str], SQLiteDatabase],
+) -> None:
+    db = connector_factory(
+        """
+        CREATE TABLE t (k INTEGER);
+        INSERT INTO t VALUES (9007199254740992), (9007199254740993), (NULL);
+        """
+    )
+
+    frame = db.execute("SELECT k FROM t ORDER BY rowid")
+
+    assert frame["k"].tolist() == [9007199254740992, 9007199254740993, None]
+    assert frame["k"].nunique() == 2
+
+
+@pytest.mark.parametrize(
+    ("rows", "dtype", "values"),
+    [
+        ("(1), (2)", "int64", [1, 2]),
+        ("(NULL), (NULL)", "object", [None, None]),
+        ("", "object", []),
+    ],
+    ids=["no-null", "all-null", "no-rows"],
+)
+def test_an_integer_column_without_a_mixed_null_keeps_its_dtype(
+    connector_factory: Callable[[str], SQLiteDatabase],
+    rows: str,
+    dtype: str,
+    values: list[int | None],
+) -> None:
+    insert = f" INSERT INTO t VALUES {rows};" if rows else ""
+    db = connector_factory(f"CREATE TABLE t (id INTEGER);{insert}")
+
+    frame = db.execute("SELECT id FROM t")
+
+    assert frame["id"].dtype == dtype
+    assert frame["id"].tolist() == values
+
+
+def test_a_float_column_with_a_null_stays_float(
+    connector_factory: Callable[[str], SQLiteDatabase],
+) -> None:
+    db = connector_factory(
+        "CREATE TABLE t (ratio REAL); INSERT INTO t VALUES (0.5), (NULL);"
+    )
+
+    frame = db.execute("SELECT ratio FROM t")
+
+    assert frame["ratio"].dtype == "float64"
