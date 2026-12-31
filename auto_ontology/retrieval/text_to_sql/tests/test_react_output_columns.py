@@ -28,13 +28,6 @@ MISSING = "SELECT code FROM accounts"
 EpisodeFixture = tuple[ToolContext, list[str], list[dict[str, str]]]
 
 
-class _Model:
-    def bind_tools(self, tools: list[type], *, tool_choice: str) -> "_Model":
-        assert tools == [output_columns.RequestedOutputColumns]
-        assert tool_choice == "RequestedOutputColumns"
-        return self
-
-
 @pytest.fixture
 def episode(monkeypatch: pytest.MonkeyPatch) -> EpisodeFixture:
     monkeypatch.setenv("TEXT_TO_SQL_REACT_OUTPUT_COLUMN_COUNT_CHECK", "true")
@@ -46,29 +39,22 @@ def episode(monkeypatch: pytest.MonkeyPatch) -> EpisodeFixture:
     )
     catalog = FakeCatalog({"accounts": ["code", "amount", "state"]})
     monkeypatch.setattr(run_sql_module, "catalog_for", lambda *_: catalog)
+    model = object()
     ctx = ToolContext(
         connectors=[connector],
         question=QUESTION,
         evidence="private documentation",
-        prediction_llm=_Model(),
+        prediction_llm=model,
     )
     ctx.show_table(None, "accounts")
     outputs = ["account code", "amount"]
     calls = []
 
-    def extract(_llm: Any, messages: Any, *, max_attempts: int) -> AIMessage:
+    def extract(llm: Any, messages: Any, *, max_attempts: int) -> AIMessage:
+        assert llm is model
         assert max_attempts == 1
         calls.append(json.loads(messages[-1].content))
-        return AIMessage(
-            content="",
-            tool_calls=[
-                {
-                    "name": "RequestedOutputColumns",
-                    "args": {"columns": outputs},
-                    "id": "columns",
-                }
-            ],
-        )
+        return AIMessage(content=json.dumps({"columns": outputs}))
 
     monkeypatch.setattr(output_columns, "invoke_with_retry", extract)
     return ctx, outputs, calls
@@ -161,6 +147,60 @@ def test_no_exact_grounded_list_does_not_trigger_repair(
     assert loop.submit(ctx, EXTRA)[0] == "Accepted."
     assert ctx.requested_output_columns == ()
     assert len(calls) == 1
+
+
+@pytest.mark.parametrize(
+    ("question", "phrases", "expected"),
+    [
+        (
+            "Report `account_code`, NET‑REVENUE and “Café name.”",
+            ["account code", "net revenue", "Cafe\u0301 name"],
+            ("account code", "net revenue", "Cafe\u0301 name"),
+        ),
+        (
+            "Show gross and net revenue.",
+            ["gross", "net revenue"],
+            ("gross", "net revenue"),
+        ),
+        ("Show the net revenue.", ["revenue", "net revenue"], ()),
+        (
+            "Show revenue and net revenue.",
+            ["revenue", "net revenue"],
+            ("revenue", "net revenue"),
+        ),
+        ("Show NET‑REVENUE.", ["net revenue", "net_revenue"], ()),
+        ("Show net revenue.", ["gross revenue"], ()),
+        ("List amount / unit.", ["amount unit"], ()),
+    ],
+)
+def test_grounding_tolerates_typography_but_requires_distinct_spans(
+    question: str, phrases: list[str], expected: tuple[str, ...]
+) -> None:
+    assert output_columns._grounded_columns(question, phrases) == expected
+
+
+@pytest.mark.parametrize(
+    ("content", "expected"),
+    [
+        ('{"columns": ["amount"]}', ("amount",)),
+        ('```json\n{"columns": ["amount"]}\n```', ("amount",)),
+        ([{"type": "text", "text": '{"columns": ["amount"]}'}], ("amount",)),
+        ('Here is the result: {"columns": ["amount"]}', ()),
+        ('{"columns": ["amount", 1]}', ()),
+        ('{"columns": ["amount"], "unexpected": true}', ()),
+        ('{"columns": []}', ()),
+        ("", ()),
+    ],
+)
+def test_extraction_validates_text_without_requiring_tool_calls(
+    monkeypatch: pytest.MonkeyPatch, content: Any, expected: tuple[str, ...]
+) -> None:
+    monkeypatch.setattr(
+        output_columns,
+        "invoke_with_retry",
+        lambda *_a, **_kw: AIMessage(content=content),
+    )
+    assert output_columns.extract_columns(object(), QUESTION) == expected
 
 
 def test_failed_extraction_leaves_sql_unchanged_without_a_second_call(

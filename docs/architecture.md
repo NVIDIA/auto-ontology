@@ -301,8 +301,10 @@ and the answer says it is an observation of the current data.
 
 `TEXT_TO_SQL_REACT_OUTPUT_COLUMN_COUNT_CHECK=true` optionally gives AO one
 chance per question to repair an output-column count mismatch. The extraction
-model reads only the question and returns the explicit output phrases; an
-ambiguous list or failed extraction leaves the submission unchanged. AO
+model reads only the question and returns the explicit output phrases in one
+JSON response, without requiring tool calling. Each phrase must match a
+separate span in the question after normalizing typography. An ambiguous
+list or failed extraction leaves the submission unchanged. AO
 counts the database result's columns, including for `SELECT *` and empty
 results. Resubmitting the same SQL on the same connection after this check
 reuses the result. When a query is not run, only a simple `SELECT` with explicit
