@@ -21,7 +21,7 @@ from collections.abc import Callable, Iterator
 
 import httpx
 import pytest
-from PIL import Image, ImageColor
+from PIL import Image, ImageColor, ImageDraw
 
 from auto_ontology.documents.errors import ParseFailedError, ParserUnavailableError
 from auto_ontology.documents.model import Element, ElementKind, Locator
@@ -251,12 +251,139 @@ def test_a_refusal_is_not_retried(status: int, down: bool) -> None:
     assert "nvapi-test" not in str(raised.value)
 
 
-def test_a_cut_off_answer_is_a_failure() -> None:
-    with (
-        _client(lambda _: _hosted(PAGE, "length")) as client,
-        pytest.raises(ParseFailedError, match="too much"),
-    ):
-        client.read(_image())
+# --- answers that are cut off ------------------------------------------------
+
+
+def _rows(count: int = 20, tilt: int = 0, rules: bool = False) -> Image.Image:
+    """A made-up table: rows of words, each *tilt* pixels lower at the right."""
+    image = Image.new("RGB", (800, count * 40), "white")
+    draw = ImageDraw.Draw(image)
+    for row in range(count):
+        for x in range(40, 760, 90):
+            y = row * 40 + 12 + round(tilt * x / 800)
+            draw.rectangle((x, y, x + 60, y + 12), fill="black")
+    if rules:
+        for x in (20, 400, 780):
+            draw.line((x, 0, x, image.height), fill="black", width=3)
+    return image
+
+
+def _sent(request: httpx.Request) -> Image.Image:
+    start = request.content.index(PNG)
+    end = request.content.index(b"IEND", start) + 8
+    return Image.open(io.BytesIO(request.content[start:end])).convert("RGB")
+
+
+def _ink(image: Image.Image) -> int:
+    return image.convert("L").histogram()[0]
+
+
+def _reader(*answers: httpx.Response) -> tuple[ParseClient, list[Image.Image]]:
+    """A client that gets *answers* in turn, and the images it has sent."""
+    waiting, sent = iter(answers), []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent.append(_sent(request))
+        return next(waiting)
+
+    return _client(handler), sent
+
+
+CUT_OFF = _hosted("- - - -", "length")
+
+
+def test_a_page_that_is_read_whole_takes_one_request() -> None:
+    client, sent = _reader(_hosted(PAGE))
+    with client:
+        assert client.read(_rows())
+    assert len(sent) == 1
+
+
+def test_a_page_that_is_cut_off_is_read_in_halves() -> None:
+    client, sent = _reader(
+        CUT_OFF,
+        _hosted("<x_0.1><y_0.5>first<x_0.9><y_1.0><class_Text>"),
+        _hosted("loose <x_0.1><y_0.0>second<x_0.9><y_0.5><class_Text>"),
+    )
+    with client:
+        regions = client.read(_rows())
+
+    assert [region.text for region in regions] == ["first", "loose", "second"]
+    first, loose, second = (region.box for region in regions)
+    assert first == pytest.approx((0.1, 0.25, 0.9, 0.5), abs=0.01)
+    assert loose is None
+    assert second == pytest.approx((0.1, 0.5, 0.9, 0.75), abs=0.01)
+    assert len(sent) == 3
+
+
+@pytest.mark.parametrize("tilt", [-14, 0, 14])
+@pytest.mark.parametrize("rules", [False, True])
+def test_every_row_is_in_exactly_one_half(tilt: int, rules: bool) -> None:
+    page = _rows(tilt=tilt, rules=rules)
+    client, sent = _reader(CUT_OFF, _hosted("a"), _hosted("b"))
+    with client:
+        client.read(page)
+
+    _, *halves = sent
+    # A rule is cut through; look at the words between two of them only.
+    words = [half.crop((30, 0, 390, half.height)) for half in halves]
+    assert sum(map(_ink, words)) == _ink(page.crop((30, 0, 390, page.height)))
+    # No row is divided: each half has whole rows of words.
+    row = _ink(_rows(count=1).crop((30, 0, 390, 40)))
+    assert [_ink(half) % row for half in words] == [0, 0]
+
+
+def test_the_cut_is_made_in_the_widest_gap_near_the_middle() -> None:
+    page = _rows()
+    page.paste("white", (0, 440, 800, 520))
+    client, sent = _reader(CUT_OFF, _hosted("a"), _hosted("b"))
+    with client:
+        client.read(page)
+    assert sent[1].height == pytest.approx(480, abs=12)
+
+
+def test_a_blank_half_is_not_sent() -> None:
+    page = _rows()
+    page.paste("white", (0, 240, 800, 800))
+    client, sent = _reader(CUT_OFF, _hosted("text"))
+    with client:
+        assert [region.text for region in client.read(page)] == ["text"]
+    assert len(sent) == 2
+
+
+@pytest.mark.parametrize(
+    "halves", [[CUT_OFF], [_hosted("a"), CUT_OFF]], ids=["first", "second"]
+)
+def test_a_page_with_a_cut_off_half_gets_one_more_try(
+    halves: list[httpx.Response],
+) -> None:
+    client, sent = _reader(CUT_OFF, *halves, _hosted("whole"))
+    with client:
+        assert [region.text for region in client.read(_rows())] == ["whole"]
+    assert sent[-1].size == sent[0].size
+
+
+def test_a_page_with_no_place_to_cut_gets_one_more_try() -> None:
+    page = _rows()
+    ImageDraw.Draw(page).line((0, 100, 800, 700), fill="black", width=20)
+    client, sent = _reader(CUT_OFF, _hosted("whole"))
+    with client:
+        assert [region.text for region in client.read(page)] == ["whole"]
+    assert [image.size for image in sent] == [page.size] * 2
+
+
+def test_a_page_that_is_always_cut_off_is_a_failure() -> None:
+    client, sent = _reader(CUT_OFF, _hosted("a"), CUT_OFF, CUT_OFF)
+    with client, pytest.raises(ParseFailedError, match="too much"):
+        client.read(_rows())
+    assert len(sent) == 4
+
+
+def test_a_half_the_reader_does_not_answer_for_is_not_covered_up() -> None:
+    client, sent = _reader(CUT_OFF, httpx.Response(401))
+    with client, pytest.raises(PageReaderDownError):
+        client.read(_rows())
+    assert len(sent) == 2
 
 
 @pytest.mark.parametrize("body", [b"<html>", b"[]", b'{"content": "x"}'])

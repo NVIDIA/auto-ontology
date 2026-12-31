@@ -36,14 +36,15 @@ import threading
 from collections import deque
 from collections.abc import Iterable, Iterator
 from concurrent.futures import Future, ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from html.parser import HTMLParser
 from types import TracebackType
 from typing import Any, Self
 from urllib.parse import urlsplit
 
 import httpx
-from PIL import Image
+import numpy as np
+from PIL import Image, ImageDraw
 
 from auto_ontology.documents.errors import ParseFailedError, ParserUnavailableError
 from auto_ontology.documents.model import Element, ElementKind, Locator
@@ -88,9 +89,23 @@ _INK_CONTRAST = 24
 _LIGHT = 192
 _DARK = 64
 
+# Where a page may be cut in two, as fractions of its height, and the most a
+# scan is expected to be tilted, as a fraction of its width.
+_CUT_RANGE = (0.3, 0.7)
+_MAX_TILT = 0.02
+# What counts as ink on the way of a cut. Where lines of text are so close that
+# the blur around their letters touches, only the second leaves a gap.
+_CUT_CONTRASTS = (_INK_CONTRAST, 64)
+# An unbroken vertical line this long, in pixels, is a table's rule, not text.
+_RULE_PIXELS = 60
+
 
 class PageReaderDownError(ParseFailedError):
     """The endpoint failed, not the image: the next image would fail as well."""
+
+
+class CutOffError(ParseFailedError):
+    """The answer ended before the image did."""
 
 
 class NoAnswerError(PageReaderDownError):
@@ -194,6 +209,95 @@ def _has_ink(histogram: list[int]) -> bool:
     return ink > sum(histogram) * _BLANK_INK_FRACTION
 
 
+def _halves(image: Image.Image) -> list[tuple[Image.Image, float, float]]:
+    """*image* cut in two between lines of text, or nothing if it has no gap.
+
+    Each half comes with its top and its height as fractions of the whole. The
+    cut follows the tilt of the page, so it runs beside a row and not through it.
+    Everything on the page is in exactly one half: with no overlap, no row is
+    read twice.
+    """
+    cut = _cut(image)
+    if cut is None:
+        return []
+    (left, right), (width, height) = cut, image.size
+    top, bottom = min(left, right), max(left, right)
+    background = tuple(
+        histogram.index(max(histogram))
+        for histogram in (channel.histogram() for channel in image.split())
+    )
+    upper = image.crop((0, 0, width, bottom))
+    # What is past the line belongs to the other half.
+    ImageDraw.Draw(upper).polygon(
+        [(0, left), (width, right), (width, height), (0, height)], fill=background
+    )
+    lower = image.crop((0, top, width, height))
+    ImageDraw.Draw(lower).polygon(
+        [(0, left - top), (width, right - top), (width, -1), (0, -1)], fill=background
+    )
+    return [
+        (upper, 0.0, bottom / height),
+        (lower, top / height, (height - top) / height),
+    ]
+
+
+def _cut(image: Image.Image) -> tuple[int, int] | None:
+    """Where a line through the tallest gap near the middle meets the two sides.
+
+    ``None`` if there is no line that touches nothing but vertical rules.
+    """
+    grey = np.asarray(image.convert("L")).astype(np.int16)
+    contrast = abs(grey - np.bincount(grey.ravel()).argmax())
+    cuts = (_clear_line(contrast > least) for least in _CUT_CONTRASTS)
+    return next(filter(None, cuts), None)
+
+
+def _clear_line(ink: np.ndarray) -> tuple[int, int] | None:
+    height, width = ink.shape
+    ink = ink & ~_vertical_rules(ink)
+    rows, columns = np.nonzero(ink)
+
+    def profile(tilt: int, step: int = 1) -> np.ndarray:
+        """The ink along each line that is *tilt* pixels lower at the right."""
+        lines = rows[::step] - np.rint(columns[::step] * tilt / width).astype(int)
+        return np.bincount(lines.clip(0, height - 1), minlength=height)
+
+    # Lines along the text are the ones that are either full or empty.
+    most = int(width * _MAX_TILT)
+    step = len(rows) // 100_000 + 1
+    tilt = max(
+        sorted(range(-most, most + 1), key=abs),
+        key=lambda tilt: int((profile(tilt, step) ** 2).sum()),
+    )
+    first, last = (int(height * fraction) for fraction in _CUT_RANGE)
+    clear = profile(tilt)[first:last] == 0
+    gaps = [
+        (len(gap), -abs(gap[len(gap) // 2] + first - height // 2), gap[len(gap) // 2])
+        for gap in np.split(np.arange(len(clear)), np.flatnonzero(np.diff(clear)) + 1)
+        if len(gap) and clear[gap[0]]
+    ]
+    if not gaps:
+        return None
+    left = int(max(gaps)[2]) + first
+    return left, min(max(left + tilt, 1), height - 1)
+
+
+def _vertical_rules(ink: np.ndarray) -> np.ndarray:
+    """The part of *ink* in unbroken vertical runs too long to be a letter."""
+    height = len(ink)
+    if height < _RULE_PIXELS:
+        return np.zeros_like(ink)
+    counts = np.cumsum(np.pad(ink, ((1, 0), (0, 0))), axis=0, dtype=np.int32)
+    full = counts[_RULE_PIXELS:] - counts[:-_RULE_PIXELS] == _RULE_PIXELS
+    # Every pixel within a full run of that length.
+    starts = np.cumsum(np.pad(full, ((1, 0), (0, 0))), axis=0, dtype=np.int32)
+    index = np.arange(height)
+    return (
+        starts[np.minimum(index + 1, len(full))]
+        > starts[np.clip(index - _RULE_PIXELS + 1, 0, len(full))]
+    )
+
+
 class ParseClient:
     """Reads images over a bounded number of concurrent requests.
 
@@ -269,7 +373,44 @@ class ParseClient:
         yield from window
 
     def read(self, image: Image.Image) -> list[Region]:
-        """The regions of one image, already fitted by :func:`fit_image`."""
+        """The regions of one image, already fitted by :func:`fit_image`.
+
+        The model can fall into a loop, on rows of dashes for one, and write
+        until it runs out of room. Such an image is read again in two halves. If
+        there is no place to cut it, or a half is cut off too, the whole image
+        gets one more try, since a loop does not happen every time. That makes
+        four requests at most, and then the image fails: part of it must not
+        pass for all of it.
+        """
+        try:
+            return self._read_whole(image)
+        except CutOffError:
+            logger.warning("An answer was cut off; trying the image in two halves")
+        if halves := _halves(image):
+            try:
+                return self._read_halves(halves)
+            except CutOffError:
+                logger.warning("Half an image was cut off too; trying all of it again")
+        return self._read_whole(image)
+
+    def _read_halves(
+        self, halves: list[tuple[Image.Image, float, float]]
+    ) -> list[Region]:
+        """The regions of both halves, with their boxes on the whole image."""
+        regions: list[Region] = []
+        for half, top, height in halves:
+            # The model makes up text for an empty image.
+            if is_blank(half):
+                continue
+            for region in self._read_whole(half):
+                if region.box is not None:
+                    x1, y1, x2, y2 = region.box
+                    box = (x1, top + y1 * height, x2, top + y2 * height)
+                    region = replace(region, box=box)
+                regions.append(region)
+        return regions
+
+    def _read_whole(self, image: Image.Image) -> list[Region]:
         buffer = io.BytesIO()
         image.save(buffer, format="PNG")
         return self._answer(self._request(buffer.getvalue()))
@@ -287,7 +428,7 @@ class ParseClient:
             ) from exc
         if finish != "stop":
             # Part of a page would be indexed as if it were all of it.
-            raise ParseFailedError("There is too much on it to read in one pass.")
+            raise CutOffError("There is too much on it to read in one pass.")
         if not isinstance(content, str):
             raise ParseFailedError("The page reader returned no text.")
         return split_regions(content)
