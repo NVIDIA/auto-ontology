@@ -46,7 +46,8 @@ class StarRocksDatabase(MySQLDatabase):
         tables = self.execute(
             """
             SELECT TABLE_SCHEMA AS table_schema, TABLE_NAME AS table_name,
-                   TABLE_TYPE AS table_type, ENGINE AS engine, TABLE_COMMENT AS description
+                   TABLE_TYPE AS table_type, ENGINE AS engine,
+                   NULLIF(TABLE_COMMENT, '') AS description
             FROM information_schema.tables
             WHERE TABLE_SCHEMA = DATABASE()
             """
@@ -76,7 +77,7 @@ class StarRocksDatabase(MySQLDatabase):
             SELECT TABLE_SCHEMA AS table_schema, TABLE_NAME AS table_name,
                    COLUMN_NAME AS column_name, DATA_TYPE AS data_type,
                    IS_NULLABLE AS is_nullable, ORDINAL_POSITION AS ordinal_position,
-                   COLUMN_COMMENT AS description
+                   NULLIF(COLUMN_COMMENT, '') AS description
             FROM information_schema.columns
             WHERE TABLE_SCHEMA = DATABASE()
             ORDER BY TABLE_SCHEMA, TABLE_NAME, ORDINAL_POSITION

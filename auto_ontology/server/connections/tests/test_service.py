@@ -1173,6 +1173,15 @@ def test_reject_invalid_starrocks_settings_before_save(
     lookup.assert_not_called()
 
 
+def test_starrocks_default_port_is_effective_setting() -> None:
+    assert (
+        service._setting(
+            {"type": "starrocks", "host": "fe.example.com", "port": ""}, "port"
+        )
+        == "9030"
+    )
+
+
 def test_create_connection_refuses_a_fabric_record_missing_a_required_field() -> None:
     """A record the factory rejects would fail the load of every saved
     connection, so it is refused at save time instead."""

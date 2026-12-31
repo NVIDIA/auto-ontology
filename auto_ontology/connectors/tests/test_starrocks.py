@@ -147,6 +147,7 @@ def test_extract_starrocks_catalog(
     tables = data["tables"].set_index("table_name")
     assert tables.loc["orders", "table_type"] == "base table"
     assert tables.loc["orders", "description"] == "Order history"
+    assert pd.isna(tables.loc["events", "description"])
     assert tables.loc["paid", "table_type"] == "view"
     assert tables.loc["daily", "table_type"] == "materialized view"
     assert data["views"]["view_definition"].tolist() == ["SELECT id FROM orders"]
@@ -154,6 +155,12 @@ def test_extract_starrocks_catalog(
     assert data["pks"]["ordinal_position"].tolist() == [1, 2]
     columns = data["columns"]
     assert columns.set_index("column_name").loc["amount", "description"] == "Total paid"
+    assert pd.isna(
+        columns.loc[
+            (columns["table_name"] == "orders") & (columns["column_name"] == "id"),
+            "description",
+        ].iloc[0]
+    )
     assert set(columns["table_schema"]) == {"sales"}
     assert columns.loc[columns["table_name"] == "orders", "is_nullable"].tolist() == [
         False,

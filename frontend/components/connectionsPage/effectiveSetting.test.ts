@@ -34,3 +34,14 @@ describe('PrestoDB credential reuse', () => {
 		);
 	});
 });
+
+describe('StarRocks credential reuse', () => {
+	it('treats an omitted port as the default FE query port', () => {
+		expect(effectiveSetting(ConnectionType.STARROCKS, 'port', '', 'fe.example.com')).toBe(
+			'9030',
+		);
+		expect(effectiveSetting(ConnectionType.STARROCKS, 'port', '9030', 'fe.example.com')).toBe(
+			'9030',
+		);
+	});
+});
