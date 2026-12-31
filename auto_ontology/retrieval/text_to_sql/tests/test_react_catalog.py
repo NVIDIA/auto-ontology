@@ -634,6 +634,14 @@ def test_a_hop_over_a_composite_key_joins_on_every_column() -> None:
 @pytest.mark.parametrize("reverse", [False, True])
 @pytest.mark.parametrize("mixed_pair_first", [False, True])
 @pytest.mark.parametrize(
+    ("parent_collation", "child_collation", "child_region", "other_region"),
+    [
+        ("BINARY", "BINARY", "west", "east"),
+        ("NOCASE", "BINARY", "WEST", "east"),
+        ("BINARY", "NOCASE", "west", "WEST"),
+    ],
+)
+@pytest.mark.parametrize(
     ("parent_type", "child_type", "parent_id", "child_id", "other_id"),
     [
         ("INTEGER", "TEXT", 1, "001", 2),
@@ -643,6 +651,10 @@ def test_a_hop_over_a_composite_key_joins_on_every_column() -> None:
 def test_sqlite_composite_key_uses_parent_affinity(
     reverse: bool,
     mixed_pair_first: bool,
+    parent_collation: str,
+    child_collation: str,
+    child_region: str,
+    other_region: str,
     parent_type: str,
     child_type: str,
     parent_id: int | str,
@@ -682,17 +694,19 @@ def test_sqlite_composite_key_uses_parent_affinity(
     try:
         db.execute("PRAGMA foreign_keys = ON")
         db.execute(
-            f"CREATE TABLE parent (id {parent_type}, region TEXT, PRIMARY KEY (id, region))"
+            f"CREATE TABLE parent (id {parent_type}, region TEXT COLLATE {parent_collation}, "
+            "PRIMARY KEY (id, region))"
         )
         db.execute(
-            f"CREATE TABLE child (id {child_type}, region TEXT, "
+            f"CREATE TABLE child (id {child_type}, region TEXT COLLATE {child_collation}, "
             "FOREIGN KEY (id, region) REFERENCES parent (id, region))"
         )
         db.executemany(
             "INSERT INTO parent VALUES (?, ?)",
-            [(parent_id, "west"), (other_id, "west"), (parent_id, "east")],
+            [(parent_id, "west"), (other_id, "west"), (parent_id, other_region)],
         )
-        db.execute("INSERT INTO child VALUES (?, 'west')", (child_id,))
+        db.execute("INSERT INTO child VALUES (?, ?)", (child_id, child_region))
+        assert db.execute("PRAGMA foreign_key_check").fetchall() == []
 
         rows = db.execute(
             f"SELECT parent.id, parent.region FROM child JOIN parent ON {condition}"

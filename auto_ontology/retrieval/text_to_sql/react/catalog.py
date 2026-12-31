@@ -953,18 +953,20 @@ def _hop_text(hop: dict, dialect: str = "") -> str:
         target = right(pair.get("target_column"))
         source_type = pair.get("source_type") or ""
         target_type = pair.get("target_type") or ""
+        trim = bool(pair.get("trim"))
         if (
             dialect == "sqlite"
             and source_is_child is not None
             and source_type
             and target_type
-            and is_string_type(source_type) != is_string_type(target_type)
         ):
             child, parent = (source, target) if source_is_child else (target, source)
-            # The parent's affinity and collation govern SQLite FK comparisons.
-            # COALESCE keeps the child's value but removes its column affinity.
-            return f"{parent} = COALESCE({child}, NULL)"
-        trim = bool(pair.get("trim"))
+            if is_string_type(source_type) != is_string_type(target_type):
+                # COALESCE keeps the child's value but removes its column affinity.
+                return f"{parent} = COALESCE({child}, NULL)"
+            if not trim and is_string_type(source_type):
+                # SQLite takes the left column's collation. Foreign keys use the parent's.
+                return f"{parent} = {child}"
         source = _join_operand(
             source, source_type, target_type, trim=trim, dialect=dialect
         )
