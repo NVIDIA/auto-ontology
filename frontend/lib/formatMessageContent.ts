@@ -2,6 +2,7 @@
 // All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import type { MarkdownChunk } from '@/types/markdown';
 import { splitBacktickFences } from './markdownFences';
 
 export enum MessageType {
@@ -110,55 +111,49 @@ const formatCode = (inner: string): ContentSegment => {
 export const formatAndModifyContent = (input: string): ContentSegment[] => {
 	const formattedText = input.trimStart().replace(/\.+$/, '');
 	return Array.from(splitBacktickFences(formattedText)).flatMap<ContentSegment>((chunk) =>
-		chunk.kind === 'code' ? [formatCode(chunk.inner)] : formatTextChunk(chunk.text),
+		chunk.kind === 'code' ? [formatCode(chunk.inner)] : formatTextChunk(chunk),
 	);
 };
 
-const formatTextChunk = (text: string): ContentSegment[] =>
-	// Also keep Slack-style triple-backtick spans that don't occupy a block fence line.
-	text.split(/(```[\s\S]*?```)/g).flatMap<ContentSegment>((segment) => {
-		if (/^```[\s\S]*```$/.test(segment)) {
-			return [formatCode(segment.slice(3, -3))];
+const formatTextChunk = (chunk: Extract<MarkdownChunk, { kind: 'text' }>): ContentSegment[] => {
+	const lines = chunk.text.split('\n');
+	const fullLineEnd = lines.length - Number(chunk.endsMidLine);
+	const parts: ContentSegment[] = [];
+
+	for (let i = 0; i < lines.length; i++) {
+		const line = lines[i];
+		if (
+			!(i === 0 && chunk.startsMidLine) &&
+			TABLE_ROW_RE.test(line) &&
+			i + 1 < fullLineEnd &&
+			TABLE_SEPARATOR_RE.test(lines[i + 1])
+		) {
+			const header = splitCells(line).map(parseInline);
+			const rows: ContentSegment[][][] = [];
+			i += 2;
+			while (i < fullLineEnd && TABLE_ROW_RE.test(lines[i])) {
+				rows.push(splitCells(lines[i]).map(parseInline));
+				i++;
+			}
+			i--; // the loop increment moves past the last table row
+			parts.push({ type: MessageType.TABLE, header, rows });
+			continue;
 		}
 
-		const lines = segment.split('\n');
-		const parts: ContentSegment[] = [];
-
-		for (let i = 0; i < lines.length; i++) {
-			const line = lines[i];
-			const isLast = i === lines.length - 1;
-
-			if (
-				TABLE_ROW_RE.test(line) &&
-				i + 1 < lines.length &&
-				TABLE_SEPARATOR_RE.test(lines[i + 1])
-			) {
-				const header = splitCells(line).map(parseInline);
-				const rows: ContentSegment[][][] = [];
-				i += 2;
-				while (i < lines.length && TABLE_ROW_RE.test(lines[i])) {
-					rows.push(splitCells(lines[i]).map(parseInline));
-					i++;
-				}
-				i--; // the loop increment moves past the last table row
-				parts.push({ type: MessageType.TABLE, header, rows });
-				continue;
-			}
-
-			const bullet = BULLET_RE.exec(line);
-			if (bullet) {
-				parts.push({ type: MessageType.BULLET, children: parseInline(bullet[1]) });
-				continue;
-			}
-
-			parts.push(...parseInline(line));
-			if (!isLast) {
-				parts.push({ type: MessageType.NEW_LINE, text: '' });
-			}
+		const bullet = BULLET_RE.exec(line);
+		if (bullet) {
+			parts.push({ type: MessageType.BULLET, children: parseInline(bullet[1]) });
+			continue;
 		}
 
-		return parts;
-	});
+		parts.push(...parseInline(line));
+		if (i < lines.length - 1) {
+			parts.push({ type: MessageType.NEW_LINE, text: '' });
+		}
+	}
+
+	return parts;
+};
 
 const segmentsToText = (segments: ContentSegment[]): string =>
 	segments.map((segment) => ('text' in segment ? segment.text : '')).join('');
@@ -192,11 +187,13 @@ export const splitAtMarkdownTable = (input: string): { prose: string; table: str
 		if (chunk.kind === 'code') continue;
 
 		const lines = chunk.text.split('\n');
+		const fullLineEnd = lines.length - Number(chunk.endsMidLine);
 		let offset = chunk.start;
-		for (let i = 0; i < lines.length; ) {
+		for (let i = 0; i < fullLineEnd; ) {
 			if (
+				(i === 0 && chunk.startsMidLine) ||
 				!TABLE_ROW_RE.test(lines[i]) ||
-				i + 1 >= lines.length ||
+				i + 1 >= fullLineEnd ||
 				!TABLE_SEPARATOR_RE.test(lines[i + 1])
 			) {
 				offset += lines[i++].length + 1;
@@ -207,7 +204,7 @@ export const splitAtMarkdownTable = (input: string): { prose: string; table: str
 			start = offset;
 			offset += lines[i].length + lines[i + 1].length + 2;
 			i += 2;
-			while (i < lines.length && TABLE_ROW_RE.test(lines[i])) offset += lines[i++].length + 1;
+			while (i < fullLineEnd && TABLE_ROW_RE.test(lines[i])) offset += lines[i++].length + 1;
 			end = offset - 1;
 		}
 	}

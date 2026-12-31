@@ -273,7 +273,13 @@ export function fenceBareSpecs(markdown: string): string {
 		if (chunk.kind === 'code') return chunk.text;
 		return chunk.text
 			.split('\n')
-			.map((line) => {
+			.map((line, index, lines) => {
+				if (
+					(index === 0 && chunk.startsMidLine) ||
+					(index === lines.length - 1 && chunk.endsMidLine)
+				) {
+					return line;
+				}
 				const trimmed = line.trim();
 				if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
 					if (parseCarouselSpec(trimmed))

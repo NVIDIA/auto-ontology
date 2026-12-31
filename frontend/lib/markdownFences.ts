@@ -1,47 +1,73 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-type MarkdownChunk =
-	| { kind: 'text'; start: number; text: string }
-	| { kind: 'code'; text: string; inner: string };
+import type { MarkdownChunk } from '@/types/markdown';
 
-/** Split out backtick code blocks without mistaking shorter fences for closing ones. */
-export function* splitBacktickFences(markdown: string): Generator<MarkdownChunk> {
+/** Split Markdown block fences and Slack-style triple-backtick spans in source order. */
+export function* splitBacktickFences(markdown: string): Generator<MarkdownChunk, void> {
 	let textStart = 0;
-	let open: { start: number; length: number; innerStart: number } | undefined;
+	let block: { start: number; length: number; innerStart: number } | undefined;
+	let slackStart: number | undefined;
 
-	// Backticks are not allowed in an info string, so a same-line ```span``` is not a block fence.
-	for (const match of markdown.matchAll(/^[ \t]*(`{3,})([^`\r\n]*)\r?$/gm)) {
-		const [line, ticks, suffix] = match;
+	const prose = (start: number, end: number): MarkdownChunk => ({
+		kind: 'text',
+		start,
+		text: markdown.slice(start, end),
+		startsMidLine: start > 0 && markdown[start - 1] !== '\n',
+		endsMidLine: end < markdown.length && markdown[end - 1] !== '\n',
+	});
+
+	// A block fence takes up a line and its info string cannot contain backticks.
+	// Other runs of exactly three backticks can delimit a Slack span.
+	for (const match of markdown.matchAll(/^[ \t]*(`{3,})([^`\r\n]*)\r?$|`{3,}/gm)) {
+		const [token, ticks, suffix] = match;
 		const start = match.index;
-		if (!open) {
-			if (start > textStart) {
-				yield { kind: 'text', start: textStart, text: markdown.slice(textStart, start) };
+		const length = (ticks ?? token).length;
+		const bareFence = ticks !== undefined && suffix.trim() === '';
+
+		if (block) {
+			if (bareFence && length >= block.length) {
+				textStart = start + token.length;
+				yield {
+					kind: 'code',
+					text: markdown.slice(block.start, textStart),
+					inner: markdown.slice(block.innerStart, start),
+				};
+				block = undefined;
 			}
-			open = {
-				start,
-				length: ticks.length,
-				innerStart: start + line.indexOf('`') + ticks.length,
-			};
-		} else if (ticks.length >= open.length && suffix.trim() === '') {
-			textStart = start + line.length;
+			continue;
+		}
+
+		if (length === 3 && (!ticks || (bareFence && slackStart !== undefined))) {
+			const delimiterStart = start + token.indexOf('`');
+			if (slackStart === undefined) {
+				slackStart = delimiterStart;
+				continue;
+			}
+			if (slackStart > textStart) yield prose(textStart, slackStart);
+			textStart = delimiterStart + length;
 			yield {
 				kind: 'code',
-				text: markdown.slice(open.start, textStart),
-				inner: markdown.slice(open.innerStart, start),
+				text: markdown.slice(slackStart, textStart),
+				inner: markdown.slice(slackStart + length, delimiterStart),
 			};
-			open = undefined;
+			slackStart = undefined;
+		} else if (ticks) {
+			// An unmatched Slack opener does not swallow a later independent Markdown block.
+			slackStart = undefined;
+			if (start > textStart) yield prose(textStart, start);
+			block = { start, length, innerStart: start + token.indexOf('`') + length };
 		}
 	}
 
 	// A streaming reply may not have sent the closing fence yet.
-	if (open) {
+	if (block) {
 		yield {
 			kind: 'code',
-			text: markdown.slice(open.start),
-			inner: markdown.slice(open.innerStart),
+			text: markdown.slice(block.start),
+			inner: markdown.slice(block.innerStart),
 		};
 	} else if (textStart < markdown.length) {
-		yield { kind: 'text', start: textStart, text: markdown.slice(textStart) };
+		yield prose(textStart, markdown.length);
 	}
 }
