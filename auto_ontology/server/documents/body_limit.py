@@ -33,7 +33,7 @@ class BoundedUploadRoute(APIRoute):
         handler = super().get_route_handler()
 
         async def bounded(request: Request) -> Response:
-            limit = limits.max_upload_bytes()
+            limit = limits.MAX_UPLOAD_BYTES
             receive = _bounded(request.receive, limit)
             return await handler(Request(request.scope, receive))
 
@@ -54,7 +54,8 @@ def _bounded(receive: Receive, limit: int) -> Receive:
         while message["type"] == "http.request" and message.get("more_body"):
             message = await receive()
         raise HTTPException(
-            status_code=413, detail=f"The file is larger than {limit} bytes."
+            status_code=413,
+            detail=f"The file is larger than {limits.megabytes(limit)}.",
         )
 
     return bounded

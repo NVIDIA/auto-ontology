@@ -70,13 +70,15 @@ class Upload:
 @contextmanager
 def received(file: BinaryIO) -> Iterator[Path]:
     """*file* on disk while the block runs; refused when over the upload limit."""
-    limit = limits.max_upload_bytes()
+    limit = limits.MAX_UPLOAD_BYTES
     with tempfile.NamedTemporaryFile(prefix="auto-ontology-upload-") as copy:
         size = 0
         while chunk := file.read(_COPY_BYTES):
             size += len(chunk)
             if size > limit:
-                raise FileTooLargeError(f"The file is larger than {limit} bytes.")
+                raise FileTooLargeError(
+                    f"The file is larger than {limits.megabytes(limit)}."
+                )
             copy.write(chunk)
         copy.flush()
         yield Path(copy.name)
@@ -102,7 +104,7 @@ def upload_file(
             if path.stat().st_size > conversations.MAX_UPLOAD_BYTES:
                 raise FileTooLargeError(
                     "A conversation transcript can be at most "
-                    f"{conversations.MAX_UPLOAD_BYTES} bytes."
+                    f"{limits.megabytes(conversations.MAX_UPLOAD_BYTES)}."
                 )
             upload = conversations.upload_conversation(
                 raw=path.read_bytes(),
@@ -178,9 +180,9 @@ def _check_pdf(path: Path) -> None:
             "PARSE_ENDPOINT, PARSE_MODEL and PARSE_API_KEY."
         )
     pages = count_pdf_pages(path)
-    if pages > limits.max_pdf_pages():
+    if pages > limits.MAX_PDF_PAGES:
         raise InvalidFileError(
-            f"The pdf has {pages} pages, and the limit is {limits.max_pdf_pages()}. "
+            f"The pdf has {pages} pages, and the limit is {limits.MAX_PDF_PAGES}. "
             "Split it and upload the parts."
         )
 

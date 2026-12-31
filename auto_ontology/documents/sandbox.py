@@ -101,7 +101,7 @@ _PASSED_ON = frozenset(
         "SSL_CERT_FILE",
     }
 )
-_PASSED_ON_PREFIXES = ("DOCUMENTS_", "LC_", "OPENSSL_", "PARSE_", "PYTHON")
+_PASSED_ON_PREFIXES = ("LC_", "OPENSSL_", "PARSE_", "PYTHON")
 
 
 def parse_file(
@@ -123,7 +123,7 @@ def parse_file(
             file_type,
             title,
             timeout=limits.parse_timeout_seconds(pages),
-            memory=limits.parse_memory_bytes(),
+            memory=limits.PARSE_MEMORY_BYTES,
         )
     )
 

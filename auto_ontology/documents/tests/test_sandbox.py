@@ -23,7 +23,7 @@ from typing import Any
 import pypdfium2 as pdfium
 import pytest
 
-from auto_ontology.documents import sandbox
+from auto_ontology.documents import limits, sandbox
 from auto_ontology.documents.chunking import TOO_LARGE
 from auto_ontology.documents.errors import InvalidFileError, ParseFailedError
 from auto_ontology.documents.model import (
@@ -43,6 +43,7 @@ if "auto_ontology.documents.sandbox" in " ".join(sys.orig_argv):
     import types
     from dataclasses import replace
 
+    from auto_ontology.documents import limits
     from auto_ontology.documents.errors import InvalidFileError
     from auto_ontology.documents.model import (
         Element, ElementKind, Locator, ParsedDocument,
@@ -70,7 +71,9 @@ if "auto_ontology.documents.sandbox" in " ".join(sys.orig_argv):
             if script.startswith("crash"):
                 self.leave_behind(script)
                 os.abort()
-            if script == "many":
+            if script.startswith("many"):
+                if script == "many, two allowed":
+                    limits.MAX_CHUNKS = 2
                 return ParsedDocument(
                     file_type=self.file_type,
                     elements=(Element(ElementKind.PARAGRAPH, "a"),) * 100_000,
@@ -176,13 +179,9 @@ def test_the_service_never_loads_a_files_elements(
     assert sizes[0] < 1_000_000
 
 
-def test_too_many_chunks_are_refused_in_the_child(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setenv("DOCUMENTS_MAX_CHUNKS", "2")
-
+def test_too_many_chunks_are_refused_in_the_child(tmp_path: Path) -> None:
     with pytest.raises(InvalidFileError) as refused:
-        _parse(_file(tmp_path, "many"), FileType.TXT)
+        _parse(_file(tmp_path, "many, two allowed"), FileType.TXT)
 
     assert str(refused.value) == TOO_LARGE
 
@@ -223,11 +222,7 @@ def test_running_out_of_memory_says_so(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="macOS does not enforce the cap")
-def test_the_memory_cap_is_enforced(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setenv("DOCUMENTS_PARSE_MEMORY_BYTES", str(4 * 1024**3))
-
+def test_the_memory_cap_is_enforced(tmp_path: Path) -> None:
     with pytest.raises(ParseFailedError, match="too much memory"):
         _parse(_file(tmp_path, "allocate"), FileType.TXT)
 
@@ -235,7 +230,7 @@ def test_the_memory_cap_is_enforced(
 def test_a_parser_that_hangs_is_killed_with_everything_it_started(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("DOCUMENTS_PARSE_TIMEOUT_SECONDS", "2")
+    monkeypatch.setattr(limits, "PARSE_TIMEOUT_SECONDS", 2)
     survived = tmp_path / "survived"
 
     started = time.monotonic()
@@ -320,7 +315,7 @@ def test_a_long_pdf_gets_more_time(
         return run(operation, *args, timeout=timeout, memory=memory)
 
     monkeypatch.setattr(sandbox, "_run", record)
-    monkeypatch.setenv("DOCUMENTS_PARSE_TIMEOUT_SECONDS", "30")
+    monkeypatch.setattr(limits, "PARSE_TIMEOUT_SECONDS", 30)
 
     with pytest.raises(ParseFailedError):
         _parse(_pdf(tmp_path / "a.pdf", pages), FileType.PDF)

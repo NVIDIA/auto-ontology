@@ -43,10 +43,12 @@ from auto_ontology.dal import schema as s  # noqa: E402
 from auto_ontology.dal.scope_lock import hold_scope  # noqa: E402
 from auto_ontology.dal.session import store  # noqa: E402
 from auto_ontology.documents import ingest, search  # noqa: E402
+from auto_ontology.documents.chunking import TOO_LARGE  # noqa: E402
+from auto_ontology.documents.errors import InvalidFileError  # noqa: E402
 from auto_ontology.infra.postgres import get_postgres_connection_string  # noqa: E402
 from auto_ontology.ingestion_service import document_files  # noqa: E402
-from auto_ontology.ingestion_service.document_scheduler import (  # noqa: E402
-    document_schedulers,
+from auto_ontology.ingestion_service.document_worker import (  # noqa: E402
+    document_workers,
 )
 from auto_ontology.ingestion_service.router import router as ingestion_router  # noqa: E402
 from auto_ontology.server import owners  # noqa: E402
@@ -122,7 +124,7 @@ def embedded(collection: str, monkeypatch: pytest.MonkeyPatch) -> list[str]:
 @pytest.fixture
 def directory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     path = tmp_path / "uploads"
-    monkeypatch.setenv("DOCUMENTS_TMP_DIR", str(path))
+    monkeypatch.setenv("DOCUMENTS_PROCESSING_DIR", str(path))
     return path
 
 
@@ -134,12 +136,12 @@ def ingestion(
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-        app.state.document_schedulers = document_schedulers()
-        for scheduler in app.state.document_schedulers:
-            scheduler.start()
+        app.state.document_workers = document_workers()
+        for worker in app.state.document_workers:
+            worker.start()
         yield
-        for scheduler in app.state.document_schedulers:
-            await scheduler.stop()
+        for worker in app.state.document_workers:
+            await worker.stop()
 
     app = FastAPI(lifespan=lifespan)
     app.include_router(ingestion_router)
@@ -274,7 +276,11 @@ def test_a_failed_replacement_leaves_the_current_version(
 ) -> None:
     current = _ended(client, _upload(client, FIRST).json()["data"]["id"])
     vectors = _vectors(scope)
-    monkeypatch.setenv("DOCUMENTS_MAX_CHUNKS", "1")
+
+    def too_large(*args: Any, **kw: Any) -> Any:
+        raise InvalidFileError(TOO_LARGE)
+
+    monkeypatch.setattr(ingest, "parse_file", too_large)
 
     update = _upload(client, SECOND, replace=True).json()["data"]
     failed = _ended(client, update["id"])

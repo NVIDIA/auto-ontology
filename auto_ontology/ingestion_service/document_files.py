@@ -78,7 +78,7 @@ class ScopeBusyError(Exception):
 
 def document_path(document: Mapping[str, Any]) -> Path:
     """Where the document's uploaded file is while it is processed."""
-    return limits.tmp_dir() / f"{document['id']}.{document['file_type']}"
+    return limits.processing_dir() / f"{document['id']}.{document['file_type']}"
 
 
 async def receive_document(
@@ -139,13 +139,15 @@ def _create_locked(path: Path) -> BinaryIO:
 
 
 async def _write(out: BinaryIO, body: AsyncIterator[bytes]) -> tuple[int, str]:
-    limit = limits.max_upload_bytes()
+    limit = limits.MAX_UPLOAD_BYTES
     size_bytes = 0
     digest = hashlib.sha256()
     async for chunk in body:
         size_bytes += len(chunk)
         if size_bytes > limit:
-            raise FileTooLargeError(f"The file is larger than {limit} bytes.")
+            raise FileTooLargeError(
+                f"The file is larger than {limits.megabytes(limit)}."
+            )
         digest.update(chunk)
         await run_in_threadpool(out.write, chunk)
     await run_in_threadpool(out.flush)
@@ -159,7 +161,7 @@ def remove_stray_files() -> int:
     it waited. A file whose upload is still in flight has no row yet either,
     and is left alone.
     """
-    directory = limits.tmp_dir()
+    directory = limits.processing_dir()
     if not directory.is_dir():
         return 0
     needed = dal.processing_document_ids()

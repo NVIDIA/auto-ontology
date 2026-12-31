@@ -401,30 +401,10 @@ To use self-hosted NIM or any OpenAI-compatible endpoint, set
 `<ROLE>_ENDPOINT`, `<ROLE>_API_KEY`, and `<ROLE>_MODEL`. Any field you leave
 unset falls back to `DEFAULT_MODELS_<FIELD>`, so the simplest setup fills in
 `DEFAULT_MODELS_*` and overrides only what differs; `*_API_KEY` also falls back
-to the legacy `NVIDIA_API_KEY`. `PARSE` shares only the key, because a chat
-model cannot read a page; its endpoint and model follow from the key's prefix
-(`nvapi-` or `sk-`) unless you set them. Without a key, pdf uploads are refused
-and pictures are skipped. The same happens when `DEFAULT_MODELS_ENDPOINT` is
-another provider's: its key is not sent to NVIDIA, so set `PARSE_API_KEY` or your
-own `PARSE_ENDPOINT`. Use models that support structured output, and keep the
-embedding model the same for ingestion and queries.
-[`.env.example`](./.env.example) documents every variable.
-
-**Reading pdf files without Nemotron Parse.** A general model that takes images
-can stand in. With an `sk-` key, leave `PARSE_ENDPOINT` unset, set
-`PARSE_MODEL=nvidia/qwen/qwen3.6-35b-a3b`, and restart the backend and the
-ingestion service. With your own server, set `PARSE_ENDPOINT` to its
-OpenAI-compatible base URL. Any model without `parse` in its name is asked for
-markdown instead of Parse's own format. It reads scans, tables and headings, but
-unlike Nemotron Parse it is not built only for documents, and it can change or
-leave out a word. To go back, remove `PARSE_MODEL`, remove `PARSE_ENDPOINT` too
-if you set it for that model, and restart. Files that were already read stay as
-they are until you upload them again with Replace.
-
-When the page reader does not answer, a pdf is read from the text stored in it,
-without its table layout and headings. The same goes for a single page on which
-the reader finds nothing. A scanned page has no stored text, so that
-document fails.
+to the legacy `NVIDIA_API_KEY`. `PARSE` shares only the key; see
+[Page reader](./docs/architecture.md#page-reader). Use models that support
+structured output, and keep the embedding model the same for ingestion and
+queries. [`.env.example`](./.env.example) documents every variable.
 
 ### Predictions
 

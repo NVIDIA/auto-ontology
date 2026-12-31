@@ -20,7 +20,7 @@ from auto_ontology.ingestion_service import __main__ as mod
 
 @pytest.fixture
 def documents(monkeypatch: pytest.MonkeyPatch) -> tuple[MagicMock, ...]:
-    """The document schedulers of a service that needs no database to start."""
+    """The document workers of a service that needs no database to start."""
     for name in (
         "AppChatMemoryScheduler",
         "ConversationGraphScheduler",
@@ -33,7 +33,7 @@ def documents(monkeypatch: pytest.MonkeyPatch) -> tuple[MagicMock, ...]:
         MagicMock(stop=AsyncMock()),
         MagicMock(stop=AsyncMock()),
     )
-    monkeypatch.setattr(mod, "document_schedulers", lambda: workers)
+    monkeypatch.setattr(mod, "document_workers", lambda: workers)
     for name in ("require_current_schema", "require_gateway_secret", "dispose_engine"):
         monkeypatch.setattr(mod, name, MagicMock())
     monkeypatch.setattr(mod, "is_flag_enabled", lambda _flag: False)
@@ -46,7 +46,7 @@ def test_the_document_workers_start_and_stop_with_the_service(
     documents: tuple[MagicMock, ...],
 ) -> None:
     with TestClient(mod.app):
-        assert mod.app.state.document_schedulers is documents
+        assert mod.app.state.document_workers is documents
         for worker in documents:
             worker.start.assert_called_once_with()
             worker.stop.assert_not_awaited()
@@ -72,7 +72,7 @@ def test_the_service_exits_without_waiting_for_work_in_flight(
     monkeypatch.setattr(mod.logging, "shutdown", MagicMock())
     monkeypatch.setattr(mod.logging, "basicConfig", MagicMock())
     mod.app.state.conversation_graph_scheduler = SimpleNamespace(builds_running=builds)
-    mod.app.state.document_schedulers = (
+    mod.app.state.document_workers = (
         SimpleNamespace(processing=False),
         SimpleNamespace(processing=processing),
     )

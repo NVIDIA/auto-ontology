@@ -65,7 +65,7 @@ spec:
             - name: APP_VERSION
               value: {{ .Chart.Version | quote }}
             # Uploaded documents, each deleted once it is processed.
-            - name: DOCUMENTS_TMP_DIR
+            - name: DOCUMENTS_PROCESSING_DIR
               value: /var/lib/auto-ontology/documents
           volumeMounts:
             - name: documents

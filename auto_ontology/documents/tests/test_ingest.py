@@ -37,7 +37,7 @@ from auto_ontology.documents.model import (
     Locator,
     ParsedDocument,
 )
-from auto_ontology.utils.embedding import EmbedParams
+from auto_ontology.utils.embedding import SETTINGS_ERROR_ATTR, EmbedParams
 
 MODEL = "embed-v1"
 
@@ -193,6 +193,7 @@ class World:
         self.embedded: list[str] = []
         self.refused: set[str] = set()
         self.silent = False
+        self.settings_error = False
         self.part_size = 2
         self.path = tmp_path / "doc.pptx"
         self.path.write_bytes(b"pptx")
@@ -230,7 +231,9 @@ class World:
                 if content not in self.refused:
                     metadata["embedding"] = [1.0]
                 part.append({**row, "metadata": metadata})
-            yield pd.DataFrame(part)
+            frame = pd.DataFrame(part)
+            frame.attrs[SETTINGS_ERROR_ATTR] = self.settings_error
+            yield frame
 
     def run(self, document: dict[str, Any]) -> dict[str, Any] | None:
         self.embedded.clear()
@@ -340,7 +343,22 @@ def test_a_refused_chunk_fails_the_document_and_leaves_no_vector(world: World) -
     assert row is not None
     assert row["status"] == "failed"
     assert "1 of 3 passages" in row["error"]
+    assert "upload it again" in row["error"]
     assert world.vdb.rows == {}
+
+
+def test_a_wrong_embedding_setting_is_not_told_as_worth_another_try(
+    world: World,
+) -> None:
+    world.refused = {"One", "Two", "Three"}
+    world.settings_error = True
+
+    row = world.run(world.dal.add("new"))
+
+    assert row is not None
+    assert row["status"] == "failed"
+    assert "EMBED_MODEL" in row["error"]
+    assert "again" not in row["error"]
 
 
 def test_an_embedder_that_returns_nothing_fails_the_document(world: World) -> None:

@@ -376,16 +376,15 @@ its text, split into chunks, and their embeddings are kept.
 
 - **Reading:** docx, pptx and html are read locally with Docling, and txt, md and
   json by built-in readers. Pdf pages, and the pictures inside docx and pptx
-  files, are sent as images to the `PARSE` model: Nemotron Parse, or a general
-  model that takes images, which is asked for markdown. No link in a file is
-  followed.
+  files, are sent as images to the `PARSE` model, Nemotron Parse. No link in a
+  file is followed.
   When that model does not answer, a pdf's own stored text is used: table layout,
   headings and text inside pictures are lost, and a scanned page fails the
   document. Upload the file again with `replace=true` to read it in full later.
   A single page on which the model finds nothing also gets its stored text, if it
   has any.
   The document's `parser` says how it was read: `docling` (docx, pptx, html),
-  `text` (txt, md), `json`, and for a pdf `nemotron-parse`, `vision-model`, or
+  `text` (txt, md), `json`, and for a pdf `nemotron-parse` or
   `pdf-stored-text` when any page came from the stored text.
 - **Replacing:** `replace=true` uploads a new version. The current one stays
   searchable until the new one is ready, and text that did not change keeps its
@@ -411,6 +410,26 @@ its text, split into chunks, and their embeddings are kept.
 The ingestion service keeps waiting files on its own disk, so it runs as a
 single replica.
 
+### Page reader
+
+The `PARSE` model reads pdf pages and the pictures inside docx and pptx files.
+
+- **Key:** `PARSE_API_KEY`, or else the shared `DEFAULT_MODELS_API_KEY` or
+  `NVIDIA_API_KEY`. The endpoint and model follow from its prefix (`nvapi-` or
+  `sk-`). The shared endpoint and model are never used, because a chat model may
+  not be able to read a page.
+- **No usable key:** pdf uploads are refused and pictures are skipped. This
+  includes a shared `sk-` key when `DEFAULT_MODELS_ENDPOINT` is another
+  provider's: that key is not sent to NVIDIA. Set `PARSE_API_KEY` or your own
+  `PARSE_ENDPOINT`.
+- **Your own server:** it must serve Nemotron Parse, since no other model is
+  supported. Set `PARSE_ENDPOINT` to its OpenAI-compatible base URL,
+  such as `https://parse.internal:8000/v1`, and `PARSE_MODEL` to the model's name
+  there. An endpoint that ends in `/parse` is taken for NVIDIA's hosted API.
+
+Restart the backend and the ingestion service after a change. Files that were
+already read stay as they are until you upload them again with `replace=true`.
+
 ## Settings
 
 | Where | Setting | Affects |
@@ -422,7 +441,7 @@ single replica.
 | **Settings → Import / Export** | Ossie YAML import and export, Regenerate Embeddings | Ontology |
 | **Settings → Single Sign-On** | SSO | Access |
 | Environment (`.env`, Helm values) | `REASONING_*`, `NON_REASONING_*`, `EMBED_*`, `RERANK_*`, `PARSE_*`, `DEFAULT_MODELS_*` | Every model call |
-| Environment | `DOCUMENTS_*` | Limits for [uploaded files](#uploaded-files), and where they are kept while processed |
+| Environment | `DOCUMENTS_PROCESSING_DIR` | Where [uploaded files](#uploaded-files) are kept while processed |
 | Environment | `KUMO_RFM_API_URL`, `KUMO_RFM_API_KEY`, `KUMO_PREDICTION_ENABLED`, `KUMO_MAX_*` | Predictions |
 | Environment | `TEXT_TO_SQL_REACT_*` | ReAct limits (see [Limits](#limits)) and the optional `submit` checks |
 | Environment | `SEMANTIC_PROBE_BUDGET_SECONDS`, `SEMANTIC_PROBE_MAX_TIMEOUTS`, `SEMANTIC_FK_CHECK_BUDGET_SECONDS` | How long one compile may spend on value probes and on foreign key checks per source |

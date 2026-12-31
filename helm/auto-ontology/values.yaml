@@ -60,23 +60,11 @@ embedModel: ""
 # Output size of embedModel (the pgvector column width). Empty means 2048, the
 # NVIDIA models' size; set it before the first ingest, e.g. 1024 for bge-m3.
 embedDimensions: ""
-# Page reader for uploaded pdf files and the pictures inside Office files. Only
-# the key inherits from the default triplet. Leave endpoint/model empty to
-# derive them from the key prefix, as above. Without a key, or with one that
-# belongs to a default endpoint outside NVIDIA, pdf uploads are rejected. See
-# .env.example for the two kinds of endpoint, and for using a general model that
-# takes images instead of Nemotron Parse.
-parseApiKey: ""
+# Page reader for uploaded pdf pages and the pictures inside Office files. It uses
+# the default triplet's key. Leave empty to derive both from the key prefix; set
+# them for your own server (docs/architecture.md, "Page reader").
 parseEndpoint: ""
 parseModel: ""
-# Limits on uploaded documents. Empty means the default: 52428800 bytes (50 MB)
-# a file, 500 pages a pdf, 2000 passages a document, and 4294967296 bytes (4 GB)
-# of address space for the process that reads a file, which counts towards the
-# ingestion pod's memory. A pdf and one other file can be read at the same time.
-documentsMaxUploadBytes: ""
-documentsMaxPdfPages: ""
-documentsMaxChunks: ""
-documentsParseMemoryBytes: ""
 # Ingestion targets - comma-separated list of PG URLs the worker reads from.
 connectionStrings: ""
 # HashiCorp Vault (AppRole) credentials for pulling secrets at runtime.

@@ -32,6 +32,7 @@ from auto_ontology.documents.model import Chunk, FileType
 from auto_ontology.documents.sandbox import parse_file
 from auto_ontology.utils import get_embed_params
 from auto_ontology.utils.embedding import (
+    SETTINGS_ERROR_ATTR,
     EmbedParams,
     batch_embed_chunks,
     stamp_embed_model,
@@ -217,6 +218,12 @@ def _embed_and_write(
     for part in batch_embed_chunks(rows, params, label=str(document["id"])):
         missing = sum(not metadata.get("embedding") for metadata in part["metadata"])
         if missing:
+            if part.attrs.get(SETTINGS_ERROR_ATTR):
+                raise DocumentError(
+                    "The embedding model refused the request, so the document was "
+                    "not indexed. An administrator should check EMBED_ENDPOINT, "
+                    "EMBED_API_KEY and EMBED_MODEL."
+                )
             raise _not_embedded(missing, len(rows))
         records = to_vdb_records(part)
         # The answer holds only while the transaction keeps the row locked, so
@@ -234,7 +241,7 @@ def _embed_and_write(
 def _not_embedded(missing: int, total: int) -> DocumentError:
     return DocumentError(
         f"The embedding model returned nothing for {missing} of {total} passages, "
-        "so the document was not indexed. Please upload it again."
+        "so the document was not indexed. Please upload it again later."
     )
 
 

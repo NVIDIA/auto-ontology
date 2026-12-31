@@ -13,6 +13,7 @@ import { Button } from '@/common/Button';
 import { formatDate } from '@/common/date';
 import { FilterMenu } from '@/common/FilterMenu';
 import { NoResults } from '@/common/EmptyState';
+import { Hint } from '@/common/Hint';
 import { Icon, IconName } from '@/common/icons';
 import { InputsSearch } from '@/common/InputsSearch';
 import { ConfirmModal } from '@/common/modal';
@@ -20,7 +21,6 @@ import { PopoverMenu } from '@/common/PopoverMenu';
 import { SortMenu } from '@/common/SortMenu';
 import { Spinner } from '@/common/Spinner';
 import { Table } from '@/common/Table';
-import { Tag } from '@/common/Tag';
 import { Text } from '@/common/Text';
 import { TextVariant } from '@/enums/text';
 import { Toast } from '@/common/Toast';
@@ -52,7 +52,6 @@ import {
 	statusLabel,
 	typeLabel,
 	uploaderName,
-	visibilityLabel,
 	type FileSortField,
 } from './files';
 import { FileUploadModal, type UploadOutcome } from './FileUploadModal';
@@ -120,11 +119,24 @@ const StatusCell = ({ upload }: { upload: UploadedFile }) => (
 	</span>
 );
 
-/** The extension, and whether the file was taken for a chat transcript. */
+const CONVERSATION_HINT = 'Conversation transcript';
+
+/** The extension, and a tag icon on a file that was taken for a chat transcript. */
 const TypeCell = ({ upload }: { upload: UploadedFile }) => (
 	<span className="inline-flex items-center gap-2">
 		<span>{typeLabel(upload)}</span>
-		{upload.kind === UploadKind.Conversation && <Tag label="Conversation" muted />}
+		{upload.kind === UploadKind.Conversation && (
+			<Hint text={CONVERSATION_HINT}>
+				<span
+					role="img"
+					tabIndex={0}
+					aria-label={CONVERSATION_HINT}
+					className="flex shrink-0 rounded-lg text-secondary focus-visible:outline-2 focus-visible:outline-action"
+				>
+					<Icon name={IconName.Tag} className="h-6 w-6" aria-hidden />
+				</span>
+			</Hint>
+		)}
 	</span>
 );
 
@@ -254,14 +266,6 @@ export const FileManagementView = () => {
 			nowrap: true,
 			className: 'text-body',
 			cell: (upload) => <TypeCell upload={upload} />,
-		},
-		{
-			key: 'visibility',
-			header: 'Visibility',
-			width: 'w-px',
-			nowrap: true,
-			className: 'text-body',
-			cell: (upload) => visibilityLabel(upload),
 		},
 		{
 			key: 'size',

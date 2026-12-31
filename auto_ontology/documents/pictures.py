@@ -18,8 +18,8 @@ from dataclasses import replace
 
 from PIL import Image
 
+from auto_ontology.documents import limits
 from auto_ontology.documents.errors import ParseFailedError, ParserUnavailableError
-from auto_ontology.documents.limits import max_pictures, min_picture_pixels
 from auto_ontology.documents.model import Element, ElementKind, ParsedDocument
 from auto_ontology.documents.parsers.nemotron_parse import (
     PageReaderDownError,
@@ -102,7 +102,10 @@ def _read(pictures: dict[str, bytes]) -> dict[str, str]:
     def images() -> Iterator[tuple[str, Image.Image]]:
         sent = 0
         for key, data in pictures.items():
-            if sent >= max_pictures() or endpoint_failures >= _MAX_ENDPOINT_FAILURES:
+            if (
+                sent >= limits.MAX_PICTURES
+                or endpoint_failures >= _MAX_ENDPOINT_FAILURES
+            ):
                 return
             image = _decode(data)
             if image is not None:
@@ -134,7 +137,7 @@ def _decode(data: bytes) -> Image.Image | None:
         with Image.open(io.BytesIO(data), formats=_FORMATS) as image:
             if image.width * image.height > _MAX_PIXELS:
                 return None
-            if min(image.size) < min_picture_pixels():
+            if min(image.size) < limits.MIN_PICTURE_PIXELS:
                 return None
             fitted = fit_image(image)
     except Exception as exc:

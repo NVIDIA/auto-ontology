@@ -72,7 +72,7 @@ def chunk_document(document: ParsedDocument, *, title: str) -> list[Chunk]:
     """The chunks of *document*, in reading order. *title* is the stored name.
 
     Raises :class:`InvalidFileError` once there are more than
-    :func:`limits.max_chunks` of them.
+    :data:`limits.MAX_CHUNKS` of them.
     """
     elements = [_cleaned(element) for element in document.elements]
     chunks = _Chunks(document.file_type, title)
@@ -399,7 +399,7 @@ class _Chunks:
         self.items: list[Chunk] = []
         self._file_type = file_type
         self._title = title
-        self._limit = limits.max_chunks()
+        self._limit = limits.MAX_CHUNKS
 
     def fits_one(self, locator: Locator, blocks: Iterable[_Block]) -> bool:
         return len(list(islice(_pack(blocks, self.room(locator)), 2))) < 2

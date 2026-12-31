@@ -16,7 +16,7 @@ import httpx
 import pytest
 from PIL import Image
 
-from auto_ontology.documents import pictures
+from auto_ontology.documents import limits, pictures
 from auto_ontology.documents.model import (
     Element,
     ElementKind,
@@ -35,7 +35,7 @@ def reader(monkeypatch: pytest.MonkeyPatch) -> Install:
     monkeypatch.setenv("PARSE_ENDPOINT", "https://ai.api.nvidia.com/v1/x/parse")
     monkeypatch.setenv("PARSE_MODEL", "nvidia/nemotron-3.5-parse")
     monkeypatch.setenv("PARSE_API_KEY", "nvapi-test")
-    monkeypatch.setenv("PARSE_MAX_CONCURRENCY", "1")
+    monkeypatch.setattr(nemotron_parse, "_MAX_CONCURRENCY", 1)
     monkeypatch.setattr(nemotron_parse, "_BACKOFF_SECONDS", 0.001)
 
     def install(handler: Callable[[httpx.Request], httpx.Response]) -> None:
@@ -163,7 +163,7 @@ def test_a_bomb_is_skipped_before_it_is_decoded(
 def test_pictures_over_the_cap_are_skipped(
     reader: Install, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("DOCUMENTS_MAX_PICTURES", "2")
+    monkeypatch.setattr(limits, "MAX_PICTURES", 2)
     reader(lambda _: _answer("text"))
 
     document = read_pictures(_deck(*(_picture(ink) for ink in (40, 50, 60, 70))))
@@ -231,11 +231,9 @@ def test_an_invalid_address_does_not_fail_the_document(
         ("PARSE_ENDPOINT", "http://parse..internal/v1"),
         ("PARSE_ENDPOINT", f"http://{'a' * 64}.internal/v1"),
         ("PARSE_API_KEY", "nvapi-t\u00e9st"),
-        ("PARSE_TIMEOUT_SECONDS", "2m"),
-        ("PARSE_MAX_CONCURRENCY", "many"),
         ("HTTPS_PROXY", "unknown://proxy"),
     ],
-    ids=["empty label", "long label", "key", "timeout", "concurrency", "proxy"],
+    ids=["empty label", "long label", "key", "proxy"],
 )
 def test_a_setting_that_cannot_be_used_does_not_fail_the_document(
     reader: Install, monkeypatch: pytest.MonkeyPatch, name: str, value: str

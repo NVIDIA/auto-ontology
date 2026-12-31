@@ -4,9 +4,9 @@
 
 """add the document tables
 
-Revision ID: 06a7c84396d4
-Revises: d81f3c6a2b47
-Create Date: 2026-12-25 18:43:54.513815
+Revision ID: d7f2a9c35e18
+Revises: a6c1e9d4f203
+Create Date: 2026-12-31 12:00:00.000000
 
 """
 
@@ -17,8 +17,8 @@ import sqlalchemy as sa
 from sqlalchemy.dialects import postgresql
 
 # revision identifiers, used by Alembic.
-revision: str = "06a7c84396d4"
-down_revision: Union[str, Sequence[str], None] = "d81f3c6a2b47"
+revision: str = "d7f2a9c35e18"
+down_revision: Union[str, Sequence[str], None] = "a6c1e9d4f203"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 
@@ -66,6 +66,9 @@ def upgrade() -> None:
         ),
         sa.Column("claimed_at", sa.DateTime(timezone=True), nullable=True),
         sa.Column("heartbeat_at", sa.DateTime(timezone=True), nullable=True),
+        sa.Column(
+            "attempts", sa.Integer(), server_default=sa.text("0"), nullable=False
+        ),
         sa.CheckConstraint(
             "status IN ('queued', 'parsing', 'embedding', 'ready', 'failed', 'deleting')",
             name=op.f("ck_document_status_value"),

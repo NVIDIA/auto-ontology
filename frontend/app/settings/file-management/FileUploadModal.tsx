@@ -6,7 +6,6 @@
 
 import { useEffect, useRef, useState, type ChangeEvent, type DragEvent } from 'react';
 import { Button } from '@/common/Button';
-import { InfoHint } from '@/common/InfoHint';
 import { Icon, IconName } from '@/common/icons';
 import { Modal } from '@/common/modal';
 import { Spinner } from '@/common/Spinner';
@@ -20,8 +19,8 @@ const NOTICE_MS = 4000;
 const DUPLICATE_MESSAGE = 'File already added';
 const uploadFailedMessage = (failed: number, total: number): string =>
 	failed < total
-		? `${failed} of ${total} files could not be uploaded due to a problem. Please try again.`
-		: `The ${total === 1 ? 'file' : 'files'} could not be uploaded due to a problem. Please try again.`;
+		? `${failed} of ${total} files could not be uploaded.`
+		: `The ${total === 1 ? 'file' : 'files'} could not be uploaded.`;
 
 type FileStatus = 'pending' | 'uploading' | 'success' | 'error';
 
@@ -80,17 +79,10 @@ export const FileUploadModal = ({
 		item.status === 'pending' || (item.status === 'error' && !item.conflict);
 	const hasPending = files.some(isUploadable);
 
-	// Failed files are summarised in the footer; why each failed is in the "i" tooltip.
-	const failedFiles = files.filter((item) => item.status === 'error');
-	const failureDetails = failedFiles.flatMap((item) =>
-		item.message != null
-			? [failedFiles.length > 1 ? `${item.file.name}: ${item.message}` : item.message]
-			: [],
-	);
+	// The footer counts the failed files; why each failed is told under its name.
+	const failedCount = files.filter((item) => item.status === 'error').length;
 	const footerMessage =
-		notice ??
-		(failedFiles.length > 0 ? uploadFailedMessage(failedFiles.length, files.length) : null);
-	const footerDetails = notice == null ? failureDetails : [];
+		notice ?? (failedCount > 0 ? uploadFailedMessage(failedCount, files.length) : null);
 
 	const reset = () => {
 		setFiles([]);
@@ -337,6 +329,11 @@ export const FileUploadModal = ({
 											</Button>
 										</div>
 									</div>
+									{item.status === 'error' && item.message != null && (
+										<p className="break-words pr-2 pl-7 text-xs text-error-text">
+											{item.message}
+										</p>
+									)}
 								</li>
 							))}
 						</ul>
@@ -361,7 +358,6 @@ export const FileUploadModal = ({
 							aria-hidden
 						/>
 						<Text variant={TextVariant.Body} text={footerMessage} />
-						{footerDetails.length > 0 && <InfoHint hint={footerDetails} />}
 					</div>
 				) : (
 					<span />

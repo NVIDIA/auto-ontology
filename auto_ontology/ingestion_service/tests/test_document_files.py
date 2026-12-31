@@ -26,6 +26,7 @@ from fastapi.testclient import TestClient
 
 from auto_ontology.dal.conversation_uploads import LockWaitExceeded
 from auto_ontology.dal.documents import DocumentExistsError, DocumentInProgressError
+from auto_ontology.documents import limits
 from auto_ontology.documents.model import FileType
 from auto_ontology.ingestion_service import document_files as mod
 from auto_ontology.ingestion_service.router import router
@@ -43,7 +44,7 @@ UPLOAD = DocumentUpload(
 @pytest.fixture
 def directory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     path = tmp_path / "uploads"
-    monkeypatch.setenv("DOCUMENTS_TMP_DIR", str(path))
+    monkeypatch.setenv("DOCUMENTS_PROCESSING_DIR", str(path))
     return path
 
 
@@ -162,7 +163,7 @@ def test_an_upload_cut_short_leaves_nothing(directory: Path, table: _Table) -> N
 def test_a_file_over_the_limit_is_cut_off(
     directory: Path, table: _Table, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("DOCUMENTS_MAX_UPLOAD_BYTES", "5")
+    monkeypatch.setattr(limits, "MAX_UPLOAD_BYTES", 5)
 
     async def body() -> AsyncIterator[bytes]:
         yield b"1234"
@@ -245,15 +246,15 @@ def test_an_upload_queued_during_the_sweep_is_kept(
 
 
 @pytest.fixture
-def scheduler() -> SimpleNamespace:
-    return SimpleNamespace(start=lambda: False, trigger=MagicMock())
+def worker() -> SimpleNamespace:
+    return SimpleNamespace(wake=MagicMock())
 
 
 @pytest.fixture
-def client(scheduler: SimpleNamespace, directory: Path, table: _Table) -> TestClient:
+def client(worker: SimpleNamespace, directory: Path, table: _Table) -> TestClient:
     app = FastAPI()
     app.include_router(router)
-    app.state.document_schedulers = (scheduler,)
+    app.state.document_workers = (worker,)
     return TestClient(app)
 
 
@@ -265,7 +266,7 @@ def _post(client: TestClient, description: str | None = None) -> Any:
 
 
 def test_an_upload_is_queued_and_the_worker_told(
-    client: TestClient, scheduler: SimpleNamespace, table: _Table
+    client: TestClient, worker: SimpleNamespace, table: _Table
 ) -> None:
     response = _post(client)
 
@@ -273,18 +274,18 @@ def test_an_upload_is_queued_and_the_worker_told(
     [row] = table.created
     assert response.json()["created"] is True
     assert response.json()["data"]["id"] == row["document_id"]
-    scheduler.trigger.assert_called_once_with()
+    worker.wake.assert_called_once_with()
 
 
 def test_a_file_already_current_wakes_nobody(
-    client: TestClient, scheduler: SimpleNamespace, table: _Table
+    client: TestClient, worker: SimpleNamespace, table: _Table
 ) -> None:
     table.create = lambda _values: {"id": "the current one"}
 
     response = _post(client)
 
     assert (response.status_code, response.json()["created"]) == (200, False)
-    scheduler.trigger.assert_not_called()
+    worker.wake.assert_not_called()
 
 
 @pytest.mark.parametrize(
@@ -306,7 +307,7 @@ def test_a_conflict_says_which(
 
 
 def test_a_scope_being_reset_is_503_and_keeps_nothing(
-    client: TestClient, scheduler: SimpleNamespace, directory: Path, table: _Table
+    client: TestClient, worker: SimpleNamespace, directory: Path, table: _Table
 ) -> None:
     table.create = _raise(LockWaitExceeded())
 
@@ -315,13 +316,13 @@ def test_a_scope_being_reset_is_503_and_keeps_nothing(
     assert response.status_code == 503
     assert "being reset" in response.json()["detail"]
     assert list(directory.iterdir()) == []
-    scheduler.trigger.assert_not_called()
+    worker.wake.assert_not_called()
 
 
 def test_a_file_over_the_limit_is_413(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("DOCUMENTS_MAX_UPLOAD_BYTES", "4")
+    monkeypatch.setattr(limits, "MAX_UPLOAD_BYTES", 4)
 
     assert _post(client).status_code == 413
 
