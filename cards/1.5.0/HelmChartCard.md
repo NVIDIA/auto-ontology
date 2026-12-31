@@ -36,11 +36,11 @@ Global.
 
 ### Release Date and Distribution
 
-Planned release:
+[Auto Ontology v1.5.0](https://github.com/NVIDIA/auto-ontology/releases/tag/v1.5.0)
+was released on GitHub on December 22, 2026.
 
-NGC 12/24/2026 via https://catalog.ngc.nvidia.com/orgs/nvidia/helm-charts/auto-ontology
-
-Github 12/24/2026 via https://github.com/NVIDIA/auto-ontology/tree/main/helm/auto-ontology
+See the [NGC Catalog listing](https://catalog.ngc.nvidia.com/orgs/nvidia/helm-charts/auto-ontology)
+for available chart versions.
 
 Chart name: `auto-ontology`. Planned chart version: `1.5.0`.
 Planned application version: `1.5.0`.

@@ -34,15 +34,14 @@ Global.
 
 ### Release Date
 
-Planned release:
+[Auto Ontology v1.5.0](https://github.com/NVIDIA/auto-ontology/releases/tag/v1.5.0)
+was released on GitHub on December 22, 2026.
 
-Github 12/24/2026 via https://github.com/NVIDIA/auto-ontology
+See the NGC Catalog for available container versions:
 
-NGC 12/24/2026 via https://catalog.ngc.nvidia.com/orgs/nvidia/containers/auto-ontology
-
-NGC 12/24/2026 via https://catalog.ngc.nvidia.com/orgs/nvidia/containers/auto-ontology-frontend
-
-NGC 12/24/2026 via https://catalog.ngc.nvidia.com/orgs/nvidia/containers/auto-ontology-mcp
+- [Backend and ingestion](https://catalog.ngc.nvidia.com/orgs/nvidia/containers/auto-ontology)
+- [Frontend](https://catalog.ngc.nvidia.com/orgs/nvidia/containers/auto-ontology-frontend)
+- [MCP server](https://catalog.ngc.nvidia.com/orgs/nvidia/containers/auto-ontology-mcp)
 
 ## Program Classes
 
