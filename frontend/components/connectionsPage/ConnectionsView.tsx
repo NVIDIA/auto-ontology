@@ -55,40 +55,46 @@ const subscribeCleanupWarnings = (listener: () => void): (() => void) => {
 };
 
 const getCleanupWarningsSnapshot = (): string[] => {
+	let raw: string | null;
 	try {
-		const raw = window.sessionStorage.getItem(CLEANUP_WARNINGS_STORAGE_KEY);
-		if (raw === cachedWarningsRaw) return cachedWarningsValue;
-		cachedWarningsRaw = raw;
-		if (!raw) {
-			cachedWarningsValue = EMPTY_CLEANUP_WARNINGS;
-			return cachedWarningsValue;
-		}
+		raw = window.sessionStorage.getItem(CLEANUP_WARNINGS_STORAGE_KEY);
+	} catch {
+		return cachedWarningsValue;
+	}
+	if (raw === cachedWarningsRaw) return cachedWarningsValue;
+	cachedWarningsRaw = raw;
+	if (!raw) {
+		cachedWarningsValue = EMPTY_CLEANUP_WARNINGS;
+		return cachedWarningsValue;
+	}
+	try {
 		const parsed: unknown = JSON.parse(raw);
 		cachedWarningsValue = Array.isArray(parsed)
 			? parsed.filter((item): item is string => typeof item === 'string')
 			: EMPTY_CLEANUP_WARNINGS;
-		return cachedWarningsValue;
 	} catch {
-		return EMPTY_CLEANUP_WARNINGS;
+		cachedWarningsValue = EMPTY_CLEANUP_WARNINGS;
 	}
+	return cachedWarningsValue;
 };
 
 const getServerCleanupWarningsSnapshot = (): string[] => EMPTY_CLEANUP_WARNINGS;
 
 const writeStoredCleanupWarnings = (warnings: string[]): void => {
+	const nextWarnings = warnings.length === 0 ? EMPTY_CLEANUP_WARNINGS : warnings;
 	try {
-		if (warnings.length === 0) {
+		if (nextWarnings.length === 0) {
 			window.sessionStorage.removeItem(CLEANUP_WARNINGS_STORAGE_KEY);
 			cachedWarningsRaw = null;
 			cachedWarningsValue = EMPTY_CLEANUP_WARNINGS;
 		} else {
-			const serialized = JSON.stringify(warnings);
+			const serialized = JSON.stringify(nextWarnings);
 			window.sessionStorage.setItem(CLEANUP_WARNINGS_STORAGE_KEY, serialized);
 			cachedWarningsRaw = serialized;
-			cachedWarningsValue = warnings;
+			cachedWarningsValue = nextWarnings;
 		}
 	} catch {
-		cachedWarningsValue = warnings;
+		cachedWarningsValue = nextWarnings;
 	}
 	cleanupWarningListeners.forEach((listener) => listener());
 };

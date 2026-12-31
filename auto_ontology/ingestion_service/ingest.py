@@ -188,6 +188,17 @@ def trigger_ingest(connection: dict[str, Any]) -> None:
     ).start()
 
 
+# Bounded worker-side retries when a guarded disconnect cleanup hits a
+# transient guard/store error (e.g. temporary Vault outage) after the HTTP
+# handoff already returned 202. Each attempt re-runs the fail-closed check.
+_DISCONNECT_DELETE_RETRY_DELAYS_S: tuple[float, ...] = (15.0, 30.0, 60.0, 120.0)
+
+
+def _wait_for_delete_retry(delay_s: float) -> None:
+    """Sleep between bounded worker-side disconnect cleanup retries."""
+    time.sleep(delay_s)
+
+
 def trigger_delete_ingest(
     database_name: str | None = None,
     *,
@@ -196,13 +207,38 @@ def trigger_delete_ingest(
     """Delete a database's ingested graph and embeddings without blocking."""
 
     def _run() -> None:
-        try:
-            delete_all_data(database_name, only_if_disconnected=only_if_disconnected)
-        except Exception:
-            logger.exception(
-                "Background delete-ingest failed for database %s",
-                database_name,
-            )
+        retry_delays = _DISCONNECT_DELETE_RETRY_DELAYS_S if only_if_disconnected else ()
+        total_attempts = 1 + len(retry_delays)
+        for attempt in range(total_attempts):
+            try:
+                delete_all_data(
+                    database_name, only_if_disconnected=only_if_disconnected
+                )
+                return
+            except ValueError:
+                logger.exception(
+                    "Background delete-ingest rejected invalid request for database %s",
+                    database_name,
+                )
+                return
+            except Exception:
+                if attempt < len(retry_delays):
+                    delay_s = retry_delays[attempt]
+                    logger.warning(
+                        "Background delete-ingest failed for database %s "
+                        "(attempt %d/%d); retrying in %.0fs",
+                        database_name,
+                        attempt + 1,
+                        total_attempts,
+                        delay_s,
+                        exc_info=True,
+                    )
+                    _wait_for_delete_retry(delay_s)
+                    continue
+                logger.exception(
+                    "Background delete-ingest failed for database %s",
+                    database_name,
+                )
 
     threading.Thread(
         target=_run,

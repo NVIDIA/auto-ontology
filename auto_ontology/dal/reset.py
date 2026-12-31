@@ -436,8 +436,9 @@ def delete_all_data(
         raise ValueError("Disconnect cleanup requires a database name")
     with hold_scope(database_name):
         if only_if_disconnected and database_name is not None:
-            # Creation uses the same exclusive lock. Check after waiting and
-            # keep it through vector deletion. Vault errors must abort cleanup.
+            # Creation holds a shared scope lock while writing the connection.
+            # Check after acquiring the exclusive lock and keep it through
+            # vector deletion. Vault errors must abort cleanup.
             db = s.catalog_database
             # Both SQL NULL and JSON null decode to None. The latter is
             # written by clear_connection and by Vault-backed saves.

@@ -107,3 +107,34 @@ def test_disconnect_handoff_guards_the_background_delete(
     assert post.call_args.args[0].endswith("/ingest/delete-disconnected")
     assert done.wait(timeout=3)
     delete.assert_called_once_with("Sales", only_if_disconnected=True)
+
+
+def test_guarded_delete_worker_retries_transient_guard_failures(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from threading import Event
+    from auto_ontology.ingestion_service import ingest
+
+    done = Event()
+    attempts: list[tuple[str | None, bool]] = []
+    waits: list[float] = []
+
+    def flaky_delete(
+        database_name: str | None = None,
+        *,
+        only_if_disconnected: bool = False,
+    ) -> None:
+        attempts.append((database_name, only_if_disconnected))
+        if len(attempts) == 1:
+            raise RuntimeError("vault temporarily unreachable")
+        done.set()
+
+    monkeypatch.setattr(ingest, "delete_all_data", flaky_delete)
+    monkeypatch.setattr(ingest, "_DISCONNECT_DELETE_RETRY_DELAYS_S", (5.0, 10.0))
+    monkeypatch.setattr(ingest, "_wait_for_delete_retry", waits.append)
+
+    ingest.trigger_delete_ingest("Sales", only_if_disconnected=True)
+
+    assert done.wait(timeout=3)
+    assert attempts == [("Sales", True), ("Sales", True)]
+    assert waits == [5.0]

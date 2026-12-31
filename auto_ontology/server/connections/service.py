@@ -49,6 +49,7 @@ from auto_ontology.dal.connections import (
     insert_connection,
     list_connections,
 )
+from auto_ontology.dal.scope_lock import share_scope
 
 logger = logging.getLogger(__name__)
 
@@ -569,13 +570,16 @@ def create_connection(
 
     # With Vault configured, store credentials in Vault and keep them off the
     # catalog row; otherwise fall back to persisting the JSON on the row.
+    # Hold the shared scope lock so a delayed disconnect cleanup (which holds
+    # the exclusive lock) cannot run between the check and vector deletion.
     vault_configured = is_vault_configured()
-    if vault_configured:
-        write_secret(database_name, connection)
-    insert_connection(
-        connection=json.dumps(connection) if not vault_configured else "",
-        database_name=database_name,
-    )
+    with share_scope(database_name):
+        if vault_configured:
+            write_secret(database_name, connection)
+        insert_connection(
+            connection=json.dumps(connection) if not vault_configured else "",
+            database_name=database_name,
+        )
 
     _refresh_connection_caches()
 
