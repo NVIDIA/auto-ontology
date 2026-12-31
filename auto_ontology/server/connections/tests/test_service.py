@@ -1294,6 +1294,53 @@ def test_stale_trigger_reset_does_not_drop_newer_disconnect_retry() -> None:
         proxy.cancel_disconnect_cleanup_retries()
 
 
+def test_in_flight_retry_is_not_rearmed_or_resent_while_running() -> None:
+    import httpx
+    from auto_ontology.server.ingestion import proxy
+
+    now = [100.0]
+    armed: list[float] = []
+    sent: list[str] = []
+
+    def fake_timer(delay: float, _fn: object, **_kwargs: object) -> MagicMock:
+        armed.append(delay)
+        return MagicMock()
+
+    def post_side_effect(*_args: object, **kwargs: object) -> httpx.Response:
+        db_name = kwargs["params"]["database_name"]
+        sent.append(db_name)
+        if db_name == "DbA" and len(sent) == 2:
+            # While DbA's retry POST is in flight, DbB fails and arms a timer.
+            # DbA must NOT cause a 0s timer or a second overlapping POST.
+            now[0] = 116.0
+            proxy._schedule_disconnect_cleanup_retry("DbB")
+            proxy._retry_pending_disconnect_cleanups()
+        return httpx.Response(503, request=httpx.Request("POST", "http://testserver"))
+
+    try:
+        with (
+            patch.object(proxy, "_DISCONNECT_RETRY_DELAYS_S", (15.0,)),
+            patch.object(proxy.time, "monotonic", side_effect=lambda: now[0]),
+            patch.object(proxy.threading, "Timer", side_effect=fake_timer),
+            patch.object(proxy.httpx, "post", side_effect=post_side_effect),
+        ):
+            assert proxy.trigger_reset("DbA") is False
+            assert armed == [15.0]
+
+            now[0] = 115.0
+            proxy._retry_pending_disconnect_cleanups()
+
+            # DbA was only sent once initially + once on retry (not resent while in flight).
+            assert sent == ["DbA", "DbA"]
+            # Scheduling DbB during DbA's in-flight POST armed a 15s timer (not 0s).
+            assert armed[1] == 15.0
+            # DbA exhausted its single retry budget; DbB remains queued.
+            assert list(proxy._pending_disconnect_cleanups) == ["DbB"]
+            assert proxy._in_flight_disconnect_cleanups == {}
+    finally:
+        proxy.cancel_disconnect_cleanup_retries()
+
+
 def test_create_connection_holds_share_scope_around_persistence() -> None:
     events: list[str] = []
 

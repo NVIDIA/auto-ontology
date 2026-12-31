@@ -182,6 +182,7 @@ class _PendingDisconnectCleanup(NamedTuple):
 _DISCONNECT_RETRY_DELAYS_S: tuple[float, ...] = (15.0, 30.0, 60.0, 120.0, 240.0)
 _disconnect_retry_lock = threading.Lock()
 _pending_disconnect_cleanups: dict[str, _PendingDisconnectCleanup] = {}
+_in_flight_disconnect_cleanups: dict[str, object] = {}
 _disconnect_retry_timer: threading.Timer | None = None
 _disconnect_retry_deadline: float | None = None
 _disconnect_retry_timer_token: object | None = None
@@ -210,16 +211,19 @@ def _arm_disconnect_retry_timer_locked() -> None:
     global _disconnect_retry_deadline
     global _disconnect_retry_timer
     global _disconnect_retry_timer_token
-    if not _pending_disconnect_cleanups or not _DISCONNECT_RETRY_DELAYS_S:
+    waiting = [
+        entry
+        for database_name, entry in _pending_disconnect_cleanups.items()
+        if _in_flight_disconnect_cleanups.get(database_name) is not entry.token
+    ]
+    if not waiting or not _DISCONNECT_RETRY_DELAYS_S:
         if _disconnect_retry_timer is not None:
             _disconnect_retry_timer.cancel()
             _disconnect_retry_timer = None
             _disconnect_retry_deadline = None
             _disconnect_retry_timer_token = None
         return
-    soonest = min(
-        entry.next_retry_at for entry in _pending_disconnect_cleanups.values()
-    )
+    soonest = min(entry.next_retry_at for entry in waiting)
     if (
         _disconnect_retry_timer is not None
         and _disconnect_retry_deadline is not None
@@ -269,37 +273,58 @@ def _retry_pending_disconnect_cleanups(timer_token: object | None = None) -> Non
             (database_name, entry)
             for database_name, entry in _pending_disconnect_cleanups.items()
             if entry.next_retry_at <= now
+            and _in_flight_disconnect_cleanups.get(database_name) is not entry.token
         ]
+        for database_name, entry in batch:
+            _in_flight_disconnect_cleanups[database_name] = entry.token
 
-    for database_name, entry in batch:
-        if _post_delete_disconnected(database_name):
-            with _disconnect_retry_lock:
-                current = _pending_disconnect_cleanups.get(database_name)
-                if current is not None and current.token is entry.token:
-                    _pending_disconnect_cleanups.pop(database_name, None)
-            continue
-        next_attempt = entry.attempt + 1
-        with _disconnect_retry_lock:
-            if _pending_disconnect_cleanups.get(database_name) != entry:
+    try:
+        for database_name, entry in batch:
+            try:
+                accepted = _post_delete_disconnected(database_name)
+            except BaseException:
+                with _disconnect_retry_lock:
+                    if _in_flight_disconnect_cleanups.get(database_name) is entry.token:
+                        _in_flight_disconnect_cleanups.pop(database_name, None)
+                raise
+            if accepted:
+                with _disconnect_retry_lock:
+                    if _in_flight_disconnect_cleanups.get(database_name) is entry.token:
+                        _in_flight_disconnect_cleanups.pop(database_name, None)
+                    current = _pending_disconnect_cleanups.get(database_name)
+                    if current is not None and current.token is entry.token:
+                        _pending_disconnect_cleanups.pop(database_name, None)
                 continue
-            if next_attempt < len(_DISCONNECT_RETRY_DELAYS_S):
-                _pending_disconnect_cleanups[database_name] = _PendingDisconnectCleanup(
-                    token=entry.token,
-                    attempt=next_attempt,
-                    next_retry_at=(
-                        time.monotonic() + _DISCONNECT_RETRY_DELAYS_S[next_attempt]
-                    ),
-                )
-            else:
-                _pending_disconnect_cleanups.pop(database_name, None)
-                logger.warning(
-                    "Giving up automatic disconnect cleanup retries for %s after %d attempts",
-                    database_name,
-                    next_attempt,
-                )
-
-    with _disconnect_retry_lock:
-        _arm_disconnect_retry_timer_locked()
+            next_attempt = entry.attempt + 1
+            with _disconnect_retry_lock:
+                if _in_flight_disconnect_cleanups.get(database_name) is entry.token:
+                    _in_flight_disconnect_cleanups.pop(database_name, None)
+                if _pending_disconnect_cleanups.get(database_name) != entry:
+                    continue
+                if next_attempt < len(_DISCONNECT_RETRY_DELAYS_S):
+                    _pending_disconnect_cleanups[database_name] = (
+                        _PendingDisconnectCleanup(
+                            token=entry.token,
+                            attempt=next_attempt,
+                            next_retry_at=(
+                                time.monotonic()
+                                + _DISCONNECT_RETRY_DELAYS_S[next_attempt]
+                            ),
+                        )
+                    )
+                else:
+                    _pending_disconnect_cleanups.pop(database_name, None)
+                    logger.warning(
+                        "Giving up automatic disconnect cleanup retries for %s after %d attempts",
+                        database_name,
+                        next_attempt,
+                    )
+    finally:
+        with _disconnect_retry_lock:
+            for database_name, entry in batch:
+                if _in_flight_disconnect_cleanups.get(database_name) is entry.token:
+                    _in_flight_disconnect_cleanups.pop(database_name, None)
+            _arm_disconnect_retry_timer_locked()
 
 
 def cancel_disconnect_cleanup_retries() -> None:
@@ -313,6 +338,7 @@ def cancel_disconnect_cleanup_retries() -> None:
             _disconnect_retry_timer = None
         _disconnect_retry_deadline = None
         _disconnect_retry_timer_token = None
+        _in_flight_disconnect_cleanups.clear()
         _pending_disconnect_cleanups.clear()
 
 
