@@ -59,6 +59,23 @@ describe('tableToCsv', () => {
 		expect(tableToCsv(table!, 't').csv).toBe('__proto__,a\r\nx,1');
 	});
 
+	it('keeps integers above 2^53 from a parsed SQL response', () => {
+		const table = parseSqlResponse(
+			JSON.stringify([
+				'[{"id":9007199254740993},{"id":123456789012345679},{"id":42},{"id":1.5}]',
+			]),
+		);
+		expect(table!.rows.map((r) => r.id)).toEqual([
+			'9007199254740993',
+			'123456789012345679',
+			'42',
+			'1.5',
+		]);
+		expect(tableToCsv(table!, 't').csv).toBe(
+			'id\r\n9007199254740993\r\n123456789012345679\r\n42\r\n1.5',
+		);
+	});
+
 	it('falls back to query-results when the title has no visible characters', () => {
 		expect(tableToCsv({ columns: ['a'], rows: [] }, '!!!').filename).toBe('query-results.csv');
 	});
