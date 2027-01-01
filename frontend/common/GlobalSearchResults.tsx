@@ -17,6 +17,7 @@ import {
 import { HeaderIcon } from '@/common/HeaderIcon';
 import { Hint } from '@/common/Hint';
 import { OwnerAvatar } from '@/common/OwnerLabel';
+import { StarToggle } from '@/common/StarToggle';
 import { Tag } from '@/common/Tag';
 import { Icon, IconName } from '@/common/icons';
 import { SkeletonBlock } from '@/common/Skeleton';
@@ -27,6 +28,7 @@ import { SearchObjectType } from '@/enums/search';
 // again here — it is a leaf of plain constants, so importing it pulls in no
 // page.
 import { tagPath } from '@/app/settings/tags/tags-path';
+import { useStarredEnabled } from '@/contexts/StarredContext';
 import { catalogPathFromFocusId } from '@/lib/data/data-catalog-path';
 import { findOwner } from '@/lib/owners';
 import { ownerQueries } from '@/lib/queries/owners';
@@ -344,6 +346,7 @@ export const GlobalSearchResults = ({
 	selectedKey = null,
 }: GlobalSearchResultsProps) => {
 	const { data: owners = NO_OWNERS } = useQuery(ownerQueries.all());
+	const starredEnabled = useStarredEnabled();
 	return (
 		<ul className={`flex flex-col gap-3 ${className}`}>
 			{items.map((item) => {
@@ -398,9 +401,12 @@ export const GlobalSearchResults = ({
 											className="h-6 w-6 shrink-0"
 										/>
 										{timeAgo(item.modified)}
-										{/* Room for the Go to link, which sits over this corner as a sibling of the card. */}
-										{showGoTo && (
-											<span className="ml-1 h-6 w-6 shrink-0" aria-hidden />
+										{/* Room for the star and the Go to link, which sit over this corner as siblings of the card. */}
+										{(showGoTo || starredEnabled) && (
+											<span
+												className={`ml-1 h-6 shrink-0 ${showGoTo && starredEnabled ? 'w-13' : 'w-6'}`}
+												aria-hidden
+											/>
 										)}
 									</span>
 								</div>
@@ -487,6 +493,10 @@ export const GlobalSearchResults = ({
 						</Link>
 						{/* A quick way to the object's own page: a link beside the card's own, not inside it,
 						    so a plain click on the card can still open the Quick View. */}
+						<StarToggle
+							item={item}
+							className={`absolute top-3 z-10 ${showGoTo ? 'right-10' : 'right-3'}`}
+						/>
 						{showGoTo && (
 							<Hint text="Go to Single Page">
 								<Link

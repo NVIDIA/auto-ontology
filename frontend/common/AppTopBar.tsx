@@ -8,7 +8,9 @@ import { useRef, useState } from 'react';
 import { Breadcrumbs } from '@/common/Breadcrumbs';
 import { GlobalSearch } from '@/common/GlobalSearch';
 import { LogoGame } from '@/common/LogoGame';
+import { StarredButton } from '@/components/starred/StarredButton';
 import { UserMenu } from '@/common/UserMenu';
+import { useStarredEnabled } from '@/contexts/StarredContext';
 import { useBreadcrumbs } from '@/contexts/BreadcrumbContext';
 import { launchConfetti } from '@/lib/confetti';
 
@@ -19,6 +21,7 @@ const LOGO_CLICK_WINDOW_MS = 1500;
 
 export const AppTopBar = ({ version }: { version?: string }) => {
 	const { items, rightSlot } = useBreadcrumbs();
+	const starredEnabled = useStarredEnabled();
 	const logoRef = useRef<HTMLButtonElement>(null);
 	const logoClicks = useRef({ count: 0, last: 0 });
 	const [gameOpen, setGameOpen] = useState(false);
@@ -55,6 +58,7 @@ export const AppTopBar = ({ version }: { version?: string }) => {
 			<div className="flex shrink-0 items-center gap-3">
 				{rightSlot ? <div className="flex items-center gap-2">{rightSlot}</div> : null}
 				<GlobalSearch />
+				{starredEnabled ? <StarredButton /> : null}
 				<UserMenu version={version} />
 			</div>
 			{gameOpen ? (

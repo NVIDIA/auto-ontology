@@ -16,6 +16,8 @@ import { NavRail } from '@/common/NavRail';
 import { AppTopBar } from '@/common/AppTopBar';
 import { BreadcrumbProvider } from '@/contexts/BreadcrumbContext';
 import { QueryProvider } from '@/contexts/QueryProvider';
+import { StarredEnabledProvider } from '@/contexts/StarredContext';
+import { isFlagEnabled } from '@/lib/configurations';
 import { getCurrentSession } from '@/auth/auth-guards';
 import { Role } from '@/enums/auth';
 import { getAnalysisFlags } from '@/lib/server/analysisFlags';
@@ -95,6 +97,7 @@ export default async function RootLayout({
 	const userId = session?.user.id ?? '';
 	// The Analysis page has nothing to show when neither kind of analysis is on.
 	const analysisFlags = showAppChrome ? await getAnalysisFlags() : null;
+	const starredEnabled = showAppChrome ? await isFlagEnabled('starred_items_enabled') : false;
 	const showAnalysis = analysisFlags
 		? analysisFlags.customAnalysisEnabled || analysisFlags.pqlAnalysisEnabled
 		: true;
@@ -113,13 +116,18 @@ export default async function RootLayout({
 							// and consent screens have no picker to fill and no session
 							// to read them with.
 							<HydrationBoundary state={prefetchSharedData(userId)}>
-								<BreadcrumbProvider>
-									<AppTopBar version={appVersion} />
-									<div className="flex min-h-0 flex-1">
-										<NavRail isAdmin={isAdmin} showAnalysis={showAnalysis} />
-										<div className="min-w-0 flex-1">{children}</div>
-									</div>
-								</BreadcrumbProvider>
+								<StarredEnabledProvider enabled={starredEnabled}>
+									<BreadcrumbProvider>
+										<AppTopBar version={appVersion} />
+										<div className="flex min-h-0 flex-1">
+											<NavRail
+												isAdmin={isAdmin}
+												showAnalysis={showAnalysis}
+											/>
+											<div className="min-w-0 flex-1">{children}</div>
+										</div>
+									</BreadcrumbProvider>
+								</StarredEnabledProvider>
 							</HydrationBoundary>
 						) : (
 							children
