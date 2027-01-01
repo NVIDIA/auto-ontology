@@ -252,6 +252,58 @@ def test_execute_returns_an_empty_frame_for_a_statement_with_no_result() -> None
     assert db.execute("CREATE TABLE t (a UInt8) ENGINE = Memory").empty
 
 
+def test_execute_reads_quoted_64_bit_integers_as_integers() -> None:
+    """JSONCompact quotes 64-bit integers as strings on many servers.
+
+    ``output_format_json_quote_64bit_integers`` is on for many servers,
+    so ``count()`` and every ``Int64``/``UInt64`` value
+    arrive as text. Left as text, an id column profiles and compares as
+    strings, unlike the integers every other connector returns.
+    """
+    db, server = _database()
+    server.queue_rows(
+        [("id", "Nullable(Int64)"), ("n", "UInt64")],
+        [["9007199254740993", "42"], [None, "7"]],
+    )
+
+    frame = db.execute("SELECT id, count() AS n FROM orders")
+
+    assert frame["id"].tolist() == [9007199254740993, None]
+    assert frame["n"].tolist() == [42, 7]
+    assert pd.api.types.is_integer_dtype(frame["n"])
+
+
+def test_execute_keeps_unquoted_big_integers_exact_with_a_null() -> None:
+    """Unquoted integers must not round through float64 when a NULL is present.
+
+    Servers that do not quote 64-bit integers send them as JSON numbers,
+    which Python reads exactly; pandas then turns an integer column holding
+    a NULL into float64, and 9007199254740993 comes back 9007199254740992.
+    """
+    db, server = _database()
+    server.queue_rows(
+        [("id", "Nullable(UInt64)")],
+        [[9007199254740993], [None]],
+    )
+
+    frame = db.execute("SELECT id FROM orders")
+
+    assert frame["id"].tolist() == [9007199254740993, None]
+
+
+def test_execute_leaves_string_columns_that_look_numeric_alone() -> None:
+    db, server = _database()
+    server.queue_rows(
+        [("code", "LowCardinality(String)"), ("tags", "Array(Int64)")],
+        [["0042", ["1", "2"]]],
+    )
+
+    frame = db.execute("SELECT code, tags FROM orders")
+
+    assert frame["code"].tolist() == ["0042"]
+    assert frame["tags"].tolist() == [["1", "2"]]
+
+
 def test_execute_parses_datetime_columns() -> None:
     """JSONCompact renders every date as a string; profiling needs timestamps."""
     db, server = _database()
