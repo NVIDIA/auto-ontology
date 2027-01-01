@@ -585,3 +585,230 @@ def test_non_string_sql_does_not_abort_episode(ctx: ToolContext, name: str) -> N
     assert _observations(result)[0].startswith(
         f"Wrong arguments for {name}: sql must be a string."
     )
+
+
+GROSS_SQL = "SELECT SUM(amount) FROM orders"
+NET_SQL = "SELECT SUM(amount - discount) FROM orders"
+ANSWERS = [("Use net revenue.", NET_SQL), ("Use gross revenue.", GROSS_SQL)]
+
+
+def _ask(call_id: str) -> dict:
+    return call("ask_user", call_id, question="Gross or net?")
+
+
+def _user_is_away(question: str) -> str:
+    raise ConnectionError("the user is away")
+
+
+@pytest.mark.parametrize(
+    "answer", ["Use net revenue.", "Use gross revenue."], ids=["net", "gross"]
+)
+def test_a_draft_from_before_the_users_answer_is_not_graded(
+    ctx: ToolContext, answer: str
+) -> None:
+    ctx.can_run_queries = lambda: ctx.sql_runs < 1
+    ctx.max_tool_calls = 2
+    ctx.ask_user = lambda _question: answer
+    grader = Grader([SubmitOutcome(SubmitStatus.FAILED, "Wrong.")])
+    ctx.submit_sql = grader
+    model = ScriptedModel(
+        [
+            _reply(call("run_sql", "1", sql=GROSS_SQL)),
+            _reply(_ask("2")),
+            AIMessage(content="Stuck."),
+        ]
+    )
+
+    result = loop.run_episode(model, ctx, "What is reportable revenue?")
+
+    assert grader.graded == []
+    assert result.reason == "no_submission"
+    assert not [t for t in result.trajectory if t["role"] == "draft_submission"]
+
+
+@pytest.mark.parametrize(("answer", "sql"), ANSWERS, ids=["net", "gross"])
+def test_a_query_submitted_after_the_users_answer_is_graded(
+    ctx: ToolContext, answer: str, sql: str
+) -> None:
+    ctx.can_run_queries = lambda: ctx.sql_runs < 1
+    ctx.ask_user = lambda _question: answer
+    grader = Grader([SubmitOutcome(SubmitStatus.PASSED, "Correct.")])
+    ctx.submit_sql = grader
+    model = ScriptedModel(
+        [
+            _reply(call("run_sql", "1", sql=GROSS_SQL)),
+            _reply(_ask("2")),
+            _reply(call("submit", "3", sql=sql, response="x")),
+        ]
+    )
+
+    result = loop.run_episode(model, ctx, "What is reportable revenue?")
+
+    assert grader.graded == [sql]
+    assert result.reason == "submitted"
+
+
+def test_a_draft_from_after_the_users_answer_is_graded(ctx: ToolContext) -> None:
+    ctx.can_run_queries = lambda: ctx.sql_runs < 2
+    ctx.ask_user = lambda _question: "Use net revenue."
+    grader = Grader([SubmitOutcome(SubmitStatus.PASSED, "Correct.")])
+    ctx.submit_sql = grader
+    model = ScriptedModel(
+        [
+            _reply(call("run_sql", "1", sql=GROSS_SQL)),
+            _reply(_ask("2")),
+            _reply(call("run_sql", "3", sql=NET_SQL)),
+            AIMessage(content="Stuck."),
+        ]
+    )
+
+    result = loop.run_episode(model, ctx, "What is reportable revenue?")
+
+    assert grader.graded == [NET_SQL]
+    assert result.reason == "submitted_draft"
+
+
+@pytest.mark.parametrize("submit_tool", [True, False], ids=["submit", "final run"])
+@pytest.mark.parametrize(("answer", "sql"), ANSWERS, ids=["net", "gross"])
+def test_a_query_submitted_beside_the_question_waits_for_the_answer(
+    ctx: ToolContext,
+    monkeypatch: pytest.MonkeyPatch,
+    answer: str,
+    sql: str,
+    submit_tool: bool,
+) -> None:
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_SUBMIT_TOOL", str(submit_tool).lower())
+    name, final = ("submit", {}) if submit_tool else ("run_sql", {"final": True})
+    ctx.ask_user = lambda _question: answer
+    grader = Grader([SubmitOutcome(SubmitStatus.PASSED, "Correct.")])
+    ctx.submit_sql = grader
+    model = ScriptedModel(
+        [
+            _reply(_ask("1"), call(name, "2", sql=GROSS_SQL, **final)),
+            _reply(call(name, "3", sql=sql, **final)),
+        ]
+    )
+
+    result = loop.run_episode(model, ctx, "What is reportable revenue?")
+
+    assert grader.graded == [sql]
+    assert result.reason == "submitted"
+    assert result.tool_calls == 3
+    observations = _observations(result)
+    assert observations[0] == answer
+    assert observations[1].startswith("Not submitted: you wrote this query before")
+
+
+@pytest.mark.parametrize(
+    "calls",
+    [
+        [_ask("1"), call("submit", "2", sql=GROSS_SQL, response="x")],
+        [_ask("1"), call("run_sql", "2", sql=GROSS_SQL)],
+        [call("run_sql", "1", sql=GROSS_SQL), _ask("2")],
+    ],
+    ids=["ask then submit", "ask then run_sql", "run_sql then ask"],
+)
+def test_a_query_sent_beside_the_question_is_not_the_fallback(
+    ctx: ToolContext, calls: list[dict]
+) -> None:
+    # Asking spends what the budget had left for queries.
+    ctx.can_run_queries = lambda: not ctx.answered_questions
+    ctx.ask_user = lambda _question: "Use net revenue."
+    grader = Grader([SubmitOutcome(SubmitStatus.FAILED, "Wrong.")])
+    ctx.submit_sql = grader
+    model = ScriptedModel([_reply(*calls), AIMessage(content="Stuck.")])
+
+    result = loop.run_episode(model, ctx, "What is reportable revenue?")
+
+    assert grader.graded == []
+    assert result.reason == "no_submission"
+
+
+@pytest.mark.parametrize("asks", [False, True], ids=["no question", "failed question"])
+def test_the_draft_is_graded_when_no_question_was_answered(
+    ctx: ToolContext, asks: bool
+) -> None:
+    ctx.can_run_queries = lambda: ctx.sql_runs < 1
+    ctx.ask_user = _user_is_away
+    grader = Grader([SubmitOutcome(SubmitStatus.PASSED, "Correct.")])
+    ctx.submit_sql = grader
+    model = ScriptedModel(
+        [
+            _reply(call("run_sql", "1", sql=GROSS_SQL)),
+            *([_reply(_ask("2"))] if asks else []),
+            AIMessage(content="Stuck."),
+        ]
+    )
+
+    result = loop.run_episode(model, ctx, "What is reportable revenue?")
+
+    assert grader.graded == [GROSS_SQL]
+    assert result.reason == "submitted_draft"
+
+
+def test_a_failed_question_does_not_hold_back_the_query_beside_it(
+    ctx: ToolContext,
+) -> None:
+    ctx.ask_user = _user_is_away
+    grader = Grader([SubmitOutcome(SubmitStatus.PASSED, "Correct.")])
+    ctx.submit_sql = grader
+    model = ScriptedModel(
+        [_reply(_ask("1"), call("submit", "2", sql=GROSS_SQL, response="x"))]
+    )
+
+    result = loop.run_episode(model, ctx, "What is reportable revenue?")
+
+    assert _observations(result)[0].startswith("ask_user failed: the user is away")
+    assert grader.graded == [GROSS_SQL]
+    assert result.reason == "submitted"
+
+
+def test_a_question_answered_earlier_does_not_hold_back_the_query_beside_it(
+    ctx: ToolContext,
+) -> None:
+    ctx.ask_user = lambda _question: "Use net revenue."
+    grader = Grader([SubmitOutcome(SubmitStatus.PASSED, "Correct.")])
+    ctx.submit_sql = grader
+    model = ScriptedModel(
+        [
+            _reply(_ask("1")),
+            _reply(_ask("2"), call("submit", "3", sql=NET_SQL, response="x")),
+        ]
+    )
+
+    result = loop.run_episode(model, ctx, "What is reportable revenue?")
+
+    assert grader.graded == [NET_SQL]
+    assert result.tool_calls == 3
+
+
+@pytest.mark.parametrize("sibling", ["submit", "run_sql", None])
+@pytest.mark.parametrize("next_sql", [RIGHT_SQL, WRONG_SQL, None])
+def test_grade_only_sql_from_a_turn_that_saw_the_clarification(
+    ctx: ToolContext, sibling: str | None, next_sql: str | None
+) -> None:
+    grader = Grader([SubmitOutcome(SubmitStatus.PASSED, "OK")])
+    ctx.submit_sql = grader
+    ctx.max_tool_calls = 3
+    ctx.can_run_queries = lambda: ctx.sql_runs < 1
+    ctx.ask_user = lambda _: (
+        "Net of discounts." if next_sql != WRONG_SQL else "Keep gross."
+    )
+    batch = [call("ask_user", "ask", question="Gross or net?")]
+    if sibling:
+        batch.append(call(sibling, "stale", sql=WRONG_SQL))
+    replies = [_reply(call("run_sql", "preview", sql=WRONG_SQL)), _reply(*batch)]
+    replies.append(
+        _reply(call("submit", "updated", sql=next_sql))
+        if next_sql
+        else AIMessage(content="No SQL.")
+    )
+    model = ScriptedModel(replies)
+    loop.run_episode(model, ctx, "What is reportable revenue?")
+    assert grader.graded == ([next_sql] if next_sql else [])
+    if next_sql:
+        assert any(
+            isinstance(m, ToolMessage)
+            and ("Net of discounts." in m.content or "Keep gross." in m.content)
+            for m in model.seen[2]
+        )
