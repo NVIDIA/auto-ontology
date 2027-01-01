@@ -16,14 +16,18 @@ rule, written down.
 from __future__ import annotations
 
 import inspect
+from datetime import UTC, datetime
+from typing import Any
 
 import pytest
 
 pytest.importorskip("sqlalchemy")
 
-from sqlalchemy import CheckConstraint  # noqa: E402
+from sqlalchemy import CheckConstraint, create_engine, event, text  # noqa: E402
+from sqlalchemy.exc import OperationalError  # noqa: E402
 
 from auto_ontology.dal import schema as s  # noqa: E402
+from auto_ontology.dal import session  # noqa: E402
 from auto_ontology.ingestion_service import history  # noqa: E402
 
 
@@ -58,3 +62,96 @@ def test_the_check_constraint_permits_exactly_those_values() -> None:
     # NULL is the third permitted state — an unfinished pass — and dropping it
     # from the constraint would make `record_run_start` fail on insert.
     assert "IS NULL" in condition.upper()
+
+
+def test_status_reads_reuse_the_dal_pool(monkeypatch: pytest.MonkeyPatch) -> None:
+    try:
+        url = session.sqlalchemy_url()
+    except KeyError:
+        pytest.skip("Postgres credentials not configured")
+    engine = create_engine(
+        url,
+        pool_size=1,
+        max_overflow=0,
+        connect_args={"connect_timeout": 3, "options": "-c timezone=UTC"},
+    )
+    physical_connections = 0
+
+    @event.listens_for(engine, "connect")
+    def count_connection(_dbapi_connection: Any, _connection_record: Any) -> None:
+        nonlocal physical_connections
+        physical_connections += 1
+
+    insert = text("""
+        INSERT INTO semantic_compilation_history (id, started_at, finished_at, status)
+        VALUES (:id, :started_at, :finished_at, :status)
+    """)
+    started = datetime(2026, 1, 1, tzinfo=UTC)
+    earlier = datetime(2026, 1, 2, tzinfo=UTC)
+    latest = datetime(2026, 1, 3, tzinfo=UTC)
+    monkeypatch.setattr(session, "_engine", engine)
+    try:
+        try:
+            with engine.begin() as conn:
+                conn.execute(
+                    text("""
+                        CREATE TEMP TABLE semantic_compilation_history (
+                            LIKE public.semantic_compilation_history INCLUDING CONSTRAINTS
+                        )
+                    """)
+                )
+                conn.execute(
+                    insert,
+                    {
+                        "id": 1,
+                        "started_at": started,
+                        "finished_at": None,
+                        "status": None,
+                    },
+                )
+        except OperationalError as exc:
+            pytest.skip(f"Postgres unavailable: {exc}")
+
+        assert history.get_last_successful_run() is None
+        assert history.get_last_failure_if_most_recent() is None
+
+        with engine.begin() as conn:
+            conn.execute(
+                insert,
+                {
+                    "id": 2,
+                    "started_at": started,
+                    "finished_at": earlier,
+                    "status": history.RUN_FAILED,
+                },
+            )
+        assert history.get_last_failure_if_most_recent() == earlier.isoformat()
+
+        with engine.begin() as conn:
+            conn.execute(
+                insert,
+                {
+                    "id": 3,
+                    "started_at": started,
+                    "finished_at": latest,
+                    "status": history.RUN_SUCCEEDED,
+                },
+            )
+        assert history.get_last_successful_run() == latest.isoformat()
+        assert history.get_last_failure_if_most_recent() is None
+        assert physical_connections == 1
+    finally:
+        engine.dispose()
+
+
+def test_status_reads_tolerate_pool_failure(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    def unreachable_engine() -> None:
+        raise TimeoutError("pool checkout failed")
+
+    monkeypatch.setattr(history, "get_engine", unreachable_engine)
+    assert history.get_last_successful_run() is None
+    assert history.get_last_failure_if_most_recent() is None
+    assert "Failed to read last successful semantic compilation run" in caplog.text
+    assert "Failed to read last failed semantic compilation run" in caplog.text
