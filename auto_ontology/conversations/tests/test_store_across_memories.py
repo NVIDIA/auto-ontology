@@ -24,7 +24,9 @@ from auto_ontology.conversations.semantic.store import (
 )
 from auto_ontology.conversations.store import (
     EVERYONE,
+    SelectedUploads,
     fetch_turns,
+    owned_transcripts,
     split_transcript_id,
     transcript_id,
     turn_anchors,
@@ -108,6 +110,40 @@ def test_one_memory_reads_its_own_transcript_by_its_stored_id(
     assert [(row["conversation_id"], row["answer"]) for row in rows] == [
         ("notes", f"said in {first}")
     ]
+
+
+def test_selected_uploads_limit_every_read_within_a_shared_memory(
+    memories: tuple[str, str],
+) -> None:
+    scope, _ = memories
+    db_id = store().query_read(
+        select(s.catalog_database.c.id).where(s.catalog_database.c.name == scope)
+    )[0]["id"]
+    _own(db_id, "sibling")
+    store().query_write(
+        s.conversation.insert().values(
+            database_id=db_id,
+            conversation_id="sibling",
+            source="chat",
+            turn_index=0,
+            question="Where?",
+            answer="Second room",
+            time_anchor="2024-09-01",
+        )
+    )
+    one = SelectedUploads(OWNER, ("sibling",))
+    both = SelectedUploads(OWNER, ("notes", "sibling"))
+    assert owned_transcripts(one, scope) == {(scope, "sibling")}
+    assert turn_count(scope, owner=one) == 1
+    assert set(turn_anchors(scope, owner=one)) == {("sibling", 0)}
+    assert fetch_nodes(scope, owner=one) == []
+    assert fetch_turns(scope, owner=one, spans=[("notes", 0, 0)]) == []
+    assert [r["answer"] for r in fetch_turns(scope, owner=one)] == ["Second room"]
+    assert {r["conversation_id"] for r in fetch_turns(scope, owner=both)} == {
+        "notes",
+        "sibling",
+    }
+    assert not owned_transcripts(SelectedUploads("u-other", ("sibling",)), scope)
 
 
 def test_every_memory_names_each_transcript_with_its_memory(

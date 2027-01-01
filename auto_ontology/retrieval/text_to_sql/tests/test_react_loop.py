@@ -1727,6 +1727,85 @@ def previewed_ctx(conversation_ctx: ToolContext) -> ToolContext:
 
 
 @pytest.mark.usefixtures("read_first")
+def test_scoped_transcript_repairs_prose_only_citation(
+    previewed_ctx: ToolContext,
+) -> None:
+    previewed_ctx.scoped_transcript = True
+    note, missing = loop.submit(previewed_ctx, response="The cap is 4,800 (turn 14).")
+    assert missing is None and "submit.cited" in note
+    _, supported = loop.submit(
+        previewed_ctx, response="The cap is 4,800.", cited=["c1#14"]
+    )
+    assert supported and supported.response == "The cap is 4,800."
+    assert previewed_ctx.citations and previewed_ctx.citations.read == ("c1#14",)
+
+
+@pytest.mark.usefixtures("read_first")
+@pytest.mark.parametrize("cited", [None, [], ["c1#99"]])
+def test_scoped_transcript_without_support_abstains_at_deadline(
+    previewed_ctx: ToolContext, cited: list[str] | None
+) -> None:
+    previewed_ctx.scoped_transcript = True
+    previewed_ctx.last_answer_attempt = True
+    _, result = loop.submit(previewed_ctx, response="The cap is 9,999.", cited=cited)
+    assert (
+        result
+        and "couldn't verify" in result.response
+        and "9,999" not in result.response
+    )
+    assert previewed_ctx.citations is None
+
+
+@pytest.mark.usefixtures("read_first")
+def test_scoped_transcript_can_abstain_without_citing_an_unrelated_read(
+    previewed_ctx: ToolContext,
+) -> None:
+    previewed_ctx.scoped_transcript = True
+    _, result = loop.submit(
+        previewed_ctx,
+        response="The available turn is about a different subject.",
+        cited=[],
+    )
+    assert result and previewed_ctx.citations is None
+    assert not previewed_ctx.requested_citation_repair
+
+
+@pytest.mark.usefixtures("read_first")
+def test_scoped_citation_repair_is_bounded(previewed_ctx: ToolContext) -> None:
+    previewed_ctx.scoped_transcript = True
+    assert loop.submit(previewed_ctx, response="The answer was in turn 14.")[1] is None
+    _, result = loop.submit(previewed_ctx, response="The answer was in turn 14.")
+    assert result and "couldn't verify" in result.response
+    assert previewed_ctx.citations is None
+
+
+def test_scoped_citations_off_preserve_the_normal_answer(
+    previewed_ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_CITATIONS", "false")
+    previewed_ctx.scoped_transcript = True
+    _, result = loop.submit(previewed_ctx, response="The cap is 4,800.")
+    assert result and result.response == "The cap is 4,800."
+    assert previewed_ctx.citations is None
+
+
+@pytest.mark.usefixtures("read_first")
+def test_only_scoped_transcript_submit_requires_cited() -> None:
+    from auto_ontology.retrieval.text_to_sql.react import prompts
+
+    for scoped in (False, True, False):
+        tools = prompts.tools_for(
+            prompts.EpisodeMode.SQL,
+            conversation_answers=True,
+            calculation_answers=False,
+            information_answers=False,
+            scoped_transcript=scoped,
+        )
+        submit = next(t["function"] for t in tools if t["function"]["name"] == "submit")
+        assert ("cited" in submit["parameters"].get("required", [])) == scoped
+
+
+@pytest.mark.usefixtures("read_first")
 def test_an_answer_citing_a_turn_it_did_not_read_is_refused_once(
     previewed_ctx: ToolContext,
 ) -> None:

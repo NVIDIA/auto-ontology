@@ -1003,8 +1003,8 @@ _CITED_PARAMETER = {
 }
 
 
-def _submit_with_citations(tool: dict) -> dict:
-    """*tool* with ``cited`` added, and still not required.
+def _submit_with_citations(tool: dict, *, scoped: bool = False) -> dict:
+    """Add ``cited``; only the explicit transcript endpoint requires the list.
 
     Optional because an answer that names nothing is not thereby wrong: a
     day count or a summary is in no single turn, and refusing one would cost
@@ -1022,8 +1022,18 @@ def _submit_with_citations(tool: dict) -> dict:
                 **parameters,
                 "properties": {
                     **parameters["properties"],
-                    "cited": _CITED_PARAMETER,
+                    "cited": {
+                        **_CITED_PARAMETER,
+                        "description": "For each fact, put its supporting turn in this list as conversation#n from the turn tag, or note for a supporting note. Text in the response is not a citation. Use [] if you cannot support an answer.",
+                    }
+                    if scoped
+                    else _CITED_PARAMETER,
                 },
+                **(
+                    {"required": [*parameters.get("required", []), "cited"]}
+                    if scoped
+                    else {}
+                ),
             },
         },
     }
@@ -1177,6 +1187,7 @@ def tools_for(
     conversation_briefing: bool = False,
     ask_user: bool = False,
     lookups: tuple[str, ...] = (),
+    scoped_transcript: bool = False,
 ) -> list[dict]:
     """The tools offered in *mode*; on the last turn, only the ones that answer.
 
@@ -1201,6 +1212,7 @@ def tools_for(
         conversation_answers,
         lookups,
         conversation_briefing,
+        scoped_transcript,
     )
     if ask_user and mode == EpisodeMode.SQL and not last_turn:
         return [*tools, ASK_USER_TOOL]
@@ -1215,6 +1227,7 @@ def _mode_tools(
     conversation_answers: bool,
     lookups: tuple[str, ...] = (),
     conversation_briefing: bool = False,
+    scoped_transcript: bool = False,
 ) -> list[dict]:
     if mode == EpisodeMode.PREDICT:
         return [PREDICT_TOOL] if last_turn else [RETRIEVE_TOOL, PREDICT_TOOL]
@@ -1241,7 +1254,7 @@ def _mode_tools(
         if conversation_answers_offered(conversation_answers) and (
             config.citations_recorded()
         ):
-            submit = _submit_with_citations(submit)
+            submit = _submit_with_citations(submit, scoped=scoped_transcript)
         retrieve = (
             _retrieve_with_purpose_tool(
                 purposes_for(

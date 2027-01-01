@@ -179,6 +179,36 @@ def submit(
         # spends a call on a refusal.
         if refusal := cutoff_refusal(ctx) or unread_refusal(ctx):
             return refusal, None
+        if (
+            ctx.scoped_transcript
+            and ctx.conversation_retrieved
+            and not (sql or "").strip()
+        ):
+            record = ctx.citations
+            if (
+                not record
+                or not (record.read or record.noted)
+                or record.unseen
+                or record.unread
+            ):
+                ctx.citations = None
+                if (
+                    cited != []
+                    and not ctx.last_answer_attempt
+                    and not ctx.requested_citation_repair
+                ):
+                    ctx.requested_citation_repair = True
+                    return (
+                        "Put the supporting turns in submit.cited as conversation#n from the tags you read, "
+                        "not just in the response. Use [] if there is no support.",
+                        None,
+                    )
+                return "No supported answer.", Submission(
+                    "",
+                    "I couldn't verify an answer from the selected conversations.",
+                    "",
+                    None,
+                )
     sql = (sql or "").strip().rstrip(";")
     if not sql:
         if not prompts.prose_answers_offered(
@@ -885,6 +915,7 @@ def run_episode(
             information_answers=ctx.information_answers,
             conversation_answers=ctx.conversation_answers,
             conversation_briefing=briefing,
+            scoped_transcript=ctx.scoped_transcript,
             ask_user=asks,
             lookups=_lookups(ctx),
         )

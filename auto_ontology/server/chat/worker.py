@@ -48,6 +48,7 @@ _TAG_ERROR = "error"
 
 # Inbound message tags (parent → worker).
 _MSG_ASK = "ask"
+_MSG_TRANSCRIPT = "ask_transcript"
 
 # How often events() polls the outbound queue. Doubles as the heartbeat
 # cadence the router uses to write SSE comments.
@@ -133,9 +134,11 @@ def _worker_loop(
         if not isinstance(message, tuple) or len(message) != 2:
             continue
         tag, payload = message
-        if tag != _MSG_ASK:
+        if tag not in (_MSG_ASK, _MSG_TRANSCRIPT):
             continue
 
+        if tag == _MSG_TRANSCRIPT:
+            payload, transcript_ids = payload
         (
             question,
             prediction,
@@ -146,6 +149,36 @@ def _worker_loop(
             user_id,
         ) = payload
         try:
+            if tag == _MSG_TRANSCRIPT:
+                if (
+                    not user_id
+                    or not target_db
+                    or not transcript_ids
+                    or not feature_flags.is_flag_enabled(
+                        feature_flags.CONVERSATION_ENABLED_KEY
+                    )
+                ):
+                    raise ValueError(
+                        "A signed-in caller, selected scope and enabled memory are required."
+                    )
+                for event in stream_agent_response(
+                    {
+                        "question": question,
+                        "target_db": target_db,
+                        "user_id": user_id,
+                        "connectors": [],
+                        "conversation": True,
+                        "calculation": False,
+                        "information": False,
+                        "prediction": False,
+                        "path_state": {
+                            "only_selected_memory": True,
+                            "selected_transcript_ids": transcript_ids,
+                        },
+                    }
+                ):
+                    out_q.put((_TAG_EVENT, event))
+                continue
             # Connections are resolved once at worker init. If that
             # lookup came back empty — the store not yet reachable when this
             # subprocess booted, or the first connection created afterwards —
@@ -275,6 +308,7 @@ class PrewarmedWorker:
         conversation_history: list[dict[str, str | None]] | None = None,
         evidence: str | None = None,
         user_id: str | None = None,
+        transcript_ids: list[str] | None = None,
     ) -> None:
         """Ask *question*, optionally forcing the prediction/SQL branch.
 
@@ -294,20 +328,19 @@ class PrewarmedWorker:
         """
         if self._startup_error is not None:
             return
-        self._in_q.put(
-            (
-                _MSG_ASK,
-                (
-                    question,
-                    prediction,
-                    target_db,
-                    subject_token,
-                    conversation_history or [],
-                    evidence,
-                    user_id,
-                ),
-            )
+        payload = (
+            question,
+            prediction,
+            target_db,
+            subject_token,
+            conversation_history or [],
+            evidence,
+            user_id,
         )
+        if transcript_ids is not None:
+            self._in_q.put((_MSG_TRANSCRIPT, (payload, transcript_ids)))
+        else:
+            self._in_q.put((_MSG_ASK, payload))
 
     def events(self) -> Generator[dict[str, Any] | None, None, None]:
         """Yield agent events for the current question.

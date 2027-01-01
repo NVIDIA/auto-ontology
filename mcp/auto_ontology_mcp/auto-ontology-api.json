@@ -1156,6 +1156,81 @@
         "x-auto-ontology-proxied": true
       }
     },
+    "/api/chat/transcript-completions": {
+      "post": {
+        "tags": ["chat"],
+        "summary": "Ask one question about selected uploads as the signed-in caller.",
+        "description": "Ask one question about selected uploads as the signed-in caller. This route\nhas neither warehouse credentials nor a persisted chat to finish on disconnect.",
+        "operationId": "post_api_chat_transcript_completions",
+        "x-auto-ontology-upstream": "/api/chat/transcript-completions",
+        "requestBody": {
+          "required": true,
+          "description": "A one-shot question about the signed-in caller’s readable transcripts. No SQL connector is required.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "question": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "conversation_ids": {
+                    "minItems": 1,
+                    "maxItems": 64,
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  }
+                },
+                "required": ["question", "conversation_ids"],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Server-sent events; the stream ends with `data: [DONE]`"
+          },
+          "401": {
+            "description": "No authenticated caller could be resolved"
+          },
+          "403": {
+            "description": "The caller lacks the required permission"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiToken": []
+          }
+        ],
+        "x-auto-ontology-source": "frontend/app/api/chat/transcript-completions/route.ts",
+        "x-auto-ontology-permissions": {
+          "chat": ["use"]
+        },
+        "x-auto-ontology-proxied": false
+      }
+    },
     "/api/chat/watch": {
       "get": {
         "tags": ["chat"],
