@@ -65,7 +65,7 @@ from typing import Any, NamedTuple
 from langchain_core.messages import HumanMessage, SystemMessage
 from sqlglot import exp
 
-from auto_ontology.connectors import get_connectors
+from auto_ontology.connectors import get_connector_snapshot
 from auto_ontology.connectors.base import SQLDatabase
 from auto_ontology.connectors.db_errors import (
     is_infrastructure_error,
@@ -751,13 +751,9 @@ def _deterministic_join_default(group: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 def _resolve_connector(database_name: str) -> SQLDatabase | None:
-    """Return the configured connector matching *database_name*."""
-    target = database_name.casefold()
-    for connector in get_connectors():
-        name = getattr(connector, "database_name", None)
-        if isinstance(name, str) and name.casefold() == target:
-            return connector
-    return None
+    if not database_name:
+        return None
+    return get_connector_snapshot().resolve_for_compile(database_name)
 
 
 def _build_retriever(database_name: str) -> Retriever | None:

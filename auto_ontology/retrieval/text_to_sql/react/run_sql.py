@@ -28,6 +28,7 @@ import sqlglot
 from sqlglot import exp
 
 from auto_ontology.connectors.base import SQLDatabase
+from auto_ontology.connectors.registry import ConnectorSnapshot
 from auto_ontology.dal.datasources import (
     fetch_all_schema_ids,
     fetch_schema_ids_for_database,
@@ -429,23 +430,48 @@ def connector_for(ctx: ToolContext, sql: str | None = None) -> SQLDatabase | Non
     """The database the episode's SQL runs on.
 
     The target database when the caller named one; otherwise the only one
-    configured, or the connector that owns the tables ``retrieve`` has shown.
-    When those span several databases, *sql* decides: the one database
-    holding every table it reads.
+    configured (when no other configured connector is unavailable), or the
+    connector that owns the tables ``retrieve`` has shown. When those span
+    several databases, *sql* decides: the one database holding every table it
+    reads.
     """
-    if ctx.database_name:
-        for connector in ctx.connectors:
-            if getattr(connector, "database_name", None) == ctx.database_name:
-                return connector
-    if len(ctx.connectors) == 1:
+    if ctx.database_name and (ctx.database_chosen or not ctx.unavailable_connectors):
+        return ConnectorSnapshot(
+            tuple(ctx.connectors), tuple(ctx.unavailable_connectors)
+        ).resolve(ctx.database_name)
+    if len(ctx.connectors) == 1 and not ctx.unavailable_connectors:
         return ctx.connectors[0]
     return resolve_connector_for_sql(
-        list(ctx.seen_tables.values()), ctx.connectors, sql
+        list(ctx.seen_tables.values()),
+        ctx.connectors,
+        sql,
+        allow_single_fallback=not ctx.unavailable_connectors,
+        unavailable_connectors=ctx.unavailable_connectors,
+    )
+
+
+def _unmatched_database_error(snapshot: ConnectorSnapshot, database_name: str) -> str:
+    if snapshot.unavailable(database_name):
+        return (
+            f"Error: database {database_name!r} is currently unavailable and "
+            "cannot execute SQL."
+        )
+    return (
+        f"Error: database {database_name!r} is not configured and cannot execute SQL."
     )
 
 
 def no_database_error(ctx: ToolContext, sql: str) -> str:
     """Why :func:`connector_for` found no database for *sql*."""
+    snapshot = ConnectorSnapshot(
+        tuple(ctx.connectors), tuple(ctx.unavailable_connectors)
+    )
+    if (
+        ctx.database_name
+        and (ctx.database_chosen or not ctx.unavailable_connectors)
+        and snapshot.resolve(ctx.database_name) is None
+    ):
+        return _unmatched_database_error(snapshot, ctx.database_name)
     candidates = databases_for_sql(list(ctx.seen_tables.values()), ctx.connectors, sql)
     if len(candidates) > 1:
         return (
@@ -453,6 +479,8 @@ def no_database_error(ctx: ToolContext, sql: str) -> str:
             f"({', '.join(candidates)}), and the query cannot say which. Use "
             "tables only one of them has."
         )
+    if len(candidates) == 1 and snapshot.resolve(candidates[0]) is None:
+        return _unmatched_database_error(snapshot, candidates[0])
     shown = sorted(
         {
             str(name)
@@ -460,7 +488,20 @@ def no_database_error(ctx: ToolContext, sql: str) -> str:
             if (name := t.get("database_name"))
         }
     )
+    if len(shown) == 1 and snapshot.resolve(shown[0]) is None:
+        return _unmatched_database_error(snapshot, shown[0])
     if len(shown) > 1:
+        unavailable_shown = [
+            name
+            for name in shown
+            if snapshot.resolve(name) is None and snapshot.unavailable(name)
+        ]
+        if unavailable_shown and not sql:
+            return (
+                "Error: database(s) "
+                f"{', '.join(repr(name) for name in unavailable_shown)} "
+                "currently unavailable and cannot execute SQL."
+            )
         return (
             "Error: no single shown database holds every table this query reads. "
             f"Shown databases: {', '.join(shown)}. Query one database at a time."

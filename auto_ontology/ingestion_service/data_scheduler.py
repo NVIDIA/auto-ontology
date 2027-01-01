@@ -27,7 +27,7 @@ from collections.abc import Callable
 from datetime import timedelta
 
 from auto_ontology.connectors.registry import (
-    get_connectors,
+    get_connector_snapshot,
     invalidate_connectors_cache,
 )
 from auto_ontology.infra.feature_flags import is_flag_enabled
@@ -112,12 +112,14 @@ class DataScheduler(IntervalScheduler):
 
     async def _ingest(self) -> None:
         # Reload connectors each pass so newly added connections are picked up
-        # without a restart. get_connectors caches, so invalidate first; the
-        # returned connectors carry each connection's schema allowlist and are
-        # owned by the cache (run_ingest must not close them).
+        # without a restart. get_connector_snapshot caches, so invalidate first;
+        # the returned connectors carry each connection's schema allowlist and
+        # are owned by the cache (run_ingest must not close them).
         invalidate_connectors_cache()
-        connectors = get_connectors()
-        if not connectors:
+        snapshot = get_connector_snapshot()
+        connectors = list(snapshot.loaded)
+        pending = list(snapshot.pending)
+        if not connectors and not pending:
             logger.info(
                 "ingest: no connections configured. "
                 "Add a connection in Settings → Connections or set "
@@ -125,7 +127,28 @@ class DataScheduler(IntervalScheduler):
             )
             return
 
-        logger.info("ingest: starting (%s connection(s))", len(connectors))
+        unavailable = len(pending)
+        if not connectors:
+            names = ", ".join(name or "<env>" for name in pending)
+            logger.warning(
+                "ingest: %d configured connection(s) unavailable (%s); nothing ingested",
+                unavailable,
+                names,
+            )
+            return
+
+        total = len(connectors) + unavailable
+        if unavailable:
+            names = ", ".join(name or "<env>" for name in pending)
+            logger.warning(
+                "ingest: starting (%d of %d connection(s) loaded; %d unavailable: %s)",
+                len(connectors),
+                total,
+                unavailable,
+                names,
+            )
+        else:
+            logger.info("ingest: starting (%s connection(s))", len(connectors))
         started = time.monotonic()
         succeeded = failed = 0
         for connector in connectors:
@@ -147,18 +170,29 @@ class DataScheduler(IntervalScheduler):
         if not is_flag_enabled("semantic_compilation_enabled"):
             await replay_rules_in_thread(self.name)
 
-        # A per-connection failure is caught above so the remaining connections
-        # still run, which means reaching this point says nothing on its own.
-        # Report the tally rather than a bare "finished": the old line was
-        # indistinguishable whether all connections ingested or all of them threw.
+        # A per-connection failure or unavailable source is caught
+        # above so the remaining healthy connections still run, which means
+        # reaching this point says nothing on its own. Report the full tally so
+        # partial passes are never mistaken for complete success.
         elapsed = time.monotonic() - started
+        unavailable_suffix = f", {unavailable} unavailable" if unavailable else ""
         if failed:
             logger.warning(
                 "ingest: finished with errors — %d of %d connection(s) succeeded, "
-                "%d failed in %.1fs",
+                "%d failed%s in %.1fs",
                 succeeded,
-                len(connectors),
+                total,
                 failed,
+                unavailable_suffix,
+                elapsed,
+            )
+        elif unavailable:
+            logger.warning(
+                "ingest: finished with unavailable sources — %d of %d connection(s) "
+                "ingested, %d unavailable in %.1fs",
+                succeeded,
+                total,
+                unavailable,
                 elapsed,
             )
         else:

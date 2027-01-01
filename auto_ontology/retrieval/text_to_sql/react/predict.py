@@ -21,10 +21,14 @@ from typing import Any
 import pandas as pd
 
 from auto_ontology.catalog.constants import Labels
-from auto_ontology.dal.datasources import fetch_table_by_name
+from auto_ontology.connectors.registry import ConnectorSnapshot
+from auto_ontology.dal.datasources import fetch_table_by_name, fetch_tables_by_ids
 from auto_ontology.retrieval.text_to_sql.react import config
 from auto_ontology.retrieval.text_to_sql.react.context import ToolContext
-from auto_ontology.retrieval.text_to_sql.react.run_sql import connector_for
+from auto_ontology.retrieval.text_to_sql.react.run_sql import (
+    connector_for,
+    no_database_error,
+)
 from auto_ontology.utils.retriever import get_semantic_objects_retriever
 
 logger = logging.getLogger(__name__)
@@ -65,23 +69,44 @@ def _with_example_tables(
         referenced |= _pql_tables(example.get("query") or "")
 
     enriched = list(tables)
+    added: list[dict[str, Any]] = []
     for name in sorted(referenced):
         if name.upper() in existing:
             continue
         row = fetch_table_by_name(name)
         if not row or not row.get("name"):
             continue
-        enriched.append(
-            {
-                "id": row.get("id"),
-                "name": row.get("name"),
-                "schema_name": row.get("schema_name") or "",
-                "description": row.get("description") or "",
-                "pk": row.get("pk"),
-                "label": Labels.TABLE,
-            }
-        )
+        entry: dict[str, Any] = {
+            "id": row.get("id"),
+            "name": row.get("name"),
+            "schema_name": row.get("schema_name") or "",
+            "description": row.get("description") or "",
+            "pk": row.get("pk"),
+            "label": Labels.TABLE,
+        }
+        if row.get("database_name"):
+            entry["database_name"] = str(row["database_name"])
+        added.append(entry)
         existing.add(name.upper())
+
+    missing_db_ids = [
+        str(entry["id"])
+        for entry in added
+        if not entry.get("database_name") and entry.get("id")
+    ]
+    if missing_db_ids:
+        db_by_id = {
+            str(meta["id"]): str(meta["database_name"])
+            for meta in fetch_tables_by_ids(missing_db_ids)
+            if meta.get("id") and meta.get("database_name")
+        }
+        for entry in added:
+            if not entry.get("database_name"):
+                database_name = db_by_id.get(str(entry.get("id") or ""))
+                if database_name:
+                    entry["database_name"] = database_name
+
+    enriched.extend(added)
     return enriched
 
 
@@ -190,6 +215,29 @@ def _prediction_origins(
     return origins
 
 
+def _all_tables_map_to_loaded_connectors(
+    ctx: ToolContext, tables: list[dict[str, Any]]
+) -> bool:
+    """True when every required table unambiguously maps to a loaded connector."""
+    snapshot = ConnectorSnapshot(
+        tuple(ctx.connectors), tuple(ctx.unavailable_connectors)
+    )
+    has_named_table = False
+    for table in tables:
+        if not isinstance(table, dict) or not str(table.get("name") or "").strip():
+            continue
+        has_named_table = True
+        table_db = str(table.get("database_name") or "").strip()
+        if not table_db:
+            return False
+        resolved = snapshot.resolve(table_db)
+        if resolved is None:
+            return False
+        if str(getattr(resolved, "database_name", "") or "").strip() != table_db:
+            return False
+    return has_named_table
+
+
 def predict(
     ctx: ToolContext,
     *,
@@ -222,6 +270,17 @@ def predict(
     examples = fetch_pql_examples(get_semantic_objects_retriever(), ctx.question)
     tables = _with_example_tables(list(ctx.seen_tables.values()), examples)
     connector = connector_for(ctx)
+    explicit_target = bool(
+        ctx.database_name and (ctx.database_chosen or not ctx.unavailable_connectors)
+    )
+    if connector is None and (
+        explicit_target
+        or (
+            ctx.unavailable_connectors
+            and not _all_tables_map_to_loaded_connectors(ctx, tables)
+        )
+    ):
+        return _refused(ctx, no_database_error(ctx, ""))
     try:
         context = build_prediction_context(
             [connector] if connector is not None else ctx.connectors,

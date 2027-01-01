@@ -259,3 +259,97 @@ def test_no_calculation_without_the_submit_tool_is_refused(
         _state_with(main_module, connectors=[], calculation=False, conversation=True)
 
     assert _state_with(main_module)["calculation"] is True
+
+
+def test_build_state_does_not_default_target_db_when_another_connector_is_unavailable(
+    main_module: ModuleType,
+) -> None:
+    unscoped = _state_with(main_module, unavailable_connectors=["hr"])
+    assert "target_db" not in unscoped["path_state"]
+    assert unscoped["path_state"]["target_db_chosen"] is False
+    assert unscoped["unavailable_connectors"] == ["hr"]
+
+    explicit_healthy = _state_with(
+        main_module, target_db="db_test", unavailable_connectors=["hr"]
+    )
+    assert explicit_healthy["path_state"]["target_db"] == "db_test"
+    assert explicit_healthy["path_state"]["target_db_chosen"] is True
+
+    with pytest.raises(ValueError, match="currently unavailable"):
+        _state_with(main_module, target_db="hr", unavailable_connectors=["hr"])
+
+
+def test_build_state_resolves_explicit_target_against_snapshot_before_casefolding(
+    main_module: ModuleType,
+) -> None:
+    sales = SimpleNamespace(dialect="sqlite", database_name="sales")
+    exact = _state_with(
+        main_module,
+        connectors=[sales],
+        target_db="sales",
+        unavailable_connectors=["Sales"],
+    )
+    assert exact["path_state"]["target_db"] == "sales"
+    assert exact["path_state"]["target_db_chosen"] is True
+
+    with pytest.raises(ValueError, match="currently unavailable"):
+        _state_with(
+            main_module,
+            connectors=[sales],
+            target_db="Sales",
+            unavailable_connectors=["Sales"],
+        )
+
+
+def test_build_state_drops_carried_default_target_db_during_partial_outage(
+    main_module: ModuleType,
+) -> None:
+    sales = SimpleNamespace(dialect="sqlite", database_name="sales")
+    carried_default = _state_with(
+        main_module,
+        connectors=[sales],
+        unavailable_connectors=["hr"],
+        path_state={"target_db": "sales", "target_db_chosen": False},
+    )
+    assert "target_db" not in carried_default["path_state"]
+    assert carried_default["path_state"]["target_db_chosen"] is False
+
+    carried_explicit = _state_with(
+        main_module,
+        connectors=[sales],
+        unavailable_connectors=["hr"],
+        path_state={"target_db": "sales", "target_db_chosen": True},
+    )
+    assert carried_explicit["path_state"]["target_db"] == "sales"
+    assert carried_explicit["path_state"]["target_db_chosen"] is True
+
+    with pytest.raises(ValueError, match="currently unavailable"):
+        _state_with(
+            main_module,
+            connectors=[sales],
+            unavailable_connectors=["hr"],
+            path_state={"target_db": "hr", "target_db_chosen": True},
+        )
+
+    # Information-only turns read only the catalog and do not need a live connector.
+    info_only = _state_with(
+        main_module,
+        connectors=[sales],
+        calculation=False,
+        information=True,
+        unavailable_connectors=["hr"],
+        path_state={"target_db": "hr", "target_db_chosen": True},
+    )
+    assert info_only["path_state"]["target_db"] == "hr"
+    assert info_only["path_state"]["target_db_chosen"] is True
+
+    # Exact pending database spelling takes precedence over a case-folded sibling.
+    info_exact_pending = _state_with(
+        main_module,
+        connectors=[sales],
+        calculation=False,
+        information=True,
+        unavailable_connectors=["HR", "hr"],
+        path_state={"target_db": "hr", "target_db_chosen": True},
+    )
+    assert info_exact_pending["path_state"]["target_db"] == "hr"

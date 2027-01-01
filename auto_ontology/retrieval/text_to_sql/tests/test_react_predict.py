@@ -590,3 +590,145 @@ def test_unsupported_origins_are_refused_before_graph_build(
     assert message in observation
     assert kumo_calls["build"] is None
     assert kumo_calls["run"] is None
+
+
+def test_predict_refuses_when_target_or_seen_database_is_unavailable(
+    kumo_calls: dict[str, Any],
+) -> None:
+    """Unavailable targets must never fall back to another loaded connector."""
+    healthy = SimpleNamespace(database_name="sales", dialect="sqlite")
+    hr_table = {"id": "t2", "name": "employees", "database_name": "hr"}
+
+    # Explicit target database is unavailable.
+    ctx_explicit = ToolContext(
+        connectors=[healthy],
+        question="Which employees will churn next month?",
+        database_name="hr",
+        database_chosen=True,
+        unavailable_connectors=["hr"],
+        seen_tables={"t2": hr_table},
+    )
+    obs, prediction = predict(ctx_explicit)
+    assert prediction is None
+    assert "currently unavailable" in obs
+    assert kumo_calls["build"] is None
+
+    # Unscoped episode whose shown tables live on an unavailable database.
+    ctx_unscoped = ToolContext(
+        connectors=[healthy],
+        question="Which employees will churn next month?",
+        database_name=None,
+        database_chosen=False,
+        unavailable_connectors=["hr"],
+        seen_tables={"t2": hr_table},
+    )
+    obs, prediction = predict(ctx_unscoped)
+    assert prediction is None
+    assert "currently unavailable" in obs
+    assert kumo_calls["build"] is None
+
+    # Unnamed table during an outage must still be refused.
+    ctx_unnamed = ToolContext(
+        connectors=[healthy],
+        question="Which customers will churn next month?",
+        database_name=None,
+        database_chosen=False,
+        unavailable_connectors=["hr"],
+        seen_tables={"t3": {"id": "t3", "name": "orders"}},
+    )
+    obs, prediction = predict(ctx_unnamed)
+    assert prediction is None
+    assert kumo_calls["build"] is None
+
+
+def test_predict_allows_multi_db_prediction_when_unrelated_connector_is_unavailable(
+    kumo_calls: dict[str, Any],
+) -> None:
+    """An unrelated pending database must not block a valid multi-DB prediction."""
+    sales = SimpleNamespace(database_name="sales", dialect="sqlite")
+    crm = SimpleNamespace(database_name="crm", dialect="sqlite")
+    sales_table = {"id": "t1", "name": "orders", "database_name": "sales"}
+    crm_table = {"id": "t2", "name": "accounts", "database_name": "crm"}
+
+    ctx = ToolContext(
+        connectors=[sales, crm],
+        question="Which accounts will churn next month?",
+        database_name=None,
+        database_chosen=False,
+        unavailable_connectors=["hr"],
+        seen_tables={"t1": sales_table, "t2": crm_table},
+    )
+
+    obs, prediction = predict(ctx)
+    assert obs == "Prediction complete."
+    assert prediction == Prediction(PREDICTED, database=None)
+    assert kumo_calls["build"]["tables"] == [sales_table, crm_table]
+
+    # Touching the unavailable database alongside a healthy one is still refused.
+    kumo_calls["build"] = None
+    ctx_mixed = ToolContext(
+        connectors=[sales, crm],
+        question="Which employees will churn next month?",
+        database_name=None,
+        database_chosen=False,
+        unavailable_connectors=["hr"],
+        seen_tables={
+            "t1": sales_table,
+            "t3": {"id": "t3", "name": "employees", "database_name": "hr"},
+        },
+    )
+    obs, prediction = predict(ctx_mixed)
+    assert prediction is None
+    assert "currently unavailable" in obs
+    assert kumo_calls["build"] is None
+
+
+def test_predict_enriches_pql_example_tables_with_database_name_during_outage(
+    kumo_calls: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Example tables carry their database_name so loaded multi-DB predictions succeed."""
+    sales = SimpleNamespace(database_name="sales", dialect="sqlite")
+    crm = SimpleNamespace(database_name="crm", dialect="sqlite")
+    sales_table = {"id": "t1", "name": "orders", "database_name": "sales"}
+    crm_table = {"id": "t2", "name": "accounts", "database_name": "crm"}
+
+    monkeypatch.setattr(
+        rag,
+        "fetch_pql_examples",
+        lambda _retriever, _q: [
+            {"query": "PREDICT COUNT(invoices.*, 0, 30, days) = 0 FOR accounts.id = 1"}
+        ],
+    )
+    monkeypatch.setattr(
+        predict_module,
+        "fetch_table_by_name",
+        lambda name: (
+            {"id": "t_inv", "name": "invoices", "schema_name": "dbo", "pk": ["id"]}
+            if name == "invoices"
+            else None
+        ),
+    )
+    monkeypatch.setattr(
+        predict_module,
+        "fetch_tables_by_ids",
+        lambda ids: (
+            [{"id": "t_inv", "database_name": "sales"}] if ids == ["t_inv"] else []
+        ),
+    )
+
+    ctx = ToolContext(
+        connectors=[sales, crm],
+        question="Which accounts will churn next month?",
+        database_name=None,
+        database_chosen=False,
+        unavailable_connectors=["hr"],
+        seen_tables={"t1": sales_table, "t2": crm_table},
+    )
+
+    obs, prediction = predict(ctx)
+    assert obs == "Prediction complete."
+    assert prediction == Prediction(PREDICTED, database=None)
+    example_table = next(
+        t for t in kumo_calls["build"]["tables"] if t["name"] == "invoices"
+    )
+    assert example_table["database_name"] == "sales"

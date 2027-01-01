@@ -20,6 +20,7 @@ from sqlglot import exp
 
 from auto_ontology.connectors.base import SQLDatabase
 from auto_ontology.connectors.bigquery import wildcard_for
+from auto_ontology.connectors.registry import ConnectorSnapshot
 
 
 def resolve_target_database_name(
@@ -59,13 +60,16 @@ def resolve_target_database_name(
 def resolve_connector_from_tables(
     tables: Iterable[dict],
     connectors: list[SQLDatabase],
+    *,
+    allow_single_fallback: bool = True,
 ) -> SQLDatabase | None:
     """Return the connector that owns every relevant table.
 
     A single connector is unambiguous even when legacy table metadata lacks a
-    ``database_name``. With multiple connectors, missing, unknown, or mixed
-    database names are rejected instead of silently executing on the first
-    configured database.
+    ``database_name`` — unless *allow_single_fallback* is ``False`` because
+    other configured connectors failed to load. With multiple connectors,
+    missing, unknown, or mixed database names are rejected instead of silently
+    executing on the first configured database.
     """
     if not connectors:
         return None
@@ -104,7 +108,7 @@ def resolve_connector_from_tables(
             )
         return connector
 
-    if len(connectors) == 1:
+    if len(connectors) == 1 and allow_single_fallback:
         return connectors[0]
 
     raise ValueError(
@@ -117,6 +121,9 @@ def resolve_connector_for_sql(
     tables: Iterable[dict],
     connectors: list[SQLDatabase],
     sql: str | None,
+    *,
+    allow_single_fallback: bool = True,
+    unavailable_connectors: Iterable[str] = (),
 ) -> SQLDatabase | None:
     """The connector *sql* runs on, or None when it cannot be told.
 
@@ -127,28 +134,36 @@ def resolve_connector_for_sql(
     """
     tables = [t for t in tables or [] if isinstance(t, dict)]
     try:
-        return resolve_connector_from_tables(tables, connectors)
+        return resolve_connector_from_tables(
+            tables, connectors, allow_single_fallback=allow_single_fallback
+        )
     except ValueError:
         if not sql:
             return None
     candidates = databases_for_sql(tables, connectors, sql)
     if len(candidates) != 1:
         return None
-    return _connector_named(candidates[0], connectors)
+    return _connector_named(
+        candidates[0],
+        connectors,
+        unavailable_connectors=unavailable_connectors,
+    )
 
 
 def _connector_named(
-    database_name: str, connectors: list[SQLDatabase]
+    database_name: str,
+    connectors: list[SQLDatabase],
+    *,
+    unavailable_connectors: Iterable[str] = (),
 ) -> SQLDatabase | None:
-    """The connector for *database_name*, matched exactly, then ignoring case."""
-    try:
-        resolved = resolve_target_database_name(database_name, connectors)
-    except ValueError:
-        return None
-    for connector in connectors:
-        if getattr(connector, "database_name", None) == resolved:
-            return connector
-    return None
+    """The connector for *database_name*, matched exactly, then ignoring case.
+
+    Never substitutes a case-folded loaded connector when *database_name*
+    matches a pending/unavailable connector in the snapshot.
+    """
+    return ConnectorSnapshot(tuple(connectors), tuple(unavailable_connectors)).resolve(
+        database_name
+    )
 
 
 def databases_for_sql(
