@@ -34,6 +34,7 @@ from auto_ontology.dal.datasources import (
 )
 from auto_ontology.retrieval.data_access.graph_schemas import get_schemas_by_ids
 from auto_ontology.retrieval.text_to_sql.agents.sql_execution import (
+    QueryResponse,
     _deduplicate_result_columns,
     _sanitize_sql_for_dialect,
 )
@@ -43,7 +44,12 @@ from auto_ontology.retrieval.text_to_sql.connector_routing import (
     resolve_connector_for_sql,
     wildcard_for,
 )
-from auto_ontology.retrieval.text_to_sql.react import config, fanout, replayable
+from auto_ontology.retrieval.text_to_sql.react import (
+    config,
+    fanout,
+    ranked_evidence,
+    replayable,
+)
 from auto_ontology.retrieval.text_to_sql.react.context import SqlRun, ToolContext
 
 logger = logging.getLogger(__name__)
@@ -425,6 +431,41 @@ def join_fanouts(
     return fanout.safe_find_fanouts(statement, catalog, ctx, database_name)
 
 
+def ranked_evidence_issues(
+    ctx: ToolContext, connector: SQLDatabase, statement: exp.Expression | None
+) -> list[ranked_evidence.RankedFinding]:
+    """Ranked-evidence padding or grain issues in *statement* (:mod:`.ranked_evidence`)."""
+    if statement is None:
+        return []
+    database_name = getattr(connector, "database_name", None)
+    catalog = catalog_for(ctx, connector)
+    return ranked_evidence.safe_find_ranked_issues(
+        statement, catalog, ctx, database_name
+    )
+
+
+def ranked_evidence_result_rejection(
+    ctx: ToolContext,
+    connector: SQLDatabase,
+    statement: exp.Expression | None,
+    sql: str,
+    db_response: QueryResponse,
+    resubmit: str = "submit this version",
+) -> str | None:
+    """Post-execution backstop for ranked-evidence padding (:mod:`.ranked_evidence`)."""
+    if not config.ranked_evidence_check_enabled() or statement is None:
+        return None
+    return ranked_evidence.result_rejection(
+        ctx,
+        connector,
+        catalog_for(ctx, connector),
+        statement,
+        sql,
+        db_response,
+        resubmit,
+    )
+
+
 def connector_for(ctx: ToolContext, sql: str | None = None) -> SQLDatabase | None:
     """The database the episode's SQL runs on.
 
@@ -538,10 +579,16 @@ def run_sql(ctx: ToolContext, sql: str) -> str:
         ctx.saw_empty_source_probe = True
     ctx.last_run = SqlRun(sql, connector, frame)
     frame = _deduplicate_result_columns(frame)
-    hint = fanout.run_sql_hint(
+    hint_budget = config.max_observation_chars() // 2
+    fanout_note = fanout.run_sql_hint(
         join_fanouts(ctx, connector, check.statement),
-        config.max_observation_chars() // 2,
+        hint_budget,
     )
+    ranked_note = ranked_evidence.run_sql_hint(
+        ranked_evidence_issues(ctx, connector, check.statement),
+        max(hint_budget - len(fanout_note), 0),
+    )
+    hint = fanout_note + ranked_note
     text = render_rows(frame)
     if config.grep_enabled():
         text = _save_page(ctx, frame, text, reserve=len(hint))

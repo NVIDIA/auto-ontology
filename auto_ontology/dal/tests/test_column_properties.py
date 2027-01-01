@@ -57,12 +57,19 @@ class World:
         self.tables[name] = tid
         return tid
 
-    def column(self, table: str, name: str, position: int = 1) -> str:
+    def column(
+        self,
+        table: str,
+        name: str,
+        position: int = 1,
+        is_nullable: bool | None = None,
+    ) -> str:
         cid = _add(
             s.catalog_column,
             table_id=self.tables[table],
             name=name,
             ordinal_position=position,
+            is_nullable=is_nullable,
         )
         self.columns[f"{table}.{name}"] = cid
         return cid
@@ -379,6 +386,34 @@ def test_table_key_profile_keeps_the_columns_that_repeat(world: World) -> None:
         },
     }
     assert d.fetch_table_key_profile(str(uuid.uuid4())) is None
+
+
+def test_table_ranking_profile_includes_nullability(world: World) -> None:
+    """The ranked-evidence check needs nullability alongside key and repeat stats."""
+    world.table("observations")
+    world.column("observations", "OBS_ID", position=1, is_nullable=False)
+    world.column("observations", "measured_delta", position=2, is_nullable=True)
+    world.column("observations", "note", position=3, is_nullable=None)
+    obs = world.tables["observations"]
+    store().query_write(
+        s.catalog_table.update()
+        .where(s.catalog_table.c.id == obs)
+        .values(pk=["OBS_ID"])
+    )
+    d.store_column_uniqueness(obs, {"OBS_ID": True, "measured_delta": False})
+    d.store_column_distinct_ratios(obs, {"OBS_ID": 1.0, "measured_delta": 0.5})
+
+    profile = d.fetch_table_ranking_profile(obs)
+
+    assert profile == {
+        "pk": ["obs_id"],
+        "columns": {
+            "obs_id": (True, 1.0, False),
+            "measured_delta": (False, 0.5, True),
+            "note": (None, None, None),
+        },
+    }
+    assert d.fetch_table_ranking_profile(str(uuid.uuid4())) is None
 
 
 # --------------------------------------------------------------------------

@@ -54,6 +54,7 @@ from auto_ontology.retrieval.text_to_sql.react import (
     fanout,
     precision,
     prompts,
+    ranked_evidence,
     replayable,
 )
 from auto_ontology.retrieval.text_to_sql.react.context import SubmitStatus, ToolContext
@@ -82,6 +83,8 @@ from auto_ontology.retrieval.text_to_sql.react.run_sql import (
     connector_for,
     join_fanouts,
     no_database_error,
+    ranked_evidence_issues,
+    ranked_evidence_result_rejection,
     run_sql,
 )
 
@@ -217,6 +220,9 @@ def submit(
     fanouts = join_fanouts(ctx, connector, check.statement)
     if refusal := fanout.submit_refusal(ctx, fanouts, sql, resubmit):
         return refusal, None
+    ranked = ranked_evidence_issues(ctx, connector, check.statement)
+    if refusal := ranked_evidence.submit_refusal(ctx, ranked, sql, resubmit):
+        return refusal, None
     if refusal := requirements_rejection(ctx, check.statement, resubmit):
         return refusal, None
     if refusal := evidence_conflict.conflict_rejection(ctx, check.statement, resubmit):
@@ -271,6 +277,15 @@ def submit(
             return rejection, None
     elif rejection := empty_result_rejection(
         ctx, connector, check.statement, db_response, resubmit
+    ):
+        return rejection, None
+    elif rejection := ranked_evidence_result_rejection(
+        ctx,
+        connector,
+        check.statement,
+        sql,
+        db_response,
+        resubmit,
     ):
         return rejection, None
     response = (response or "").strip()
@@ -565,6 +580,7 @@ def _start_follow_up(ctx: ToolContext, question: str) -> None:
     ctx.evidence_conflicts_mixed.clear()
     ctx.empty_result_checked.clear()
     ctx.fanout_refused.clear()
+    ctx.ranked_evidence_refused.clear()
     ctx.snapshot_checked.clear()
     ctx.saw_empty_source_probe = False
     ctx.last_run = None
