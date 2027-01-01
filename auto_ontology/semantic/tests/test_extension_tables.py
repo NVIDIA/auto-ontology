@@ -107,6 +107,21 @@ def test_shortlist_offers_a_parent_whose_key_values_hold_the_tables() -> None:
     assert picked["values_contained"] is True
 
 
+def test_shortlist_matches_ies_plurals_to_their_singular() -> None:
+    # Small integer keys prove nothing by value, so the name is the only path.
+    table = _row("category_details", values="[1, 2, 3]")
+    candidates = [table, _row("categories", values="[1, 2, 3, 4]"), _row("movies")]
+
+    assert _names(shortlist_parents(table, candidates, {})) == ["categories"]
+
+
+def test_shortlist_keeps_matching_ie_words_to_their_plurals() -> None:
+    table = _row("movie_details")
+    candidates = [table, _row("movies"), _row("categories")]
+
+    assert _names(shortlist_parents(table, candidates, {})) == ["movies"]
+
+
 def test_shortlist_ignores_values_too_short_to_tell_apart() -> None:
     table = _row("crm_accounts", values="[1, 2, 3]")
     holder = _row("clients", values="[1, 2, 3, 4]")
