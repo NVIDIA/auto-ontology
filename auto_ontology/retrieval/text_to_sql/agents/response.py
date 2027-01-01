@@ -86,6 +86,10 @@ class ResponseAgent(BaseAgent):
         checked_citations = serialize_citations(path_state.get("react_citations"))
         if checked_citations is not None:
             response["citations"] = checked_citations
+        # What the model said the question left open, when it said anything.
+        assumptions = path_state.get("react_assumptions")
+        if assumptions:
+            response["assumptions"] = assumptions
 
         self.logger.info("Calculation response prepared and returned")
 

@@ -631,3 +631,163 @@ def test_react_error_and_no_citation_reply_clear_stale_incoming_citations(
     assert fresh["decision"] == "information_answer"
     assert "react_citations" not in fresh["path_state"]
     assert "citations" not in fresh["path_state"]["final_response"]
+
+
+_ASSUMPTIONS = (
+    "'Still due' is total billed minus total paid, since only two payments "
+    "name the bill they settle."
+)
+
+
+def _formatted(state: dict, react_out: dict) -> dict:
+    """The final response ``format_and_respond`` builds from the agent's step."""
+    from auto_ontology.retrieval.text_to_sql.agents.response import ResponseAgent
+
+    return ResponseAgent().execute(
+        {**state, "messages": [], "path_state": react_out["path_state"]}
+    )["path_state"]["final_response"]
+
+
+def test_a_sql_answer_reports_the_assumptions_the_model_stated(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The model's ``assumptions`` at ``submit`` say how to read the number,
+    so they leave with the answer rather than staying in ``thought`` (#1410)."""
+
+    db_response = QueryResponse(result=['[{"due": 2139.5}]'], sliced=False)
+    submission = Submission(
+        "SELECT 2139.5 AS due", "2,139.50 is still due.", _ASSUMPTIONS, db_response
+    )
+    monkeypatch.setattr(
+        agent_module, "run_episode", lambda *a, **k: _episode(submission, "submitted")
+    )
+
+    state = _state()
+    react_out = agent_module.ReactSQLAgent().execute(state)
+
+    assert react_out["decision"] == "valid_sql"
+    assert _formatted(state, react_out)["assumptions"] == _ASSUMPTIONS
+
+
+def test_an_information_answer_reports_its_assumptions(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    submission = Submission("", "The cap is 4,800.", f"  {_ASSUMPTIONS}\n", None)
+    monkeypatch.setattr(
+        agent_module, "run_episode", lambda *a, **k: _episode(submission, "submitted")
+    )
+
+    result = agent_module.ReactSQLAgent().execute(_state())
+
+    assert result["decision"] == "information_answer"
+    assert result["path_state"]["final_response"]["assumptions"] == _ASSUMPTIONS
+
+
+def test_reported_assumptions_are_the_models_words_only(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A note the agent adds is already in the answer; ``thought`` keeps both."""
+
+    db_response = QueryResponse(result=['[{"n": 0}]'], sliced=False)
+    submission = Submission(
+        "SELECT 0 AS n", "No orders shipped.", _ASSUMPTIONS, db_response, True
+    )
+    monkeypatch.setattr(
+        agent_module, "run_episode", lambda *a, **k: _episode(submission, "submitted")
+    )
+
+    state = _state()
+    react_out = agent_module.ReactSQLAgent().execute(state)
+    final = _formatted(state, react_out)
+
+    assert final["assumptions"] == _ASSUMPTIONS
+    assert agent_module._SNAPSHOT in final["response"]
+    thought = react_out["path_state"]["sql_generation_result"].thought
+    assert thought == f"{_ASSUMPTIONS}\n{agent_module._SNAPSHOT}"
+
+
+@pytest.mark.parametrize("assumptions", ["", "   ", "...", "…", None])
+def test_an_answer_that_stated_no_assumptions_reports_none(
+    monkeypatch: pytest.MonkeyPatch, assumptions: object
+) -> None:
+    """Nothing stated is no key at all, on both kinds of answer: neither the
+    stand-in sentence ``thought`` carries nor a placeholder is reported."""
+
+    db_response = QueryResponse(result=['[{"total": 160.0}]'], sliced=False)
+    for sql, response in (("SELECT 1", db_response), ("", None)):
+        submission = Submission(sql, "160.", assumptions, response)  # type: ignore[arg-type]
+        monkeypatch.setattr(
+            agent_module,
+            "run_episode",
+            lambda *a, _s=submission, **k: _episode(_s, "submitted"),
+        )
+
+        state = _state()
+        react_out = agent_module.ReactSQLAgent().execute(state)
+        final = (
+            _formatted(state, react_out)
+            if sql
+            else react_out["path_state"]["final_response"]
+        )
+
+        assert "react_assumptions" not in react_out["path_state"]
+        assert "assumptions" not in final
+
+
+def test_assumptions_from_the_turn_before_are_not_reported_as_this_ones(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``path_state`` arrives from the turn before with that turn's record."""
+
+    from auto_ontology.retrieval.text_to_sql.agents.sql_unconstructable import (
+        SQLUnconstructableAgent,
+    )
+    from auto_ontology.retrieval.text_to_sql.base import agent_wrapper
+
+    stale = {
+        "react_assumptions": "An old reading of the question.",
+        "final_response": {
+            "response": "Old answer",
+            "assumptions": "An old reading of the question.",
+        },
+    }
+
+    # An accepted answer that states none.
+    db_response = QueryResponse(result=['[{"total": 160.0}]'], sliced=False)
+    monkeypatch.setattr(
+        agent_module,
+        "run_episode",
+        lambda *a, **k: _episode(
+            Submission("SELECT 1", "160.", "", db_response), "submitted"
+        ),
+    )
+    state = _state()
+    state["path_state"] |= stale
+    react_out = agent_module.ReactSQLAgent().execute(state)
+    assert "react_assumptions" not in react_out["path_state"]
+    assert "assumptions" not in _formatted(state, react_out)
+
+    # No answer at all.
+    monkeypatch.setattr(
+        agent_module, "run_episode", lambda *a, **k: _episode(None, "budget_exhausted")
+    )
+    state = _state()
+    state["path_state"] |= stale
+    unanswered = agent_module.ReactSQLAgent().execute(state)
+    assert "react_assumptions" not in unanswered["path_state"]
+    unconstructable_final = SQLUnconstructableAgent().execute(
+        {"messages": [], "path_state": unanswered["path_state"]}
+    )["path_state"]["final_response"]
+    assert "assumptions" not in unconstructable_final
+
+    # A step that raised.
+    def boom(*_a: object, **_k: object) -> EpisodeResult:
+        raise RuntimeError("llm down")
+
+    monkeypatch.setattr(agent_module, "run_episode", boom)
+    state = _state()
+    state["path_state"] |= stale
+    failed = agent_wrapper(agent_module.ReactSQLAgent())(state)
+    assert failed["decision"] == "unconstructable"
+    assert "react_assumptions" not in failed["path_state"]
+    assert "final_response" not in failed["path_state"]

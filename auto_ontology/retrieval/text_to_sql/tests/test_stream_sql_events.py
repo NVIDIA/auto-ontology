@@ -639,3 +639,92 @@ def test_predicted_reply_with_refused_citations_emits_no_citations(
 
     assert events[-1]["type"] == "result"
     assert "citations" not in events[-1]["answer"]
+
+
+def test_stream_result_delivers_the_assumptions_of_the_answer(
+    main: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The ``result`` event is what the chat UI, REST callers and the MCP
+    server read, so the assumptions have to be in its ``answer`` (#1410)."""
+
+    assumptions = "Open means no payment names the bill."
+    final_response = {
+        "response": "5,776.50 is still due.",
+        "sql_code": "SELECT 5776.5",
+        "assumptions": assumptions,
+    }
+    steps = [
+        {
+            "react_sql_agent": {
+                "path_state": {
+                    "sql_code": "SELECT 5776.5",
+                    "react_assumptions": assumptions,
+                },
+                "decision": "valid_sql",
+            }
+        },
+        {"format_and_respond": {"path_state": {"final_response": final_response}}},
+    ]
+
+    events = _run(main, monkeypatch, steps)
+
+    assert events[-1]["type"] == "result"
+    assert events[-1]["answer"]["assumptions"] == assumptions
+
+    _use_stream(main, monkeypatch, _stream_items(steps))
+    result = main.get_agent_response_with_state(
+        cast(TextToSQLPayload, {"question": "how much is still due?"})
+    )
+    assert result["assumptions"] == assumptions
+
+
+def test_stale_assumptions_never_reach_a_new_turn(
+    main: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace
+
+    stale = "An old reading of the question."
+    state = main._build_state(
+        cast(
+            TextToSQLPayload,
+            {
+                "question": "How many orders?",
+                "connectors": [SimpleNamespace(dialect="sqlite", database_name="shop")],
+                "path_state": {
+                    "target_db": "shop",
+                    "react_assumptions": stale,
+                    "final_response": {"response": "Old", "assumptions": stale},
+                },
+            },
+        )
+    )
+    assert "react_assumptions" not in state["path_state"]
+    assert "final_response" not in state["path_state"]
+
+    # Carried in anyway, it is dropped when the agent's step does not set it.
+    monkeypatch.setattr(
+        main,
+        "_build_state",
+        lambda _payload: {"path_state": {"react_assumptions": stale}},
+    )
+    monkeypatch.setattr(
+        main,
+        "run_steps",
+        lambda _state, _steps: _stream_items(
+            [
+                _answer_step("SELECT 1"),
+                {
+                    "format_and_respond": {
+                        "path_state": {
+                            "final_response": {"response": "1", "sql_code": "SELECT 1"}
+                        }
+                    }
+                },
+            ]
+        ),
+    )
+    result = main.get_agent_response_with_state(
+        cast(TextToSQLPayload, {"question": "how many?"})
+    )
+    assert "assumptions" not in result
+    assert "react_assumptions" not in result["path_state"]

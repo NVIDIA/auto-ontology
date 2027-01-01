@@ -318,3 +318,37 @@ def test_error_event_never_streams_citations(
     assert data_events[0]["type"] == "error"
     assert "citations" not in data_events[0]
     assert "citations" not in data_events[0]["partial_answer"]
+
+
+def test_result_event_streams_the_assumptions_over_sse(
+    persisted: list[dict[str, Any]],
+) -> None:
+    import json
+
+    assumptions = "Open means no payment names the bill."
+    slot = _run_pump(
+        [
+            {
+                "type": "result",
+                "answer": {
+                    "response": "5,776.50 is still due.",
+                    "sql_code": "SELECT 5776.5",
+                    "assumptions": assumptions,
+                },
+                "target_db": "shop",
+            }
+        ]
+    )
+
+    frames = list(router._stream_slot(slot))
+    data_events = [
+        json.loads(frame.removeprefix("data: ").strip())
+        for frame in frames
+        if frame.startswith("data: ") and frame.strip() != "data: [DONE]"
+    ]
+
+    assert len(data_events) == 1
+    assert data_events[0]["answer"]["assumptions"] == assumptions
+    # The stored turn is the answer and its SQL, as before.
+    assert persisted[0]["response"] == "5,776.50 is still due."
+    assert persisted[0]["sql_code"] == "SELECT 5776.5"
