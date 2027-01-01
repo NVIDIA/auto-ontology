@@ -24,6 +24,7 @@ from typing import Any
 
 from sqlalchemy import Table, and_, any_, case, func, literal, select, tuple_, update
 from sqlalchemy.dialects.postgresql import ARRAY, insert
+from sqlalchemy.sql.selectable import Join
 
 from auto_ontology.catalog.constants import Props
 from auto_ontology.catalog.model import CatalogNode
@@ -179,7 +180,7 @@ def _database_scope(database_ids: list[str]):
     return s.catalog_database.c.id.in_(list(database_ids))
 
 
-def _catalog_join(outer: bool = False):
+def _catalog_join(outer: bool = False) -> Join:
     # Export reads outer so an empty database, schema or table still
     # round-trips instead of vanishing from the document. Other readers
     # key off columns, so they keep the inner join.
@@ -1668,7 +1669,9 @@ def _import_catalog(
     schema_items: list[tuple[str, dict[str, Any]]] = []
     for db in databases:
         for schema in db.schemas:
-            schema_db_names[schema.id] = schema.database_name or db_names[db.id]
+            # Embedding metadata must name the database the catalog row
+            # got, so the selected name wins over schema.database_name.
+            schema_db_names[schema.id] = db_names[db.id] or schema.database_name
             schema_items.append(
                 (schema.id, {"name": schema.name, "database_id": id_map[db.id]})
             )

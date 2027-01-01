@@ -2385,3 +2385,56 @@ def test_export_keeps_empty_database_schema_and_table(world: World) -> None:
     assert schemas[empty_schema].tables == []
     tables = {table.id: table for schema in schemas.values() for table in schema.tables}
     assert tables[empty_table].columns == []
+
+
+def test_import_embedding_metadata_uses_selected_database_name(world: World) -> None:
+    """db.name wins for the catalog row, so embedding rows must use it too,
+    not a differing schema.database_name."""
+    from collections import Counter
+
+    from auto_ontology.server.model_interchange.embed import ImportEmbedBuffer
+    from auto_ontology.server.model_interchange.schemas import (
+        AutoOntologyModelDocument,
+        ModelColumn,
+        ModelDataLayer,
+        ModelDatabase,
+        ModelSchema,
+        ModelTable,
+    )
+
+    prefix = f"{world.prefix}-mismatch"
+    document = AutoOntologyModelDocument(
+        data_layer=ModelDataLayer(
+            databases=[
+                ModelDatabase(
+                    id=f"{prefix}-db",
+                    name=f"{prefix}-target",
+                    schemas=[
+                        ModelSchema(
+                            id=f"{prefix}-schema",
+                            name="public",
+                            database_name=f"{prefix}-source",
+                            tables=[
+                                ModelTable(
+                                    id=f"{prefix}-table",
+                                    name="orders",
+                                    columns=[
+                                        ModelColumn(id=f"{prefix}-col", name="id")
+                                    ],
+                                )
+                            ],
+                        )
+                    ],
+                )
+            ]
+        )
+    )
+    buffer = ImportEmbedBuffer()
+    column_meta: dict[str, Any] = {}
+    with write_transaction():
+        mi._import_catalog(document, {}, Counter(), Counter(), buffer, column_meta)
+    assert buffer.data_rows
+    assert {row["metadata"]["database_name"] for row in buffer.data_rows} == {
+        f"{prefix}-target"
+    }
+    assert column_meta[f"{prefix}-col"].database_name == f"{prefix}-target"
