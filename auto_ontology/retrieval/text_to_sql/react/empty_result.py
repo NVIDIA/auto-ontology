@@ -460,7 +460,10 @@ def _probe(
     plain = all(isinstance(v, exp.Literal) for v in f.literals)
     if isinstance(f.predicate, _EQUALITY) and plain:
         texts = [exp.Literal.string(str(v.this).strip().lower()) for v in f.literals]
-        as_text = exp.Lower(this=exp.Trim(this=exp.cast(subject.copy(), "TEXT")))
+        # The connector names its text type: Oracle's spelling of TEXT is CLOB,
+        # which IN cannot compare, so this probe would always fail there.
+        cast_type = getattr(executor.connector, "text_cast_type", None) or "TEXT"
+        as_text = exp.Lower(this=exp.Trim(this=exp.cast(subject.copy(), cast_type)))
         found = executor.run(
             _query(
                 [subject.as_("value")],
