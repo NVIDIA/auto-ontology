@@ -507,6 +507,24 @@ def test_without_submit_a_final_run_is_the_answer(
     assert "submit:" not in model.seen[0][0].content
 
 
+def test_final_run_without_execution_checks_sql_but_returns_no_rows(
+    ctx: ToolContext, no_submit_tool: None
+) -> None:
+    ctx.execute_sql = False
+    model = ScriptedModel(
+        [
+            _reply(call("run_sql", "1", sql="DELETE FROM orders", final=True)),
+            _reply(call("run_sql", "2", sql=FINAL_SQL, final=True)),
+        ]
+    )
+
+    result = loop.run_episode(model, ctx, "q")
+
+    assert result.submission.sql == FINAL_SQL
+    assert result.submission.db_response.result == []
+    assert ctx.connectors[0].executed == []
+
+
 def test_without_submit_a_failed_final_run_lets_the_model_fix_it(
     ctx: ToolContext, no_submit_tool: None
 ) -> None:

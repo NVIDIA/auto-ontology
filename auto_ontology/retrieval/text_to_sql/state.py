@@ -40,6 +40,8 @@ class AgentRequest(TypedDict):
     # True forces a KumoRFM prediction, False forbids one, None lets the agent
     # choose when KumoRFM is configured.
     prediction: NotRequired[bool | None]
+    # False keeps SQL generation and catalog checks but skips warehouse queries.
+    execute: NotRequired[bool]
     # The three things the agent may do, each the caller's to switch. At least
     # one must be on.
     #
@@ -93,6 +95,7 @@ class AgentState(TypedDict):
     connectors: list[SQLDatabase]
     path_state: dict
     prediction_override: NotRequired[bool | None]
+    execute: NotRequired[bool]
     calculation: NotRequired[bool]
     information: NotRequired[bool]
     conversation: NotRequired[bool]

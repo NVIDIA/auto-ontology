@@ -52,8 +52,8 @@ terms mapped onto real database columns and reviewed SQL expressions — over th
 databases this deployment is connected to.
 
 Use `ask_question` for anything that needs an actual answer from the data. It
-runs a full text-to-SQL agent and returns the answer, the SQL it ran, and the
-rows.
+runs a full text-to-SQL agent. If execution_disabled is true, treat the answer
+as a draft. The host can run the SQL against target_db under its own permissions.
 
 The other tools exist so you can understand the vocabulary before you ask, and
 check your assumptions after. A productive sequence is usually:

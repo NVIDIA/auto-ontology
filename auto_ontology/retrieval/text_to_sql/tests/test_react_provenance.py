@@ -45,6 +45,12 @@ def test_a_generated_repair_is_a_reference_not_an_execution() -> None:
     assert entries[0]["name"] == "bulk_units"
 
 
+def test_an_exact_match_in_an_unexecuted_draft_is_a_reference() -> None:
+    ctx = _ctx()
+    ctx.execute_sql = False
+    assert _stage(custom_analyses_used(ctx, SAVED)) == "reference"
+
+
 def test_the_saved_sql_run_as_it_is_counts_as_executed() -> None:
     reformatted = SAVED.lower().replace(" FROM", "\nFROM") + ";"
 

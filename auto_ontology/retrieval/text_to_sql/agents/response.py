@@ -83,6 +83,9 @@ class ResponseAgent(BaseAgent):
             "sql_response_from_db": sql_response_from_db,
             "sql_is_snapshot": bool(path_state.get("sql_is_snapshot")),
         }
+        if not state.get("execute", True):
+            response["execution_disabled"] = True
+            response["assumptions"] = llm_response.thought
         checked_citations = serialize_citations(path_state.get("react_citations"))
         if checked_citations is not None:
             response["citations"] = checked_citations

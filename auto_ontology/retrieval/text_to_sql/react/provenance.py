@@ -275,8 +275,8 @@ def custom_analyses_used(
 ) -> list[dict[str, str]]:
     """Provenance entries for every analysis shown in this episode.
 
-    *submitted_sql* is the query that ran, or ``None`` when no SQL was
-    submitted, in which case nothing can be past ``retrieved``.
+    *submitted_sql* is the final query, or ``None`` when no SQL was submitted.
+    Even an exact match is only a reference when execution is disabled.
     """
     submitted_tables = _tables(submitted_sql, dialect)
     submitted_filters = _filters(submitted_sql, dialect)
@@ -286,7 +286,7 @@ def custom_analyses_used(
         normalised = _normalise(sql, dialect)
         stage = RETRIEVED
         if _runs_whole(normalised, submitted_sql, dialect):
-            stage = EXECUTED
+            stage = EXECUTED if ctx.execute_sql else REFERENCE
         elif submitted_tables & _tables(sql, dialect) and (
             (saved_filters := _filters(sql, dialect))
             and saved_filters <= submitted_filters

@@ -1015,6 +1015,10 @@
                     "type": "string",
                     "minLength": 1
                   },
+                  "execute": {
+                    "description": "Set false to check and return generated SQL without running it. Defaults to true unless the deployment disables execution.",
+                    "type": "boolean"
+                  },
                   "evidence": {
                     "anyOf": [
                       {
@@ -14753,6 +14757,10 @@
             "title": "Calculated",
             "type": "boolean"
           },
+          "chat_sql_execution_enabled": {
+            "title": "Chat Sql Execution Enabled",
+            "type": "boolean"
+          },
           "last_failure_at": {
             "anyOf": [
               {
@@ -14782,6 +14790,7 @@
         },
         "required": [
           "calculated",
+          "chat_sql_execution_enabled",
           "running",
           "last_success_at",
           "last_failure_at"

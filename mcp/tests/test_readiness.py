@@ -95,6 +95,14 @@ def test_a_configured_deployment_is_ready() -> None:
     assert result.blockers == []
 
 
+def test_execution_policy_overrides_a_configured_connection() -> None:
+    result = _check(_routed(status={**_COMPILED, "chat_sql_execution_enabled": False}))
+
+    assert result.ready is False
+    assert result.can_execute_sql is False
+    assert "execute=false" in result.blockers[0]
+
+
 def test_a_compiled_layer_with_no_connection_is_not_ready() -> None:
     """The silent failure this tool exists for: everything reads, nothing runs."""
     result = _check(_routed(connections=_NO_CONNECTIONS))

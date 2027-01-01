@@ -35,7 +35,9 @@ def persisted_fixture(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     return calls
 
 
-def _run_pump(events: list[dict[str, Any]]) -> router._Slot:
+def _run_pump(
+    events: list[dict[str, Any]], requested_target_db: str | None = None
+) -> router._Slot:
     """Drain ``events`` through ``_pump`` and return the slot it filled."""
 
     class _FakeWorker:
@@ -44,6 +46,7 @@ def _run_pump(events: list[dict[str, Any]]) -> router._Slot:
 
     slot = router._Slot(
         key="user:conv",
+        requested_target_db=requested_target_db,
         worker=_FakeWorker(),  # type: ignore[arg-type]
         user_id="user",
         conversation_id=uuid.uuid4(),
@@ -201,6 +204,27 @@ def test_result_persists_the_database_it_ran_against(
     )
 
     assert persisted[0]["target_db"] == "sales"
+
+
+@pytest.mark.parametrize("requested", [None, "sales"])
+def test_persisted_drafts_use_only_an_explicit_database(
+    persisted: list[dict[str, Any]], requested: str | None
+) -> None:
+    event = {
+        "type": "result",
+        "answer": {
+            "response": "Draft",
+            "sql_code": "SELECT 1",
+            "execution_disabled": True,
+        },
+        "target_db": "sales",
+    }
+    slot = _run_pump([event], requested)
+
+    assert persisted[0]["target_db"] == requested
+    assert persisted[0]["response"] == "SQL draft (not executed).\n\nDraft"
+    assert slot.buffer[0]["target_db"] == "sales"
+    assert slot.buffer[0]["answer"]["response"] == "Draft"
 
 
 def test_error_persists_no_database(

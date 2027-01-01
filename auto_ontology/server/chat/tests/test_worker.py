@@ -9,6 +9,7 @@ from typing import Any
 from pytest import MonkeyPatch, raises
 
 from auto_ontology.server.chat import worker as worker_module
+from auto_ontology.server.chat.helpers import ChatRequest
 
 
 class _FakeQueue:
@@ -33,6 +34,7 @@ def _run_loop(
     connector_batches: list[list[str]],
     *,
     evidence: str | None = None,
+    execute: bool = True,
     user_id: str | None = "u1",
 ) -> dict:
     """Drive one ASK through ``_worker_loop`` and return the agent payload it built.
@@ -81,10 +83,9 @@ def _run_loop(
         "auto_ontology.retrieval.text_to_sql.main.stream_agent_response", fake_stream
     )
 
-    in_q = _FakeQueue(
-        [(worker_module._MSG_ASK, ("q", None, None, None, [], evidence, user_id))]
-    )
-    worker_module._worker_loop(in_q, _FakeQueue())
+    worker = _fake_worker(_FakeProc(alive=True))
+    worker.submit("q", evidence=evidence, user_id=user_id, execute=execute)
+    worker_module._worker_loop(_FakeQueue(worker._in_q.puts), _FakeQueue())
     return captured
 
 
@@ -111,6 +112,16 @@ def test_worker_reuses_the_boot_connectors_when_they_are_present(
     assert payload["connectors"] == ["boot-connector"]
     assert payload["question"] == "q"
     assert payload["evidence"] == ""
+    assert payload["execute"] is True
+
+
+def test_worker_forwards_execution_opt_out(monkeypatch: MonkeyPatch) -> None:
+    request = ChatRequest(question="q", execute=False)
+    payload = _run_loop(
+        monkeypatch, connector_batches=[["shop"]], execute=request.execute
+    )
+
+    assert payload["execute"] is False
 
 
 def test_a_flag_read_that_fails_answers_without_conversation_memory(
@@ -429,20 +440,22 @@ def test_reused_worker_forwards_citations_without_leaking_to_next_turn(
             ],
         ]
     )
-    monkeypatch.setattr(
-        "auto_ontology.retrieval.text_to_sql.main.stream_agent_response",
-        lambda _payload: iter(next(responses)),
-    )
+    execution_modes: list[bool] = []
 
-    in_q = _FakeQueue(
-        [
-            (worker_module._MSG_ASK, ("q1", None, None, None, [], None, "u1")),
-            (worker_module._MSG_ASK, ("q2", None, None, None, [], None, "u1")),
-        ]
+    def fake_stream(payload: dict) -> Any:
+        execution_modes.append(payload["execute"])
+        return iter(next(responses))
+
+    monkeypatch.setattr(
+        "auto_ontology.retrieval.text_to_sql.main.stream_agent_response", fake_stream
     )
+    worker = _fake_worker(_FakeProc(alive=True))
+    worker.submit("q1", user_id="u1", execute=False)
+    worker.submit("q2", user_id="u1")
     out_q = _FakeQueue()
-    worker_module._worker_loop(in_q, out_q)
+    worker_module._worker_loop(_FakeQueue(worker._in_q.puts), out_q)
 
     events = [val for tag, val in out_q.puts if tag == worker_module._TAG_EVENT]
+    assert execution_modes == [False, True]
     assert events[0]["answer"]["citations"] == checked
     assert "citations" not in events[1]["answer"]

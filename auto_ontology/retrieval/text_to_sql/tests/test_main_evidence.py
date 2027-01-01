@@ -8,8 +8,20 @@ from types import ModuleType
 from typing import cast
 
 import pytest
+from langchain_core.messages import AIMessage, ToolMessage
 
+from auto_ontology.retrieval.text_to_sql.react import loop, run_sql
+from auto_ontology.retrieval.text_to_sql.react.context import ToolContext
 from auto_ontology.retrieval.text_to_sql.state import TextToSQLPayload
+from auto_ontology.retrieval.text_to_sql.tests.react_fakes import (
+    SHOP_CATALOG,
+    SHOP_SCRIPT,
+    FakeCatalog,
+    ScriptedModel,
+    SQLiteConnector,
+    call,
+    show_shop_tables,
+)
 
 
 @pytest.fixture
@@ -104,6 +116,70 @@ def _state_with(main_module: ModuleType, **extra: object) -> dict:
         **extra,
     }
     return main_module._build_state(cast(TextToSQLPayload, payload))
+
+
+@pytest.mark.parametrize(
+    "deployment,request_execute", [("true", False), ("false", True)]
+)
+def test_generate_sql_without_reading_rows(
+    main_module: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+    deployment: str,
+    request_execute: bool,
+) -> None:
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_EXECUTE_SQL", deployment)
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_ANSWER_SYNTHESIS", "true")
+    monkeypatch.setattr(run_sql, "catalog_for", lambda *_: FakeCatalog(SHOP_CATALOG))
+
+    def retrieve(ctx: ToolContext, query: str, kinds: list[str] | None = None) -> str:
+        show_shop_tables(ctx)
+        return "TABLE customers"
+
+    monkeypatch.setattr(loop, "retrieve", retrieve)
+    db = SQLiteConnector(SHOP_SCRIPT)
+    sql = "SELECT COUNT(*) FROM customers"
+    model = ScriptedModel(
+        [
+            AIMessage(content="", tool_calls=[step])
+            for step in [
+                call("retrieve", "1", query="customers"),
+                call("run_sql", "2", sql="SELECT DISTINCT status FROM customers"),
+                call("submit", "3", sql="SELECT missing FROM customers"),
+                call(
+                    "submit",
+                    "4",
+                    sql=sql,
+                    response="Counts customers.",
+                    assumptions="All statuses.",
+                ),
+            ]
+        ]
+    )
+    monkeypatch.setattr(main_module, "reasoning_llm_client", model)
+    events = list(
+        main_module.stream_agent_response(
+            {
+                "question": "How many customers?",
+                "connectors": [db],
+                "execute": request_execute,
+                "prediction": True,
+            }
+        )
+    )
+
+    assert db.executed == []
+    assert "predict" not in model.bound_tool_names[0]
+    observations = [m.content for m in model.seen[-1] if isinstance(m, ToolMessage)]
+    assert "execution is disabled" in observations[1]
+    assert "missing" in observations[2]
+    assert events[-1]["type"] == "result"
+    assert events[-1]["target_db"] == "shop"
+    answer = events[-1]["answer"]
+    assert answer["sql_code"] == sql
+    assert answer["execution_disabled"] is True
+    assert answer["sql_response_from_db"] == []
+    assert answer["response"] == "Counts customers."
+    assert answer["assumptions"] == "All statuses."
 
 
 def test_the_only_database_is_a_default_and_not_a_choice(

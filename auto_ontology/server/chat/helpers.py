@@ -33,6 +33,11 @@ class ChatRequest(BaseModel):
     """Payload sent by the frontend to start a chat completion."""
 
     question: str = Field(..., min_length=1)
+    execute: bool = Field(
+        default=True,
+        strict=True,
+        description="Set false to check and return generated SQL without running it. A deployment can disable execution for all requests.",
+    )
     evidence: str | None = Field(
         default=None,
         description=(

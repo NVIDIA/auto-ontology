@@ -488,12 +488,16 @@ def test_information_answer_exposes_checked_citations_in_final_response(
     }
 
 
+@pytest.mark.parametrize("execute", [True, False])
 def test_valid_sql_answer_propagates_checked_citations_through_response_agent(
     monkeypatch: pytest.MonkeyPatch,
+    execute: bool,
 ) -> None:
     from auto_ontology.retrieval.text_to_sql.agents.response import ResponseAgent
 
-    db_response = QueryResponse(result=['[{"total": 4800}]'], sliced=False)
+    db_response = QueryResponse(
+        result=['[{"total": 4800}]'] if execute else [], sliced=False
+    )
 
     def episode(_llm: object, ctx: ToolContext, **_k: object) -> EpisodeResult:
         ctx.citations = Citations(
@@ -509,11 +513,14 @@ def test_valid_sql_answer_propagates_checked_citations_through_response_agent(
     monkeypatch.setattr(agent_module, "run_episode", episode)
 
     state = _state()
+    state["execute"] = execute
     react_out = agent_module.ReactSQLAgent().execute(state)
     final = ResponseAgent().execute(
         {**state, "messages": [], "path_state": react_out["path_state"]}
     )["path_state"]["final_response"]
 
+    assert final.get("execution_disabled", False) is (not execute)
+    assert final["sql_response_from_db"] == db_response.result
     assert final["citations"] == {
         "cited": ["c1#14", "c1#33"],
         "read": ["c1#14"],

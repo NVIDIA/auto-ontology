@@ -48,6 +48,11 @@ def model_retries() -> int:
     return _int_env("TEXT_TO_SQL_REACT_MODEL_RETRIES", 6)
 
 
+def sql_execution_enabled() -> bool:
+    """Whether chat requests may run SQL against the warehouse."""
+    return _bool_env("TEXT_TO_SQL_REACT_EXECUTE_SQL", True)
+
+
 def max_sql_runs() -> int:
     """``run_sql`` calls allowed per episode, submissions excluded."""
     return _int_env("TEXT_TO_SQL_REACT_MAX_SQL_RUNS", 10)

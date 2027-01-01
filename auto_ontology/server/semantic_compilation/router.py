@@ -21,6 +21,7 @@ from auto_ontology.ingestion_service.history import (
     get_last_failure_if_most_recent,
     get_last_successful_run,
 )
+from auto_ontology.retrieval.text_to_sql.react.config import sql_execution_enabled
 from auto_ontology.server.ingestion.proxy import (
     is_semantic_compilation_running,
     trigger_semantic_compile,
@@ -68,7 +69,8 @@ def reset(
 def semantic_status() -> dict[str, bool | str | None]:
     """Report whether the semantic layer has been calculated (any Term exists),
     whether the ingestion service is compiling it right now, when the last
-    pass completed successfully, and when it last failed.
+    pass completed successfully, and when it last failed. Chat readiness
+    also needs to know whether this backend allows SQL execution.
 
     ``running`` needs the live ingestion process, so it goes through the HTTP
     proxy and degrades to ``False`` if that's unreachable. ``last_success_at``
@@ -79,6 +81,7 @@ def semantic_status() -> dict[str, bool | str | None]:
     """
     return {
         "calculated": semantic_layer_calculated(),
+        "chat_sql_execution_enabled": sql_execution_enabled(),
         "running": is_semantic_compilation_running(),
         "last_success_at": get_last_successful_run(),
         "last_failure_at": get_last_failure_if_most_recent(),
