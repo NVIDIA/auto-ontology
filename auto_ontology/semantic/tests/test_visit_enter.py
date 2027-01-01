@@ -3489,6 +3489,27 @@ def test_engines_that_sample_a_share_size_it_from_the_row_count(
     assert connector.execute.call_args[0][0] == "SELECT COUNT(*) AS ao_rows FROM t"
 
 
+@pytest.mark.parametrize(
+    ("dialect", "rows", "expected"),
+    [
+        ("trino", 500_000_000_000, "BERNOULLI (0.0000004)"),
+        ("trino", 250_000_000_000, "BERNOULLI (0.0000008)"),
+        ("spark", 500_000_000_000, "(0.0000004 PERCENT)"),
+        ("databricks", 500_000_000_000, "(0.0000004 PERCENT)"),
+        ("postgres", 5_000_000_000_000, "SYSTEM (0.0000004)"),
+    ],
+)
+def test_large_tables_keep_small_sampling_percentages(
+    dialect: str, rows: int, expected: str
+) -> None:
+    connector = _sql_connector(dialect, pd.DataFrame({"n": [rows]}))
+
+    sql, _ = _random_sample_sql(connector, "*", "t")
+
+    assert sql is not None and f"TABLESAMPLE {expected}" in sql
+    connector.execute.assert_called_once()
+
+
 def test_postgres_sizes_the_share_from_the_planner_estimate() -> None:
     connector = _sql_connector("postgres", pd.DataFrame({"n": [500_000]}))
 

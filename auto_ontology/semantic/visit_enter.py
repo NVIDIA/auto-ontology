@@ -1311,7 +1311,8 @@ def _random_sample_sql(
         else _RANDOM_SAMPLE_OVERSAMPLING
     )
     percent = min(100.0, 100.0 * limit * factor / rows)
-    share = f"{percent:.6f}".rstrip("0").rstrip(".")
+    # Keep tiny percentages in plain decimal notation without rounding them to zero.
+    share = format(Decimal(str(percent)).normalize(), "f")
     # The sampled rows come back in scan order, so the LIMIT alone would keep
     # the oversampled share's first rows; shuffling the small set first keeps
     # the spread. The shuffle is fixed where the sample is, so a repeatable
