@@ -33,39 +33,112 @@ from auto_ontology.dal.session import store
 StarterKind = Literal["trend", "ranking", "comparison", "kpi"]
 KIND_ORDER: tuple[StarterKind, ...] = ("trend", "ranking", "comparison", "kpi")
 
-# Attribute types come from the source catalog, not from the Postgres store.
+# Attribute types come from the source catalog, not from the Postgres store,
+# so each connector's own spelling arrives here: BigQuery's ``FLOAT64`` and
+# ``STRING``, Snowflake's ``NUMBER(12,2)`` and ``TIMESTAMP_NTZ``, ClickHouse's
+# ``Nullable(Decimal(18,2))``, Oracle's ``VARCHAR2``. Matching only the
+# Postgres and MySQL spellings left those catalogs with few starters or none,
+# with nothing saying why. ``_base_type`` reduces a spelling to the name in
+# these sets; the sets hold the common spellings from the supported
+# connectors.
 _NUMERIC = {
     "numeric",
     "decimal",
+    "number",
+    "bignumeric",
     "double precision",
     "double",
     "float",
+    "float64",
+    "float32",
     "real",
     "money",
     "bigint",
     "integer",
     "int",
+    "int64",
+    "int32",
+    "int16",
+    "int8",
+    "uint64",
+    "uint32",
+    "uint16",
+    "uint8",
     "mediumint",
     "smallint",
     "tinyint",
+    "serial",
+    "bigserial",
+    "smallserial",
 }
 _DATES = {
     "date",
+    "date32",
     "datetime",
+    "datetime2",
+    "datetime64",
+    "smalldatetime",
     "timestamp",
+    "timestamp_ntz",
+    "timestamp_ltz",
+    "timestamp_tz",
+    "timestamptz",
     "timestamp without time zone",
     "timestamp with time zone",
 }
 _TEXT = {
     "character varying",
     "varchar",
+    "varchar2",
+    "nvarchar",
+    "nvarchar2",
     "character",
     "char",
+    "nchar",
     "text",
     "tinytext",
     "mediumtext",
     "longtext",
+    "string",
+    "str",
+    "citext",
+    "clob",
+    "nclob",
+    "enum",
 }
+
+
+def _base_type(datatype: str) -> str:
+    """The type name in *datatype*, without parameters or wrappers.
+
+    ``decimal(18,2)`` and ``timestamp(3) with time zone`` lose their
+    parameters, ClickHouse's ``Nullable(...)`` and ``LowCardinality(...)``
+    wrappers come off, and an array or composite type has no base name here:
+    a ``decimal[]`` column is not a measure and a ``string[]`` is not a label.
+    """
+    base = datatype.strip().lower()
+    while base.startswith(("nullable(", "lowcardinality(")) and base.endswith(")"):
+        base = base[base.index("(") + 1 : -1].strip()
+    if re.search(r"\[\s*\d*\s*\]$", base) or base.startswith(
+        ("array<", "struct<", "map<", "_")
+    ):
+        return ""
+    base = base.partition("(")[0].strip()
+    return base.removesuffix(" unsigned").strip()
+
+
+def _family(datatype: str) -> str | None:
+    """Which starter family *datatype* belongs to, if any."""
+    base = _base_type(datatype)
+    if base in _NUMERIC:
+        return "numeric"
+    if base in _DATES:
+        return "date"
+    if base in _TEXT:
+        return "text"
+    return None
+
+
 # Attributes that are bookkeeping or ratios, not something to total or trend.
 _NOT_A_MEASURE = re.compile(
     r"\b(id|rate|percentage|percent|ratio|number|code|days|position|"
@@ -202,7 +275,7 @@ def _measure_score(a: _Attr) -> int:
     price does not, an extended price or an amount does.
     """
     name = _words(a.name)
-    if a.datatype not in _NUMERIC or _NOT_A_MEASURE.search(name):
+    if _family(a.datatype) != "numeric" or _NOT_A_MEASURE.search(name):
         return 0
     if re.search(r"tax", name, re.I):
         return 1
@@ -232,7 +305,7 @@ def build_starters(
     name_attrs = [
         a
         for a in attrs
-        if a.datatype in _TEXT
+        if _family(a.datatype) == "text"
         and re.search(r"\bname$", a.name, re.I)
         and not _LOOKUP_TERM.search(a.term)
     ]
@@ -241,7 +314,7 @@ def build_starters(
     category_attrs = [
         a
         for a in attrs
-        if a.datatype in _TEXT
+        if _family(a.datatype) == "text"
         and re.search(
             r"(category|type|method|group|status|color|region)$", a.name, re.I
         )
@@ -250,7 +323,7 @@ def build_starters(
     category_attrs += [
         a
         for a in attrs
-        if a.datatype in _TEXT
+        if _family(a.datatype) == "text"
         and re.search(r"\bname$", a.name, re.I)
         and _LOOKUP_TERM.search(a.term)
     ]
@@ -264,9 +337,9 @@ def build_starters(
         dates = [
             a
             for a in by_table.get(measure.table_id, ())
-            if a.datatype in _DATES and not _NOT_A_DATE.search(a.name)
+            if _family(a.datatype) == "date" and not _NOT_A_DATE.search(a.name)
         ]
-        dates.sort(key=lambda a: (a.datatype != "date", a.phrase))
+        dates.sort(key=lambda a: (_base_type(a.datatype) != "date", a.phrase))
         return dates[0] if dates else None
 
     def reachable(
@@ -322,7 +395,7 @@ def build_starters(
         # "By year" needs a date on the measure's row or a join or two away.
         near = _distances(graph, m.table_id, 2)
         dated_near = any(
-            a.datatype in _DATES and not _NOT_A_DATE.search(a.name)
+            _family(a.datatype) == "date" and not _NOT_A_DATE.search(a.name)
             for tid in near
             for a in by_table.get(tid, ())
         )
