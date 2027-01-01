@@ -65,12 +65,17 @@ class DuckDBDatabase(SQLDatabase):
     """
 
     supports_statement_timeout = True
+    supports_read_only = True
 
     def __init__(self, connection_string: str, *, read_only: bool = True) -> None:
         db_path = connection_string
         if db_path.startswith("duckdb://"):
             db_path = db_path[len("duckdb://") :]
         self.conn = duckdb.connect(database=db_path, read_only=read_only)
+        self._external_access_lock = threading.Lock()
+        self._external_access_disabled = False
+        if read_only:
+            self._disable_external_access(self.conn)
         self._connection_string: str = (
             f":memory:{next(_EPHEMERAL_COUNTER)}"
             if db_path in ("", ":memory:")
@@ -82,6 +87,22 @@ class DuckDBDatabase(SQLDatabase):
             self._database_name,
             read_only,
         )
+
+    def _disable_external_access(self, conn: duckdb.DuckDBPyConnection) -> None:
+        """Irreversibly disable host filesystem, network, extension, and Python scans.
+
+        Applied *after* opening the database file so file-backed databases keep
+        serving their own tables, views, and ``information_schema`` metadata
+        while external file readers (``read_text``, ``read_csv``, ``glob``,
+        replacement scans, ``COPY``, ``ATTACH`` of other files, etc.) are
+        blocked by DuckDB itself.
+        """
+        if self._external_access_disabled:
+            return
+        with self._external_access_lock:
+            if not self._external_access_disabled:
+                conn.execute("SET enable_external_access = false")
+                self._external_access_disabled = True
 
     @property
     def dialect(self) -> str:
@@ -106,6 +127,7 @@ class DuckDBDatabase(SQLDatabase):
         parameters: Optional[list] = None,
         *,
         timeout_s: float | None = None,
+        read_only: bool = False,
     ) -> pd.DataFrame:
         """Execute a SQL statement and return a pandas DataFrame.
 
@@ -119,34 +141,53 @@ class DuckDBDatabase(SQLDatabase):
             Interrupt the statement after this many seconds and raise
             :class:`StatementTimeout`. DuckDB has no server-side cap, so a
             timer thread calls ``interrupt()``.
+        read_only:
+            Enforce engine-level read-only isolation for agent SQL: disable
+            DuckDB external access (blocking local/remote file readers,
+            replacement scans, extension loading, and Python object scans) and
+            run the statement inside a ``READ ONLY`` transaction on an isolated
+            cursor.
         """
         logger.debug("DuckDB executing (→ DataFrame): %s", sql[:200])
-        if timeout_s is None:
+        if timeout_s is None and not read_only:
             return _execute(self.conn, sql, parameters)
 
         # ``interrupt()`` stops whatever is running on the connection it is
         # called on, and profiling runs tables in parallel. A cursor of its own
-        # (same database, separate client context) means the timer can only
-        # ever stop this statement.
+        # (same database, separate client context) means the timer and any
+        # read-only transaction can only ever affect this statement.
         cursor = self.conn.cursor()
         fired = threading.Event()
+        timer: threading.Timer | None = None
+        in_read_only_tx = False
 
         def _interrupt() -> None:
             fired.set()
             cursor.interrupt()
 
-        timer = threading.Timer(timeout_s, _interrupt)
-        timer.daemon = True
-        timer.start()
         try:
+            if read_only:
+                self._disable_external_access(cursor)
+                cursor.execute("BEGIN TRANSACTION READ ONLY")
+                in_read_only_tx = True
+            if timeout_s is not None:
+                timer = threading.Timer(timeout_s, _interrupt)
+                timer.daemon = True
+                timer.start()
             return _execute(cursor, sql, parameters)
         except duckdb.InterruptException as exc:
-            if fired.is_set():
+            if timeout_s is not None and fired.is_set():
                 raise StatementTimeout(timeout_s) from exc
             raise
         finally:
-            timer.cancel()
-            timer.join()
+            if timer is not None:
+                timer.cancel()
+                timer.join()
+            if in_read_only_tx:
+                try:
+                    cursor.execute("ROLLBACK")
+                except duckdb.Error:
+                    pass
             cursor.close()
 
     # ------------------------------------------------------------------
