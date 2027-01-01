@@ -720,14 +720,10 @@ def test_a_better_hit_that_is_not_unique_leaves_the_low_share_pick() -> None:
     assert not trace.edge_checked
 
 
-@pytest.mark.parametrize("is_pii", [False, True])
-@pytest.mark.parametrize(
-    ("accepted", "taken"), [(True, "segments"), (False, "customers")]
-)
-def test_a_shared_word_does_not_let_a_dense_key_replace_a_low_share_pick(
-    accepted: bool, taken: str, is_pii: bool
-) -> None:
-    """``customer_segments.id`` holds every ``customer_id`` of sampled customers."""
+def _sampled_customers(
+    *, is_pii: bool = False
+) -> tuple[dict[str, Any], list[int], list[dict[str, Any]], Any]:
+    """An FK whose pick holds 40% of it, and a dense key that holds all of it."""
     fk_values = [10 * i + 1000 for i in range(1, 1001)]
     customers = [v for i, v in enumerate(fk_values) if i % 5 < 2]
     segments = list(range(1, 20001))
@@ -760,6 +756,18 @@ def test_a_shared_word_does_not_let_a_dense_key_replace_a_low_share_pick(
         _hit("customers", "table-2", score=0.2),
         _hit("segments", "table-3", score=0.4),
     ]
+    return column, fk_values, hits, keys
+
+
+@pytest.mark.parametrize("is_pii", [False, True])
+@pytest.mark.parametrize(
+    ("accepted", "taken"), [(True, "segments"), (False, "customers")]
+)
+def test_a_shared_word_does_not_let_a_dense_key_replace_a_low_share_pick(
+    accepted: bool, taken: str, is_pii: bool
+) -> None:
+    """``customer_segments.id`` holds every ``customer_id`` of sampled customers."""
+    column, fk_values, hits, keys = _sampled_customers(is_pii=is_pii)
     trace = semantic_fk._Trace()
     with patch(
         "auto_ontology.semantic.semantic_fk._judge_by_meaning",
@@ -773,6 +781,38 @@ def test_a_shared_word_does_not_let_a_dense_key_replace_a_low_share_pick(
     assert selected == taken
     assert trace.method == ("meaning_judged" if accepted else "value_confirmed")
     assert trace.containment == (1.0 if accepted else 0.4)
+
+
+@pytest.mark.parametrize("failing", ["_range_sql", "_keys_in_range_sql"])
+@pytest.mark.parametrize(
+    ("error", "taken", "deferred"),
+    [
+        (TimeoutError("canceled"), "segments", True),
+        (ValueError("no such function"), "customers", False),
+    ],
+)
+def test_a_dense_key_does_not_replace_a_pick_when_its_range_is_unknown(
+    error: Exception, taken: str, deferred: bool, failing: str
+) -> None:
+    """A timeout defers the column; after another failure the meaning decides."""
+    column, fk_values, hits, keys = _sampled_customers()
+    trace = semantic_fk._Trace()
+    with (
+        patch(f"auto_ontology.semantic.semantic_fk.{failing}", side_effect=error),
+        patch(
+            "auto_ontology.semantic.semantic_fk._judge_by_meaning",
+            return_value=(False, "the judgement's reason"),
+        ) as judge,
+    ):
+        selected = semantic_fk._confirm_by_values(
+            column, fk_values[:20], hits, "customers", keys, trace=trace
+        )
+
+    assert judge.called is not deferred
+    assert selected == taken
+    # A returned hit whose check did not finish is never stored.
+    assert trace.edge_checked is deferred
+    assert trace.join_verified is None
 
 
 def test_hits_other_than_the_pick_never_stand_below_the_threshold() -> None:

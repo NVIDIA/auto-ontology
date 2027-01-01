@@ -1521,6 +1521,8 @@ def _passes_coincidence_guard(
     chance, since that pick's name shares a word too: a dense
     ``customer_segments.id`` holds every ``customer_id`` of a sampled
     ``customers``. There the range and the meaning decide as if no word matched.
+    A range query that runs out of time or memory defers the column, and after
+    any other failure the meaning decides.
     """
     target = keys.target(attribute_id)
     if target is None:
@@ -1550,9 +1552,18 @@ def _passes_coincidence_guard(
             share = _dense_key_share(keys.connector, col, target)
         except FkCheckBudgetExhausted:
             return False
-        if share is None or share < _DENSE_KEY_SHARE:
-            return True
-        reason = f"key holds {share:.0%} of the FK's range and {names}"
+        except Exception as exc:
+            if not replaces:
+                return True
+            if _gave_up(exc):
+                if trace is not None:
+                    trace.unchecked = True
+                return False
+            reason = f"the FK's range could not be read and {names}"
+        else:
+            if share is None or share < _DENSE_KEY_SHARE:
+                return True
+            reason = f"key holds {share:.0%} of the FK's range and {names}"
     label = (
         f"{col.get('table_name')}.{col.get('name')} -> "
         f"{target['table_name']}.{target['column_name']}"
@@ -1620,26 +1631,25 @@ def _dense_key_share(
 ) -> float | None:
     """Share of the integers in *col*'s value range that the target key holds.
 
-    ``None`` when the FK's values are not integers or a query cannot run: the
-    share is defined only over an integer range.
+    ``None`` when the FK's values are not integers: the share is defined only
+    over an integer range.
 
     Raises:
         FkCheckBudgetExhausted: the run may not query the source any more.
+        Exception: a query failed, so the share is unknown.
     """
     try:
         bounds = execute_fk_check(connector, _range_sql(connector, col))
     except Exception as exc:
         if _gave_up(exc):
             _record_fk_failure(connector, "FK coincidence", col, target, exc)
-        if isinstance(exc, FkCheckBudgetExhausted):
-            raise
         logger.info(
             "resolve_semantic_fks [coincidence]: %s.%s range query failed (%s)",
             col.get("table_name"),
             col.get("name"),
             type(exc).__name__,
         )
-        return None
+        raise
     if bounds is None or len(bounds) == 0:
         return None
     low, high = bounds.iloc[0, 0], bounds.iloc[0, 1]
@@ -1653,15 +1663,13 @@ def _dense_key_share(
     except Exception as exc:
         if _gave_up(exc):
             _record_fk_failure(connector, "FK coincidence", col, target, exc)
-        if isinstance(exc, FkCheckBudgetExhausted):
-            raise
         logger.info(
             "resolve_semantic_fks [coincidence]: %s.%s key count failed (%s)",
             target["table_name"],
             target["column_name"],
             type(exc).__name__,
         )
-        return None
+        raise
     if held is None or len(held) == 0:
         return None
     return float(held.iloc[0, 0] or 0) / (high - low + 1)
