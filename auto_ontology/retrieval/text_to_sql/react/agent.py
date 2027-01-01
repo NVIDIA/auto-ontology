@@ -200,8 +200,19 @@ class ReactSQLAgent(BaseAgent):
         path_state["sql_is_snapshot"] = bool(submission and submission.snapshot)
         if submission is None:
             self.logger.info("ReAct episode ended without an answer: %s", result.reason)
+            explanation = _UNANSWERED
+            if (
+                result.reason in {"budget_exhausted", "no_submission"}
+                and ctx.last_run is not None
+                and ctx.last_run.catalog_mismatch
+            ):
+                explanation = (
+                    "The columns returned by the database differ from the catalog. "
+                    "The source schema may have changed. Ask the catalog owner "
+                    "to check whether the catalog needs a refresh."
+                )
             path_state["unconstructable_explanation"] = (
-                ctx.prediction_refusal or _UNANSWERED
+                ctx.prediction_refusal or explanation
             )
             path_state["custom_analyses_used"] = custom_analyses_used(
                 ctx, None, dialect
