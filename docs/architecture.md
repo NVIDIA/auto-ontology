@@ -299,6 +299,19 @@ rows): it reads no table, so it can't be recomputed when the data changes. It
 comes back once; submitted again, or on the last answer attempt, it is accepted
 and the answer says it is an observation of the current data.
 
+`TEXT_TO_SQL_TIGER_MODE=true` (off by default) changes how a SQL question is
+answered in two ways. When the evidence sent with the question holds
+`<!-- business_rules.md -->`, `<!-- metrics.yml -->` or
+`<!-- question_terminology.md -->` sections, they are repeated verbatim in the
+system prompt, led by the rules that best match the question. And up to
+`TEXT_TO_SQL_TIGER_VOTE_ATTEMPTS` (3) independent episodes answer it: the query
+whose rows a strict majority returned is used, or the first one when none agree.
+Both read only the request and the database. Voting costs up to that many times
+the model calls, and does little at temperature 0, where episodes repeat each
+other. Say that it was on when reporting a benchmark score. The mode also turns
+off the check for conflicts between the question and the evidence, unless
+`TEXT_TO_SQL_REACT_EVIDENCE_CONFLICT_CHECK=true` is set.
+
 Questions about the data itself (which tables or columns exist, what a term
 means, how tables connect, how a measure is defined) are answered without SQL:
 the model calls `retrieve` with `purpose=information` and submits the answer in

@@ -68,6 +68,9 @@ from auto_ontology.retrieval.text_to_sql.react.empty_result import (
     empty_result_rejection,
     held_back_result,
 )
+from auto_ontology.retrieval.text_to_sql.react.governed_rules import (
+    governed_rules_section,
+)
 from auto_ontology.retrieval.text_to_sql.react.grep import grep
 from auto_ontology.retrieval.text_to_sql.react.information import information
 from auto_ontology.retrieval.text_to_sql.react.mode import EpisodeMode, ToolName
@@ -821,6 +824,9 @@ def run_episode(
     )
     if custom_prompts:
         system_prompt = f"{system_prompt}\n\n{custom_prompts}"
+    if writes_sql and config.tiger_mode_enabled():
+        if rules := governed_rules_section(question, evidence):
+            system_prompt = f"{system_prompt}\n\n{rules}"
     if prompts.conversation_answers_offered(
         ctx.conversation_answers
     ) and ctx.memory_scope not in ("", None):

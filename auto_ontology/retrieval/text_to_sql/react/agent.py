@@ -12,6 +12,7 @@ the run itself with a KumoRFM prediction's response, or hands off to
 from __future__ import annotations
 
 from dataclasses import asdict
+from functools import partial
 from typing import Any, Dict
 
 from langchain_core.messages import AIMessage
@@ -31,12 +32,21 @@ from auto_ontology.retrieval.text_to_sql.react import evidence_conflict
 from auto_ontology.retrieval.text_to_sql.react.answer_synthesis import (
     synthesize_answer,
 )
-from auto_ontology.retrieval.text_to_sql.react.config import answer_synthesis_enabled
+from auto_ontology.retrieval.text_to_sql.react.config import (
+    answer_synthesis_enabled,
+    tiger_mode_enabled,
+    tiger_vote_attempts,
+)
 from auto_ontology.retrieval.text_to_sql.react.context import ToolContext
-from auto_ontology.retrieval.text_to_sql.react.loop import run_episode
-from auto_ontology.retrieval.text_to_sql.react.mode import ToolName, episode_mode
+from auto_ontology.retrieval.text_to_sql.react.loop import EpisodeResult, run_episode
+from auto_ontology.retrieval.text_to_sql.react.mode import (
+    EpisodeMode,
+    ToolName,
+    episode_mode,
+)
 from auto_ontology.retrieval.text_to_sql.react.provenance import custom_analyses_used
 from auto_ontology.retrieval.text_to_sql.react.run_sql import connector_for
+from auto_ontology.retrieval.text_to_sql.react.voting import run_with_voting
 from auto_ontology.retrieval.text_to_sql.state import (
     AgentState,
     resolve_sources,
@@ -55,7 +65,12 @@ _SNAPSHOT = (
     "The SQL reads no table: it states what an earlier query found in the "
     "current data and does not recompute the answer when the data changes."
 )
-_STALE_TURN_KEYS = ("react_citations", "react_unread_refused", "final_response")
+_STALE_TURN_KEYS = (
+    "react_citations",
+    "react_unread_refused",
+    "react_vote",
+    "final_response",
+)
 
 
 def _tool_thought(call: dict[str, Any]) -> str:
@@ -121,7 +136,9 @@ class ReactSQLAgent(BaseAgent):
     def execute(self, state: AgentState) -> Dict[str, Any]:
         path_state = self.clean_failure_path_state(dict(state.get("path_state") or {}))
         sources = resolve_sources(state)
-        ctx = ToolContext(
+        # Built per episode: one that votes must not see what another found.
+        new_context = partial(
+            ToolContext,
             connectors=list(state.get("connectors") or []),
             database_name=path_state.get("target_db"),
             database_chosen=path_state.get(
@@ -140,20 +157,34 @@ class ReactSQLAgent(BaseAgent):
             custom_prompts=state.get("custom_prompts") or "",
             incompatible_reviewed_sql=incompatible_reviewed_sql,
         )
+        ctx = new_context()
         connector = connector_for(ctx)
         dialect = getattr(connector, "dialect", None)
-        result = run_episode(
-            state.get("reasoning_llm") or state["llm"],
-            ctx,
-            question=get_standalone_question(state),
-            evidence=state.get("evidence"),
-            dialect=dialect,
-            mode=episode_mode(state.get("prediction_override")),
-            custom_prompts=state.get("custom_prompts"),
-            sql_examples=state.get("sql_examples"),
-            value_anchors=state.get("value_anchors"),
-            shorten_answer=bool(state.get("shorten_answer")),
-        )
+        mode = episode_mode(state.get("prediction_override"))
+
+        def run_one(own: ToolContext) -> tuple[EpisodeResult, ToolContext]:
+            episode = run_episode(
+                state.get("reasoning_llm") or state["llm"],
+                own,
+                question=get_standalone_question(state),
+                evidence=state.get("evidence"),
+                dialect=dialect,
+                mode=mode,
+                custom_prompts=state.get("custom_prompts"),
+                sql_examples=state.get("sql_examples"),
+                value_anchors=state.get("value_anchors"),
+                shorten_answer=bool(state.get("shorten_answer")),
+            )
+            return episode, own
+
+        attempts = tiger_vote_attempts() if tiger_mode_enabled() else 1
+        if attempts > 1 and mode == EpisodeMode.SQL and sources["calculation"]:
+            (result, ctx), vote = run_with_voting(
+                lambda: run_one(new_context()), attempts
+            )
+            path_state["react_vote"] = asdict(vote)
+        else:
+            result, ctx = run_one(ctx)
 
         for step in result.trajectory:
             for call in step.get("tool_calls") or []:

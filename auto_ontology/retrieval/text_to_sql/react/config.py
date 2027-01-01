@@ -274,8 +274,13 @@ def evidence_conflict_check_enabled() -> bool:
     plausible number for a question nobody asked. It may also consume
     another model turn. A failed extraction still fails open: no conflicts
     are read and nothing is held back.
+
+    Off by default in TIGER mode, where the evidence defines how to answer and
+    every voting episode would pay for the extraction again.
     """
-    return _bool_env("TEXT_TO_SQL_REACT_EVIDENCE_CONFLICT_CHECK", True)
+    return _bool_env(
+        "TEXT_TO_SQL_REACT_EVIDENCE_CONFLICT_CHECK", not tiger_mode_enabled()
+    )
 
 
 def answer_synthesis_enabled() -> bool:
@@ -305,6 +310,27 @@ def ask_user_enabled() -> bool:
     caller sets ``ask_user``: its caller is the one paying for the answers.
     """
     return _bool_env("TEXT_TO_SQL_REACT_ASK_USER", False)
+
+
+def tiger_mode_enabled() -> bool:
+    """Whether a SQL question repeats its governed rules and votes on its answer.
+
+    Off by default. ``TEXT_TO_SQL_TIGER_MODE=true`` repeats the business rules,
+    metrics and terminology of the evidence in the system prompt
+    (:mod:`.governed_rules`) and answers with the query most of
+    :func:`tiger_vote_attempts` independent episodes agree on (:mod:`.voting`),
+    which multiplies the model calls of a question by up to that number.
+    """
+    return _bool_env("TEXT_TO_SQL_TIGER_MODE", False)
+
+
+def tiger_vote_attempts() -> int:
+    """Episodes that may vote on one answer in TIGER mode; 1 turns voting off.
+
+    They only differ when the model samples: at temperature 0 they mostly repeat
+    one another.
+    """
+    return max(1, _int_env("TEXT_TO_SQL_TIGER_VOTE_ATTEMPTS", 3))
 
 
 def max_page_rows() -> int:
