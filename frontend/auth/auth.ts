@@ -10,9 +10,17 @@ import { APIError, createAuthMiddleware, getAuthoritativeSessionFromCtx } from '
 import { sso } from '@better-auth/sso';
 import { apiKey } from '@better-auth/api-key';
 import { mcp } from '@better-auth/mcp';
+import { getCurrentAdapter } from '@better-auth/core/context';
 import { getPrisma } from '@/lib/prisma';
 import { ac, roles } from '@/auth/auth-access';
 import { isExactAdmin, removesLastExactAdmin, storedRole } from '@/auth/exact-admin';
+import {
+	getSsoGroupRoleConfig,
+	ssoGroupRoleOptions,
+	ssoGroupRoleUserIds,
+	revokeRefusedUser,
+} from '@/auth/sso-group-sync';
+import { SSO_ROLE_LOCKED_REASON, SSO_SCOPES } from '@/constants/sso';
 import { Role } from '@/enums/auth';
 
 const isPlainObject = (value: unknown): value is Record<string, unknown> =>
@@ -59,6 +67,9 @@ const mcpResource = (): string => {
 	return 'http://localhost:3003/mcp';
 };
 
+// Null when roles are assigned in the app, which is the default.
+const ssoGroupRoles = isBuildPhase ? null : getSsoGroupRoleConfig();
+
 /** True once at least one SSO provider has been registered. */
 export const isSsoConfigured = async (): Promise<boolean> => (await prisma.ssoProvider.count()) > 0;
 
@@ -76,7 +87,11 @@ export const auth = betterAuth({
 		'http://127.0.0.1:8787',
 		'https://www.cursor.com',
 	].filter((origin): origin is string => Boolean(origin)),
-	database: prismaAdapter(prisma, { provider: 'postgresql' }),
+	// Deciding a role during an SSO sign-in (`resolveUser`) requires transactions.
+	database: prismaAdapter(prisma, {
+		provider: 'postgresql',
+		transaction: ssoGroupRoles !== null,
+	}),
 	// Better Auth caps any /sign-in* path at 3 requests per 10s by default, which
 	// rejects legitimate bursts: several parallel sessions for one account, or many
 	// users behind one egress IP (the bucket is keyed by IP + path). Raise just that
@@ -146,6 +161,11 @@ export const auth = betterAuth({
 			const body = ctx.body;
 			if (!isPlainObject(body)) return;
 
+			if (ctx.path === '/sign-in/sso' && ssoGroupRoles?.extraScopes.length) {
+				const scopes = [...new Set([...SSO_SCOPES, ...ssoGroupRoles.extraScopes])];
+				return { context: { body: { ...body, scopes } } };
+			}
+
 			const removesUser = ctx.path === '/admin/remove-user';
 			const updateData =
 				ctx.path === '/admin/update-user' && isPlainObject(body.data) ? body.data : null;
@@ -190,9 +210,15 @@ export const auth = betterAuth({
 				where: { id: body.userId },
 				select: { role: true },
 			});
+			const currentRoles = targetUser?.role?.split(',') ?? [];
+			if (
+				!sameRoles(currentRoles, requestedRoles) &&
+				(await ssoGroupRoleUserIds(body.userId)).length > 0
+			) {
+				throw new APIError('BAD_REQUEST', { message: SSO_ROLE_LOCKED_REASON });
+			}
 			if (!targetUser?.role) return;
 
-			const currentRoles = targetUser.role.split(',');
 			if (body.userId === session.user.id && !sameRoles(currentRoles, requestedRoles)) {
 				throw new APIError('BAD_REQUEST', {
 					message: 'You cannot change your own role.',
@@ -210,6 +236,9 @@ export const auth = betterAuth({
 				});
 			}
 		}),
+		after: createAuthMiddleware(async () => {
+			if (ssoGroupRoles) await revokeRefusedUser();
+		}),
 	},
 	plugins: [
 		// Two roles only: `admin` (user management) and `viewer` (everything else).
@@ -217,7 +246,10 @@ export const auth = betterAuth({
 		// Auto Ontology Allows only one SSO provider, so this makes the redirect URI static.
 		// Better Auth's baseURL already includes `/api/auth`, so this becomes
 		// APP_URL/api/auth/sso/callback — the URI the README tells the IdP to register.
-		sso({ redirectURI: '/sso/callback' }),
+		sso({
+			redirectURI: '/sso/callback',
+			...(ssoGroupRoles ? ssoGroupRoleOptions(ssoGroupRoles) : {}),
+		}),
 		// Machine-to-machine credentials: long-lived API tokens users mint for
 		// scripts. The plugin owns hashing (SHA-256), expiry, and revocation; we
 		// only pin the ergonomics. Tokens are verified explicitly in
@@ -285,8 +317,12 @@ export const auth = betterAuth({
 				// marked email-verified so it can later link an SSO identity.
 				// Later SSO logins default to viewer unless the payload already
 				// carries admin.
-				before: async (user) => {
-					const isFirstUser = (await prisma.user.count()) === 0;
+				before: async (user, context) => {
+					// Count on the connection of a sign-in's open transaction, if any.
+					const database = context && (await getCurrentAdapter(context.context.adapter));
+					const userCount = await (database?.count({ model: 'user' }) ??
+						prisma.user.count());
+					const isFirstUser = userCount === 0;
 					const name = user.name || user.email;
 					if (isFirstUser) {
 						return {

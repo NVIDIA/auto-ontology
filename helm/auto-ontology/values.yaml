@@ -96,6 +96,24 @@ adminEmail: ""
 adminPassword: ""
 
 # ------------------------------------------------------------------
+# Roles from the identity provider's groups (optional)
+# See docs/authentication.md.
+# ------------------------------------------------------------------
+sso:
+  # Role (admin or viewer) by group name or ID. When set, every SSO sign-in
+  # sets the user's role from their groups. Empty: roles are assigned in the app.
+  groupRoles: {}
+  #   ontology-admins: admin
+  #   ontology-viewers: viewer
+  # Claim that lists the groups. Dots reach into a nested claim.
+  groupsClaim: groups
+  # Scopes to request besides openid, profile, and email.
+  extraScopes: []
+  # Role of a user in none of the groups: viewer or admin. Empty or deny refuses
+  # the sign-in.
+  defaultRole: ""
+
+# ------------------------------------------------------------------
 # Postgres (pgvector)
 # ------------------------------------------------------------------
 postgres:

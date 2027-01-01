@@ -11,6 +11,7 @@ import { Button } from '@/common/Button';
 import { Size, ButtonTheme } from '@/enums/button';
 import { Icon, IconName } from '@/common/icons';
 import { SkeletonBlock } from '@/common/Skeleton';
+import { SSO_DENIED_ERROR } from '@/constants/sso';
 import { authApi, type SsoProvider } from '@/api/auth';
 import { useSession } from '@/auth/auth-client';
 import { resumeAuthorizeFromApp } from '@/auth/oauth-loopback';
@@ -40,6 +41,14 @@ const resumeAuthorize = (params: URLSearchParams): string | null =>
 	params.has('client_id') && params.get('response_type') === 'code'
 		? `${AUTHORIZE_PATH}?${params.toString()}`
 		: null;
+
+/** What to tell a user whom the SSO sign-in sent back here with an error. */
+const ssoErrorMessage = (code: string | null): string | null => {
+	if (code === null) return null;
+	return code === SSO_DENIED_ERROR
+		? 'None of your groups has access to Auto Ontology. Ask your administrator for access.'
+		: 'SSO sign-in failed. Try again, or contact your administrator.';
+};
 
 const LoginForm = () => {
 	const router = useRouter();
@@ -91,6 +100,7 @@ const LoginForm = () => {
 	}, [session, router, next]);
 
 	const ssoEnabled = providers.length > 0;
+	const ssoError = ssoErrorMessage(params.get('error'));
 
 	const handleSubmit = async (event: React.FormEvent) => {
 		event.preventDefault();
@@ -126,6 +136,11 @@ const LoginForm = () => {
 	if (ssoEnabled && !passwordMode) {
 		return (
 			<div className="flex w-full max-w-sm flex-col gap-4">
+				{ssoError ? (
+					<p role="alert" className="text-xs text-error-text">
+						{ssoError}
+					</p>
+				) : null}
 				{providers.map((provider) => (
 					<Button
 						theme={ButtonTheme.Primary}

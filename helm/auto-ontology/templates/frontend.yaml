@@ -76,6 +76,23 @@ spec:
             - name: AUTO_ONTOLOGY_MCP_PUBLIC_URL
               value: {{ .Values.mcpPublicUrl | quote }}
             {{- end }}
+            {{- with .Values.sso }}
+            {{- if .groupRoles }}
+            - name: AUTO_ONTOLOGY_SSO_GROUP_ROLES
+              value: {{ .groupRoles | toJson | quote }}
+            - name: AUTO_ONTOLOGY_SSO_GROUPS_CLAIM
+              value: {{ .groupsClaim | quote }}
+            - name: AUTO_ONTOLOGY_SSO_EXTRA_SCOPES
+              value: {{ join " " .extraScopes | quote }}
+            {{- end }}
+            {{- if .defaultRole }}
+            {{- if not .groupRoles }}
+            {{- fail "sso.defaultRole needs sso.groupRoles: without a group map, roles are assigned in the app" }}
+            {{- end }}
+            - name: AUTO_ONTOLOGY_SSO_DEFAULT_ROLE
+              value: {{ .defaultRole | quote }}
+            {{- end }}
+            {{- end }}
           readinessProbe:
             httpGet:
               path: /api/health
