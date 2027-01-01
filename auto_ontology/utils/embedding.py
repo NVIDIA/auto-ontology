@@ -151,6 +151,8 @@ _NO_AUTH = {"Authorization": Omit()}
 _clients: dict[tuple[str, str], OpenAI] = {}
 _clients_lock = threading.Lock()
 
+_plain_openai_endpoints: set[tuple[str, str]] = set()
+
 
 def _base_url(endpoint: str) -> str:
     """*endpoint* without a trailing ``/embeddings``, which the client appends.
@@ -213,6 +215,89 @@ def _no_inline_images(text: str) -> str:
     return _INLINE_IMAGE.sub("data: ", _IMAGE_PAYLOAD.sub("[image]", text))
 
 
+_NVIDIA_EXTRA_FIELD = re.compile(
+    r"\b(?:input_type|truncate|modality)\b",
+    re.IGNORECASE,
+)
+
+_EXTRA_BODY_REJECTION = re.compile(
+    r"\b(?:"
+    r"additional[\s_-]?propert(?:y|ies)\b"
+    r"|extra[\s_-]?forbidden\b"
+    r"|extra[\s_-]+(?:inputs?|fields?|parameters?|propert(?:y|ies)|keys?|arguments?)"
+    r"\s+(?:are\s+)?not\s+(?:permitted|allowed|supported|accepted)\b"
+    r"|(?:unrecognized|unknown|unexpected|unsupported|disallowed|forbidden)[\s_-]+"
+    r"(?:(?:request|body|keyword|json)[\s_-]+)?"
+    r"(?:field|propert(?:y|ies)|parameter|param|key|argument|arg|name)"
+    r"(?:s\b|\(s\)|\b)"
+    r"|(?:(?:does\s+not|doesn['’]t|did\s+not|failed\s+to|must|should)\s+"
+    r"(?:conform\s+to|match|satisfy|pass|validate(?:\s+against)?)"
+    r"|failed\s+validation\s+against)\s+"
+    r"(?:the\s+)?(?:(?:expected|request|body|json|openapi|api)[\s_-]+){0,3}schema\b"
+    r"|(?:(?:request|body|json|openapi|api)[\s_-]+)?schema[\s_-]+"
+    r"(?:(?:validation|check)[\s_-]+(?:error|failed|failure)|error|violation|mismatch)\b"
+    r"|(?:failed|invalid|violates?)[\s_-]+(?:the\s+)?"
+    r"(?:(?:request|body|json|openapi|api)[\s_-]+){0,3}schema\b"
+    r"|(?:openapi|json[\s_-]?schema)[\s_-]+validation[\s_-]+(?:error|failed|failure)\b"
+    r")",
+    re.IGNORECASE,
+)
+
+_ECHOED_INPUT_KEYS = frozenset({"input", "inputs"})
+
+
+def _strip_echoed_input(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {
+            key: _strip_echoed_input(item)
+            for key, item in value.items()
+            if not (isinstance(key, str) and key.lower() in _ECHOED_INPUT_KEYS)
+        }
+    if isinstance(value, list):
+        return [_strip_echoed_input(item) for item in value]
+    return value
+
+
+def _error_detail(exc: APIStatusError) -> str:
+    try:
+        payload = exc.response.json()
+    except (ValueError, httpx.StreamError):
+        payload = exc.body
+    if payload is not None:
+        return str(_strip_echoed_input(payload)).lower()
+    return str(exc).lower()
+
+
+def _rejects_extra_body(exc: APIStatusError) -> bool:
+    # Selective rather than retrying every 400/422: avoids doubling requests
+    # during per-row bisection and prevents caching an NVIDIA endpoint without
+    # ``input_type`` on a non-schema refusal.
+    if exc.status_code not in (400, 422):
+        return False
+    detail = _error_detail(exc)
+    return bool(
+        _NVIDIA_EXTRA_FIELD.search(detail) or _EXTRA_BODY_REJECTION.search(detail)
+    )
+
+
+def _extract_vectors(response: Any, expected: int) -> list[list[float]]:
+    # Fall back to positional order when an endpoint omits ``index`` (e.g.
+    # proto3 default-zero omission on item 0).
+    pairs = [
+        (pos if item.index is None else item.index, item.embedding)
+        for pos, item in enumerate(response.data)
+    ]
+    if sorted(idx for idx, _ in pairs) != list(range(expected)):
+        raise RuntimeError(
+            f"Embedding endpoint returned {len(response.data)} vector(s) "
+            f"for {expected} input(s)."
+        )
+    ordered: list[list[float]] = [[]] * expected
+    for idx, vec in pairs:
+        ordered[idx] = list(vec)
+    return ordered
+
+
 def embed_texts(
     texts: list[str],
     params: EmbedParams,
@@ -241,31 +326,43 @@ def embed_texts(
         client = client.with_options(max_retries=retries)
     batches = list(itertools.batched(to_send, max(1, params.inference_batch_size)))
     prefix = _text_prefix(params.model_name, input_type)
+    endpoint_key = (_base_url(params.embed_invoke_url), params.model_name)
+    nvidia_extra = {
+        "input_type": input_type,
+        "truncate": "END",
+        "modality": params.embed_modality,
+    }
 
     def _embed_batch(indices: tuple[int, ...]) -> None:
-        response = client.embeddings.create(
-            model=params.model_name,
-            input=[prefix + _no_inline_images(stripped[i]) for i in indices],
-            encoding_format="float",
-            extra_body={
-                "input_type": input_type,
-                "truncate": "END",
-                "modality": params.embed_modality,
-            },
-            timeout=timeout or params.request_timeout_s,
-            extra_headers=None if params.api_key else _NO_AUTH,
-        )
-        returned = [item.index for item in response.data]
-        if sorted(returned) != list(range(len(indices))):
-            # Exactly one vector per input. A missing one would leave a row
-            # unembedded, and a duplicate would overwrite another row's
-            # vector; either way the caller would persist it without noticing.
-            raise RuntimeError(
-                f"Embedding endpoint returned {len(response.data)} vector(s) "
-                f"for {len(indices)} input(s)."
+        request_kwargs: dict[str, Any] = {
+            "model": params.model_name,
+            "input": [prefix + _no_inline_images(stripped[i]) for i in indices],
+            "encoding_format": "float",
+            "timeout": timeout or params.request_timeout_s,
+            "extra_headers": None if params.api_key else _NO_AUTH,
+        }
+        with _clients_lock:
+            extra_body = (
+                None if endpoint_key in _plain_openai_endpoints else nvidia_extra
             )
-        for item in response.data:
-            vectors[indices[item.index]] = list(item.embedding)
+
+        try:
+            batch_vectors = _extract_vectors(
+                client.embeddings.create(**request_kwargs, extra_body=extra_body),
+                len(indices),
+            )
+        except APIStatusError as exc:
+            if extra_body is None or not _rejects_extra_body(exc):
+                raise
+            batch_vectors = _extract_vectors(
+                client.embeddings.create(**request_kwargs),
+                len(indices),
+            )
+            with _clients_lock:
+                _plain_openai_endpoints.add(endpoint_key)
+
+        for idx, vec in zip(indices, batch_vectors):
+            vectors[idx] = vec
 
     if len(batches) == 1:
         _embed_batch(batches[0])
