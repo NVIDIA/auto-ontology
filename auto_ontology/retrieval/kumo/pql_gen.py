@@ -1629,6 +1629,9 @@ def predict_all(
         raise PqlPopulationTooLargeError(
             _population_refusal(pql, population, max_entities)
         )
+    if scope and not indices:
+        # The predictor reads ``indices=None`` as "no restriction", not "nobody".
+        return pd.DataFrame()
     validated_pql = kumo_model.validate_pql(pql) if anchor_time is not None else None
     anchors = _anchor_options(
         pql,

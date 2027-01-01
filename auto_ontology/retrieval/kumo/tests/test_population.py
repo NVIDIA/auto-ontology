@@ -12,6 +12,7 @@ with what was left out named, and what the refusal says.
 from __future__ import annotations
 
 from typing import Any
+from unittest.mock import Mock
 
 import pandas as pd
 import pytest
@@ -194,3 +195,33 @@ def test_predict_all_refuses_a_population_it_cannot_cover() -> None:
             table_names={"customers": "c"},
             max_entities=2_000,
         )
+
+
+@pytest.mark.parametrize(
+    ("entity_sql", "matched", "requested"),
+    [
+        ("SELECT cid FROM customers WHERE cid = 42", [], []),
+        ("SELECT cid FROM customers WHERE cid = 0", [0], [[0]]),
+        (None, [], [None]),
+    ],
+    ids=["filter-without-matches", "filter-matching-id-zero", "no-filter"],
+)
+def test_predict_all_scores_only_what_an_explicit_filter_matched(
+    entity_sql: str | None, matched: list[int], requested: list[list[int] | None]
+) -> None:
+    """``indices=None`` asks for no restriction, so an empty filter must not send it."""
+    from auto_ontology.retrieval.kumo import pql_gen
+
+    connector = Mock(dialect="sqlite")
+    connector.execute.return_value = pd.DataFrame({"cid": matched})
+    model = Mock()
+    model.predict.return_value = pd.DataFrame({"cid": [7], "TARGET_PRED": [1.0]})
+
+    frame = pql_gen.predict_all(
+        PQL, kumo_model=model, connector=connector, entity_sql=entity_sql
+    )
+
+    assert [call.kwargs["indices"] for call in model.predict.call_args_list] == (
+        requested
+    )
+    assert frame.empty is (not requested)
