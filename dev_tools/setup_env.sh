@@ -8,6 +8,10 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$REPO_ROOT"
 
+if [[ "${1:-}" == "--init" ]]; then
+	exec uv run --no-project python dev_tools/init_env.py
+fi
+
 INFRA_SERVICES="postgres pgadmin ingestion-service"
 AUTO_ONTOLOGY_SERVICES="auto-ontology auto-ontology-frontend"
 

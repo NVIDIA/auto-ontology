@@ -424,31 +424,31 @@ Microsoft's sample sales database. You need Docker with Compose v2,
 
    ```bash
    git clone https://github.com/NVIDIA/auto-ontology.git && cd auto-ontology
-   cp .env.example .env
+   uv run --no-project python dev_tools/init_env.py
    ```
 
-   Then set these values in `.env`:
+   The command creates `.env` with a fresh `AUTH_SECRET` and bootstrap admin
+   password. For manual setup, copy `.env.example` to `.env` and set a random
+   `AUTH_SECRET` and `AUTO_ONTOLOGY_ADMIN_PASSWORD`. Set the remaining values
+   in `.env` before starting Compose.
 
    ```dotenv
    DEFAULT_MODELS_API_KEY=nvapi-...
-   AUTH_SECRET=<a long random string, e.g. from openssl rand -base64 32>
    APP_URL=http://localhost:3000
    POSTGRES_PASSWORD=<a new password>
    CONNECTION_STRINGS=postgresql://postgres:<the same password>@postgres:5432/wideworldimporters
-   AUTO_ONTOLOGY_ADMIN_PASSWORD=<a new password>
    PGADMIN_PASSWORD=<a new password>
    ```
 
-   `.env.example` ships no passwords or `AUTH_SECRET`, so set all of the above
-   before you start. Compose publishes the web app (3000) on every network
+   Compose publishes the web app (3000) on every network
    interface; the backend (3001), ingestion service (3002), pgAdmin (5050), and
    Postgres are bound to `127.0.0.1`. On Linux, use Docker Engine 28.0 or later:
    older versions can let machines on the same network segment reach those
    ports.
 
    `.env.example` also sets an API key per model role: replace each
-   `nvapi-your-api-key-here` with your key, or delete those lines so they fall
-   back to `DEFAULT_MODELS_API_KEY`.
+   `nvapi-your-api-key-here` in `.env` with your key, or delete those lines so
+   they fall back to `DEFAULT_MODELS_API_KEY`.
 
 2. Start Postgres and load the sample database. The seed script lives in
    auto-ontology-eval; pass it the Postgres password you set:
