@@ -15,7 +15,9 @@ the URL, and each built-in default uses a different one:
   ``{"query": {"text"}, "passages": [{"text"}], "truncate"}``, scored by
   ``rankings[].logit``.
 
-Any other URL is treated as a NIM base and gets ``/v1/ranking`` appended.
+Any other URL is treated as a NIM base and gets ``/v1/ranking`` appended, or
+just ``/ranking`` when it already ends in ``/v1`` -- the form of the shared
+``DEFAULT_MODELS_ENDPOINT`` that an unset ``RERANK_ENDPOINT`` falls back to.
 """
 
 from __future__ import annotations
@@ -49,6 +51,8 @@ def _ranking_url(endpoint: str) -> str:
     url = endpoint.rstrip("/")
     if url.endswith(("/reranking", "/ranking", "/rerank")):
         return url
+    if url.endswith("/v1"):
+        return f"{url}/ranking"
     return f"{url}/v1/ranking"
 
 
