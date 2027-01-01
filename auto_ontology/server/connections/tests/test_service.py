@@ -3,12 +3,19 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import json
+from collections.abc import Iterator
+from contextlib import contextmanager, nullcontext
 from unittest.mock import MagicMock, patch
 
 import pytest
 
 from auto_ontology.server.connections import service
 from auto_ontology.server.connections.router import _serialize_connection
+
+
+@pytest.fixture(autouse=True)
+def _stub_scope_lock(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(service, "try_hold_scope", lambda _: nullcontext())
 
 
 def _snowflake_connection() -> dict[str, object]:
@@ -1737,3 +1744,73 @@ def test_the_session_token_is_withheld_from_the_connection_list() -> None:
     serialized = _serialize_connection(_athena_connection())
 
     assert "session_token" not in serialized["connection"]
+
+
+@pytest.mark.parametrize("vault", [False, True], ids=["catalog", "vault"])
+def test_update_checks_the_connection_after_waiting_for_replacement(
+    vault: bool,
+) -> None:
+    stored = _snowflake_connection()
+    replacement = {**_snowflake_connection(), "account": "replacement-account"}
+
+    @contextmanager
+    def lock_after_replacement(database_name: str) -> Iterator[None]:
+        nonlocal stored
+        assert database_name == "database"
+        stored = replacement
+        yield
+
+    with (
+        patch.object(service, "try_hold_scope", lock_after_replacement),
+        patch.object(service, "list_connections", side_effect=lambda: [stored]),
+        patch.object(service, "is_vault_configured", return_value=vault),
+        patch.object(service, "write_secret") as write_secret,
+        patch.object(service, "insert_connection") as insert_connection,
+        patch.object(service, "_refresh_connection_caches") as refresh_caches,
+        patch.object(service, "trigger_ingest") as trigger_ingest,
+        pytest.raises(ValueError, match="Connection changed during validation"),
+    ):
+        service.update_connection(
+            database_name="database",
+            connection={**_snowflake_connection(), "password": "rotated-password"},
+        )
+
+    write_secret.assert_not_called()
+    insert_connection.assert_not_called()
+    refresh_caches.assert_not_called()
+    trigger_ingest.assert_not_called()
+
+
+@pytest.mark.parametrize("editing", [False, True])
+def test_odbc_login_precedes_the_write_lock(editing: bool) -> None:
+    events: list[str] = []
+
+    @contextmanager
+    def lock(name: str) -> Iterator[None]:
+        events.append("lock")
+        yield
+
+    connection = _odbc_connection()
+    with (
+        patch.object(service, "try_hold_scope", lock),
+        patch.object(service, "_stored_connection", return_value=connection),
+        patch.object(service, "_database_already_connected", return_value=False),
+        patch.object(
+            service,
+            "_check_odbc_connects",
+            side_effect=lambda _: events.append("login"),
+        ),
+        patch.object(service, "is_vault_configured", return_value=False),
+        patch.object(
+            service, "insert_connection", side_effect=lambda **_: events.append("write")
+        ),
+        patch.object(service, "_refresh_connection_caches"),
+        patch.object(service, "trigger_ingest"),
+    ):
+        if editing:
+            service.update_connection(
+                database_name=str(connection["database"]), connection=connection
+            )
+        else:
+            service.create_connection(connection=connection)
+    assert events == ["login", "lock", "write"]
