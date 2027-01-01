@@ -888,6 +888,77 @@ def test_path_can_enter_and_leave_an_intermediate_fk_table(world) -> None:
     ]
 
 
+def test_explicit_retrieve_resolves_both_qualifiers(world: World, monkeypatch) -> None:
+    world.database("other")
+    world.table("Orders", database="other")
+    target = world.table("Orders")
+    world.column("Orders", "order_id")
+    archive = _add(
+        s.catalog_schema, database_id=world.databases["shopdb"], name="archive"
+    )
+    _add(s.catalog_table, schema_id=archive, name="Orders")
+    ctx = ToolContext(connectors=[], database_name=f"{world.prefix}-shopdb")
+    monkeypatch.setattr(react_catalog, "_meaning_hits", lambda *_: [])
+    monkeypatch.setattr(react_catalog, "_uncovered_physical_hits", lambda *_: [])
+    for miss in ('"public"."orders"', '"absent"."Orders"'):
+        assert react_catalog.retrieve(ctx, miss).startswith("No matches")
+        assert not ctx.shown_tables
+    for query in ("public.Orders", '"public"."Orders"'):
+        assert "TABLE public.Orders" in react_catalog.retrieve(ctx, query)
+        assert set(ctx.seen_tables) == {target}
+        assert not ctx.was_shown(None, "Orders", ["archive", "public"])
+        assert not ctx.was_shown("archive", "Orders")
+
+    # The same spelling can denote a physical table.column in this database.
+    world.table("public")
+    world.column("public", "Orders")
+    fresh = ToolContext(connectors=[], database_name=ctx.database_name)
+    assert "Ambiguous" in react_catalog.retrieve(fresh, "public.Orders")
+    assert not fresh.shown_tables
+
+
+def test_dotted_semantic_term_still_opens_its_catalog_view(world, monkeypatch):
+    view = _add(
+        s.catalog_table,
+        schema_id=world.schemas["shopdb"],
+        name="status_view",
+        table_type="VIEW",
+    )
+    _add(s.catalog_column, table_id=view, name="status", ordinal_position=1)
+    term = world.term("dispatch.window")
+    _link(s.table__term, table_id=view, term_id=term)
+    monkeypatch.setattr(react_catalog, "_meaning_hits", lambda *_: [])
+    monkeypatch.setattr(react_catalog, "_uncovered_physical_hits", lambda *_: [])
+    ctx = ToolContext(connectors=[], database_name=f"{world.prefix}-shopdb")
+    assert "TABLE public.status_view" in react_catalog.retrieve(ctx, "dispatch.window")
+
+    # A bare-name decoy may not win, even when a vector ranks it first.
+    decoy = world.table("window")
+    world.column("window", "id")
+    monkeypatch.setattr(
+        react_catalog,
+        "_uncovered_physical_hits",
+        lambda *_: [{"label": "Table", "id": decoy}],
+    )
+    fresh = ToolContext(connectors=[], database_name=ctx.database_name)
+    assert "TABLE public.status_view" in react_catalog.retrieve(
+        fresh, "dispatch.window"
+    )
+    assert not fresh.was_shown("public", "window")
+    assert react_catalog.retrieve(fresh, '"absent"."window"').startswith("No matches")
+
+    # An exact catalog VIEW is not promoted to a physical table lookup;
+    # preserve the view's existing route through a semantic hit.
+    fresh = ToolContext(connectors=[], database_name=ctx.database_name)
+    monkeypatch.setattr(react_catalog, "_uncovered_physical_hits", lambda *_: [])
+    monkeypatch.setattr(
+        react_catalog, "_meaning_hits", lambda *_: [{"label": "Term", "id": term}]
+    )
+    assert "TABLE public.status_view" in react_catalog.retrieve(
+        fresh, "public.status_view"
+    )
+
+
 def test_react_join_uses_the_selected_schema_for_same_named_tables(
     world: World,
 ) -> None:
