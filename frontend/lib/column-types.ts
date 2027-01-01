@@ -20,7 +20,6 @@ const TEXT_TYPES: ReadonlySet<string> = new Set([
 	'nchar',
 	'nvarchar',
 	'nvarchar2',
-	'varying',
 	'text',
 	'ntext',
 	'tinytext',
@@ -42,7 +41,8 @@ const TEXT_TYPES: ReadonlySet<string> = new Set([
 /**
  * Type names tokenize on word boundaries rather than by substring search: every
  * candidate token is matched whole, so `interval` does not read as `int` and a
- * two-word name like `character varying` still resolves.
+ * two-word name like `character varying` still resolves (on `character`; a bare
+ * `varying` would also admit Postgres's `bit varying`).
  */
 const TYPE_TOKEN = /[a-z][a-z0-9_]*/g;
 

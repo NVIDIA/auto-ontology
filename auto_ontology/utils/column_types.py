@@ -28,7 +28,6 @@ _STRING_TYPES = frozenset(
         "nchar",
         "nvarchar",
         "nvarchar2",
-        "varying",
         "text",
         "ntext",
         "tinytext",
@@ -53,7 +52,8 @@ _TEXT_TYPES = _STRING_TYPES | {
 
 # Type names tokenize on word boundaries rather than by substring search: every
 # candidate token is matched whole, so `interval` does not read as `int` and a
-# two-word name like `character varying` still resolves.
+# two-word name like `character varying` still resolves (on `character`; a bare
+# `varying` would also admit Postgres's `bit varying`).
 _TYPE_TOKEN = re.compile(r"[a-z][a-z0-9_]*")
 
 
