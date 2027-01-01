@@ -13,12 +13,14 @@ from unittest.mock import MagicMock
 import pandas as pd
 import pytest
 
-from auto_ontology.semantic import embed as sem_embed
+from auto_ontology.semantic import embed
 from auto_ontology.semantic.embed import (
     SemanticEmbedder,
     _build_rows,
     _format_sample_values,
+    _Notes,
 )
+from auto_ontology.semantic.supplement_notes import NOTES_HEADER
 
 
 def test_format_sample_values_handles_legacy_json_string_and_native_list() -> None:
@@ -98,7 +100,8 @@ def test_embed_term_rows_stamps_embed_model(
             ]
         )
 
-    monkeypatch.setattr(sem_embed, "batch_embed", fake_batch_embed)
+    monkeypatch.setattr(embed, "_fetch_notes", lambda terms, attrs: _Notes())
+    monkeypatch.setattr(embed, "batch_embed", fake_batch_embed)
     embedder = SemanticEmbedder(
         database_name="shop",
         embed_params=SimpleNamespace(model_name="embed-v2"),
@@ -154,9 +157,10 @@ def test_embed_all_semantic_nodes_stamps_embed_model(
             ]
         )
 
-    monkeypatch.setattr(sem_embed, "batch_embed", fake_batch_embed)
+    monkeypatch.setattr(embed, "_fetch_notes", lambda terms, attrs: _Notes())
+    monkeypatch.setattr(embed, "batch_embed", fake_batch_embed)
     monkeypatch.setattr(
-        sem_embed,
+        embed,
         "write_embedded_rows",
         lambda vdb, rows: written_rows.extend(rows) or len(rows),
     )
@@ -166,7 +170,7 @@ def test_embed_all_semantic_nodes_stamps_embed_model(
         vdb=MagicMock(),
     )
 
-    count = sem_embed.embed_all_semantic_nodes(embedder)
+    count = embed.embed_all_semantic_nodes(embedder)
 
     assert count == 2
     assert seen_models == ["embed-v2", "embed-v2"]
@@ -225,3 +229,70 @@ def test_build_column_attribute_semantic_rows_matches_build_rows() -> None:
     assert actual[0]["metadata"]["data_type"] == "jsonb"
     assert "(Purchase, Buy), family ORD_" in actual[0]["text"]
     assert "Sample values:" not in actual[0]["text"]
+
+
+def test_supplement_notes_are_embedded_after_the_descriptions() -> None:
+    notes = _Notes(
+        by_term={"t1": [{"column_name": None, "text": "One row per order."}]},
+        by_column={("tab1", "total"): [{"column_name": "Total", "text": "In USD."}]},
+    )
+    term_row, attr_row, other_row = _build_rows(
+        "shop",
+        {"id": "t1", "name": "Order", "description": "A purchase."},
+        [
+            {
+                "id": "a1",
+                "name": "Total",
+                "term_name": "Order",
+                "source_column": "Total",
+                "table_id": "tab1",
+                "column_description": "Order total",
+            },
+            {
+                "id": "a2",
+                "name": "Tax",
+                "term_name": "Order",
+                "source_column": "tax",
+                "table_id": "tab1",
+            },
+        ],
+        notes,
+    )
+
+    assert term_row["text"] == (
+        f"Term: Order. A purchase.\n{NOTES_HEADER}\n- One row per order."
+    )
+    assert attr_row["text"] == (
+        f"ColumnAttribute: Total of Term Order. Order total\n{NOTES_HEADER}\n"
+        "- Total: In USD."
+    )
+    assert NOTES_HEADER not in other_row["text"]
+
+
+def test_the_notes_are_read_once_for_all_terms_and_attributes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    by_tables = MagicMock(
+        return_value={
+            "tab1": [
+                {"column_id": None, "column_name": None, "text": "Table note."},
+                {"column_id": "c1", "column_name": "Total", "text": "In USD."},
+            ]
+        }
+    )
+    by_terms = MagicMock(return_value={})
+    monkeypatch.setattr(embed, "fetch_notes_for_tables", by_tables)
+    monkeypatch.setattr(embed, "fetch_notes_for_terms", by_terms)
+
+    notes = embed._fetch_notes(
+        [{"id": "t1", "name": "Order"}, {"id": "t2", "name": ""}],
+        [{"table_id": "tab1"}, {"table_id": "tab1"}, {}],
+    )
+
+    by_tables.assert_called_once_with({"tab1"})
+    assert list(by_terms.call_args.args[0]) == ["t1"]
+    assert notes.by_column == {
+        ("tab1", "total"): [
+            {"column_id": "c1", "column_name": "Total", "text": "In USD."}
+        ]
+    }

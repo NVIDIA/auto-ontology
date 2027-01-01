@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import logging
 from collections import Counter
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
 from typing import Any
 
 from sqlalchemy import (
@@ -1319,16 +1319,12 @@ def _resolve_entities_batch(
             .values(imported_id=imported_id)
         )
 
-    if to_create:
+    new_rows = [
+        {**props, "imported_id": imported_id} for imported_id, props in to_create
+    ]
+    for chunk in _insert_chunks(new_rows):
         rows = store().query_write(
-            insert(table)
-            .values(
-                [
-                    {**props, "imported_id": imported_id}
-                    for imported_id, props in to_create
-                ]
-            )
-            .returning(table.c.id, table.c.imported_id)
+            insert(table).values(chunk).returning(table.c.id, table.c.imported_id)
         )
         for row in rows:
             result[row["imported_id"]] = (row["id"], True)
@@ -1338,9 +1334,29 @@ def _resolve_entities_batch(
 
 def _link(table, rows: list[dict[str, Any]]) -> None:
     """Idempotent link-table insert; ``[]`` is a no-op, not an empty INSERT."""
+    for chunk in _insert_chunks(rows):
+        store().query_write(insert(table).values(chunk).on_conflict_do_nothing())
+
+
+#: psycopg / libpq reject a statement with more than 65535 bind parameters.
+_MAX_BIND_PARAMETERS = 65_535
+
+
+def _insert_chunks(
+    rows: list[dict[str, Any]],
+) -> Iterator[list[dict[str, Any]]]:
+    """*rows* in slices whose multi-row ``INSERT`` stays under the parameter cap.
+
+    A multi-row ``INSERT ... VALUES`` binds one parameter per row per column,
+    so a wide table (thousands of columns, as a spreadsheet sheet can have)
+    would otherwise exceed the cap in a single statement. ``[]`` yields nothing.
+    """
     if not rows:
         return
-    store().query_write(insert(table).values(rows).on_conflict_do_nothing())
+    width = max(len(row) for row in rows)
+    size = max(1, _MAX_BIND_PARAMETERS // max(1, width))
+    for start in range(0, len(rows), size):
+        yield rows[start : start + size]
 
 
 def _payload_identity(table):
@@ -3001,6 +3017,38 @@ def _import_terms(
             )
 
 
+def _reject_shared_attributes(attribute_ids: set[str]) -> None:
+    """Refuse an import that leaves an attribute on more than one column.
+
+    Compilation builds each ColumnAttribute for one column, and semantic FKs
+    join through whichever column holds their attribute: a second one would
+    be joined although no check ever compared it. Raised inside the import
+    transaction, so nothing of the document is kept.
+    """
+    if not attribute_ids:
+        return
+    link = s.column__has_attribute
+    shared = store().query_read(
+        select(s.column_attribute.c.name, func.count().label("columns"))
+        .select_from(
+            link.join(
+                s.column_attribute, s.column_attribute.c.id == link.c.attribute_id
+            )
+        )
+        .where(link.c.attribute_id.in_(sorted(attribute_ids)))
+        .group_by(s.column_attribute.c.id, s.column_attribute.c.name)
+        .having(func.count() > 1)
+        .order_by(s.column_attribute.c.name)
+    )
+    if shared:
+        raise ModelImportValidationError(
+            "A column attribute belongs to exactly one column, but this import "
+            "would give several to: "
+            + ", ".join(f"{row['name']!r} ({row['columns']})" for row in shared)
+            + ". Give each column its own attribute."
+        )
+
+
 def _import_column_attributes(
     document: AutoOntologyModelDocument,
     id_map: dict[str, str],
@@ -3016,9 +3064,8 @@ def _import_column_attributes(
 ) -> None:
     attr_items: list[tuple[str, dict[str, Any]]] = []
     context: dict[str, dict[str, Any]] = {}
-    # An attribute shared by several columns is exported once per column, so
-    # one attribute id can carry several declarations. Every one of them is a
-    # link to keep; the last alone would drop the others.
+    # A document may repeat an attribute's declaration, but every one must name
+    # the same column: _reject_shared_attributes refuses a second.
     declared_columns: dict[str, list[str]] = {}
     declared_sources: dict[str, set[tuple[str, str]]] = {}
 
@@ -3142,6 +3189,7 @@ def _import_column_attributes(
             )
 
     _link(s.column__has_attribute, has_attribute_rows)
+    _reject_shared_attributes({row["attribute_id"] for row in has_attribute_rows})
     _link(s.column_attribute__term, property_of_rows)
     # A refresh would not reach a relinked attribute: its catalog is unchanged.
     mark_column_reviews_of_attributes(changed)

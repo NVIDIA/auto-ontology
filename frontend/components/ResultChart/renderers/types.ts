@@ -15,9 +15,20 @@ export type Mark =
 			height: number;
 			color: string;
 			tip: string;
+			/** Index of the series this mark belongs to, for hover focus. */
+			series?: number;
 	  }
-	| { kind: 'path'; d: string; variant: 'line' | 'area'; color: string }
-	| { kind: 'dot'; cx: number; cy: number; color: string; tip: string }
+	| {
+			kind: 'path';
+			d: string;
+			variant: 'line' | 'area';
+			color: string;
+			series?: number;
+			/** For one series that crosses zero: where zero and the plot edges are, so the part above
+			 * zero is drawn in the gain color and the part below it in the loss color. */
+			split?: { zeroY: number; top: number; bottom: number };
+	  }
+	| { kind: 'dot'; cx: number; cy: number; color: string; tip: string; series?: number }
 	| {
 			kind: 'text';
 			x: number;
@@ -25,6 +36,8 @@ export type Mark =
 			text: string;
 			anchor: 'start' | 'middle' | 'end';
 			variant: 'tick' | 'cat' | 'value' | 'unit';
+			/** Degrees to rotate about (x, y); negative tilts the text up to the right. */
+			rotate?: number;
 	  };
 
 /** Everything a renderer needs; domain and colors are resolved once by the shell. */

@@ -28,8 +28,10 @@ submission check, or the citation format.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections import Counter
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from typing import Any
 
 
 @dataclass(frozen=True)
@@ -106,6 +108,92 @@ class Citations:
     noted: tuple[str, ...] = ()
 
 
+# Keep in sync with the standalone MCP chat parser. Unknown sources are
+# allowed, so this bounds each opaque locator, not what its source ID means.
+_MAX_CITATION_CHARS = 512
+
+
+def _is_locator(item: object) -> bool:
+    if (
+        type(item) is not str
+        or len(item) > _MAX_CITATION_CHARS
+        or not item.isprintable()
+    ):
+        return False
+    if item.lower() == "note":
+        return True
+    # Like _cited_reference, split at the last #; IDs may contain spaces and #.
+    source, _, turn = item.rpartition("#")
+    return bool(source.strip()) and turn.isdecimal()
+
+
+def _locators(raw: Any) -> list[str]:
+    if not isinstance(raw, (list, tuple)):
+        return []
+    # The episode resolves a stripped locator. Normalize every bucket alike.
+    return [
+        item.strip() for item in raw if type(item) is str and _is_locator(item.strip())
+    ]
+
+
+def serialize_citations(
+    raw: Citations | Mapping[str, Any] | None,
+) -> dict[str, list[str]] | None:
+    """Convert checked citations into a sanitized JSON-ready receipt, or ``None``.
+
+    Keep only conversation locators in the five reference buckets (``cited``,
+    ``read``, ``noted``, ``unread``, ``unseen``). Fail closed toward lower-trust
+    buckets (``unseen`` > ``unread`` > ``noted`` > ``read``) and place any
+    unclassified entry from ``cited`` into ``unseen``, so a model-supplied or
+    unseen locator is never promoted to evidence.
+    """
+    if raw is None:
+        return None
+    if isinstance(raw, Citations):
+        mapping: Mapping[str, Any] = {
+            "cited": raw.cited,
+            "read": raw.read,
+            "noted": raw.noted,
+            "unread": raw.unread,
+            "unseen": raw.unseen,
+        }
+    elif isinstance(raw, Mapping):
+        mapping = raw
+    else:
+        return None
+
+    cited = _locators(mapping.get("cited"))
+    if not cited:
+        return None
+
+    remaining = Counter(cited)
+
+    def _take(key: str) -> list[str]:
+        kept: list[str] = []
+        for item in _locators(mapping.get(key)):
+            if remaining[item] > 0:
+                kept.append(item)
+                remaining[item] -= 1
+        return kept
+
+    unseen = _take("unseen")
+    unread = _take("unread")
+    noted = _take("noted")
+    read = _take("read")
+    for item in cited:
+        if remaining[item] > 0:
+            unseen.append(item)
+            remaining[item] -= 1
+
+    return {
+        "cited": cited,
+        "read": read,
+        "noted": noted,
+        "unread": unread,
+        "unseen": unseen,
+    }
+
+
 #: Reads one reference, within *scope* and *owner*, or returns ``None``.
 #:
 #: *scope* and *owner* are the caller's authorization, not hints: a reader is
@@ -114,7 +202,9 @@ class Citations:
 #: database whose memory the episode is answering from, or ``None`` when it
 #: answers from every one, and *owner* is the user it answers for: a reader of
 #: a source with owners returns only theirs, and nothing for ``None``.
-Reader = Callable[["Reference", "str | None", "str | None"], "Excerpt | None"]
+Reader = Callable[
+    ["Reference", "str | tuple[str, ...] | None", "str | None"], "Excerpt | None"
+]
 
 #: Reader per source kind, which each source registers as it is imported.
 #:
@@ -127,7 +217,7 @@ READERS: dict[str, Reader] = {}
 
 
 def resolve(
-    reference: Reference, scope: str | None, owner: str | None
+    reference: Reference, scope: str | tuple[str, ...] | None, owner: str | None
 ) -> Excerpt | None:
     """The evidence *reference* names, or ``None`` when it cannot be read.
 

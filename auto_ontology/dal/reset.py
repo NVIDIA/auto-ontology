@@ -39,10 +39,12 @@ from auto_ontology.dal.sql_attribute_reviews import (
     flag_untracked_of_sources,
     mark_reviews_of_deleted_sources,
 )
+from auto_ontology.dal.supplements import clear_supplement_digests
 from auto_ontology.vdb import (
     get_conversation_semantic_vdb,
     get_conversation_vdb,
     get_data_vdb,
+    get_document_vdb,
     get_one_hop_path_vdb,
     get_semantic_vdb,
 )
@@ -223,7 +225,9 @@ def delete_semantic_layer(database_name: str | None = None) -> int:
     """Delete semantic rows and their pgvector embeddings. Catalog rows survive.
 
     Custom analyses, SQL and predictive alike, are part of what goes: they are
-    user-authored, so nothing recompiles them afterwards.
+    user-authored, so nothing recompiles them afterwards. The Supplements'
+    digests of the database are forgotten, so the next compile writes again
+    what they wrote.
 
     Returns the number of **pgvector rows** deleted, not database rows — the
     caller reports it as "embeddings removed". The row count is logged.
@@ -239,6 +243,7 @@ def _delete_semantic_rows(database_name: str | None) -> int:
         deleted = _delete_all_semantic()
     else:
         deleted = _delete_scoped_semantic(database_name)
+    clear_supplement_digests(database_name)
     logger.info(
         "delete_semantic_layer: removed %d semantic rows for database %s",
         deleted,
@@ -386,10 +391,10 @@ def _delete_data_vectors(database_name: str | None) -> int:
     """The non-transactional half — see :func:`_delete_semantic_vectors`.
 
     Covers every data-tier collection: the catalog's, the conversation turns',
-    and the conversation graph's nodes and paths. Their rows are swept by the
-    cascade off ``catalog_database``, but vectors are not foreign keys and
-    nothing removes them implicitly -- a collection left out here would keep
-    answering searches for rows that are gone.
+    the conversation graph's nodes and paths, and the document chunks'. Their
+    rows are swept by the cascade off ``catalog_database``, but vectors are not
+    foreign keys and nothing removes them implicitly -- a collection left out
+    here would keep answering searches for rows that are gone.
     """
     data_deleted = 0
     for vdb in (
@@ -397,6 +402,7 @@ def _delete_data_vectors(database_name: str | None) -> int:
         get_conversation_vdb(),
         get_conversation_semantic_vdb(),
         get_one_hop_path_vdb(),
+        get_document_vdb(),
     ):
         if database_name is None:
             data_deleted += vdb.delete_all()

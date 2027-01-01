@@ -33,6 +33,7 @@ import {
 	type ComposerRelatedTermsSection,
 	type ComposerDataTableSection,
 	type ComposerCertification,
+	type TextCardItem,
 } from '@/types/composer-section';
 import { CertificationStatus } from '@/enums/certification';
 import { fieldStatus } from '@/lib/certification';
@@ -987,6 +988,80 @@ const ZonesSection = ({ section }: { section: ComposerZonesSection }) => {
 	);
 };
 
+const TextCardItemRow = ({ item }: { item: TextCardItem }) => {
+	const [confirming, setConfirming] = useState(false);
+	const [removing, setRemoving] = useState(false);
+	const [error, setError] = useState<string | null>(null);
+	const { onRemove } = item;
+
+	const remove = async () => {
+		if (onRemove == null) return;
+		setRemoving(true);
+		const message = await onRemove();
+		setRemoving(false);
+		setConfirming(false);
+		setError(message);
+	};
+
+	return (
+		<li className="group flex flex-col gap-0.5">
+			<div className="flex items-center justify-between gap-2">
+				<span className="text-xs font-semibold text-secondary">{item.label}</span>
+				{onRemove != null && !confirming ? (
+					<button
+						type="button"
+						aria-label={`Remove note from ${item.label}`}
+						title="Remove note from this page"
+						onClick={() => setConfirming(true)}
+						className="inline-flex h-6 w-6 items-center justify-center rounded text-secondary opacity-0 transition-opacity hover:bg-action-light-hover hover:text-error-text focus:opacity-100 group-hover:opacity-100"
+					>
+						<Icon name={IconName.Trash} className="h-4 w-4" />
+					</button>
+				) : null}
+			</div>
+			{item.href != null ? (
+				<Link href={item.href} className="text-action-text hover:underline">
+					{item.text}
+				</Link>
+			) : (
+				<p className="whitespace-pre-line text-body">{item.text}</p>
+			)}
+			{confirming ? (
+				<div className="mt-1 flex items-center gap-2">
+					<span className="text-xs text-secondary">Remove this note from this page?</span>
+					<Button
+						theme={ButtonTheme.DangerSubtle}
+						size={Size.SMALL}
+						type="button"
+						disabled={removing}
+						onClick={() => void remove()}
+					>
+						{removing ? 'Removing…' : 'Remove'}
+					</Button>
+					<Button
+						theme={ButtonTheme.SecondaryClear}
+						size={Size.SMALL}
+						type="button"
+						disabled={removing}
+						onClick={() => setConfirming(false)}
+					>
+						Cancel
+					</Button>
+				</div>
+			) : null}
+			{error != null ? <p className="text-xs text-error-text">{error}</p> : null}
+		</li>
+	);
+};
+
+const TextCardItems = ({ items, className }: { items: TextCardItem[]; className?: string }) => (
+	<ul className={`flex flex-col gap-3 text-sm ${className ?? ''}`}>
+		{items.map((item, index) => (
+			<TextCardItemRow key={item.id ?? index} item={item} />
+		))}
+	</ul>
+);
+
 function renderComposerSection(
 	section: ComposerSection,
 	onTermClick?: (termId: string) => void,
@@ -1012,7 +1087,9 @@ function renderComposerSection(
 							title={section.title}
 							icon={IconName.Description}
 						>
-							{section.body.trim() === '' ? (
+							{section.items ? (
+								<TextCardItems items={section.items} className="p-3" />
+							) : section.body.trim() === '' ? (
 								// "AO-IL Placeholder / Empty State": the description's own illustration over a line of text.
 								<div className="flex flex-col items-center gap-0.5 px-3 py-4 text-sm text-secondary">
 									{/* Plain <img>s: static, fixed-size design illustrations. */}
@@ -1080,7 +1157,11 @@ function renderComposerSection(
 							/>
 						) : null}
 					</div>
-					<Text as="p" text={section.body} lines={3} variant={TextVariant.Body} />
+					{section.items ? (
+						<TextCardItems items={section.items} />
+					) : (
+						<Text as="p" text={section.body} lines={3} variant={TextVariant.Body} />
+					)}
 				</div>
 			);
 		case ComposerSectionKind.TAG_LIST:

@@ -13,13 +13,19 @@ from types import TracebackType
 
 from auto_ontology.dal.datasources import (
     fetch_all_tables_without_term,
+    fetch_table_column_names,
     fetch_table_context,
+    fetch_table_keys,
 )
 from auto_ontology.infra.feature_flags import (
     is_flag_enabled,
 )
 from auto_ontology.semantic.cancellation import is_cancelled
 from auto_ontology.semantic.domain import DomainSummary, load_domain_summary
+from auto_ontology.semantic.fk_suggester import (
+    build_column_table_index,
+    build_key_table_index,
+)
 from auto_ontology.semantic.embed import SemanticEmbedder
 from auto_ontology.semantic.models import ProcessTableResult
 from auto_ontology.semantic.visit_enter import process_table, reset_sampling_breaker
@@ -39,6 +45,16 @@ def _summarize_table_names(table_names: list[str]) -> str:
     names = sorted(table_names)
     shown = ", ".join(names[:_FAILED_TABLE_LOG_LIMIT])
     omitted = len(names) - _FAILED_TABLE_LOG_LIMIT
+    return f"{shown}, and {omitted} more" if omitted > 0 else shown
+
+
+_UNLABELLED_COLUMN_LOG_LIMIT = 10
+
+
+def _summarize_column_names(columns: list[str]) -> str:
+    """A table's unlabelled columns for the log, bounded like the table names."""
+    shown = ", ".join(columns[:_UNLABELLED_COLUMN_LOG_LIMIT])
+    omitted = len(columns) - _UNLABELLED_COLUMN_LOG_LIMIT
     return f"{shown}, and {omitted} more" if omitted > 0 else shown
 
 
@@ -197,6 +213,13 @@ def compile_semantic_layer(
         fetch_all_tables_without_term(database_name),
         key=lambda table: _table_commit_key(database_name, table),
     )
+    # Every table's key, read once: FK detection nominates columns named after
+    # another table, and on a recompile most of those tables already have Terms.
+    key_tables = build_key_table_index(fetch_table_keys(database_name))
+    # And every table's column names, for text columns named like another
+    # table's (sessions_v.ZoneName and zone_v.ZoneName).
+    column_tables = build_column_table_index(fetch_table_column_names(database_name))
+    same_name_keys: dict[tuple[str, str, str], bool | None] = {}
     commit_queue = _OrderedCommitQueue()
     # Read once per run, not once per table: the flag lives in Postgres and
     # tables are processed in parallel, so a per-table read would be hundreds
@@ -299,6 +322,9 @@ def compile_semantic_layer(
                 detect_date_formats=is_detect_date_formats,
                 sample_values_from_descriptions=is_sample_values_from_descriptions,
                 commit_slot=commit_slot,
+                key_tables=key_tables,
+                column_tables=column_tables,
+                same_name_keys=same_name_keys,
             )
         except Exception:
             logger.exception("Unexpected error processing table %s", table_name)
@@ -309,6 +335,7 @@ def compile_semantic_layer(
     count = 0
     failed_tables: dict[str, str] = {}
     sql_attr_failures: dict[str, list[str]] = {}
+    unlabelled: dict[str, list[str]] = {}
 
     if embedder is not None:
         embedder.vdb.create_index()
@@ -334,6 +361,10 @@ def compile_semantic_layer(
                 if result.sql_attr_failed_terms:
                     qualified = _qualified_name(futures[future])
                     sql_attr_failures[qualified] = result.sql_attr_failed_terms
+                if result.unlabelled_columns:
+                    unlabelled[_qualified_name(futures[future])] = (
+                        result.unlabelled_columns
+                    )
 
     if sql_attr_failures:
         logger.error(
@@ -343,6 +374,19 @@ def compile_semantic_layer(
             "; ".join(
                 f"{table} ({', '.join(terms)})"
                 for table, terms in sorted(sql_attr_failures.items())
+            ),
+        )
+
+    if unlabelled:
+        logger.warning(
+            "Term labelling left %d column(s) of %d table(s) under their column "
+            "names: %s. These tables already have Terms, so recompiling will not "
+            "retry them.",
+            sum(len(columns) for columns in unlabelled.values()),
+            len(unlabelled),
+            "; ".join(
+                f"{table} ({_summarize_column_names(columns)})"
+                for table, columns in sorted(unlabelled.items())
             ),
         )
 

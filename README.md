@@ -331,6 +331,7 @@ Auto Ontology supports these data sources:
 - ClickHouse
 - Trino
 - Google BigQuery
+- Amazon Athena
 - Apache Kyuubi
 - HeavyDB
 - Microsoft Fabric (Warehouse or Lakehouse SQL endpoint; optional install)
@@ -341,9 +342,45 @@ Add connections under **Settings → Connections**, or list them in
 `CONNECTION_STRINGS`. See [docs/connections.md](./docs/connections.md) for
 URL schemes, scoping, and credential storage.
 
+### Documents and conversations
+
+Admins upload files under **Settings → File Management** or with
+`POST /api/documents`. Auto Ontology accepts docx, pptx, pdf, html, txt, md, and
+json. A file that holds a chat transcript as JSON becomes a conversation; any
+other file becomes a document. Documents are searchable with
+`GET /api/documents/search`, and each result names its page, slide, section, or
+JSON path. The chat agent does not answer from documents yet.
+
+Check a chat export before you upload it, because documents are shared:
+
+- **Refused:** a ChatGPT, Claude, or ShareGPT export or a Gemini API chat saved as
+  JSON, or a transcript with a broken message.
+- **Becomes a shared document:** a chat in another format, one saved as plain text,
+  or one with no known role name. The known names are user, human, customer,
+  assistant, ai, bot, model, and agent.
+
+Who can use each source:
+
+| Source                             | Who can use it                                                                                     |
+| ---------------------------------- | -------------------------------------------------------------------------------------------------- |
+| Data (connected databases)         | Everyone who uses chat. With per-user Databricks sign-in, each user sees what their account allows |
+| Slack channels                     | Only members of the channel who use the app                                                        |
+| Conversations (uploads, app chats) | Only the person who uploaded the transcript or had the chat                                        |
+| Documents                          | Admins, through search. Planned for everyone once chat answers from documents                      |
+
+Documents are shared, not private to the uploader, and their text is not checked
+for personal data. Upload only what every user may read.
+
+Conversation memory is off by default. Turn on **Conversation Memory** under
+**Settings → Configurations** to let chat use uploaded transcripts, **Learn from
+App Chats** to add app chats, and **Learn from Slack Channels** to add
+[Slack](./docs/slack/README.md). See
+[Uploaded files](./docs/architecture.md#uploaded-files) for how files are
+processed.
+
 ### Models
 
-Auto Ontology uses four model roles. With an `nvapi-` key, each defaults to an
+Auto Ontology uses five model roles. With an `nvapi-` key, each defaults to an
 NVIDIA NIM on [build.nvidia.com](https://build.nvidia.com):
 
 | Role            | Default model                           | What it does                                                                                                             |
@@ -352,15 +389,16 @@ NVIDIA NIM on [build.nvidia.com](https://build.nvidia.com):
 | `NON_REASONING` | `nvidia/nemotron-3.5-lightning-30b-a3b` | Rewrites follow-up questions, plans charts, writes PQL for predictions, and runs the quick steps of interactive analysis |
 | `EMBED`         | `nvidia/nemotron-3.5-embed-1b`          | Indexes tables, columns, terms, and SQL attributes in pgvector, and matches each question to them                        |
 | `RERANK`        | `nvidia/nemotron-3.5-rerank-8b`         | Picks the term that owns each bridge-table SQL attribute during compilation; not used to answer questions                |
+| `PARSE`         | `nvidia/nemotron-3.5-parse`             | Reads the pages of uploaded pdf files and the pictures inside docx and pptx files                                        |
 
 To use self-hosted NIM or any OpenAI-compatible endpoint, set
 `<ROLE>_ENDPOINT`, `<ROLE>_API_KEY`, and `<ROLE>_MODEL`. Any field you leave
 unset falls back to `DEFAULT_MODELS_<FIELD>`, so the simplest setup fills in
 `DEFAULT_MODELS_*` and overrides only what differs; `*_API_KEY` also falls back
-to the legacy `NVIDIA_API_KEY`. Use models
-that support structured output, and keep the embedding model the same for
-ingestion and queries. [`.env.example`](./.env.example) documents every
-variable.
+to the legacy `NVIDIA_API_KEY`. `PARSE` shares only the key; see
+[Page reader](./docs/architecture.md#page-reader). Use models that support
+structured output, and keep the embedding model the same for ingestion and
+queries. [`.env.example`](./.env.example) documents every variable.
 
 ### Predictions
 
@@ -401,9 +439,13 @@ Microsoft's sample sales database. You need Docker with Compose v2,
    PGADMIN_PASSWORD=<a new password>
    ```
 
-   Compose publishes every service on the host: the web app (3000), backend
-   (3001), ingestion service (3002), pgAdmin (5050), and Postgres. Run it on a
-   trusted machine, and replace each default password before you start it.
+   `.env.example` ships no passwords or `AUTH_SECRET`, so set all of the above
+   before you start. Compose publishes the web app (3000) on every network
+   interface; the backend (3001), ingestion service (3002), pgAdmin (5050), and
+   Postgres are bound to `127.0.0.1`. On Linux, use Docker Engine 28.0 or later:
+   older versions can let machines on the same network segment reach those
+   ports.
+
    `.env.example` also sets an API key per model role: replace each
    `nvapi-your-api-key-here` with your key, or delete those lines so they fall
    back to `DEFAULT_MODELS_API_KEY`.

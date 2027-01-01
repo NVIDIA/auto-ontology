@@ -7,9 +7,12 @@
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
+from collections import defaultdict
+from dataclasses import dataclass, field
 from typing import Any
 
+from auto_ontology.dal.supplements import fetch_notes_for_tables, fetch_notes_for_terms
+from auto_ontology.semantic.supplement_notes import with_notes
 from auto_ontology.utils.embedding import EmbedParams, batch_embed, stamp_embed_model
 from auto_ontology.utils.model_config import resolve
 from auto_ontology.utils.sample_values import stringify_sample_values
@@ -73,7 +76,7 @@ class SemanticEmbedder:
         attrs: list[dict[str, Any]],
     ) -> list[dict[str, Any]]:
         """The rows :meth:`embed_term` would write, embedded but not written."""
-        rows = _build_rows(self.database_name, term, attrs)
+        rows = _build_rows(self.database_name, term, attrs, _fetch_notes([term], attrs))
         if not rows:
             return []
 
@@ -152,6 +155,7 @@ def embed_all_semantic_nodes(
         if term_name:
             attrs_by_term[term_name].append(attr)
 
+    notes = _fetch_notes(terms, attrs)
     all_rows: list[dict] = []
     for term in terms:
         term_name = term.get("name") or ""
@@ -168,6 +172,7 @@ def embed_all_semantic_nodes(
                     "schema_names": term.get("schema_names") or [],
                 },
                 attrs_by_term.get(term_name, []),
+                notes,
             )
         )
 
@@ -217,16 +222,51 @@ def _format_sample_values(raw: Any, data_type: str | None = None) -> str:
     return f" {SAMPLE_VALUES_MARKER} " + ", ".join(values) + "."
 
 
+@dataclass
+class _Notes:
+    """Supplement notes, shown after the description they are on."""
+
+    by_term: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
+    #: By ``(table_id, lowercased column name)``.
+    by_column: dict[tuple[str, str], list[dict[str, Any]]] = field(default_factory=dict)
+
+    def of_term(self, term: dict[str, Any]) -> list[dict[str, Any]]:
+        return self.by_term.get(str(term.get("id") or ""), [])
+
+    def of_attribute(self, attr: dict[str, Any]) -> list[dict[str, Any]]:
+        key = (str(attr.get("table_id") or ""), str(attr.get("source_column") or ""))
+        return self.by_column.get((key[0], key[1].lower()), [])
+
+
+def _fetch_notes(terms: list[dict[str, Any]], attrs: list[dict[str, Any]]) -> _Notes:
+    """The notes on the tables of *terms* and the columns of *attrs*, read at once."""
+    by_column: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
+    table_ids = {str(a["table_id"]) for a in attrs if a.get("table_id")}
+    for table_id, notes in fetch_notes_for_tables(table_ids).items():
+        for note in notes:
+            if note.get("column_name"):
+                by_column[(table_id, note["column_name"].lower())].append(note)
+    return _Notes(
+        fetch_notes_for_terms(t.get("id") for t in terms if t.get("name")),
+        dict(by_column),
+    )
+
+
 def _build_rows(
     database_name: str,
     term: dict[str, Any],
     attrs: list[dict[str, Any]],
+    notes: _Notes | None = None,
 ) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
+    notes = notes or _Notes()
 
     term_name = term.get("name")
     if term_name:
-        text = f"Term: {term_name}. {term.get('description') or ''}".strip()
+        text = with_notes(
+            f"Term: {term_name}. {term.get('description') or ''}".strip(),
+            notes.of_term(term),
+        )
         path = f"semantic:term:{term_name}"
         fields: dict[str, Any] = {
             "label": "Term",
@@ -268,6 +308,7 @@ def _build_rows(
             f"{a.get('column_description') or ''}"
             f"{sample_block}"
         ).strip()
+        text = with_notes(text, notes.of_attribute(a))
         path = (
             f"semantic:attr:{a['id']}"
             if a.get("id")

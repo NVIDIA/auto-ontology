@@ -17,6 +17,8 @@ from datetime import date
 from typing import TYPE_CHECKING, Any
 
 from auto_ontology.connectors.base import SQLDatabase
+from auto_ontology.conversations.store import SLACK_MEMORY
+from auto_ontology.dal.uploaded_files import UPLOADS_SCOPE
 from auto_ontology.retrieval.conversation.cutoff import RecordedCutoff
 from auto_ontology.retrieval.evidence import Citations, Reference
 
@@ -240,17 +242,32 @@ class ToolContext:
     ``memory_owner`` is the user the episode answers for. Conversation memory
     is read from their transcripts alone, and an episode answering for no one
     reads none.
+
+    ``slack_memory`` is whether learning from Slack is on, so the Slack memory
+    is read beside the chosen database. Its transcripts are still only the
+    ones ``memory_owner`` may read: of the channels they are a member of.
+
+    ``uploaded_memory`` is whether uploaded transcripts are read beside the
+    chosen database too. An upload is filed under no database a user could
+    choose, so without it a chosen database would hide every one of them.
     """
 
     connectors: list[SQLDatabase]
     database_name: str | None = None
     database_chosen: bool = True
     memory_owner: str | None = None
+    slack_memory: bool = False
+    uploaded_memory: bool = False
     calculation_answers: bool = True
     information_answers: bool = False
     information_retrieved: bool = False
     conversation_answers: bool = False
     conversation_retrieved: bool = False
+    #: Conversation searches that ran, and undated notes reads that returned
+    #: notes. A summary submitted after a notes read is sent back once when
+    #: few searches ran since.
+    conversation_searches: int = 0
+    whole_notes_reads: int = 0
     question: str = ""
     evidence: str = ""
     quoted_names_searched: bool = False
@@ -317,14 +334,26 @@ class ToolContext:
     note_within_cutoff: bool = False
 
     @property
-    def memory_scope(self) -> str | None:
+    def memory_scope(self) -> str | tuple[str, ...] | None:
         """The memory conversation tools read: the chosen database, else every one.
 
         A chosen database that came out empty reads no memory, not all of it.
+        ``uploaded_memory`` and ``slack_memory`` are read beside the chosen
+        database, or on their own beside an empty one.
         """
         if not self.database_chosen:
             return None
-        return self.database_name or ""
+        beside = [
+            memory
+            for memory, read in (
+                (UPLOADS_SCOPE, self.uploaded_memory),
+                (SLACK_MEMORY, self.slack_memory),
+            )
+            if read and memory != self.database_name
+        ]
+        if not beside:
+            return self.database_name or ""
+        return (*filter(None, [self.database_name]), *beside)
 
     def show_table(self, schema: str | None, name: str | None) -> None:
         if name:

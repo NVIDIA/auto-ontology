@@ -50,6 +50,12 @@ CONVERSATION_SEMANTIC_VDB_COLLECTION: str = "conversation_semantic"
 #: meaning.
 ONE_HOP_PATH_VDB_COLLECTION: str = "1hop_pathes"
 
+#: Uploaded documents, one vector per chunk, keyed by the chunk's id.
+#:
+#: Apart from the turns for the reason those are apart from the catalog: a long
+#: report has more chunks than a chat has turns, and would crowd them out.
+DOCUMENT_VDB_COLLECTION: str = "document"
+
 VDB_SCHEMA: str = "vdb"
 
 
@@ -115,4 +121,11 @@ def get_one_hop_path_vdb() -> PostgresVDB:
     """Build a PostgresVDB for a transcript's edges, embedded as paths."""
     return get_vdb(
         collection_name=ONE_HOP_PATH_VDB_COLLECTION,
+    )
+
+
+def get_document_vdb() -> PostgresVDB:
+    """Build a PostgresVDB for the chunks of uploaded documents."""
+    return get_vdb(
+        collection_name=DOCUMENT_VDB_COLLECTION,
     )

@@ -517,6 +517,32 @@ def test_fk_stages_wait_for_a_declared_target_that_rolled_back(
     } == expected_edges
 
 
+def test_table_keys_include_termed_tables_and_scope_to_one_database(
+    world: World,
+) -> None:
+    """Every table's key, compiled or not, and only from the database asked for."""
+    _add(s.catalog_table, schema_id=world.schema, name="ledger", pk=["entry_id"])
+    _link(
+        s.table__term,
+        table_id=world.tables["orders"],
+        term_id=world.term("Order"),
+    )
+    other_db = _add(s.catalog_database, name=f"{world.prefix}-other")
+    other_schema = _add(s.catalog_schema, database_id=other_db, name="shop")
+    _add(s.catalog_table, schema_id=other_schema, name="elsewhere", pk=["id"])
+    try:
+        rows = d.fetch_table_keys(world.prefix)
+
+        by_name = {row["name"]: row for row in rows}
+        assert set(by_name) == {"customers", "orders", "order_tag", "tags", "ledger"}
+        assert by_name["ledger"]["pk"] == ["entry_id"]
+        assert by_name["ledger"]["schema_name"] == "shop"
+    finally:
+        store().query_write(
+            s.catalog_database.delete().where(s.catalog_database.c.id == other_db)
+        )
+
+
 def test_tables_without_term_scopes_to_one_database(world) -> None:
     """Unscoped means every database, not the default one.
 
@@ -808,7 +834,11 @@ def test_table_context_fks_are_outgoing_only(world) -> None:
 
 
 def test_table_context_of_a_missing_table_is_empty_not_an_error() -> None:
-    assert d.fetch_table_context("no-such-table") == {"columns": [], "fks": []}
+    assert d.fetch_table_context("no-such-table") == {
+        "columns": [],
+        "fks": [],
+        "notes": [],
+    }
 
 
 def test_table_context_keeps_the_columns_own_description_apart(world) -> None:

@@ -49,6 +49,9 @@ import { saveSchemaTags } from '@/lib/data/schema-tags';
 import { datasources } from '@/api/datasources';
 import { useCelebrateOnSave } from '@/hooks/useCelebrateOnSave';
 import type { TagChip } from '@/types/tags';
+import type { SupplementNote } from '@/types/terms';
+import { supplementsApi } from '@/api/settings';
+import { removeSupplementNote } from '@/lib/supplement-sections';
 
 export type DataWorkspaceViewProps = Record<string, never>;
 
@@ -112,6 +115,32 @@ const focusedTagType = (focusId: string | null): TagItemType | null => {
 	if (depth === 3) return TagItemType.Table;
 	if (depth === 4) return TagItemType.Column;
 	return null;
+};
+
+/** The id of the catalog node the focus path ends at. */
+const focusedNodeId = (focusId: string | null): string | undefined =>
+	focusId
+		?.split('|')
+		.filter((segment) => segment.length > 0)
+		.at(-1);
+
+/**
+ * The Supplements' notes on the focused table or column; none for the other
+ * kinds, or when they cannot be read, which leaves the rest of the page as it is.
+ */
+const fetchFocusedSupplementNotes = async (focusId: string | null): Promise<SupplementNote[]> => {
+	const tagType = focusedTagType(focusId);
+	const nodeId = focusedNodeId(focusId);
+	if (nodeId == null) return [];
+	const on =
+		tagType === TagItemType.Table
+			? { tableId: nodeId }
+			: tagType === TagItemType.Column
+				? { columnId: nodeId }
+				: null;
+	if (on == null) return [];
+	const res = await supplementsApi.getNotes(on);
+	return res.error ? [] : res.data;
 };
 
 export function DataWorkspaceView() {
@@ -261,16 +290,21 @@ export function DataWorkspaceView() {
 		async (_dataId: string, treeFocus: string | null): Promise<SinglePageFormat> => {
 			// The picker's options are read only for the kinds that have a tags
 			// section, and beside the hydration rather than after it.
-			const [, tagOptions, ownerDirectory] = await Promise.all([
+			const [, tagOptions, ownerDirectory, supplementNotes] = await Promise.all([
 				hydrateBranchForFocus(treeFocus),
 				focusedTagType(treeFocus) == null ? [] : fetchTagOptions(queryClient),
 				fetchOwnerDirectory(queryClient),
+				fetchFocusedSupplementNotes(treeFocus),
 			]);
 			return buildTreeFocusPageFormat(
 				treeFocus,
 				databasesRef.current,
 				tagOptions,
 				ownerDirectory,
+				supplementNotes,
+				removeSupplementNote(focusedNodeId(treeFocus) ?? '', () =>
+					setTreeDataEpoch((n) => n + 1),
+				),
 			);
 		},
 		[hydrateBranchForFocus, queryClient],
