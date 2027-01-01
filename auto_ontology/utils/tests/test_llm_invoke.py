@@ -28,6 +28,7 @@ def _isolate_fallback_state(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(llm_invoke, "_NON_REASONING_IDS", set())
     monkeypatch.setattr(llm_invoke, "_NON_REASONING_STRONG_REFS", {})
     monkeypatch.setattr(llm_invoke, "_REASONING_FALLBACK_CLIENT", None)
+    monkeypatch.setattr(llm_invoke, "_NVIDIA_FORMAT_CACHE", {})
 
 
 @pytest.fixture(autouse=True)
@@ -582,11 +583,18 @@ def test_chat_nvidia_sends_guided_json_at_the_payload_top_level(
     assert "response_format" not in payloads[0]
 
 
-def test_self_hosted_chat_nvidia_can_fall_back_to_response_format(
+def test_non_hosted_chat_nvidia_sends_one_response_format_request(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """A non-hosted endpoint gets ``response_format`` straight away.
+
+    Langchain's format negotiation would first send ``guided_json`` and
+    ``nvext.guided_json``; an OpenAI-compatible endpoint that ignores both
+    answers each with a full plain-text generation that is thrown away, so
+    one structured call cost three requests.
+    """
     client, payloads = _hosted_chat_nvidia(
-        monkeypatch, ["", "", '{"name": "x"}'], base_url="http://localhost:8000/v1"
+        monkeypatch, ['{"name": "x"}'], base_url="http://localhost:8000/v1"
     )
 
     result = llm_invoke.safe_invoke_with_structured_output(
@@ -594,8 +602,91 @@ def test_self_hosted_chat_nvidia_can_fall_back_to_response_format(
     )
 
     assert result == _GuidedAnswer(name="x")
-    assert payloads[-1]["response_format"]["type"] == "json_schema"
+    assert len(payloads) == 1
+    assert payloads[0]["response_format"]["type"] == "json_schema"
+    assert (
+        payloads[0]["response_format"]["json_schema"]["schema"]
+        == _GuidedAnswer.model_json_schema()
+    )
+    assert "guided_json" not in payloads[0]
+    assert "nvext" not in payloads[0]
     assert "chat_template_kwargs" not in payloads[0]
+
+
+def test_non_hosted_format_is_probed_once_then_cached(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An endpoint that ignores ``response_format`` is probed on the first
+    call, and later calls send only the format that worked."""
+    client, payloads = _hosted_chat_nvidia(
+        monkeypatch,
+        ["Here is the answer you asked for.", '{"name": "x"}', '{"name": "y"}'],
+        base_url="http://localhost:8000/v1",
+    )
+
+    first = llm_invoke.safe_invoke_with_structured_output(
+        client, [HumanMessage(content="q")], _GuidedAnswer
+    )
+    second = llm_invoke.safe_invoke_with_structured_output(
+        client, [HumanMessage(content="q")], _GuidedAnswer
+    )
+
+    assert first == _GuidedAnswer(name="x")
+    assert second == _GuidedAnswer(name="y")
+    assert len(payloads) == 3
+    assert "response_format" in payloads[0]
+    assert "guided_json" in payloads[1]
+    assert "guided_json" in payloads[2]
+    assert "response_format" not in payloads[2]
+
+
+def test_non_hosted_probe_falls_through_to_nvext(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Format rejections during the probe move on to the next shape."""
+    client, payloads = _hosted_chat_nvidia(
+        monkeypatch,
+        [
+            Exception("[400] unknown field `response_format`"),
+            Exception("[400] unknown field `guided_json`"),
+            '{"name": "x"}',
+        ],
+        base_url="http://localhost:8000/v1",
+    )
+
+    result = llm_invoke.safe_invoke_with_structured_output(
+        client, [HumanMessage(content="q")], _GuidedAnswer
+    )
+
+    assert result == _GuidedAnswer(name="x")
+    assert len(payloads) == 3
+    assert payloads[2]["nvext"] == {"guided_json": _GuidedAnswer.model_json_schema()}
+
+
+def test_non_hosted_plain_text_answer_reaches_the_validation_retry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Once a format is cached, plain text is a validation failure that
+    reaches the self-correcting retry in the same format — the endpoint is
+    not re-probed."""
+    client, payloads = _hosted_chat_nvidia(
+        monkeypatch,
+        ['{"name": "x"}', "Here is the answer you asked for.", '{"name": "y"}'],
+        base_url="http://localhost:8000/v1",
+    )
+
+    first = llm_invoke.safe_invoke_with_structured_output(
+        client, [HumanMessage(content="q")], _GuidedAnswer
+    )
+    result = llm_invoke.safe_invoke_with_structured_output(
+        client, [HumanMessage(content="q")], _GuidedAnswer
+    )
+
+    assert first == _GuidedAnswer(name="x")
+    assert result == _GuidedAnswer(name="y")
+    assert len(payloads) == 3
+    assert all("response_format" in payload for payload in payloads)
+    assert "did not validate" in payloads[2]["messages"][-1]["content"]
 
 
 def test_bound_chat_nvidia_keeps_its_bound_arguments(
@@ -667,6 +758,30 @@ def test_bad_gateway_is_retried(monkeypatch: pytest.MonkeyPatch) -> None:
 
     assert result == _GuidedAnswer(name="x")
     assert len(payloads) == 2
+
+
+def test_non_hosted_internal_server_error_is_retried(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A transient 500 from a non-hosted endpoint retries like 502/503.
+
+    The SDK raises it as a plain ``Exception("[500] ...")``, which matched
+    no retryable token, so the single-format call failed after one request
+    instead of reaching the outer retry.
+    """
+    client, payloads = _hosted_chat_nvidia(
+        monkeypatch,
+        [Exception("[500] Internal Server Error"), '{"name": "x"}'],
+        base_url="http://localhost:8000/v1",
+    )
+
+    result = llm_invoke.safe_invoke_with_structured_output(
+        client, [HumanMessage(content="q")], _GuidedAnswer
+    )
+
+    assert result == _GuidedAnswer(name="x")
+    assert len(payloads) == 2
+    assert all("response_format" in payload for payload in payloads)
 
 
 def test_a_client_error_mentioning_502_is_not_retried(
