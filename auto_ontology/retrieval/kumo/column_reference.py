@@ -45,6 +45,15 @@ _SENSITIVE_COLUMN_NAMES = re.compile(
     r"credit_?card|card_?number|cvv|email|phone|mobile|address|dob|"
     r"date_of_birth|salary|compensation|first_?name|last_?name|full_?name)(?:_|$)"
 )
+# Word boundaries inside a camelCase or PascalCase name (customerEmail,
+# PhoneNumber), so the list above sees the same words it does in snake_case.
+# The first splits only where a lowercase letter or digit meets a capital and
+# keeps a run of capitals whole (customerEMail); the second also ends an
+# acronym before the next word (APIKey).
+_CAMEL_BOUNDARIES = (
+    re.compile(r"(?<=[a-z0-9])(?=[A-Z])"),
+    re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])"),
+)
 _ENUMERABLE_STYPES = frozenset({"categorical", "multicategorical"})
 
 
@@ -89,7 +98,10 @@ def reads_like_an_instruction(value: str) -> bool:
 def is_sensitive_column(name: str) -> bool:
     """Whether a column's name says its values should not reach a prompt."""
     text = str(name)
-    if _SENSITIVE_COLUMN_NAMES.search(text):
+    # The unsplit name too: splitting cuts a word written with an inner
+    # capital (eMail).
+    forms = [text, *(boundary.sub("_", text) for boundary in _CAMEL_BOUNDARIES)]
+    if any(_SENSITIVE_COLUMN_NAMES.search(form) for form in forms):
         return True
     extra = _extra_sensitive_names()
     return bool(extra and extra.search(text))
