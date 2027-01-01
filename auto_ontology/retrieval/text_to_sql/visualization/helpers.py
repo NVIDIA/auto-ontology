@@ -82,13 +82,21 @@ def _norm_col(name: str) -> str:
 
 
 def map_column(name: str | None, columns: list[str]) -> str | None:
-    """Map an LLM-suggested column name onto an actual DataFrame column."""
+    """Prefer exact names and accept a looser match only when it is unique."""
     if not name or not isinstance(name, str):
         return None
     if name in columns:
         return name
-    normalized = {_norm_col(col): col for col in columns}
-    return normalized.get(_norm_col(name))
+
+    # Punctuation can distinguish measures such as C++ and C#.
+    folded = name.casefold()
+    matches = [col for col in columns if col.casefold() == folded]
+    if not matches:
+        key = _norm_col(name)
+        if not key:
+            return None
+        matches = [col for col in columns if _norm_col(col) == key]
+    return matches[0] if len(matches) == 1 else None
 
 
 def parse_sql_response_to_dataframe(sql_response_from_db: Any) -> pd.DataFrame | None:
