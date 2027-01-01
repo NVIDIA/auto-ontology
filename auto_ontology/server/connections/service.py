@@ -24,6 +24,7 @@ from auto_ontology.connectors.connection_string_factory import (
     DEFAULT_POSTGRES_PORT,
     DEFAULT_REDSHIFT_PORT,
     DEFAULT_REDSHIFT_SSL_MODE,
+    DEFAULT_STARROCKS_PORT,
     DEFAULT_TRINO_PORT,
     build_connection_string,
     parse_presto_endpoint,
@@ -152,6 +153,7 @@ _DEFAULT_PORTS = {
     "postgresql": DEFAULT_POSTGRES_PORT,
     "redshift": DEFAULT_REDSHIFT_PORT,
     "mysql": DEFAULT_MYSQL_PORT,
+    "starrocks": DEFAULT_STARROCKS_PORT,
     "oracle": DEFAULT_ORACLE_PORT,
     "heavydb": DEFAULT_HEAVYDB_PORT,
     "kyuubi": DEFAULT_KYUUBI_PORT,
@@ -515,7 +517,7 @@ def test_connection(
 def _validate_required_fields(connection: dict[str, Any]) -> None:
     """Reject invalid connection settings before testing or persisting."""
     conn_type = str(connection.get("type") or "").strip().lower()
-    if conn_type == "fabric":
+    if conn_type in ("fabric", "starrocks"):
         build_connection_string(connection)
     elif conn_type in KEY_PAIR_TYPES:
         # Saving does not go through ``test_connection``, so a record the

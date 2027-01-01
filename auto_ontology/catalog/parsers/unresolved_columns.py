@@ -31,6 +31,7 @@ _LATERAL_COLUMN_ALIAS_DIALECTS = {
     "duckdb",
     "redshift",
     "snowflake",
+    "starrocks",
 }
 
 _PSEUDO_COLUMNS_BY_DIALECT = {
@@ -147,7 +148,7 @@ def _is_output_alias_reference(
 def _is_lateral_column_alias_reference(
     column: exp.Column, query: exp.Select, dialect: str | None
 ) -> bool:
-    """Whether *column* references an earlier alias in the SELECT list."""
+    """Whether *column* references another alias in the SELECT list."""
     normalized_dialect = dialect.lower() if dialect else ""
     if normalized_dialect not in _LATERAL_COLUMN_ALIAS_DIALECTS:
         return False
@@ -157,6 +158,14 @@ def _is_lateral_column_alias_reference(
         if projection.parent is None:
             return False
         projection = projection.parent
+
+    if normalized_dialect == "starrocks":
+        # StarRocks collects aliases before resolving the SELECT list, so a
+        # projection may reference a later alias, but never its own.
+        return (
+            projection.arg_key == "expressions"
+            and projection.alias.lower() != column.name.lower()
+        )
 
     earlier_aliases: set[str] = set()
     for select in query.selects:

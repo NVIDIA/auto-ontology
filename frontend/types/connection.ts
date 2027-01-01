@@ -58,6 +58,15 @@ export type MySqlConnectionParams = {
 	database: string;
 };
 
+export type StarRocksConnectionParams = {
+	type: ConnectionType.STARROCKS;
+	host: string;
+	port?: string;
+	user: string;
+	password: string;
+	database: string;
+};
+
 export type OracleConnectionParams = {
 	type: ConnectionType.ORACLE;
 	host: string;
@@ -188,6 +197,7 @@ export type ConnectionParams = (
 	| PostgresConnectionParams
 	| RedshiftConnectionParams
 	| MySqlConnectionParams
+	| StarRocksConnectionParams
 	| OracleConnectionParams
 	| SnowflakeConnectionParams
 	| HeavyDBConnectionParams

@@ -3,12 +3,14 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import base64
+from unittest.mock import patch
 from urllib.parse import parse_qs, urlparse
 
 import pytest
 
 from auto_ontology.connectors.connection_string_factory import build_connection_string
 from auto_ontology.connectors.snowflake import _parse_connection_string
+from auto_ontology.connectors.starrocks import StarRocksDatabase
 
 PEM = (
     "-----BEGIN PRIVATE KEY-----\n"
@@ -27,6 +29,43 @@ def _snowflake(**overrides: object) -> dict[str, object]:
     }
     connection.update(overrides)
     return connection
+
+
+@pytest.mark.parametrize(
+    "host,port,endpoint",
+    [
+        ("fe.example.com", "", "fe.example.com:9030"),
+        ("::1", "9031", "[::1]:9031"),
+        ("[::1]", 9032, "[::1]:9032"),
+    ],
+)
+def test_starrocks_connection_string(host: str, port: str | int, endpoint: str) -> None:
+    result = build_connection_string(
+        {
+            "type": "starrocks",
+            "host": host,
+            "port": port,
+            "user": "reader@team",
+            "password": "p@ss/word",
+            "database": "sales db",
+        }
+    )
+    assert result == f"starrocks://reader%40team:p%40ss%2Fword@{endpoint}/sales%20db"
+
+
+def test_starrocks_password_preserves_surrounding_spaces() -> None:
+    password = " p@ss/word+%20 "
+    uri = build_connection_string(
+        {
+            "type": "starrocks",
+            "host": "fe.example.com",
+            "user": "reader",
+            "password": password,
+            "database": "sales",
+        }
+    )
+    with patch("mysql.connector.connect") as connect, StarRocksDatabase(uri):
+        assert connect.call_args.kwargs["password"] == password
 
 
 def test_password_form_is_unchanged() -> None:

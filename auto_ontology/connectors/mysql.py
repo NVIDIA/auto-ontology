@@ -17,6 +17,7 @@ from mysql.connector import FieldType
 
 from auto_ontology.catalog.constants import TableTypes
 from auto_ontology.connectors.base import SQLDatabase, StatementTimeout
+from auto_ontology.connectors.connection_string_factory import DEFAULT_MYSQL_PORT
 
 logger = logging.getLogger(__name__)
 
@@ -51,20 +52,25 @@ def _frame(rows: list[tuple[Any, ...]], description: Any) -> pd.DataFrame:
     return frame
 
 
-def _parse_connection_string(connection_string: str) -> dict[str, Any]:
-    """Convert a MySQL URI into ``mysql.connector.connect`` keyword arguments."""
+def _parse_connection_string(
+    connection_string: str,
+    *,
+    engine: str = "MySQL",
+    default_port: str = DEFAULT_MYSQL_PORT,
+) -> dict[str, Any]:
+    """Convert a MySQL-protocol URI into driver keyword arguments."""
     parsed = urlparse(connection_string)
-    if parsed.scheme.split("+", 1)[0].lower() != "mysql":
-        raise ValueError(f"Invalid MySQL connection string: {connection_string!r}")
+    if parsed.scheme.split("+", 1)[0].lower() != engine.lower():
+        raise ValueError(f"Invalid {engine} connection string")
     if not parsed.hostname:
-        raise ValueError("MySQL connection string is missing a host")
+        raise ValueError(f"{engine} connection string is missing a host")
     database = unquote(parsed.path.lstrip("/"))
     if not database:
-        raise ValueError("MySQL connection string is missing a database")
+        raise ValueError(f"{engine} connection string is missing a database")
 
     return {
         "host": parsed.hostname,
-        "port": parsed.port or 3306,
+        "port": parsed.port or int(default_port),
         "user": unquote(parsed.username or ""),
         "password": unquote(parsed.password or ""),
         "database": database,
@@ -90,10 +96,14 @@ class MySQLDatabase(SQLDatabase):
 
     supports_statement_timeout = True
     supports_read_only = True
+    _engine = "MySQL"
+    _default_port = DEFAULT_MYSQL_PORT
 
     def __init__(self, connection_string: str) -> None:
         self._connection_string = connection_string
-        self._connect_kwargs = _parse_connection_string(connection_string)
+        self._connect_kwargs = _parse_connection_string(
+            connection_string, engine=self._engine, default_port=self._default_port
+        )
         self._database_name = str(self._connect_kwargs["database"])
         # Which of _TIMEOUT_VARIABLES this server accepts, learned on the first
         # capped statement so later ones skip the variants it rejected. None
@@ -126,6 +136,9 @@ class MySQLDatabase(SQLDatabase):
                 self._database_name,
             )
         self._timeout_variable = None
+
+    def _is_statement_timeout(self, exc: mysql.connector.Error) -> bool:
+        return exc.errno in _TIMEOUT_ERRNOS
 
     @property
     def dialect(self) -> str:
@@ -160,6 +173,10 @@ class MySQLDatabase(SQLDatabase):
         Raises:
             StatementTimeout: the server stopped the statement at the cap.
         """
+        if read_only and not self.supports_read_only:
+            raise NotImplementedError(
+                f"{self._engine} cannot enforce read-only sessions"
+            )
         connection = mysql.connector.connect(**self._connect_kwargs)
         try:
             cursor = connection.cursor()
@@ -174,7 +191,7 @@ class MySQLDatabase(SQLDatabase):
                     return pd.DataFrame()
                 return _frame(cursor.fetchall(), cursor.description)
             except mysql.connector.Error as exc:
-                if timeout_s is not None and exc.errno in _TIMEOUT_ERRNOS:
+                if timeout_s is not None and self._is_statement_timeout(exc):
                     raise StatementTimeout.since(timeout_s, started) from exc
                 raise
             finally:

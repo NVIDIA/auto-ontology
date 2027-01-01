@@ -8,6 +8,7 @@ export enum ConnectionType {
 	POSTGRESQL = 'postgresql',
 	REDSHIFT = 'redshift',
 	MYSQL = 'mysql',
+	STARROCKS = 'starrocks',
 	ORACLE = 'oracle',
 	SNOWFLAKE = 'snowflake',
 	HEAVYDB = 'heavydb',
@@ -26,6 +27,7 @@ export const connectionDisplayName: Record<ConnectionType, string> = {
 	[ConnectionType.POSTGRESQL]: 'PostgreSQL',
 	[ConnectionType.REDSHIFT]: 'Amazon Redshift',
 	[ConnectionType.MYSQL]: 'MySQL',
+	[ConnectionType.STARROCKS]: 'StarRocks',
 	[ConnectionType.ORACLE]: 'Oracle',
 	[ConnectionType.SNOWFLAKE]: 'Snowflake',
 	[ConnectionType.HEAVYDB]: 'HeavyDB',
@@ -101,6 +103,8 @@ export type ConnectionField = {
 	/** Only show and require this field when another field has this value. */
 	visibleWhen?: { key: ConnectionFieldKey; value: string };
 	secret?: boolean;
+	/** Preserve surrounding whitespace when sending a nonblank value. */
+	preserveWhitespace?: boolean;
 	/** Optional fields are not required to enable Test/Create. */
 	optional?: boolean;
 	/** Sent with the connection test only; stripped before the connection is created. */
@@ -224,6 +228,13 @@ export const CONNECTION_FIELDS: Record<ConnectionType, ConnectionField[]> = {
 		{ key: 'user', label: 'User', placeholder: 'root' },
 		{ key: 'password', label: 'Password', secret: true },
 		{ key: 'database', label: 'Database', placeholder: 'my_database' },
+	],
+	[ConnectionType.STARROCKS]: [
+		{ key: 'host', label: 'FE Host', placeholder: 'fe.example.com' },
+		{ key: 'port', label: 'Query Port', placeholder: '9030', optional: true },
+		{ key: 'user', label: 'User', placeholder: 'reader' },
+		{ key: 'password', label: 'Password', secret: true, preserveWhitespace: true },
+		{ key: 'database', label: 'Database', placeholder: 'analytics' },
 	],
 	[ConnectionType.ORACLE]: [
 		{ key: 'host', label: 'Host', placeholder: 'localhost' },
