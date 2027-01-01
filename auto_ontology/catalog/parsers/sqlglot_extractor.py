@@ -26,6 +26,7 @@ and rely solely on ``qualify()``.
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 import logging
 
@@ -34,6 +35,8 @@ from sqlglot import exp
 from sqlglot.errors import OptimizeError, ParseError, TokenError
 from sqlglot.optimizer.qualify import qualify
 from sqlglot.optimizer.scope import traverse_scope, walk_in_scope
+
+from auto_ontology.catalog.model.schema import Schema
 
 logger = logging.getLogger(__name__)
 
@@ -279,8 +282,26 @@ def _build_scoped_alias_maps(
     return column_tables, select_sources
 
 
-def _build_schema_dict(all_schemas: dict) -> dict[str, dict[str, str]]:
+def _columns_of_tables(schema: Schema, tables: set[str]) -> Iterator[tuple[str, str]]:
+    """The lowercased ``(table, column)`` names of a schema's columns in *tables*.
+
+    Filtered before iterating: this runs for every statement parsed, and a
+    statement names a few tables of a catalog that can hold many thousand.
+    """
+    df = schema.columns_df
+    if df is None or df.empty:
+        return
+    table_names = df["table_name"].astype(str).str.lower()
+    wanted = table_names.isin(tables)
+    for table, column in zip(table_names[wanted], df.loc[wanted, "column_name"]):
+        yield table, str(column).lower()
+
+
+def _build_schema_dict(all_schemas: dict, tables: set[str]) -> dict[str, dict]:
     """Build a flat ``{table: {col: "TEXT"}}`` dict for sqlglot's qualify pass.
+
+    Holds only *tables*, the ones the statement names; qualify() looks up no
+    other.
 
     qualify() resolves bare column references using this flat mapping.  A flat
     dict works for both unqualified SQL (``FROM orders``) and schema-qualified
@@ -291,12 +312,7 @@ def _build_schema_dict(all_schemas: dict) -> dict[str, dict[str, str]]:
     """
     schema: dict[str, dict[str, str]] = {}
     for s in all_schemas.values():
-        df = s.columns_df
-        if df is None or df.empty:
-            continue
-        for _, row in df.iterrows():
-            tbl = str(row["table_name"]).lower()
-            col = str(row["column_name"]).lower()
+        for tbl, col in _columns_of_tables(s, tables):
             schema.setdefault(tbl, {})[col] = "TEXT"
     return schema
 
@@ -855,19 +871,26 @@ def extract_tables_and_columns(
                 chain.append(right_name)
 
     # qualify() annotates every Column node with its resolved source table.
-    schema_dict = _build_schema_dict(all_schemas) if all_schemas else {}
+    has_schema = any(
+        s.columns_df is not None and not s.columns_df.empty
+        for s in all_schemas.values()
+    )
+    named_tables = source_table_names | {
+        t.name.lower() for t in statement.find_all(exp.Table)
+    }
     try:
         qualified = qualify(
             statement,
             dialect=dialect,
-            schema=schema_dict,
+            schema=_build_schema_dict(all_schemas, named_tables),
             qualify_columns=True,
             validate_qualify_columns=False,
-            expand_stars=bool(schema_dict),
+            expand_stars=has_schema,
+            infer_schema=not has_schema,
         )
     except Exception:
         qualified = statement  # fall back to unqualified AST if optimizer fails
-    if not schema_dict:
+    if not has_schema:
         try:
             _infer_single_table_columns(qualified)
         except OptimizeError:
@@ -916,16 +939,10 @@ def extract_tables_and_columns(
     if unresolved and all_schemas:
         col_to_tables: dict[str, list[str]] = {}
         for schema_name, s in all_schemas.items():
-            df = s.columns_df
-            if df is None or df.empty:
-                continue
-            skey = schema_name
-            for _, row in df.iterrows():
-                col_n = str(row["column_name"]).lower()
-                tbl_n = str(row["table_name"]).lower()
+            for tbl_n, col_n in _columns_of_tables(s, named_tables):
                 # Try the qualified name first (schema.table); fall back to bare
                 # table name for SQL that doesn't prefix tables with a schema.
-                qualified_name = f"{skey}.{tbl_n}"
+                qualified_name = f"{schema_name}.{tbl_n}"
                 matched = (
                     qualified_name
                     if qualified_name in source_table_names
