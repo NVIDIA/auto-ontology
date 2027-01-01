@@ -342,6 +342,7 @@ def _export_terms(database_ids: list[str]) -> list[dict[str, Any]]:
             s.term.c.id,
             s.term.c.name,
             s.term.c.description,
+            s.term.c.synonyms,
             s.term.c.generation_status,
             s.term.c.generation_note,
         )
@@ -396,6 +397,7 @@ def _export_terms(database_ids: list[str]) -> list[dict[str, Any]]:
             "id": row["id"],
             "name": row["name"],
             "description": row["description"] or "",
+            "synonyms": row["synonyms"] or [],
             "generation_status": row["generation_status"],
             "generation_note": row["generation_note"],
             "represents": represents.get(row["id"], []),
@@ -581,6 +583,7 @@ def assemble_export_document(
             id=str(row["id"]),
             name=row.get("name") or "",
             description=row.get("description") or "",
+            synonyms=row.get("synonyms") or [],
             generation_status=row.get("generation_status") or "generated",
             generation_note=row.get("generation_note"),
             represents=_scoped_ids(row.get("represents") or [], table_ids),
@@ -2062,12 +2065,14 @@ def _update_matched_terms(
     embed_buffer: ImportEmbedBuffer | None,
     renamed_terms: set[str] | None = None,
 ) -> set[str]:
-    """Give matched Terms the document's name and description (``replace``).
+    """Give matched Terms the document's name, description and synonyms (``replace``).
 
     A certified field keeps its stored value and is reported in *conflicts*,
     so a document cannot silently overwrite a person's certification. A rename
     to a name another Term already uses is reported too, rather than failing
-    the whole import on the unique constraint. Returns the live ids changed.
+    the whole import on the unique constraint. Synonyms have no certification
+    of their own; a document that leaves them out keeps the stored ones.
+    Returns the live ids changed.
     """
     # Here, not at module level: dal.terms imports from dal modules this one
     # is imported by.
@@ -2084,6 +2089,7 @@ def _update_matched_terms(
                 s.term.c.id,
                 s.term.c.name,
                 s.term.c.description,
+                s.term.c.synonyms,
                 s.term.c.name_certified,
                 s.term.c.description_certified,
             ).where(s.term.c.id.in_(list(matched.values())))
@@ -2091,6 +2097,7 @@ def _update_matched_terms(
     }
     changed: set[str] = set()
     new_text: dict[str, tuple[str, str]] = {}
+    new_synonyms: set[str] = set()
     for term in terms:
         live_id = matched.get(term.id)
         row = stored.get(live_id) if live_id else None
@@ -2143,6 +2150,14 @@ def _update_matched_terms(
                 )
             else:
                 changes["description"] = term.description
+        if term.synonyms is not None and term.synonyms != (row["synonyms"] or []):
+            store().query_write(
+                update(s.term)
+                .where(s.term.c.id == live_id)
+                .values(synonyms=term.synonyms)
+            )
+            changed.add(live_id)
+            new_synonyms.add(live_id)
         if not changes:
             continue
         # update_term also rewrites the denormalised term_name on the Term's
@@ -2158,6 +2173,10 @@ def _update_matched_terms(
 
     if embed_buffer is not None:
         embed_buffer.replaced_semantic_ids.update(new_text)
+        # Synonyms are in the text of the Term's ColumnAttributes, not its own.
+        _mark_term_dependents(
+            new_synonyms, embed_buffer, links=(s.column_attribute__term,)
+        )
     return changed
 
 
@@ -2593,6 +2612,7 @@ def _committed_semantic_batch(
             attribute.c.term_name,
             attribute.c.source_column,
             attribute.c.table_id.label("own_table_id"),
+            s.term.c.synonyms.label("term_synonyms"),
             column.c.id.label("column_id"),
             column.c.name.label("column_name"),
             column.c.description.label("column_description"),
@@ -2615,6 +2635,12 @@ def _committed_semantic_batch(
                 s.catalog_database,
                 s.catalog_database.c.id == s.catalog_schema.c.database_id,
             )
+            # At most one row: an attribute belongs to one Term.
+            .outerjoin(
+                s.column_attribute__term,
+                s.column_attribute__term.c.attribute_id == attribute.c.id,
+            )
+            .outerjoin(s.term, s.term.c.id == s.column_attribute__term.c.term_id)
         )
         .where(attribute.c.id.in_(ids))
     )
@@ -2645,6 +2671,7 @@ def _committed_semantic_batch(
             is_unique=bool(ctx["is_unique"]),
             sample_values=ctx["sample_values"],
             schema_name=ctx["schema_name"],
+            term_synonyms=ctx["term_synonyms"],
         )
         rows.extend(new)
         if new:
@@ -2697,6 +2724,7 @@ def _import_terms(
                 {
                     "name": term.name,
                     "description": term.description,
+                    "synonyms": term.synonyms,
                     "source": SEMANTIC_SOURCE,
                     "generation_status": term.generation_status,
                     "generation_note": term.generation_note,
@@ -2860,16 +2888,19 @@ def _import_column_attributes(
     live_term_ids = [
         _remap(id_map, term.id, kind="term") for term in document.semantic_layer.terms
     ]
-    effective_names = {
-        row["id"]: row["name"]
+    live_terms = {
+        row["id"]: row
         for row in store().query_read(
-            select(s.term.c.id, s.term.c.name).where(s.term.c.id.in_(live_term_ids))
+            select(s.term.c.id, s.term.c.name, s.term.c.synonyms).where(
+                s.term.c.id.in_(live_term_ids)
+            )
         )
     }
 
     for term in document.semantic_layer.terms:
         live_term_id = _remap(id_map, term.id, kind="term")
-        term_name = effective_names.get(live_term_id, term.name)
+        live_term = live_terms.get(live_term_id)
+        term_name = live_term["name"] if live_term else term.name
         for attr in term.columns_attributes:
             col_ctx = column_meta.get(attr.column_id)
             # Deliberately '' when the column is unknown: the schema keeps
@@ -2910,6 +2941,7 @@ def _import_column_attributes(
                 "live_term_id": live_term_id,
                 "live_table_id": live_table_id,
                 "term_name": term_name,
+                "term_synonyms": live_term["synonyms"] if live_term else term.synonyms,
             }
 
     attr_results = _resolve_entities_batch(s.column_attribute, attr_items)
@@ -2968,6 +3000,7 @@ def _import_column_attributes(
                     is_unique=col_ctx.is_unique,
                     sample_values=col_ctx.sample_values,
                     schema_name=col_ctx.schema_name,
+                    term_synonyms=ctx["term_synonyms"],
                 ),
             )
 

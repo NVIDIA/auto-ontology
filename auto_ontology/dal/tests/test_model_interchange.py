@@ -44,6 +44,9 @@ from auto_ontology.dal.column_attribute_reviews import (  # noqa: E402
     with_review as column_with_review,
 )
 from auto_ontology.dal.session import store, write_transaction  # noqa: E402
+from auto_ontology.server.model_interchange.embed import (  # noqa: E402
+    ImportEmbedBuffer,
+)
 from auto_ontology.server.model_interchange.schemas import (  # noqa: E402
     ModelColumnAttribute,
 )
@@ -571,6 +574,111 @@ def test_fallback_term_provenance_survives_the_round_trip(world) -> None:
         ]
     finally:
         _cleanup(f"{world.prefix}-copy")
+
+
+def _set_synonyms(world: World, synonyms: list[str] | None) -> None:
+    store().query_write(
+        s.term.update().where(s.term.c.id == world.term).values(synonyms=synonyms)
+    )
+
+
+def _synonyms(term_id: str) -> list[str] | None:
+    rows = store().query_read(select(s.term.c.synonyms).where(s.term.c.id == term_id))
+    return rows[0]["synonyms"]
+
+
+def _attribute_texts(buffer: ImportEmbedBuffer) -> list[str]:
+    return [
+        row["text"]
+        for row in buffer.semantic_rows
+        if row["metadata"]["label"] == "ColumnAttribute"
+    ]
+
+
+def test_term_synonyms_survive_the_round_trip(world: World) -> None:
+    """A new deployment gets the synonyms, and embeds them with the attributes."""
+    _set_synonyms(world, ["Purchase", "PO"])
+    target = f"{world.prefix}-copy"
+    document = _reid(_document(world), target)
+    document.data_layer.databases[0].schemas[0].database_name = target
+    exported_term = document.semantic_layer.terms[0]
+    buffer = ImportEmbedBuffer()
+
+    try:
+        assert exported_term.synonyms == ["Purchase", "PO"]
+
+        mi.apply_import_model(document, replace=False, embed_buffer=buffer)
+
+        imported = store().query_read(
+            select(s.term.c.synonyms).where(s.term.c.imported_id == exported_term.id)
+        )
+        assert imported == [{"synonyms": ["Purchase", "PO"]}]
+        texts = _attribute_texts(buffer)
+        assert texts and all("(Purchase, PO)" in text for text in texts)
+    finally:
+        _cleanup(f"{world.prefix}-copy")
+
+
+@pytest.mark.parametrize("synonyms", [["Sale"], []], ids=["changed", "cleared"])
+def test_replace_updates_term_synonyms_and_reembeds_the_attributes(
+    world: World, synonyms: list[str]
+) -> None:
+    _set_synonyms(world, ["Purchase"])
+    document = _document(world)
+    document.semantic_layer.terms[0].synonyms = synonyms
+    buffer = ImportEmbedBuffer()
+
+    summary = mi.apply_import_model(document, replace=True, embed_buffer=buffer)
+
+    assert _synonyms(world.term) == synonyms
+    assert summary["updated"]["terms"] == 1
+    # The Term's own text holds no synonyms, so only its attribute is stale.
+    assert buffer.replaced_semantic_ids == {world.attribute}
+    (text,) = _attribute_texts(buffer)
+    assert ("(Sale)" in text) is bool(synonyms)
+    assert "Purchase" not in text
+
+
+def test_an_additive_import_keeps_the_stored_synonyms(world: World) -> None:
+    _set_synonyms(world, ["Purchase"])
+    document = _document(world)
+    document.semantic_layer.terms[0].synonyms = ["Sale"]
+
+    mi.apply_import_model(document, replace=False)
+
+    assert _synonyms(world.term) == ["Purchase"]
+
+
+def test_a_document_without_synonyms_keeps_the_stored_ones(world: World) -> None:
+    """An export made before synonyms were carried must not clear them."""
+    _set_synonyms(world, ["Purchase"])
+    payload = _document(world).model_dump(mode="python")
+    del payload["semantic_layer"]["terms"][0]["synonyms"]
+    buffer = ImportEmbedBuffer()
+
+    summary = mi.apply_import_model(
+        mi.AutoOntologyModelDocument.model_validate(payload),
+        replace=True,
+        embed_buffer=buffer,
+    )
+
+    assert _synonyms(world.term) == ["Purchase"]
+    assert summary["updated"]["terms"] == 0
+    assert buffer.replaced_semantic_ids == set()
+
+
+@pytest.mark.parametrize("synonyms", [None, ["Purchase"]], ids=["none", "some"])
+def test_replacing_with_an_unchanged_export_changes_no_synonyms(
+    world: World, synonyms: list[str] | None
+) -> None:
+    _set_synonyms(world, synonyms)
+    buffer = ImportEmbedBuffer()
+
+    summary = mi.apply_import_model(_document(world), replace=True, embed_buffer=buffer)
+
+    assert _synonyms(world.term) == synonyms
+    assert summary["updated"]["terms"] == 0
+    assert buffer.replaced_semantic_ids == set()
 
 
 def test_the_round_trip_is_idempotent(world) -> None:
