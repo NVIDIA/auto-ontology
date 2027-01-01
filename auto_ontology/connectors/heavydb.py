@@ -216,11 +216,18 @@ def _parse_connection_string(connection_string: str) -> dict[str, Any]:
 
     bin_cert_validate = query.get("bin_cert_validate", [None])[0]
     if bin_cert_validate is not None:
-        connect_kwargs["bin_cert_validate"] = bin_cert_validate.lower() in (
-            "1",
-            "true",
-            "yes",
-        )
+        flag = bin_cert_validate.strip().lower()
+        if flag in ("1", "true", "yes", "on"):
+            connect_kwargs["bin_cert_validate"] = True
+        elif flag in ("0", "false", "no", "off"):
+            connect_kwargs["bin_cert_validate"] = False
+        else:
+            # Fail closed: an unrecognised value must not silently turn
+            # certificate validation off.
+            raise ValueError(
+                "HeavyDB bin_cert_validate must be a boolean "
+                "(1/true/yes/on or 0/false/no/off)"
+            )
 
     return connect_kwargs
 
