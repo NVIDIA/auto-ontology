@@ -2,10 +2,12 @@
 # All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Evidence about what a column's values mean, read from the profiling sample.
+"""Evidence about what a column's values mean, collected during profiling.
 
-Three kinds, each only what the sampled rows show:
+Four kinds:
 
+- **Coverage.** How many rows have a non-NULL value. A sample is labelled
+  as such so it cannot be mistaken for a count over the whole table.
 - **Code evidence.** A short code column (``region``: ``WE``, ``CEE``) next to
   a column whose every value sits under one code (``country``) is explained by
   it: ``WE: France, Germany, Spain``. The model reads the meaning from that,
@@ -133,6 +135,13 @@ _NUMERIC_TYPE_WORDS = frozenset(
 )
 
 
+def with_coverage(note: str | None, filled: int, total: int, *, sampled: bool) -> str:
+    """Keep coverage ahead of long code lists when a prompt clips the note."""
+    rows = "sampled rows" if sampled else "rows"
+    coverage = f"filled in {filled} of {total} {rows} when profiled"
+    return _clip_note(f"{coverage}; {note}" if note else coverage)
+
+
 def prompt_note(notes: str) -> str:
     """*notes* clipped for a description prompt: the first codes are evidence enough."""
     if len(notes) <= _PROMPT_NOTES_CHARS:
@@ -178,7 +187,7 @@ def unit_from_name(name: str, data_type: str | None) -> str | None:
 
 
 def _share(count: int, total: int) -> str:
-    return f"{round(100 * count / total)}% of rows"
+    return f"{round(100 * count / total)}% of non-NULL values"
 
 
 def missing_markers(values: list[Any], data_type: str | None) -> list[str]:
@@ -376,7 +385,10 @@ def _column_note(
         evidence = code_evidence(rows, name, [c for c in text_columns if c != name])
         if evidence:
             parts.append(evidence)
-    text = "; ".join(parts)
+    return _clip_note("; ".join(parts)) or None
+
+
+def _clip_note(text: str) -> str:
     if len(text) > _MAX_NOTES_CHARS:
         text = text[: _MAX_NOTES_CHARS - 1].rstrip() + "…"
-    return text or None
+    return text

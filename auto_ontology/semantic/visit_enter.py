@@ -69,7 +69,7 @@ from auto_ontology.semantic.fk_suggester import (
 )
 from auto_ontology.semantic.models import ColumnAttributeSpec, ProcessTableResult
 from auto_ontology.semantic.sql_attribute_extractor import extract_sql_attributes
-from auto_ontology.semantic.value_notes import TEXT_TYPES, value_notes
+from auto_ontology.semantic.value_notes import TEXT_TYPES, value_notes, with_coverage
 from auto_ontology.semantic.term_extractor import (
     apply_display_names_to_specs,
     extract_term,
@@ -108,7 +108,7 @@ _PROFILING_QUERY_TIMEOUT_SECONDS = 120
 _MAX_CONSECUTIVE_SAMPLE_FAILURES = 3
 # Most-common values kept per column.
 _PROFILING_TOP_N = 5
-# Columns checked by one statement that counts their values (``_count_empty_columns``).
+# Columns checked by one statement that counts their values (``_count_sample_nulls``).
 _EMPTY_COLUMN_COUNT_BATCH = 500
 # Lowest distinct values kept per suspected FK/PK column (`distinct_values`).
 KEY_DISTINCT_VALUES_LIMIT = 20
@@ -942,13 +942,41 @@ def _read_count(value: Any) -> int | None:
     return None
 
 
-def _count_empty_columns(
+def _needs_sql_count(series: pd.Series, data_type: str | None) -> bool:
+    """Could a missing sample represent a non-NULL value in the database?"""
+    declared = (data_type or "").strip().lower()
+    # A driver can decode both a JSON literal null and SQL NULL as None.
+    # COUNT(column) counts the document in the first case only.
+    if declared in {"json", "jsonb"}:
+        return True
+    if pd.api.types.is_float_dtype(series.dtype):
+        # Pandas also promotes nullable integers to floats. Their missing
+        # values are unambiguous: an SQL integer cannot contain NaN.
+        return declared not in {
+            "tinyint",
+            "smallint",
+            "int",
+            "integer",
+            "bigint",
+            "int2",
+            "int4",
+            "int8",
+        }
+    # Object columns can still distinguish None from a numeric NaN.
+    return series.dtype == object and any(
+        (pd.api.types.is_float(value) or isinstance(value, Decimal))
+        and _is_missing(value)
+        for value in series
+    )
+
+
+def _count_sample_nulls(
     connector: "SQLDatabase",
     table_name: str,
     qualified: str,
     candidates: list[str],
-) -> list[str]:
-    """The *candidates* that hold no value in any row of the table.
+) -> dict[str, tuple[int, int]]:
+    """Non-NULL and total row counts for empty or ambiguous samples.
 
     A sample of the first rows cannot show it: a column that is NULL there may
     hold values further down. One ``COUNT(*)`` and one ``COUNT(<column>)`` per
@@ -964,7 +992,7 @@ def _count_empty_columns(
     statement of the table ran, and the result is logged only then.
     """
     dialect = getattr(connector, "dialect", None)
-    empty: list[str] = []
+    counts: dict[str, tuple[int, int]] = {}
     for start in range(0, len(candidates), _EMPTY_COLUMN_COUNT_BATCH):
         if _sampling_breaker.is_open(connector) or _sampling_breaker.count_is_open(
             connector
@@ -982,13 +1010,14 @@ def _count_empty_columns(
         if is_cancelled():
             break
         batch = candidates[start : start + _EMPTY_COLUMN_COUNT_BATCH]
-        counts = ", ".join(
+        expressions = ", ".join(
             f"COUNT({quoted_identifier(name, dialect)}) AS ao_c{position}"
             for position, name in enumerate(batch)
         )
         try:
             df = execute_capped(
-                connector, f"SELECT COUNT(*) AS ao_n_rows, {counts} FROM {qualified}"
+                connector,
+                f"SELECT COUNT(*) AS ao_n_rows, {expressions} FROM {qualified}",
             )
             n_rows = _read_count(df.iat[0, 0])
             non_null = [_read_count(df.iat[0, i + 1]) for i in range(len(batch))]
@@ -998,7 +1027,7 @@ def _count_empty_columns(
                 connector, "empty-column", qualified, "", type(exc).__name__
             )
             logger.warning(
-                "[%s] counting the values of %d all-null column(s) failed (%s) — "
+                "[%s] counting the values of %d column(s) with missing samples failed (%s) — "
                 "leaving them unmarked",
                 table_name,
                 len(candidates) - start,
@@ -1006,19 +1035,21 @@ def _count_empty_columns(
             )
             break
         if n_rows:
-            empty += [name for name, count in zip(batch, non_null) if count == 0]
+            for name, count in zip(batch, non_null):
+                if count is not None and count <= n_rows:
+                    counts[name] = (count, n_rows)
     else:
         # Only a table whose statements all ran resets the count's streak: a
         # wide table whose first batch succeeds and whose second times out
         # counts as one failure, not as a failure undone by a success.
         _sampling_breaker.record_count_success(connector)
         logger.info(
-            "[%s] %d of %d all-null column(s) confirmed empty",
+            "[%s] %d of %d column(s) with missing samples confirmed empty",
             table_name,
-            len(empty),
+            sum(count == 0 for count, _ in counts.values()),
             len(candidates),
         )
-    return empty
+    return counts
 
 
 def _table_distinct_ratios(
@@ -1460,7 +1491,9 @@ def calculate_columns_profiling(
     column is not profiled.
 
     A column that is NULL in every sampled row is counted over the whole table
-    (see ``_count_empty_columns``). One that holds no value there is not probed
+    (see ``_count_sample_nulls``). The same count distinguishes a stored NaN
+    or JSON null from a SQL NULL in an ambiguous sample. Without a successful
+    count these columns get no coverage note. An empty column is not probed
     and is stored with ``sample_values = '[]'`` (``store_empty_column_marks``);
     every other sampled column loses a ``'[]'`` an earlier compilation left. The
     count is an unbounded read like the DISTINCT probe, so it runs under the
@@ -1645,19 +1678,31 @@ def _profile_columns(
             len(labels),
         )
 
-    empty_columns: list[str] = []
-    if capture_sample_values and probe_distinct_values:
-        all_null = [
-            catalog_name_by_label[label]
-            for label, is_null in zip(labels, df.isna().all())
-            if is_null and label in catalog_name_by_label
-        ]
-        if all_null:
-            empty_columns = _count_empty_columns(
-                connector, table_name, qualified, all_null
+    coverage: dict[str, tuple[int, int]] = {}
+    confirmed: dict[str, tuple[int, int]] = {}
+    if capture_sample_values:
+        # Use the row sample before deduplication and filtering. If the sample
+        # is empty or ambiguous, report coverage only after a successful count.
+        candidates: list[str] = []
+        for label, missing in df.isna().sum().items():
+            name = catalog_name_by_label.get(label)
+            if name is None or not missing:
+                continue
+            if missing == len(df) or _needs_sql_count(
+                df[label], type_by_column.get(name)
+            ):
+                candidates.append(name)
+            else:
+                coverage[name] = (len(df) - int(missing), len(df))
+        if candidates and probe_distinct_values:
+            confirmed = _count_sample_nulls(
+                connector, table_name, qualified, candidates
             )
+            for name, (filled, total) in confirmed.items():
+                if 0 < filled < total:
+                    coverage[name] = (filled, total)
+    empty_columns = [name for name, (count, _) in confirmed.items() if count == 0]
     empty_set = set(empty_columns)
-
     for column in labels:
         col_name = catalog_name_by_label.get(column)
         if col_name is None:
@@ -1952,9 +1997,21 @@ def _profile_columns(
     notes: dict[str, str | None] = {}
     if capture_sample_values:
         notes = _value_notes(df, catalog_name_by_label, type_by_column, uniqueness)
-        for name, note in notes.items():
-            if note and name in profiling:
-                profiling[name]["value_notes"] = note
+        # JSON documents stay out of marker and code analysis, but their
+        # coverage must be written (or cleared on the next compilation) too.
+        for name, entry in profiling.items():
+            if name in coverage:
+                filled, total = coverage[name]
+                notes[name] = with_coverage(
+                    notes.get(name),
+                    filled,
+                    total,
+                    sampled=sample_is_partial and name not in confirmed,
+                )
+            elif "json" in (type_by_column.get(name) or "").lower():
+                notes[name] = None
+            if note := notes.get(name):
+                entry["value_notes"] = note
         # One transaction: the samples and the marks of one compilation stand
         # or fall together, so a failed marks write cannot leave new samples
         # beside the marks of an earlier compilation.

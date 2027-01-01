@@ -401,6 +401,18 @@ def test_column_notes_go_to_the_column_with_their_id() -> None:
     assert upper["supplement_notes"] == [] and lower["supplement_notes"] == [note]
 
 
+def test_retrieve_shows_column_coverage(
+    calls: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setitem(
+        ORDERS["columns"][1], "value_notes", "filled in 2 of 22 rows when profiled"
+    )
+    text = tool.retrieve(_ctx(), "how is revenue calculated")
+    assert "filled in 2 of 22 rows when profiled" in next(
+        line for line in text.splitlines() if line.startswith("  cust_ref INT")
+    )
+
+
 def test_retrieve_shows_the_supplement_notes_beside_the_descriptions(
     calls: dict, monkeypatch: pytest.MonkeyPatch
 ) -> None:
