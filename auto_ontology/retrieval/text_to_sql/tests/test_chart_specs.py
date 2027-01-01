@@ -319,6 +319,20 @@ def test_kpi_tiles_text_when_the_result_has_no_measure() -> None:
     }
 
 
+def test_kpi_keeps_the_card_when_a_value_is_infinite() -> None:
+    """A ratio over a zero base comes back as Infinity and must still be tiled."""
+    df = pd.DataFrame({"orders": [120], "growth_ratio": [float("inf")]})
+    spec = build_chart_spec(df, _plot(plot_type="kpi", title="Growth"))
+
+    assert spec == {
+        "title": "Growth",
+        "kpis": [
+            {"label": "orders", "value": "120"},
+            {"label": "growth_ratio", "value": "inf"},
+        ],
+    }
+
+
 def test_kpi_is_refused_for_a_multi_row_directory() -> None:
     """Row zero is not the answer to "the phone number of each customer"."""
     df = pd.DataFrame(
