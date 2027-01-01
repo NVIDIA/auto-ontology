@@ -32,10 +32,11 @@ class IncompleteCatalogExtractionError(RuntimeError):
 def _relation_keys(frame: "pd.DataFrame | None") -> set[tuple[str, str]]:
     if frame is None or frame.empty:
         return set()
+    # The columns frame repeats a relation for every column. Normalize each
+    # distinct pair once, treating absent identifier columns as missing values.
+    relations = frame.reindex(columns=["table_schema", "table_name"]).drop_duplicates()
     keys: set[tuple[str, str]] = set()
-    for _, row in frame.iterrows():
-        raw_schema = row.get("table_schema")
-        raw_table = row.get("table_name")
+    for raw_schema, raw_table in relations.itertuples(index=False, name=None):
         schema = "" if pd.isna(raw_schema) else str(raw_schema)
         table = "" if pd.isna(raw_table) else str(raw_table)
         if table:
