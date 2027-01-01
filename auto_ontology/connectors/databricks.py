@@ -186,6 +186,27 @@ def _cell(value: Any, *, strip: bool = True) -> str:
     return str(value).strip() if strip else str(value)
 
 
+def _described_comment(described: pd.DataFrame) -> str | None:
+    """The comment ``DESCRIBE TABLE EXTENDED`` gives for the relation itself.
+
+    It is the ``Comment`` row of the ``# Detailed Table Information`` section. A
+    row of that name above the heading is a column, and one below the next
+    heading belongs to another section.
+    """
+    if not {"col_name", "data_type"} <= set(described.columns):
+        return None
+    in_details = False
+    for name, value in zip(described["col_name"], described["data_type"]):
+        title = _cell(name).casefold()
+        if title.startswith("#"):
+            if in_details:
+                break
+            in_details = title == "# detailed table information"
+        elif in_details and title == "comment":
+            return _cell(value) or None
+    return None
+
+
 def _described_partitions(described: pd.DataFrame) -> list[str] | None:
     """The partition columns ``DESCRIBE TABLE EXTENDED`` lists for a table.
 
@@ -464,6 +485,8 @@ class DatabricksDatabase(SQLDatabase):
         # listed but absent from this set is withheld from get_tables()/get_views();
         # see :meth:`_describe_pass`.
         self._described_relations: set[tuple[str, str]] = set()
+        # The comment of each of those relations that has one.
+        self._described_comments: dict[tuple[str, str], str] = {}
         # Partition columns read by the catalog-wide get_columns(); see
         # :meth:`get_partition_columns`.
         self._indexed_partitions: pd.DataFrame | None = None
@@ -909,6 +932,7 @@ class DatabricksDatabase(SQLDatabase):
         fk_rows: list[dict[str, Any]] = []
         partition_rows: list[tuple[str, str, list[str]]] = []
         described_relations: set[tuple[str, str]] = set()
+        described_comments: dict[tuple[str, str], str] = {}
 
         started = time.perf_counter()
         with self._connect() as connection:
@@ -994,6 +1018,8 @@ class DatabricksDatabase(SQLDatabase):
                     frame["description"] = columns["comment"]
                 column_frames.append(pd.DataFrame(frame))
                 described_relations.add((row_schema, table_name))
+                if table_comment := _described_comment(described):
+                    described_comments[(row_schema, table_name)] = table_comment
 
                 for name, definition in self._describe_constraints(described):
                     self._collect_constraint(
@@ -1028,6 +1054,7 @@ class DatabricksDatabase(SQLDatabase):
                     partition_rows.append((row_schema, table_name, partitions))
 
         self._described_relations = described_relations
+        self._described_comments = described_comments
         self._describe_cache = (
             pd.concat(column_frames, ignore_index=True)
             if column_frames
@@ -1094,22 +1121,28 @@ class DatabricksDatabase(SQLDatabase):
             )
 
     def _with_columns(self, listed: pd.DataFrame) -> pd.DataFrame:
-        """*listed* minus the relations :meth:`_describe_pass` found no columns for."""
+        """*listed* as :meth:`_describe_pass` found it.
+
+        Relations without columns are left out, and the table comments are added
+        as the ``description``.
+        """
         if listed.empty:
             return listed
-        keep = [
-            (row_schema, table_name) in self._described_relations
-            for row_schema, table_name in zip(
-                listed["table_schema"].astype(str), listed["table_name"].astype(str)
-            )
-        ]
-        return listed.loc[keep].reset_index(drop=True)
+        relations = list(
+            zip(listed["table_schema"].astype(str), listed["table_name"].astype(str))
+        )
+        described = listed.assign(
+            description=[self._described_comments.get(key) for key in relations]
+        )
+        keep = [key in self._described_relations for key in relations]
+        return described.loc[keep].reset_index(drop=True)
 
     def get_tables(self) -> pd.DataFrame:
         # First call of every extraction, so this is where the per-run caches reset.
         self._describe_cache = None
         self._show_tables_cache = None
         self._described_relations = set()
+        self._described_comments = {}
         self._indexed_partitions = None
         self._partition_readable = set()
         schema = self._single_schema()
@@ -1144,7 +1177,8 @@ class DatabricksDatabase(SQLDatabase):
                             WHEN 'VIEW' THEN '{view}'
                             WHEN 'MATERIALIZED_VIEW' THEN '{materialized_view}'
                             ELSE '{base_table}'
-                        END AS table_type
+                        END AS table_type,
+                        comment AS description
                     FROM {catalog}.information_schema.tables
                     WHERE {self._schema_condition()}
                     ORDER BY table_schema, table_name
@@ -1247,7 +1281,8 @@ class DatabricksDatabase(SQLDatabase):
                         column_name,
                         full_data_type AS data_type,
                         is_nullable = 'YES' AS is_nullable,
-                        ordinal_position{extra}
+                        ordinal_position,
+                        comment AS description{extra}
                     FROM {catalog}.information_schema.columns
                     WHERE {self._schema_condition()}
                     ORDER BY table_schema, table_name, ordinal_position

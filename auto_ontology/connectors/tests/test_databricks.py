@@ -15,6 +15,7 @@ from pytest import MonkeyPatch
 
 from auto_ontology.catalog.constants import TableTypes
 from auto_ontology.catalog.extract import data_for_populate_tabular
+from auto_ontology.catalog.normalize import normalize_columns, normalize_tables
 
 from auto_ontology.connectors.connection_string_factory import build_connection_string
 from auto_ontology.connectors.databricks import (
@@ -1970,3 +1971,73 @@ def test_a_missing_column_error_about_another_column_is_not_this_column() -> Non
 
     assert not _says_column_missing(error, "partition_index")
     assert _says_column_missing(error, "other")
+
+
+def test_one_schema_takes_table_comments_from_the_describe_it_already_runs() -> None:
+    commented = [*_TABLE_DETAILS, ("Comment", "One row per order")]
+    db, issued = _describing_schema(
+        {
+            # A column may be called "Comment" too; it is not the table's comment.
+            "orders": _extended(["order_id", "Comment"], details=commented),
+            "customers": _extended(["customer_id", "Comment"]),
+            "blank": _extended(["id"], details=[*_TABLE_DETAILS, ("Comment", " ")]),
+            "storage": _extended(
+                ["id"], after=[("# Storage Information", "", ""), ("Comment", "x", "")]
+            ),
+            "orders_view": _extended(
+                ["order_id"], details=[("Type", "VIEW"), ("Comment", "Open orders")]
+            ),
+        }
+    )
+    listed = db._tables_frame(
+        pd.DataFrame(
+            {
+                "database": ["shop"] * 5,
+                "tablename": ["orders", "customers", "blank", "storage", "orders_view"],
+            }
+        ),
+        "shop",
+    )
+    db._tables_via_show = lambda _schema: listed  # type: ignore[method-assign]
+
+    tables = normalize_tables(db.get_tables())
+
+    descriptions = dict(zip(tables["table_name"], tables["description"]))
+    assert descriptions["orders"] == "One row per order"
+    assert descriptions["orders_view"] == "Open orders"
+    for name in ("customers", "blank", "storage"):
+        assert pd.isna(descriptions[name])
+    assert len([q for q in issued if q.startswith("DESCRIBE")]) == 5
+    assert len(issued) == 5
+
+
+@pytest.mark.parametrize("hints", [True, False])
+def test_several_schemas_read_table_and_column_comments(hints: bool) -> None:
+    """The plain queries carry the comments too, not only those with the hints."""
+    db = DatabricksDatabase(_connection_string(), schemas=["shop", "sales"])
+    issued: list[str] = []
+
+    def fake_execute(sql_text: str, *args: Any, **kwargs: Any) -> pd.DataFrame:
+        query = " ".join(sql_text.split())
+        if not hints and ("partition_index" in query or "data_source_format" in query):
+            raise ServerOperationError("hint denied")
+        issued.append(query)
+        relation = {"table_schema": ["shop"], "table_name": ["orders"]}
+        if "information_schema.columns" in query:
+            return pd.DataFrame(
+                {
+                    **relation,
+                    "column_name": ["posted_at"],
+                    "description": ["posting time"],
+                }
+            )
+        return pd.DataFrame({**relation, "description": ["One row per order"]})
+
+    db.execute = fake_execute  # type: ignore[method-assign]
+    tables = normalize_tables(db.get_tables())
+    columns = normalize_columns(db.get_columns())
+
+    assert len(issued) == 2
+    assert all("comment AS description" in query for query in issued)
+    assert list(tables["description"]) == ["One row per order"]
+    assert list(columns["description"]) == ["posting time"]
