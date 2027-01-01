@@ -179,13 +179,26 @@ def _database_scope(database_ids: list[str]):
     return s.catalog_database.c.id.in_(list(database_ids))
 
 
-def _catalog_join():
+def _catalog_join(outer: bool = False):
+    # Export reads outer so an empty database, schema or table still
+    # round-trips instead of vanishing from the document. Other readers
+    # key off columns, so they keep the inner join.
     return (
         s.catalog_database.join(
-            s.catalog_schema, s.catalog_schema.c.database_id == s.catalog_database.c.id
+            s.catalog_schema,
+            s.catalog_schema.c.database_id == s.catalog_database.c.id,
+            isouter=outer,
         )
-        .join(s.catalog_table, s.catalog_table.c.schema_id == s.catalog_schema.c.id)
-        .join(s.catalog_column, s.catalog_column.c.table_id == s.catalog_table.c.id)
+        .join(
+            s.catalog_table,
+            s.catalog_table.c.schema_id == s.catalog_schema.c.id,
+            isouter=outer,
+        )
+        .join(
+            s.catalog_column,
+            s.catalog_column.c.table_id == s.catalog_table.c.id,
+            isouter=outer,
+        )
     )
 
 
@@ -228,7 +241,7 @@ def _export_catalog(database_ids: list[str]) -> list[dict[str, Any]]:
                 s.catalog_column.c.is_nullable,
                 s.catalog_column.c.ordinal_position,
             )
-            .select_from(_catalog_join())
+            .select_from(_catalog_join(outer=True))
             .where(_database_scope(database_ids))
             .order_by(
                 s.catalog_database.c.name,
@@ -697,10 +710,13 @@ def _assemble_databases(
             db_id,
             {
                 "id": db_id,
+                "name": row.get("db_name") or "",
                 "dialect": dialect_by_db_name.get(row.get("db_name") or "", ""),
                 "schemas": {},
             },
         )
+        if not row.get("schema_id"):
+            continue
         schema_id = str(row["schema_id"])
         schema_entry = db_entry["schemas"].setdefault(
             schema_id,
@@ -711,6 +727,8 @@ def _assemble_databases(
                 "tables": {},
             },
         )
+        if not row.get("table_id"):
+            continue
         table_id = str(row["table_id"])
         table_entry = schema_entry["tables"].setdefault(
             table_id,
@@ -755,7 +773,10 @@ def _assemble_databases(
         ]
         databases.append(
             ModelDatabase(
-                id=db_entry["id"], dialect=db_entry["dialect"], schemas=schemas
+                id=db_entry["id"],
+                name=db_entry["name"],
+                dialect=db_entry["dialect"],
+                schemas=schemas,
             )
         )
     databases.sort(key=lambda db: db.id)
@@ -1022,13 +1043,16 @@ def _preflight_import(document: AutoOntologyModelDocument, *, replace: bool) -> 
         (
             db.id,
             {
-                "name": (db.schemas[0].database_name or db.schemas[0].name or db.id)
-                if db.schemas
-                else db.id
+                "name": db.name
+                or (
+                    (db.schemas[0].database_name or db.schemas[0].name or db.id)
+                    if db.schemas
+                    else db.id
+                )
             },
-            [(db.schemas[0].database_name or db.schemas[0].name or db.id)]
+            [db.name or db.schemas[0].database_name or db.schemas[0].name or db.id]
             if db.schemas
-            else [],
+            else ([db.name] if db.name else []),
         )
         for db in databases
     ]
@@ -1620,7 +1644,8 @@ def _import_catalog(
     databases = document.data_layer.databases
 
     db_names = {
-        db.id: (
+        db.id: db.name
+        or (
             db.schemas[0].database_name or db.schemas[0].name or ""
             if db.schemas
             else ""

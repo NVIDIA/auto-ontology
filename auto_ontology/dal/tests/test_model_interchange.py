@@ -2329,3 +2329,59 @@ def test_wrong_parent_committed_after_preflight_is_not_reused(
     )
     assert mi.fetch_export_rows([world.database]) == before
     assert aliases() == before_aliases
+
+
+def test_assemble_databases_keeps_empty_containers() -> None:
+    """Outer-join export rows keep empty database/schema/table in the document."""
+    rows = [
+        {"db_id": "d1", "db_name": "empty_db", "schema_id": None},
+        {
+            "db_id": "d2",
+            "db_name": "db2",
+            "schema_id": "s1",
+            "schema_name": "empty_schema",
+            "table_id": None,
+        },
+        {
+            "db_id": "d3",
+            "db_name": "db3",
+            "schema_id": "s2",
+            "schema_name": "sch",
+            "table_id": "t1",
+            "table_name": "empty_table",
+            "column_id": None,
+        },
+    ]
+    databases = mi._assemble_databases(rows, {})
+    assert [db.id for db in databases] == ["d1", "d2", "d3"]
+    assert databases[0].name == "empty_db"
+    assert databases[0].schemas == []
+    assert [schema.name for schema in databases[1].schemas] == ["empty_schema"]
+    assert databases[1].schemas[0].tables == []
+    assert [table.name for table in databases[2].schemas[0].tables] == ["empty_table"]
+    assert databases[2].schemas[0].tables[0].columns == []
+
+
+def test_export_keeps_empty_database_schema_and_table(world: World) -> None:
+    """The catalog export itself, not just assembly, keeps empty containers."""
+    empty_db = _add(s.catalog_database, name=f"{world.prefix}-empty-db")
+    empty_schema = _add(
+        s.catalog_schema, database_id=world.database, name="empty_schema"
+    )
+    empty_table = _add(s.catalog_table, schema_id=world.schema, name="empty_table")
+    document = mi.assemble_export_document(
+        mi.fetch_export_rows([world.database, empty_db]),
+        dialect_by_db_name={},
+        sql_column_resolver=lambda sql, database_name: [],
+    )
+    databases = {db.id: db for db in document.data_layer.databases}
+    assert databases[empty_db].name == f"{world.prefix}-empty-db"
+    assert databases[empty_db].schemas == []
+    schemas = {
+        schema.id: schema
+        for db in document.data_layer.databases
+        for schema in db.schemas
+    }
+    assert schemas[empty_schema].tables == []
+    tables = {table.id: table for schema in schemas.values() for table in schema.tables}
+    assert tables[empty_table].columns == []

@@ -101,6 +101,9 @@ class ModelSchema(BaseModel):
 
 class ModelDatabase(BaseModel):
     id: str
+    # Carried on the database itself so an empty database, which has no
+    # schema to recover the name from, still round-trips by name.
+    name: str = ""
     dialect: str = ""
     schemas: list[ModelSchema] = Field(default_factory=list)
 
