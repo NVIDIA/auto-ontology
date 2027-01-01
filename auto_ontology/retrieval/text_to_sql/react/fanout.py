@@ -403,7 +403,13 @@ class _ScopeCheck:
 
 def _counts_rows(aggregate: exp.Expression) -> bool:
     """Whether *aggregate* adds up rows, so repeating a row changes it."""
-    if isinstance(aggregate.find_ancestor(exp.Window, exp.Select), exp.Window):
+    # Only the function OVER applies to preserves its input rows. A grouped
+    # COUNT inside RANK's ORDER BY, for example, still counts the joined rows.
+    function = aggregate
+    modifiers = (exp.Filter, exp.WithinGroup, exp.IgnoreNulls, exp.RespectNulls)
+    while isinstance(function.parent, modifiers) and function.parent.this is function:
+        function = function.parent
+    if isinstance(function.parent, exp.Window) and function.parent.this is function:
         return False
     argument = aggregate.this
     return argument is not None and not isinstance(argument, (exp.Distinct, exp.Star))
