@@ -662,6 +662,7 @@ async def chat_completions(
                 "question": turn.question,
                 "response": turn.response,
                 "sql_code": turn.sql_code,
+                "target_db": turn.target_db,
             }
             for turn in prepared.history
         ]

@@ -64,6 +64,17 @@ def test_history_keeps_only_latest_five_completed_turns() -> None:
     ]
 
 
+def test_only_complete_stored_sql_can_supply_a_followup_database() -> None:
+    def history(sql: str) -> tuple[str | None, str | None]:
+        reply = {**_row("assistant", "Total", sql_code=sql), "target_db": "books"}
+        (turn,) = _rows_to_history([_row("user", "Totals?"), reply])
+        return turn.sql_code, turn.target_db
+
+    assert history("SELECT 1") == ("SELECT 1", "books")
+    truncated, db = history("x" * 6200)
+    assert len(truncated or "") == 6000 and db is None
+
+
 def test_new_user_message_replaces_unanswered_pending_turn() -> None:
     rows = [
         _row("user", "cancelled question"),

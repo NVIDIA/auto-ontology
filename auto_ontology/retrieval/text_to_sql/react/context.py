@@ -269,6 +269,7 @@ class ToolContext:
     conversation_searches: int = 0
     whole_notes_reads: int = 0
     question: str = ""
+    retained_sum: dict[str, str] = field(default_factory=dict)
     evidence: str = ""
     quoted_names_searched: bool = False
     prediction_llm: Any = None

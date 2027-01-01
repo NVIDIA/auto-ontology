@@ -81,6 +81,7 @@ def _worker_loop(
             stream_agent_response,
         )
         from auto_ontology.retrieval.text_to_sql.follow_up import resolve_follow_up
+        from auto_ontology.retrieval.text_to_sql.react import config, report_followup
 
         from auto_ontology.connectors import get_connectors
         from auto_ontology.infra import feature_flags
@@ -197,6 +198,21 @@ def _worker_loop(
                 "acronyms": fetch_acronyms(),
                 "custom_prompts": custom_prompts,
             }
+            if conversation_history and config.preserve_sum_enabled():
+                scoped = [
+                    c
+                    for c in ask_connectors
+                    if not target_db or getattr(c, "database_name", None) == target_db
+                ]
+                if len(scoped) == 1:
+                    bound = report_followup.historical_binding(
+                        question,
+                        conversation_history,
+                        getattr(scoped[0], "database_name", None),
+                        getattr(scoped[0], "dialect", None),
+                    )
+                    if bound:
+                        agent_payload["retained_sum"] = bound
             if target_db:
                 agent_payload["target_db"] = target_db
             # Scoped to target_db when the agent starts with one, across every

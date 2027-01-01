@@ -69,6 +69,8 @@ class AgentRequest(TypedDict):
     # ``col``, ``stored_value``, and optional ``kind`` (value, contains or
     # absent), ``n_rows`` and ``description``.
     value_anchors: NotRequired[list[dict[str, str]]]
+    # Internal same-database follow-up contract; contains identifiers, never stored rows.
+    retained_sum: NotRequired[dict[str, str]]
     # True for graders that compare result columns: adds strict output-shape rules.
     shorten_answer: NotRequired[bool]
 
@@ -103,6 +105,7 @@ class AgentState(TypedDict):
     custom_prompts: NotRequired[str]
     sql_examples: NotRequired[list[dict[str, str]]]
     value_anchors: NotRequired[list[dict[str, str]]]
+    retained_sum: NotRequired[dict[str, str]]
     shorten_answer: NotRequired[bool]
 
 

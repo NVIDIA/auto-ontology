@@ -65,6 +65,7 @@ from auto_ontology.dal.attributes import (
 from auto_ontology.dal.candidates import expand_info
 from auto_ontology.dal.datasources import (
     fetch_composite_foreign_keys,
+    fetch_named_detail_pair,
     fetch_schema_ids_for_database,
     fetch_tables_by_ids,
 )
@@ -1202,6 +1203,46 @@ def retrieve(ctx: ToolContext, query: str, kinds: list[str] | None = None) -> st
         _name_hits(ctx, query, labels),
     )
 
+    return _render_sql_hits(ctx, query, hits)
+
+
+def retained_sum_context(ctx: ToolContext) -> tuple[str, str | None, str | None]:
+    """Use the same visibility, caps, and key rendering as an ordinary SQL lookup."""
+    b = ctx.retained_sum
+    from auto_ontology.retrieval.text_to_sql.react.report_followup import (
+        continue_report,
+    )
+
+    if not b or not ctx.database_name or ctx.database_name != b["database"]:
+        return "", None, None
+    words = b["detail_phrase"].split()
+    names = {words[-1], "_".join(words)}
+    try:
+        edges = fetch_named_detail_pair(
+            ctx.database_name, b["schema"], b["table"], names
+        )
+        if not edges:
+            return "", None, None
+        a, d = edges[0]["owner"], edges[0]["detail"]
+        context = _render_sql_hits(
+            ctx, ctx.question, [{"id": k, "label": Labels.TABLE} for k in (a, d)]
+        )
+        parent, detail = ctx.seen_tables.get(a), ctx.seen_tables.get(d)
+        if not parent or not detail:
+            return context, None, None
+        query, clarification = continue_report(
+            b, parent, detail, edges, _dialect(ctx, ctx.database_name)
+        )
+        return context, query, clarification
+    except Exception:
+        logger.warning(
+            "Could not load the retained measure and its named detail table",
+            exc_info=True,
+        )
+        return "", None, None
+
+
+def _render_sql_hits(ctx: ToolContext, query: str, hits: list[dict]) -> str:
     table_ids, matched = _resolve_tables(ctx, hits)
     new_ids = [tid for tid in table_ids if tid not in ctx.seen_tables]
     # Filtered before the limit, so a table from another database never takes

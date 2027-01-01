@@ -23,6 +23,7 @@ from typing import Any, Callable
 
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import (
+    AIMessage,
     BaseMessage,
     HumanMessage,
     SystemMessage,
@@ -49,6 +50,7 @@ from auto_ontology.retrieval.text_to_sql.agents.sql_execution import (
 from auto_ontology.retrieval.text_to_sql.models import is_placeholder_string
 from auto_ontology.retrieval.text_to_sql.prompts import format_dialect_rules
 from auto_ontology.retrieval.text_to_sql.react import (
+    catalog,
     config,
     evidence_conflict,
     fanout,
@@ -856,9 +858,87 @@ def run_episode(
         value_anchors=value_anchors if writes_sql else None,
         sql_examples=sql_examples if writes_sql else None,
     )
+    extra: list[BaseMessage] = []
+    initial_events: list[dict[str, Any]] = []
+    if (
+        ctx.retained_sum
+        and writes_sql
+        and mode == EpisodeMode.SQL
+        and ctx.submit_sql is None
+        and ctx.can_run_queries is None
+        and not ctx.evidence
+        and not custom_prompts
+        and not ctx.conversation_answers
+        and not value_anchors
+        and not sql_examples
+        and config.preserve_sum_enabled()
+    ):
+        context, query, clarification = catalog.retained_sum_context(ctx)
+        if clarification and ctx.information_answers:
+            return EpisodeResult(
+                Submission("", clarification, "", None),
+                "submitted",
+                0,
+                [
+                    {
+                        "role": "tool",
+                        "name": "retrieve",
+                        "source": "retained_sum_catalog",
+                        "content": context,
+                    }
+                ],
+            )
+        if context:
+            ident = "retained_sum_catalog"
+            extra.extend(
+                [
+                    AIMessage(
+                        content="",
+                        tool_calls=[
+                            {
+                                "name": "retrieve",
+                                "args": {"query": question, "purpose": "sql"},
+                                "id": ident,
+                                "type": "tool_call",
+                            }
+                        ],
+                    ),
+                    ToolMessage(content=context, tool_call_id=ident),
+                ]
+            )
+            initial_events.append(
+                {
+                    "role": "tool",
+                    "name": "retrieve",
+                    "source": "retained_sum_catalog",
+                    "content": context,
+                }
+            )
+        if query:
+            observation, answer = submit(
+                ctx,
+                query,
+                "The total is calculated at the owner grain; the count covers matching detail rows, including zero.",
+            )
+            initial_events.append(
+                {
+                    "role": "tool",
+                    "name": "submit",
+                    "source": "retained_sum",
+                    "content": observation,
+                }
+            )
+            return EpisodeResult(
+                answer,
+                "submitted" if answer is not None else "retained_sum_unverified",
+                1,
+                [{"role": "human", "content": user_message}, *initial_events],
+            )
+
     messages: list[BaseMessage] = [
         SystemMessage(content=system_prompt),
         HumanMessage(content=_with_cost_status(ctx, user_message)),
+        *extra,
     ]
     trajectory: list[dict[str, Any]] = [
         {"role": m.type, "content": m.content} for m in messages
