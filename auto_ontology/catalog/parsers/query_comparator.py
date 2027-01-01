@@ -25,6 +25,7 @@ Example
 from __future__ import annotations
 
 import logging
+import re
 
 import sqlglot
 from sqlglot import exp
@@ -48,13 +49,17 @@ def _normalize(tree: exp.Expression, dialect: str | None, ignore_literals: bool)
         # Double-quoted values (e.g. "15/12/2024") are parsed as quoted
         # identifiers rather than string literals.  Neutralise unqualified
         # quoted-identifier Column nodes that almost certainly represent
-        # constant values rather than real column references.
+        # constant values rather than real column references.  Only text
+        # that cannot be a plain column name is neutralised: a genuine
+        # quoted identifier such as "id" must survive, or two queries
+        # selecting different quoted columns would compare equal.
         for col in list(tree.find_all(exp.Column)):
             ident = col.this
             if (
                 isinstance(ident, exp.Identifier)
                 and ident.args.get("quoted")
                 and not col.table
+                and not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", ident.name)
             ):
                 col.replace(exp.Placeholder())
 
