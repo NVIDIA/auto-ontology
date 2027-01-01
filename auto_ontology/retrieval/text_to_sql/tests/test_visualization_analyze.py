@@ -141,3 +141,49 @@ def test_table_title_comes_from_the_render_decision(
     assert result.charts is None
     assert result.table_title == "Top 20 recent invoices with customers"
     assert calls == [VisualizationDecisionModel]
+
+
+def test_chart_schema_says_percent_expects_fractions(monkeypatch: MonkeyPatch) -> None:
+    responses = iter(
+        [
+            VisualizationDecisionModel(render_as="chart"),
+            VisualizationRecommendation(
+                plots=[
+                    PlotRecommendation(
+                        plot_type="bar",
+                        title="Failure Rate by Region",
+                        x="region",
+                        y="failure_rate_pct",
+                        y_format="number",
+                    )
+                ]
+            ),
+        ]
+    )
+    schemas: list[type[BaseModel]] = []
+
+    def invoke(
+        _llm: object,
+        _messages: list[BaseMessage],
+        schema: type[BaseModel],
+    ) -> BaseModel:
+        schemas.append(schema)
+        return next(responses)
+
+    monkeypatch.setattr(analyze, "invoke_with_structured_output", invoke)
+
+    charts = analyze.analyze_and_visualize(
+        object(),
+        "What share of charging sessions failed in each region?",
+        "SELECT region, failure_rate_pct FROM session_stats",
+        '[{"region":"north","failure_rate_pct":1.68},'
+        '{"region":"south","failure_rate_pct":2.41}]',
+    ).charts
+
+    plot_schema = schemas[-1].model_json_schema()["$defs"]["PlotRecommendation"]
+    guidance = plot_schema["properties"]["y_format"]["description"]
+    assert "only when the query returns fractions" in guidance
+    assert "already returns percentages" in guidance
+    assert "use number" in guidance
+    assert charts is not None
+    assert charts[0]["y"]["format"] == "number"

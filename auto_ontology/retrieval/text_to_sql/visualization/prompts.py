@@ -66,7 +66,12 @@ class PlotRecommendation(BaseModel):
     )
     y_format: ValueFormat = Field(
         default="compact",
-        description="How to format Y values on the axis.",
+        description=(
+            "How to format Y values on the axis. percent multiplies the value by "
+            "100 and appends %, so use it only when the query returns fractions "
+            "(0.25 for 25%). When the query already returns percentages (25 for "
+            "25%), use number."
+        ),
     )
 
 
