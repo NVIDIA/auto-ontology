@@ -19,11 +19,16 @@ import this module, and a top-level import would close that circle.
 from __future__ import annotations
 
 import logging
+from datetime import datetime
+from typing import TYPE_CHECKING
 
 import pandas as pd
 
 from auto_ontology.catalog.constants import Labels
 from auto_ontology.catalog.normalize import chunks
+
+if TYPE_CHECKING:  # pragma: no cover - typing only
+    from auto_ontology.catalog.model.schema import Schema
 
 logger = logging.getLogger(__name__)
 
@@ -73,7 +78,11 @@ def accumulate_updated_column(
     )
 
 
-def update_diff_from_existing_schema(new_schema, latest_timestamp):
+def update_diff_from_existing_schema(
+    new_schema: Schema, latest_timestamp: datetime, num_workers: int = 1
+) -> None:
+    from auto_ontology.catalog.services.schema import add_schema
+    from auto_ontology.catalog.store.rows import resolve_id
     from auto_ontology.catalog.store.db import (
         add_schemas_edge_batch,
         delete_columns_batch,
@@ -92,7 +101,26 @@ def update_diff_from_existing_schema(new_schema, latest_timestamp):
 
         existing_schema = load_schema_from_graph(database_name, schema_name)
         if existing_schema is None:
-            return
+            # The schema row exists but holds no tables or no columns: an
+            # earlier ingest died after writing it. There is nothing to diff
+            # against, so write the schema in full; returning here left it
+            # empty on every ingest after. Rows already written keep their
+            # ids, so this updates them rather than adding duplicates; the
+            # schema takes its stored id, which its tables are linked by.
+            schema_node = new_schema.get_schema_node()
+            stored_id = resolve_id(Labels.SCHEMA, schema_node.get_match_props())
+            if stored_id is not None:
+                schema_node.replace_id(stored_id)
+            logger.info(
+                f"Schema {schema_name} is stored without tables or columns; "
+                "writing it in full"
+            )
+            add_schema(new_schema, latest_timestamp, num_workers)
+            # Then diff as usual, so a table this ingest leaves out (an
+            # exclusion added since) is removed rather than left behind.
+            existing_schema = load_schema_from_graph(database_name, schema_name)
+            if existing_schema is None:
+                return
 
         existing_schema_node = existing_schema.get_schema_node()
 

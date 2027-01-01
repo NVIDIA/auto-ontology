@@ -28,6 +28,7 @@ from auto_ontology.catalog.store.schemas import (
     replace_partition_columns,
     reset_pks,
 )
+from auto_ontology.catalog.model.schema import Schema
 from auto_ontology.catalog.services.schema import add_schema
 from auto_ontology.dal.session import write_transaction
 
@@ -118,7 +119,7 @@ def populate_db(tables_df, columns_df, database, num_workers):
         # diff could raise on every single re-ingest without anyone noticing.
         list(
             executor.map(
-                lambda schema: _update_schema(schema, latest_timestamp),
+                lambda schema: _update_schema(schema, latest_timestamp, num_workers),
                 schemas_to_update,
             )
         )
@@ -191,6 +192,8 @@ def populate_partition_columns(
         )
 
 
-def _update_schema(schema, latest_timestamp):
-    update_diff_from_existing_schema(schema, latest_timestamp)
+def _update_schema(
+    schema: Schema, latest_timestamp: datetime, num_workers: int = 1
+) -> None:
+    update_diff_from_existing_schema(schema, latest_timestamp, num_workers)
     logger.info(f"Updated schema {schema.get_schema_name()} to db.")
