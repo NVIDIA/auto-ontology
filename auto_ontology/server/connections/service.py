@@ -6,6 +6,8 @@
 
 from __future__ import annotations
 
+import base64
+import binascii
 import json
 import logging
 from collections.abc import Mapping
@@ -51,6 +53,20 @@ from auto_ontology.dal.connections import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _private_key_is_encrypted(value: object) -> bool:
+    """Recognize PEM encryption markers in pasted or URL-safe base64 keys."""
+    text = str(value or "").strip()
+    if "ENCRYPTED PRIVATE KEY" in text or "Proc-Type: 4,ENCRYPTED" in text:
+        return True
+    try:
+        decoded = base64.urlsafe_b64decode(text + "=" * (-len(text) % 4)).decode(
+            "utf-8", errors="ignore"
+        )
+    except (binascii.Error, ValueError):
+        return False
+    return "ENCRYPTED PRIVATE KEY" in decoded or "Proc-Type: 4,ENCRYPTED" in decoded
 
 
 def is_env_source() -> bool:
@@ -317,19 +333,45 @@ def _with_stored_secrets(
     keeps_token = stored_type in KEY_PAIR_TYPES and not pair_replaced
     reusable = SECRET_FIELDS if keeps_token else SECRET_FIELDS - {"session_token"}
     changed = _changed_destination(merged, stored)
+    fields = set(reusable)
+    kind = str(merged.get("type") or "").strip().lower()
+    if kind == "snowflake":
+        if str(merged.get("private_key") or "").strip():
+            fields.discard("password")
+            if not _private_key_is_encrypted(merged["private_key"]):
+                fields.discard("private_key_passphrase")
+        elif str(merged.get("password") or "").strip():
+            fields -= {"private_key", "private_key_passphrase"}
     if changed:
         blank = sorted(
             field
-            for field in reusable
+            for field in fields
             if stored.get(field) and not str(merged.get(field) or "").strip()
         )
         if blank:
+            labels = {
+                "credentials_json": "service account JSON",
+                "private_key": "private key",
+                "private_key_passphrase": "private key passphrase",
+                "truststore_password": "truststore password",
+                "password_env": "password environment variable",
+            }
+            if kind == "databricks":
+                labels["password"] = "access token"
+            elif kind == "fabric":
+                labels["password"] = "client secret"
+            credentials = ", ".join(labels.get(field, field) for field in blank)
+            if len(blank) > 1:
+                raise ValueError(
+                    f"The connection's {', '.join(changed)} changed. "
+                    f"Re-enter these credentials: {credentials}."
+                )
             raise ValueError(
                 f"The connection's {', '.join(changed)} changed, so the stored "
-                f"{', '.join(blank)} is not reused: enter it again"
+                f"{credentials} is not reused. Enter it again."
             )
         return merged
-    for field in reusable:
+    for field in fields:
         if not str(merged.get(field) or "").strip() and stored.get(field):
             merged[field] = stored[field]
     return merged

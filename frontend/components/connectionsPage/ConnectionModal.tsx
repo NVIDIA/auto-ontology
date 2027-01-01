@@ -166,10 +166,10 @@ export const ConnectionModal = ({
 	 * changes: then the backend refuses a blank credential and it has to be
 	 * entered again.
 	 */
-	const keepCurrentKeys = useMemo<ReadonlySet<ConnectionFieldKey>>(() => {
-		if (connection == null) return new Set();
+	const changedSetting = useMemo(() => {
+		if (connection == null) return undefined;
 		const initial = toFieldValues(connection.connection);
-		const serverSettingsChanged = connectionFieldsFor(connection.connection.type).some(
+		return connectionFieldsFor(connection.connection.type).find(
 			(field) =>
 				field.secret !== true &&
 				!KEEPS_STORED_CREDENTIAL.has(field.key) &&
@@ -185,8 +185,11 @@ export const ConnectionModal = ({
 						initial[field.key],
 						initial.host,
 					),
-		);
-		if (serverSettingsChanged) return new Set();
+		)?.label;
+	}, [connection, values]);
+
+	const keepCurrentKeys = useMemo<ReadonlySet<ConnectionFieldKey>>(() => {
+		if (connection == null || changedSetting != null) return new Set();
 		const stored = connection.connection as Record<string, unknown>;
 		const bigQueryUsesAdc =
 			connection.connection.type === ConnectionType.BIGQUERY &&
@@ -201,7 +204,7 @@ export const ConnectionModal = ({
 				)
 				.map((field) => field.key),
 		);
-	}, [connection, values]);
+	}, [connection, changedSetting]);
 
 	const readOnlyKeys = useMemo<ReadonlySet<ConnectionFieldKey>>(
 		() => (editing ? new Set<ConnectionFieldKey>(['database']) : new Set()),
@@ -388,6 +391,7 @@ export const ConnectionModal = ({
 						onFieldChange={handleFieldChange}
 						readOnlyKeys={readOnlyKeys}
 						keepCurrentKeys={keepCurrentKeys}
+						changedSetting={changedSetting}
 						testSuccessMessage={testSuccessMessage}
 						onTestConnection={() => {
 							void handleTestConnection();
