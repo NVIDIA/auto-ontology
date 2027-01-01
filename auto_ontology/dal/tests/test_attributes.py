@@ -320,6 +320,7 @@ def test_a_hop_over_a_declared_composite_key_carries_its_other_columns(
         world.columns["orders.product_id"], world.columns["product.product_id"]
     )
 
+    assert [hop["source_is_child"] for hop in hops] == [True]
     assert [hop["also"] for hop in hops] == [
         [
             {
@@ -342,9 +343,28 @@ def test_a_route_crossing_a_composite_key_backwards_is_oriented_too(
         world.columns["product.product_id"], world.columns["orders.product_id"]
     )
 
+    assert [hop["source_is_child"] for hop in hops] == [False]
     assert [(h["source_table"], h["also"][0]["source_column"]) for h in hops] == [
         ("product", "region")
     ]
+
+
+@pytest.mark.parametrize("reciprocal_composite", [False, True])
+def test_a_reciprocal_foreign_key_makes_composite_parent_direction_ambiguous(
+    world: World, reciprocal_composite: bool
+) -> None:
+    _superstore_keys(world)
+    _declare_fk(world, "product.product_id", "orders.product_id", "fk_reverse")
+    if reciprocal_composite:
+        _declare_fk(world, "product.region", "orders.region", "fk_reverse")
+
+    forward = (world.columns["orders.product_id"], world.columns["product.product_id"])
+    for source, target in (forward, forward[::-1]):
+        hops = a.find_join_path(source, target)
+        assert [hop.get("source_is_child") for hop in hops] == [None]
+        assert [[pair["source_column"] for pair in hop["also"]] for hop in hops] == [
+            ["region"]
+        ]
 
 
 def test_unnamed_foreign_key_pairs_are_not_taken_for_one_key(world: World) -> None:
@@ -386,8 +406,8 @@ def _other_pairs(world: World) -> dict[str, list[str]]:
             p["source_column"]
             for p in found.get(
                 (world.columns[f"flights.{source}"], world.columns[f"airports.{t}"]),
-                [],
-            )
+                {},
+            ).get("also", [])
         ]
         for source, t in target.items()
     }
@@ -425,7 +445,8 @@ def test_a_pair_also_in_a_one_column_key_keeps_its_one_column_join(
 
     assert (world.columns["a.x"], world.columns["b.x"]) not in found
     assert [
-        p["source_column"] for p in found[(world.columns["a.y"], world.columns["b.y"])]
+        p["source_column"]
+        for p in found[(world.columns["a.y"], world.columns["b.y"])]["also"]
     ] == ["x"]
 
 
@@ -493,7 +514,7 @@ def test_the_rendered_predicates_of_two_keys_sharing_a_pair(world: World) -> Non
                 "target_schema": "public",
                 "target_table": "airports",
                 "target_column": "code",
-                "also": found[
+                **found[
                     (world.columns[f"flights.{role}"], world.columns["airports.code"])
                 ],
             }
