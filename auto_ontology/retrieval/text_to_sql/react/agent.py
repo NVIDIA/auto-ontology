@@ -33,7 +33,7 @@ from auto_ontology.retrieval.text_to_sql.react.answer_synthesis import (
 )
 from auto_ontology.retrieval.text_to_sql.react.config import answer_synthesis_enabled
 from auto_ontology.retrieval.text_to_sql.react.context import ToolContext
-from auto_ontology.retrieval.text_to_sql.react.loop import run_episode
+from auto_ontology.retrieval.text_to_sql.react.loop import Submission, run_episode
 from auto_ontology.retrieval.text_to_sql.react.mode import ToolName, episode_mode
 from auto_ontology.retrieval.text_to_sql.react.provenance import custom_analyses_used
 from auto_ontology.retrieval.text_to_sql.react.run_sql import connector_for
@@ -197,6 +197,8 @@ class ReactSQLAgent(BaseAgent):
             }
 
         submission = result.submission
+        if submission is None and ctx.pending_role_clarification:
+            submission = Submission("", ctx.pending_role_clarification, "", None)
         path_state["sql_is_snapshot"] = bool(submission and submission.snapshot)
         if submission is None:
             self.logger.info("ReAct episode ended without an answer: %s", result.reason)

@@ -44,6 +44,7 @@ from auto_ontology.retrieval.text_to_sql.connector_routing import (
     wildcard_for,
 )
 from auto_ontology.retrieval.text_to_sql.react import config, fanout, replayable
+from auto_ontology.retrieval.text_to_sql.react.join_roles import missing_binding
 from auto_ontology.retrieval.text_to_sql.react.context import SqlRun, ToolContext
 
 logger = logging.getLogger(__name__)
@@ -498,6 +499,14 @@ def _clip(text: str, reserve: int = 0) -> str:
     return text if len(text) <= limit else text[: max(limit - 1, 0)] + "…"
 
 
+def unresolved_role(
+    ctx: ToolContext, connector: SQLDatabase, statement: exp.Expression | None
+) -> str | None:
+    if not ctx.unmapped_join_pairs:
+        return None
+    return missing_binding(ctx, statement, catalog_for(ctx, connector))
+
+
 def run_sql(ctx: ToolContext, sql: str) -> str:
     """Check *sql* against the catalog and, if it passes, run it."""
     sql = (sql or "").strip().rstrip(";")
@@ -520,6 +529,9 @@ def run_sql(ctx: ToolContext, sql: str) -> str:
     if check.problems:
         return "Not run. Fix these first:\n- " + "\n- ".join(check.problems)
 
+    if why := unresolved_role(ctx, connector, check.statement):
+        ctx.pending_role_clarification = why
+        return "Not run: " + why
     ctx.sql_runs += 1
     try:
         frame = execute_chat_sql(

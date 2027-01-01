@@ -23,6 +23,7 @@ from typing import Any, Callable
 
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import (
+    AIMessage,
     BaseMessage,
     HumanMessage,
     SystemMessage,
@@ -72,12 +73,16 @@ from auto_ontology.retrieval.text_to_sql.react.grep import grep
 from auto_ontology.retrieval.text_to_sql.react.information import information
 from auto_ontology.retrieval.text_to_sql.react.mode import EpisodeMode, ToolName
 from auto_ontology.retrieval.text_to_sql.react.predict import Prediction, predict
-from auto_ontology.retrieval.text_to_sql.react.catalog import retrieve
+from auto_ontology.retrieval.text_to_sql.react.catalog import (
+    initial_role_evidence,
+    retrieve,
+)
 from auto_ontology.retrieval.text_to_sql.react.requirements import (
     requirements_rejection,
 )
 from auto_ontology.utils.llm_invoke import invoke_with_retry
 from auto_ontology.retrieval.text_to_sql.react.run_sql import (
+    unresolved_role,
     check_query,
     connector_for,
     join_fanouts,
@@ -181,6 +186,10 @@ def submit(
             return refusal, None
     sql = (sql or "").strip().rstrip(";")
     if not sql:
+        if ctx.pending_role_clarification:
+            return "Missing relationship mapping.", Submission(
+                "", ctx.pending_role_clarification, "", None
+            )
         if not prompts.prose_answers_offered(
             ctx.information_answers, ctx.conversation_answers
         ):
@@ -214,6 +223,8 @@ def submit(
     check = check_query(ctx, connector, sql)
     if check.problems:
         return "Not accepted. Fix these first:\n- " + "\n- ".join(check.problems), None
+    if why := unresolved_role(ctx, connector, check.statement):
+        return "Missing relationship mapping.", Submission("", why, "", None)
     fanouts = join_fanouts(ctx, connector, check.statement)
     if refusal := fanout.submit_refusal(ctx, fanouts, sql, resubmit):
         return refusal, None
@@ -727,6 +738,15 @@ def _dispatch(
         ):
             return f"Wrong arguments for {name}: sql must be a string.", None
         ask_offered = ToolName.ASK_USER in offered
+        if (
+            name == ToolName.CLARIFY_JOIN
+            and ctx.information_answers
+            and ctx.submit_sql is None
+            and len(ctx.join_role_questions) == 1
+        ):
+            return "Missing relationship mapping.", Submission(
+                "", next(iter(ctx.join_role_questions.values())), "", None
+            )
         if name == ToolName.SUBMIT:
             return _graded(ctx, *submit(ctx, **args), ask_offered)
         if name == ToolName.RUN_SQL and prompts.is_answer(name, args):
@@ -864,6 +884,38 @@ def run_episode(
         {"role": m.type, "content": m.content} for m in messages
     ]
 
+    if (
+        writes_sql
+        and mode != EpisodeMode.PREDICT
+        and (role_evidence := initial_role_evidence(ctx, question))
+    ):
+        # A real application-initiated catalog read, not an instruction from the user.
+        lookup_id = "initial_role_catalog"
+        messages.extend(
+            [
+                AIMessage(
+                    content="",
+                    tool_calls=[
+                        {
+                            "name": "retrieve",
+                            "args": {"query": question, "purpose": "sql"},
+                            "id": lookup_id,
+                            "type": "tool_call",
+                        }
+                    ],
+                ),
+                ToolMessage(content=role_evidence, tool_call_id=lookup_id),
+            ]
+        )
+        trajectory.append(
+            {
+                "role": "tool",
+                "name": "retrieve",
+                "source": "initial_role_catalog",
+                "content": role_evidence,
+            }
+        )
+
     def tools_now(last_turn: bool, out_of_queries: bool) -> list[dict]:
         # Read each turn: a caller that charges for asking can stop affording
         # it mid-episode, and the tool should go with it.
@@ -888,6 +940,13 @@ def run_episode(
             ask_user=asks,
             lookups=_lookups(ctx),
         )
+        if (
+            ctx.information_answers
+            and ctx.submit_sql is None
+            and len(ctx.join_role_questions) == 1
+            and mode != EpisodeMode.PREDICT
+        ):
+            tools = [*tools, prompts.CLARIFY_JOIN_TOOL]
         if keep_lookups:
             return [t for t in tools if t["function"]["name"] != ToolName.RUN_SQL]
         if asks and graded_lookups:

@@ -68,6 +68,7 @@ from auto_ontology.dal.datasources import (
     fetch_schema_ids_for_database,
     fetch_tables_by_ids,
 )
+from auto_ontology.dal.join_roles import parallel_references
 from auto_ontology.dal.search import fetch_global_search, search_tokens
 from auto_ontology.dal.supplements import fetch_notes_for_tables
 from auto_ontology.dal.terms import fetch_semantic_coverage, fetch_term_table_pairs
@@ -75,6 +76,10 @@ from auto_ontology.infra.feature_flags import is_flag_enabled
 from auto_ontology.retrieval.data_access.candidates import _get_candidates_information
 from auto_ontology.retrieval.text_to_sql.react import config, jsonb_render
 from auto_ontology.retrieval.text_to_sql.react.context import ToolContext
+from auto_ontology.retrieval.text_to_sql.react.join_roles import (
+    UnmappedPair,
+    anonymous_slots,
+)
 from auto_ontology.retrieval.text_to_sql.react.siblings import sibling_lines
 from auto_ontology.semantic.supplement_notes import with_notes
 from auto_ontology.utils.column_types import is_string_type
@@ -1190,6 +1195,50 @@ def _missed_line(missed: list[str], unnamed: int) -> str:
     return ""
 
 
+def _role_block(
+    source: dict, target: dict, group: dict, dialect: str
+) -> tuple[str, str | None]:
+    """Present alternative bindings as peers. Cardinality cannot choose their meaning."""
+    cols = {c["name"]: c for c in source["columns"]}
+    names = group["columns"]
+    if any(n not in cols for n in names) or not any(
+        c["name"] == group["target_key"] for c in target["columns"]
+    ):
+        return "", None
+    dest = _sql_name(
+        target.get("schema_name"), target["name"], group["target_key"], dialect=dialect
+    )
+    origin = _qualified(source)
+    paths = [
+        _sql_name(source.get("schema_name"), source["name"], n, dialect=dialect)
+        for n in names
+    ]
+    descriptions = [
+        _described(
+            cols[n].get("description") or "", cols[n].get("description_certified")
+        )
+        for n in names
+    ]
+    lines = [
+        f"ALTERNATIVE RELATIONSHIPS from {origin} to {dest} (each is a complete declared key):"
+    ]
+    for path, desc in zip(paths, descriptions, strict=True):
+        lines.append(f"  {path} = {dest}" + (f" — {desc}" if desc else ""))
+    lines.append(
+        "For one requested role, use its supported key. Combining keys returns parties in either role; use that only when the request includes those alternatives."
+    )
+    missing = None
+    if (
+        len(set((cols[n].get("description") or "").strip().casefold() for n in names))
+        == 1
+    ):
+        missing = f"Which of {', '.join(paths)} identifies the requested role? Each references {dest}, and their catalog descriptions do not distinguish them."
+        lines.append(
+            "The descriptions do not distinguish these keys. If neither the names nor supplied evidence settles the requested role, report the missing mapping instead of guessing or suggesting SQL."
+        )
+    return "\n".join(lines), missing
+
+
 def retrieve(ctx: ToolContext, query: str, kinds: list[str] | None = None) -> str:
     """Search the ontology for *query* and render what was found."""
     query = (query or "").strip()
@@ -1203,6 +1252,61 @@ def retrieve(ctx: ToolContext, query: str, kinds: list[str] | None = None) -> st
     )
 
     table_ids, matched = _resolve_tables(ctx, hits)
+    groups = []
+    if config.join_roles_enabled() and ctx.database_name and table_ids:
+        try:
+            groups = parallel_references(
+                ctx.database_name, table_ids[: config.max_tables_per_retrieve()]
+            )[:2]
+        except Exception:
+            logger.warning("Declared join roles unavailable", exc_info=True)
+        # Only add endpoints of a retrieved table, after the original results.
+        table_ids = list(
+            dict.fromkeys(
+                [*table_ids, *(g[k] for g in groups for k in ("source", "target"))]
+            )
+        )
+    return _render_tables(ctx, query, hits, table_ids, matched, groups)
+
+
+def initial_role_evidence(ctx: ToolContext, question: str) -> str:
+    """Resolve a single pair directly when the request names both tables.
+
+    No broad catalog scan or fuzzy matching. The normal renderer decides what
+    fits, and the SQL validator only sees tables the reader was actually shown.
+    """
+    if (
+        not config.join_roles_enabled()
+        or not ctx.database_name
+        or not ctx.calculation_answers
+        or ctx.submit_sql is not None
+    ):
+        return ""
+    words = set(re.findall(r"[a-zA-Z_][a-zA-Z_0-9]*", question.lower()))
+    if len(words) > 64 or len(words) < 2:
+        return ""
+    names = (
+        words | {w + "s" for w in words} | {w[:-1] for w in words if w.endswith("s")}
+    )
+    try:
+        groups = parallel_references(ctx.database_name, [], named_tables=names)
+        if len(groups) != 1:
+            return ""
+        g = groups[0]
+        return _render_tables(ctx, question, [], [g["source"], g["target"]], {}, groups)
+    except Exception:
+        logger.warning("Initial relationship evidence unavailable", exc_info=True)
+        return ""
+
+
+def _render_tables(
+    ctx: ToolContext,
+    query: str,
+    hits: list[dict],
+    table_ids: list[str],
+    matched: dict[str, set[str]],
+    groups: list[dict],
+) -> str:
     new_ids = [tid for tid in table_ids if tid not in ctx.seen_tables]
     # Filtered before the limit, so a table from another database never takes
     # the place of one from this database.
@@ -1269,7 +1373,42 @@ def retrieve(ctx: ToolContext, query: str, kinds: list[str] | None = None) -> st
             (certified if hit.get("certified") else definitions).append(entry)
     named: list[tuple[str, set[tuple[str | None, str | None]]]] = list(certified)
     named += [(new_blocks[str(t["id"])], own(t)) for t in new_tables]
-    join_routes = _join_lines(ctx, new_tables, table_ids)
+    visible = {**ctx.seen_tables, **{str(t["id"]): t for t in new_tables}}
+    role_questions = {}
+    unmapped = {}
+    alternative_pairs = set()
+    for g in groups:
+        source, target = visible.get(g["source"]), visible.get(g["target"])
+        if source is None or target is None:
+            continue
+        block, question = _role_block(source, target, g, dialect_of(source))
+        if block:
+            named.append((block, set()))
+            alternative_pairs.add(frozenset((g["source"], g["target"])))
+            if question:
+                role_questions[block] = (
+                    (g["source"], g["target"], g["target_key"]),
+                    question,
+                )
+                if anonymous_slots(g["columns"]) and not any(
+                    c.get("supplement_notes") or c.get("value_notes")
+                    for c in source["columns"]
+                    if c["name"] in g["columns"]
+                ):
+                    unmapped[block] = UnmappedPair(
+                        source["schema_name"],
+                        source["name"],
+                        target["schema_name"],
+                        target["name"],
+                        g["target_key"],
+                        tuple(g["columns"]),
+                        question,
+                    )
+    join_routes = [
+        r
+        for r in _join_lines(ctx, new_tables, table_ids)
+        if r.pair not in alternative_pairs
+    ]
     named += [(route.line, _hop_tables(route.hops)) for route in join_routes]
     sibling_warnings = (
         sibling_lines(
@@ -1329,6 +1468,14 @@ def retrieve(ctx: ToolContext, query: str, kinds: list[str] | None = None) -> st
             if kept.get(new_blocks[str(t["id"])]) == new_blocks[str(t["id"])]
         }
     )
+    for block, (key, question) in role_questions.items():
+        if block in kept:
+            ctx.join_role_questions[key] = question
+            if block in unmapped:
+                ctx.unmapped_join_pairs[key] = unmapped[block]
+    if any(block in kept for block, _ in definitions):
+        ctx.join_definition_seen = True
+        ctx.pending_role_clarification = ""
     for route in join_routes:
         if route.line in kept:
             ctx.joined_pairs.add(route.pair)

@@ -316,7 +316,7 @@ words. Interactive analysis turns this off and always asks for SQL
 | No tool call after two nudges | Refusal |
 | The model endpoint keeps failing | Refusal |
 
-The ReAct agent doesn't ask clarifying questions.
+By default, ordinary chat does not ask for clarification. With join-role checking enabled, it can end the turn with a specific question instead of SQL: for example, which customer key identifies the account that was billed? This applies when the catalog shows parallel declared references but does not distinguish their roles. A request for customers in either role can still return the union. This does not add a model turn to a graded episode.
 
 ### Limits
 
@@ -332,6 +332,7 @@ The ReAct agent doesn't ask clarifying questions.
 | `TEXT_TO_SQL_REACT_MAX_COLUMNS_PER_TABLE` | 25 | Columns shown for a wide table |
 | `TEXT_TO_SQL_REACT_MAX_SIBLING_COUNTS` | 4 | Row counts one `retrieve` runs for near-copy tables |
 | `TEXT_TO_SQL_REACT_SIBLING_COUNT_TIMEOUT_S` | 5 | Seconds one of those row counts may run |
+| `TEXT_TO_SQL_REACT_JOIN_ROLES` | off | `true` shows competing declared join keys together in one database. For supported comparisons on indistinguishable slot names, ordinary chat can ask which key to use rather than return guessed rows. |
 | `TEXT_TO_SQL_REACT_SIBLINGS` | on | `false` stops `retrieve` from showing near-copy tables and their row counts |
 | `TEXT_TO_SQL_REACT_CLIP_CATALOG` | on | `retrieve` clips descriptions to `TEXT_TO_SQL_REACT_MAX_DESCRIPTION_CHARS` characters (160 by default), definition SQL to 500 and sample values to 5; `false` shows them whole |
 | `TEXT_TO_SQL_REACT_MAX_DESCRIPTION_CHARS` | 160 | Characters of one description in `retrieve` |

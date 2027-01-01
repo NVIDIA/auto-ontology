@@ -24,6 +24,7 @@ from auto_ontology.retrieval.evidence import Citations, Reference
 
 if TYPE_CHECKING:
     from auto_ontology.retrieval.text_to_sql.react.loop import Submission
+    from auto_ontology.retrieval.text_to_sql.react.join_roles import UnmappedPair
 
 
 @dataclass(frozen=True)
@@ -274,6 +275,13 @@ class ToolContext:
     prediction_llm: Any = None
     custom_prompts: str = ""
     seen_tables: dict[str, dict[str, Any]] = field(default_factory=dict)
+    # Clarifications supported by complete relationship alternatives shown in this episode.
+    join_role_questions: dict[tuple[str, str, str], str] = field(default_factory=dict)
+    unmapped_join_pairs: dict[tuple[str, str, str], UnmappedPair] = field(
+        default_factory=dict
+    )
+    pending_role_clarification: str = ""
+    join_definition_seen: bool = False
     submitted_database: str | None = None
     joined_pairs: set[frozenset[str]] = field(default_factory=set)
     deferred_join_pairs: dict[frozenset[str], int] = field(default_factory=dict)

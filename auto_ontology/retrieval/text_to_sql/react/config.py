@@ -133,6 +133,11 @@ def max_tables_per_retrieve() -> int:
     return _int_env("TEXT_TO_SQL_REACT_MAX_TABLES_PER_RETRIEVE", 6)
 
 
+def join_roles_enabled() -> bool:
+    """Opt in to grouped evidence for parallel declared references."""
+    return _bool_env("TEXT_TO_SQL_REACT_JOIN_ROLES", False)
+
+
 def siblings_enabled() -> bool:
     """Whether ``retrieve`` names the near-copies of each table it shows.
 
