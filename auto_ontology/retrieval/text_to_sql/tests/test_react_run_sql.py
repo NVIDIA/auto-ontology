@@ -164,6 +164,64 @@ def test_run_sql_refuses_a_table_retrieve_never_named(
     assert ctx.sql_runs == 0
 
 
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"information_answers": True},
+        {"information_lookup": True},
+        {"conversation_answers": True},
+        {"knowledge": lambda _q: ""},
+    ],
+)
+def test_run_sql_names_purpose_sql_when_retrieve_offers_purposes(
+    monkeypatch: pytest.MonkeyPatch,
+    kwargs: dict,
+) -> None:
+    connector = SQLiteConnector(SHOP_SCRIPT)
+    monkeypatch.setattr(tool, "catalog_for", lambda *_: CATALOG)
+    ctx = ToolContext(connectors=[connector], **kwargs)
+    ctx.show_table(None, "orders")
+
+    text = tool.run_sql(
+        ctx,
+        "SELECT c.status FROM orders o JOIN customers c ON c.customer_id = o.cust_ref",
+    )
+
+    assert text.splitlines() == [
+        "Not run. Fix these first:",
+        "- Not in view: customers. Retrieve it with purpose=sql "
+        "(its exact name works) before using it.",
+    ]
+    assert connector.executed == []
+    assert ctx.sql_runs == 0
+
+
+def test_run_sql_omits_purpose_sql_when_submit_tool_is_disabled(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    connector = SQLiteConnector(SHOP_SCRIPT)
+    monkeypatch.setattr(tool, "catalog_for", lambda *_: CATALOG)
+    monkeypatch.setattr(tool.config, "submit_tool_enabled", lambda: False)
+    ctx = ToolContext(
+        connectors=[connector],
+        information_answers=True,
+        information_lookup=True,
+    )
+    ctx.show_table(None, "orders")
+
+    text = tool.run_sql(
+        ctx,
+        "SELECT c.status FROM orders o JOIN customers c ON c.customer_id = o.cust_ref",
+    )
+
+    assert text.splitlines() == [
+        "Not run. Fix these first:",
+        "- Not in view: customers. Retrieve it (its exact name works) before using it.",
+    ]
+    assert connector.executed == []
+    assert ctx.sql_runs == 0
+
+
 class _StubSchema:
     def __init__(self, tables: dict[str, list[str]]):
         self.columns_map = {t: dict.fromkeys(cols) for t, cols in tables.items()}

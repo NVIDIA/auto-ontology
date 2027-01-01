@@ -820,6 +820,54 @@ def test_retrieve_for_information_shows_the_information_view(
     assert "purpose=information" in model.seen[0][0].content
 
 
+def test_run_sql_after_information_retrieve_directs_model_to_purpose_sql(
+    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    info_ctx = _information_ctx(ctx)
+    info_ctx.shown_tables.clear()
+    monkeypatch.setattr(
+        loop,
+        "information",
+        lambda _ctx, query, kinds=None: f"TERM {query}\n  Stored in: public.customers",
+    )
+
+    def _sql_retrieve(c: ToolContext, query: str, kinds=None) -> str:
+        c.show_table(None, "customers")
+        return f"TABLE customers (for {query})"
+
+    monkeypatch.setattr(loop, "retrieve", _sql_retrieve)
+    model = ScriptedModel(
+        [
+            _reply(call("retrieve", "1", query="customers", purpose="information")),
+            _reply(call("run_sql", "2", sql="SELECT status FROM customers")),
+            _reply(
+                call("submit", "3", sql="SELECT status FROM customers", response="ok")
+            ),
+            _reply(call("retrieve", "4", query="customers", purpose="sql")),
+            _reply(
+                call("submit", "5", sql="SELECT status FROM customers", response="ok")
+            ),
+        ]
+    )
+
+    result = loop.run_episode(model, info_ctx, "What statuses do customers have?")
+
+    observations = [t["content"] for t in result.trajectory if t["role"] == "tool"]
+    assert observations[1].splitlines() == [
+        "Not run. Fix these first:",
+        "- Not in view: customers. Retrieve it with purpose=sql "
+        "(its exact name works) before using it.",
+    ]
+    assert observations[2].splitlines() == [
+        "Not accepted. Fix these first:",
+        "- Not in view: customers. Retrieve it with purpose=sql "
+        "(its exact name works) before using it.",
+    ]
+    assert result.reason == "submitted"
+    assert result.submission is not None
+    assert result.submission.response == "ok"
+
+
 def test_calculation_only_retrieve_has_no_purpose_and_refuses_one(
     ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
 ) -> None:
