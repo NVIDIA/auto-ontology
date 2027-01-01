@@ -1526,12 +1526,41 @@ def _guard_keys(
         ("item_code", "item_code", "veg_cat", True),
         ("category_keys", "customer_keys", "customers", False),
         ("category_keys", "id", "categories", True),
+        ("insurable_object_identifier", "policy_identifier", "policy", False),
+        ("policy_identifier", "policy_id", "policy", True),
+        ("customer_ref", "order_ref", "orders", False),
+        ("customer_uuid", "order_uuid", "orders", False),
+        ("customer_guid", "order_guid", "orders", False),
+        ("customer_nr", "order_nr", "orders", False),
+        ("customer_identifiers", "order_identifier", "orders", False),
+        ("customer_reference", "order_reference", "orders", False),
+        ("customer_uid", "order_uid", "orders", False),
+        ("customer_nbr", "order_nbr", "orders", False),
+        ("customerUUID", "orderUUID", "orders", False),
     ],
 )
 def test_names_share_a_word(
     fk_name: str, key_name: str, table_name: str, shared: bool
 ) -> None:
     assert semantic_fk._names_share_a_word(fk_name, key_name, table_name) is shared
+
+
+def test_guard_judges_identifier_names_with_a_dense_key() -> None:
+    # insurable_object_identifier holding only 1 and 2 fits policy_identifier
+    # by coincidence; sharing "identifier" must not skip the guard (#1412).
+    keys = _guard_keys(
+        pd.DataFrame({"low": [1], "high": [2]}),
+        pd.DataFrame({"held": [2]}),
+        column_name="policy_identifier",
+    )
+    col = _fk_column([1, 2], name="insurable_object_identifier")
+
+    with patch(
+        "auto_ontology.semantic.semantic_fk._judge_by_meaning",
+        return_value=(False, "reason"),
+    ) as judge:
+        assert not semantic_fk._passes_coincidence_guard(keys, col, "attr")
+    judge.assert_called_once_with(col, "attr", keys.target("attr"))
 
 
 def test_guard_passes_names_that_share_a_word_without_a_query() -> None:

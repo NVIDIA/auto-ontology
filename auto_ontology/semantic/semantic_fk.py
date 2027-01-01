@@ -186,7 +186,27 @@ _MIN_MATCHED_VALUES = 3
 _CAPPED_FK_VALUES = 1000
 # Words every key name may carry; sharing one says nothing about the entity.
 _GENERIC_NAME_WORDS = frozenset(
-    {"id", "ids", "key", "pk", "fk", "code", "no", "num", "number", "the", "of"}
+    {
+        "id",
+        "ids",
+        "identifier",
+        "key",
+        "pk",
+        "fk",
+        "code",
+        "no",
+        "nr",
+        "nbr",
+        "num",
+        "number",
+        "ref",
+        "reference",
+        "uid",
+        "uuid",
+        "guid",
+        "the",
+        "of",
+    }
 )
 _NAME_SPLIT = re.compile(r"[^a-z0-9]+")
 _NAME_CAMEL_BOUNDARY = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
