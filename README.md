@@ -400,6 +400,16 @@ to the legacy `NVIDIA_API_KEY`. `PARSE` shares only the key; see
 structured output, and keep the embedding model the same for ingestion and
 queries. [`.env.example`](./.env.example) documents every variable.
 
+For structured calls such as generating column descriptions, Auto Ontology
+asks NVIDIA and OpenAI-compatible endpoints to disable thinking via
+`chat_template_kwargs.enable_thinking=false`. Claude and explicit client
+settings are left alone. If an endpoint rejects the field with HTTP 400 or
+422, the same request is retried once without it. The process remembers that
+choice for the endpoint and model and logs the rejection once. There is no
+environment override for structured calls. An explicit client value of
+`enable_thinking` takes precedence across all three NVIDIA request formats.
+A server that silently ignores the field can still spend tokens on reasoning.
+
 ### Predictions
 
 Set `KUMO_RFM_API_URL` (and `KUMO_RFM_API_KEY` if your endpoint requires
