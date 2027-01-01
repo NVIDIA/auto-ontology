@@ -104,12 +104,23 @@ def test_value_search_ambiguity(
     assert is_value_search_ambiguous(name, values) is ambiguous
 
 
-def test_adjacent_bigint_keys_are_distinct() -> None:
+@pytest.mark.parametrize(
+    "value", [2**53 + 1, str(2**53 + 1), "9007199254740993.0", "9.007199254740993e15"]
+)
+def test_adjacent_bigint_keys_are_distinct(value: int | str) -> None:
     key = 2**53
-    for value in (key + 1, str(key + 1)):
-        assert containment([value], [key], limit=5) == 0.0
-        assert containment([value], [key], limit=1) is None
-    assert contains([str(key + 1)], [key + 1], limit=5)
+    assert containment([value], [key], limit=5) == 0.0
+    assert containment([value], [key], limit=1) is None
+    assert contains([value], [key + 1], limit=5)
+
+
+def test_fractional_text_does_not_round_onto_an_integer_key() -> None:
+    assert not contains(["9007199254740992.1"], [2**53], limit=5)
+
+
+def test_nan_ceiling_leaves_only_known_matches_comparable() -> None:
+    assert containment(["1.0"], [float("nan")], limit=1) is None
+    assert containment(["1.0", "2.0"], [float("nan"), 1], limit=2) == 1.0
 
 
 def test_int_and_float_keys_still_match_each_other() -> None:
@@ -117,3 +128,4 @@ def test_int_and_float_keys_still_match_each_other() -> None:
     assert containment([1.0, 2.0], [1, 2, 3], limit=5) == 1.0
     assert containment([1, 2], [1.0, 2.0, 3.0], limit=5) == 1.0
     assert containment(["1", "2.0"], [1, 2, 3], limit=5) == 1.0
+    assert containment(["0.1"], [0.1], limit=5) == 1.0
