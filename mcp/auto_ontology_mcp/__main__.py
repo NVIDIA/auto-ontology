@@ -50,17 +50,17 @@ def main() -> int:
 
     try:
         settings = load_settings()
+        logger.info(
+            "Starting Auto Ontology MCP server — version %s, listening on %s",
+            get_version(),
+            settings.public_url,
+        )
+        # Building reads and checks the OpenAPI spec, which raises ConfigError
+        # for a spec that is not JSON or no longer publishes a curated route.
+        mcp, _client = build_server(settings)
     except ConfigError as exc:
         logger.error("%s", exc)
         return 2
-
-    logger.info(
-        "Starting Auto Ontology MCP server — version %s, listening on %s",
-        get_version(),
-        settings.public_url,
-    )
-
-    mcp, _client = build_server(settings)
 
     # FastMCP owns the event loop and closes the client's connections when the
     # transport shuts down, so there is no separate teardown to run here.
