@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, File, HTTPException, Query, Request, UploadFile
+from fastapi.encoders import jsonable_encoder
 from fastapi.responses import Response
 from ossie_nvidia_auto_ontology import AutoOntologyConversionError
 from pydantic import ValidationError
@@ -136,7 +137,12 @@ async def import_model(
             headers={"Retry-After": "5"},
         ) from exc
     except ValidationError as exc:
-        raise HTTPException(status_code=422, detail=exc.errors()) from exc
+        # Encoded as FastAPI encodes its own validation errors: each error
+        # echoes its input, and YAML reads an unquoted 2024-01-01 as a date,
+        # which the JSON response cannot hold as it is.
+        raise HTTPException(
+            status_code=422, detail=jsonable_encoder(exc.errors())
+        ) from exc
     except AutoOntologyConversionError as exc:
         raise HTTPException(
             status_code=422,

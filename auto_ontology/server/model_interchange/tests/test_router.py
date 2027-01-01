@@ -77,3 +77,29 @@ def test_a_viewer_can_still_run_an_additive_import(
 
     assert response.status_code == 200
     apply.assert_called_once_with("model", replace=False, embed=True)
+
+
+def test_a_file_that_is_not_yaml_is_refused_as_unreadable(client: TestClient) -> None:
+    response = client.post(
+        "/api/model/import?replace=false&embed=false",
+        content=b"zones: [unclosed\n",
+    )
+
+    assert response.status_code == 422
+    assert "not valid YAML" in response.json()["detail"]
+
+
+def test_a_refused_document_holding_a_yaml_date_is_reported(
+    client: TestClient,
+) -> None:
+    # YAML reads the unquoted value as a datetime.date, which the 422 body
+    # echoes back as the offending input.
+    response = client.post(
+        "/api/model/import?replace=false&embed=false",
+        content=b"zones:\n  - name: 2024-01-01\n",
+    )
+
+    assert response.status_code == 422
+    [error] = response.json()["detail"]
+    assert error["loc"] == ["zones", 0, "name"]
+    assert error["input"] == "2024-01-01"
