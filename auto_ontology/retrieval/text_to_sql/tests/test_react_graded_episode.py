@@ -471,6 +471,156 @@ def test_ask_user_leaves_the_tools_once_the_caller_cannot_pay_for_it(
     assert _observations(result)[1].startswith("Unknown tool 'ask_user'")
 
 
+def test_only_graded_questions_request_a_decision_label() -> None:
+    for graded in (True, False):
+        tools = prompts.tools_for(prompts.EpisodeMode.SQL, ask_user=True, graded=graded)
+        ask = next(t["function"] for t in tools if t["function"]["name"] == "ask_user")
+        assert ("decision" in ask["parameters"]["properties"]) is graded
+        assert ("decision" in ask["parameters"]["required"]) is graded
+
+
+def test_a_paraphrase_of_the_same_choice_does_not_spend_another_ask(
+    ctx: ToolContext,
+) -> None:
+    asked: list[str] = []
+    unclear = "I'm not sure I understand your question."
+    replies = iter([unclear, "Yes, deduct each discount once."])
+    ctx.ask_user = lambda q: asked.append(q) or next(replies)
+    ctx.submit_sql = Grader([SubmitOutcome(SubmitStatus.PASSED)])
+    first = "Should reportable revenue be gross or net?"
+    reworded = "Which should I report, gross revenue or net revenue?"
+    concrete = "If an order is 100 with a discount of 5, do I report 95?"
+    model = ScriptedModel(
+        [
+            _reply(call("ask_user", "1", question=first, decision="gross or net")),
+            _reply(call("ask_user", "2", question=reworded, decision="Gross or net ")),
+            _reply(call("ask_user", "3", question=first)),
+            _reply(
+                call("ask_user", "4", question=concrete, decision="discount example")
+            ),
+            _reply(call("submit", "5", sql=RIGHT_SQL)),
+        ]
+    )
+
+    result = loop.run_episode(model, ctx, "What is reportable revenue?")
+
+    assert result.reason == "submitted"
+    assert result.tool_calls == 5
+    assert asked == [first, concrete]
+    observations = _observations(result)
+    assert observations[0] == unclear
+    assert observations[1].startswith("Not asked: this decision")
+    assert observations[2] == loop._REPEATED_CALL
+    assert observations[3] == "Yes, deduct each discount once."
+
+
+def test_a_failed_ask_and_a_new_grade_allow_the_decision_to_be_revisited(
+    ctx: ToolContext,
+) -> None:
+    asked: list[str] = []
+
+    def ask(question: str) -> str:
+        asked.append(question)
+        if len(asked) == 1:
+            raise RuntimeError("no reply")
+        return "Net."
+
+    ctx.ask_user = ask
+    ctx.submit_sql = Grader(
+        [
+            SubmitOutcome(SubmitStatus.FAILED, "Wrong."),
+            SubmitOutcome(SubmitStatus.PASSED),
+        ]
+    )
+    model = ScriptedModel(
+        [
+            _reply(call("ask_user", "1", question="Gross or net?", decision="basis")),
+            _reply(call("ask_user", "2", question="Gross or net?", decision="basis")),
+            _reply(call("submit", "3", sql=WRONG_SQL)),
+            _reply(
+                call("ask_user", "4", question="Net of discount?", decision="basis")
+            ),
+            _reply(call("submit", "5", sql=RIGHT_SQL)),
+        ]
+    )
+
+    result = loop.run_episode(model, ctx, "Revenue?")
+
+    assert result.reason == "submitted"
+    assert asked == ["Gross or net?", "Gross or net?", "Net of discount?"]
+
+
+@pytest.mark.parametrize(
+    "grade",
+    [
+        SubmitOutcome(SubmitStatus.PHASE1_PASSED, follow_up="How many customers?"),
+        SubmitOutcome(SubmitStatus.FAILED, "Wrong customer count."),
+    ],
+)
+def test_a_trailing_ask_cannot_claim_a_decision_after_grading(
+    ctx: ToolContext, grade: SubmitOutcome
+) -> None:
+    ctx.max_tool_calls = 3
+    asked: list[str] = []
+    ctx.ask_user = lambda question: asked.append(question) or "Active only."
+    grader = Grader([grade, SubmitOutcome(SubmitStatus.PASSED)])
+    ctx.submit_sql = grader
+    model = ScriptedModel(
+        [
+            _reply(
+                call("submit", "1", sql=RIGHT_SQL),
+                call("ask_user", "2", question="Whose revenue?", decision="customers"),
+            ),
+            _reply(call("ask_user", "3", question="Who counts?", decision="customers")),
+            _reply(call("submit", "4", sql=FOLLOW_UP_SQL)),
+        ]
+    )
+
+    result = loop.run_episode(model, ctx, "Revenue?")
+
+    assert result.reason == "submitted"
+    assert asked == ["Who counts?"]
+    assert grader.graded == [RIGHT_SQL, FOLLOW_UP_SQL]
+    assert result.tool_calls == 4  # Three calls plus the answer-only submit.
+    assert _observations(result)[2] == "Active only."
+
+
+@pytest.mark.parametrize("batched_answer", [True, False])
+def test_a_stale_ask_uses_the_last_tool_slot_without_calling_the_hook(
+    ctx: ToolContext, batched_answer: bool
+) -> None:
+    ctx.max_tool_calls = 2
+    asked: list[str] = []
+    ctx.ask_user = lambda question: asked.append(question) or "Active only."
+    grader = Grader(
+        [
+            SubmitOutcome(SubmitStatus.FAILED, "Wrong."),
+            SubmitOutcome(SubmitStatus.PASSED),
+        ]
+    )
+    ctx.submit_sql = grader
+    calls = [
+        call("submit", "1", sql=WRONG_SQL),
+        call("ask_user", "2", question="Which customers?", decision="customers"),
+        call("run_sql", "3", sql=RIGHT_SQL),
+    ]
+    answer = call("submit", "4", sql=RIGHT_SQL)
+    replies = (
+        [_reply(*calls, answer)] if batched_answer else [_reply(*calls), _reply(answer)]
+    )
+    model = ScriptedModel(replies)
+
+    result = loop.run_episode(model, ctx, "Revenue?")
+
+    assert result.reason == "submitted"
+    assert result.tool_calls == 3
+    assert grader.graded == [WRONG_SQL, RIGHT_SQL]
+    assert not asked
+    assert not ctx.connectors[0].executed
+    if not batched_answer:
+        assert "ask_user" not in model.bound_tool_names[-1]
+
+
 def test_an_ask_that_cannot_be_paid_for_is_refused(ctx: ToolContext) -> None:
     asked: list[str] = []
     ctx.ask_user = lambda q: asked.append(q) or "yes"
