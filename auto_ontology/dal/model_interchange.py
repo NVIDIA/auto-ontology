@@ -2764,6 +2764,8 @@ def _committed_semantic_batch(
     committed rows rather than the document keeps representation moves,
     rejected renames, and links outside a scoped document in step.
     """
+    from auto_ontology.semantic.embed import _fetch_notes
+
     rows: list[dict[str, Any]] = []
     built: set[str] = set()
 
@@ -2773,18 +2775,6 @@ def _committed_semantic_batch(
         )
     )
     term_places, term_schemas = _term_placements_and_schemas([t["id"] for t in terms])
-    for term in terms:
-        for database_name in term_places.get(term["id"]) or [""]:
-            new = build_term_semantic_rows(
-                database_name=database_name,
-                live_id=term["id"],
-                name=term["name"],
-                description=term["description"] or "",
-                schema_names=term_schemas.get((term["id"], database_name)),
-            )
-            rows.extend(new)
-            if new:
-                built.add(term["id"])
 
     # One row per database an attribute has a column in, from its own source
     # column where that database holds it.
@@ -2831,6 +2821,27 @@ def _committed_semantic_batch(
         )
         .where(attribute.c.id.in_(ids))
     )
+    notes = _fetch_notes(
+        terms,
+        [
+            {"table_id": ctx["table_id"], "source_column": ctx["column_name"]}
+            for ctx in contexts
+        ],
+    )
+    for term in terms:
+        for database_name in term_places.get(term["id"]) or [""]:
+            new = build_term_semantic_rows(
+                database_name=database_name,
+                live_id=term["id"],
+                name=term["name"],
+                description=term["description"] or "",
+                schema_names=term_schemas.get((term["id"], database_name)),
+                notes=notes,
+            )
+            rows.extend(new)
+            if new:
+                built.add(term["id"])
+
     contexts.sort(
         key=lambda c: (
             c["id"],
@@ -2861,6 +2872,7 @@ def _committed_semantic_batch(
             is_unique=bool(ctx["is_unique"]),
             sample_values=ctx["sample_values"],
             schema_name=ctx["schema_name"],
+            notes=notes,
         )
         rows.extend(new)
         if new:

@@ -1229,7 +1229,8 @@ def test_committed_semantic_rows_match_build_rows_parity(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from auto_ontology.dal import model_interchange as mi
-    from auto_ontology.semantic.embed import _build_rows
+    from auto_ontology.semantic import embed as sem_embed
+    from auto_ontology.semantic.embed import _Notes, _build_rows
 
     term_rows = [{"id": "t1", "name": "Order", "description": "An order"}]
     term_places = [{"term_id": "t1", "database_name": "shop", "schema_name": "public"}]
@@ -1263,10 +1264,28 @@ def test_committed_semantic_rows_match_build_rows_parity(
             return next(responses)
 
     monkeypatch.setattr(mi, "store", lambda: FakeStore())
+    monkeypatch.setattr(
+        sem_embed,
+        "fetch_notes_for_terms",
+        lambda term_ids: {"t1": [{"column_name": None, "text": "One row per order."}]},
+    )
+    monkeypatch.setattr(
+        sem_embed,
+        "fetch_notes_for_tables",
+        lambda table_ids: {
+            "tbl-1": [{"column_name": "payload", "text": "JSON object."}]
+        },
+    )
 
     rows, built = mi._committed_semantic_rows(["t1", "a1"])
 
     assert built == {"t1", "a1"}
+    notes = _Notes(
+        by_term={"t1": [{"column_name": None, "text": "One row per order."}]},
+        by_column={
+            ("tbl-1", "payload"): [{"column_name": "payload", "text": "JSON object."}]
+        },
+    )
     expected = _build_rows(
         "shop",
         {
@@ -1293,5 +1312,6 @@ def test_committed_semantic_rows_match_build_rows_parity(
                 "datatype": "jsonb",
             }
         ],
+        notes,
     )
     assert rows == expected

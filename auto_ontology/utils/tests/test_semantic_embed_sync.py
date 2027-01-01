@@ -138,7 +138,7 @@ def test_delayed_rebuild_cannot_revert_a_concurrent_model_switch(
     try:
         dsn = get_postgres_connection_string()
         psycopg.connect(dsn, connect_timeout=3).close()
-    except psycopg.OperationalError as exc:
+    except (KeyError, psycopg.OperationalError) as exc:
         pytest.skip(f"postgres not reachable: {exc}")
     name = f"model_race_{uuid.uuid4().hex[:10]}"
     vdb = PostgresVDB(connection_string=dsn, collection_name=name, schema_name="vdb")
@@ -158,6 +158,7 @@ def test_delayed_rebuild_cannot_revert_a_concurrent_model_switch(
         return pd.DataFrame(rows)
 
     monkeypatch.setattr(mod, "build_all_semantic_rows", source)
+    monkeypatch.setattr(inline, "_fetch_notes", lambda terms, attrs: inline._Notes())
     monkeypatch.setattr(inline, "batch_embed", embed)
 
     def chunks(rows: list[dict], params: Any, **kwargs: Any) -> Any:

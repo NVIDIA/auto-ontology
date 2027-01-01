@@ -130,6 +130,7 @@ def build_term_semantic_rows(
     name: str,
     description: str,
     schema_names: list[str] | None = None,
+    notes: Any = None,
 ) -> list[dict[str, Any]]:
     """Build semantic-layer embed rows for a Term."""
     return _build_rows(
@@ -141,6 +142,7 @@ def build_term_semantic_rows(
             "schema_names": schema_names or [],
         },
         [],
+        notes,
     )
 
 
@@ -161,6 +163,7 @@ def build_column_attribute_semantic_rows(
     term_synonyms: list[str] | None = None,
     family_prefix: str | None = None,
     datatype: str | None = None,
+    notes: Any = None,
 ) -> list[dict[str, Any]]:
     """Build semantic-layer embed rows for a ColumnAttribute."""
     return _build_rows(
@@ -183,6 +186,7 @@ def build_column_attribute_semantic_rows(
                 "datatype": datatype,
             },
         ],
+        notes,
     )
 
 
