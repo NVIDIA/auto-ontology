@@ -143,3 +143,13 @@ def test_qualify_without_a_schema_is_the_bare_table() -> None:
 def test_qualify_quotes_a_name_with_a_space() -> None:
     # An unknown dialect still quotes; a bare identifier is what loses the table.
     assert _Fake().qualify("main", "Sales Orders") == '"main"."Sales Orders"'
+
+
+def test_partition_columns_default_to_none() -> None:
+    """``None``, not an empty frame: an empty frame says "no table is partitioned".
+
+    ``_Fake`` does not implement ``get_partition_columns``; like ``qualify`` it
+    is concrete so that a connector with nothing to say needs no code.
+    """
+    assert _Fake().get_partition_columns() is None
+    assert "get_partition_columns" not in SQLDatabase.__abstractmethods__

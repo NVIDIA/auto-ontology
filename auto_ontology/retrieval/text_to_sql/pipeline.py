@@ -12,9 +12,8 @@ import logging
 from typing import Any, Callable, Dict, Iterator, Literal
 
 from auto_ontology.retrieval.text_to_sql.state import (
-    TextToSQLPayload,
+    AgentRequest,
     AgentState,
-    get_question_for_processing,
 )
 from auto_ontology.retrieval.text_to_sql.agents.response import ResponseAgent
 from auto_ontology.retrieval.text_to_sql.agents.sql_unconstructable import (
@@ -31,6 +30,8 @@ logger = logging.getLogger(__name__)
 Step = Callable[[AgentState], Dict[str, Any]]
 StepEvent = tuple[Literal["start", "end"], str, Dict[str, Any] | None]
 
+UNCONSTRUCTABLE_STEP = "unconstructable_sql_response"
+
 
 def route_react(state: AgentState) -> str | None:
     """A query is formatted, and a prediction or an information answer is
@@ -39,7 +40,7 @@ def route_react(state: AgentState) -> str | None:
         return "format_and_respond"
     if state.get("decision") in ("predicted", "information_answer"):
         return None
-    return "unconstructable_sql_response"
+    return UNCONSTRUCTABLE_STEP
 
 
 def log_step_visit(state, step_name: str):
@@ -59,7 +60,7 @@ def create_steps() -> dict[str, Step]:
     return {
         REACT_STEP: agent_wrapper(ReactSQLAgent()),
         "format_and_respond": agent_wrapper(ResponseAgent()),
-        "unconstructable_sql_response": agent_wrapper(SQLUnconstructableAgent()),
+        UNCONSTRUCTABLE_STEP: agent_wrapper(SQLUnconstructableAgent()),
     }
 
 
@@ -82,10 +83,9 @@ def run_steps(state: AgentState, steps: dict[str, Step]) -> Iterator[StepEvent]:
 
 
 __all__ = [
-    "TextToSQLPayload",
+    "AgentRequest",
     "AgentState",
     "create_steps",
-    "get_question_for_processing",
     "route_react",
     "run_steps",
 ]

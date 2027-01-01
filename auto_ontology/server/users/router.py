@@ -12,6 +12,7 @@ this service. There is no Frontegg. A group's role is ``admin`` or
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
@@ -20,13 +21,13 @@ from pydantic import BaseModel
 from auto_ontology.dal import groups as dal
 from auto_ontology.dal.schema import GROUP_ROLE_ADMIN, GROUP_ROLE_VIEWER, GroupRole
 from auto_ontology.server.identity import resolve_internal_user
+from auto_ontology.server.owners import require_admin
 from auto_ontology.server.responses import (
     GroupListResponse,
     GroupResponse,
     IdResponse,
     OwnerListResponse,
 )
-from auto_ontology.server.users import postgres_dal
 from auto_ontology.server.users.permissions import permissions_for_role
 
 router = APIRouter()
@@ -35,16 +36,7 @@ router = APIRouter()
 MAX_GROUP_NAME_LENGTH = 100
 
 _ROLES = (GROUP_ROLE_ADMIN, GROUP_ROLE_VIEWER)
-_COLORS = frozenset(
-    {
-        "#0ea5e9",
-        "#8b5cf6",
-        "#ec4899",
-        "#f97316",
-        "#14b8a6",
-        "#eab308",
-    }
-)
+_HEX_COLOR = re.compile(r"^#[0-9a-f]{6}$")
 
 
 class GroupCreate(BaseModel):
@@ -63,18 +55,6 @@ class GroupUpdate(BaseModel):
     user_ids: list[str] | None = None
 
 
-def _require_admin(request: Request) -> str:
-    """Return the caller id when the gateway named an admin."""
-    user_id = resolve_internal_user(request, required=False)
-    if not user_id:
-        raise HTTPException(status_code=401, detail="Authenticated user required")
-    if not postgres_dal.is_admin(user_id):
-        raise HTTPException(
-            status_code=403, detail="Only admins can perform this action"
-        )
-    return user_id
-
-
 def _name(name: str) -> str:
     normalized = name.strip()
     if normalized == "":
@@ -89,11 +69,10 @@ def _name(name: str) -> str:
 
 def _color(color: str) -> str:
     normalized = color.strip().lower()
-    if normalized not in _COLORS:
-        allowed = ", ".join(sorted(_COLORS))
+    if not _HEX_COLOR.match(normalized):
         raise HTTPException(
             status_code=400,
-            detail=f"Group color must be one of: {allowed}",
+            detail="Group color must be a hex color such as #6bacdb",
         )
     return normalized
 
@@ -194,7 +173,7 @@ def list_owners(request: Request) -> dict:
 @router.get("/groups", response_model=GroupListResponse)
 def list_groups(request: Request) -> dict:
     """Return every group, ordered by name, with its members. Requires admin."""
-    _require_admin(request)
+    require_admin(request)
     rows = [_present(group) for group in dal.list_groups()]
     return {"data": rows, "count": len(rows)}
 
@@ -206,7 +185,7 @@ def get_group(request: Request, group_id: str) -> dict:
     404 for an unknown id rather than an empty group: the caller asked for a
     row it expects to exist.
     """
-    _require_admin(request)
+    require_admin(request)
     group = dal.get_group(group_id)
     if group is None:
         raise HTTPException(status_code=404, detail=f"Group {group_id!r} not found")
@@ -224,7 +203,7 @@ def create_group(request: Request, body: GroupCreate) -> dict:
     case-insensitively on the trimmed value. 400 when a member id is not an
     account, or when the name, color, or role is missing or invalid.
     """
-    _require_admin(request)
+    require_admin(request)
     try:
         group = dal.create_group(
             name=_name(body.name),
@@ -251,7 +230,7 @@ def update_group(request: Request, group_id: str, body: GroupUpdate) -> dict:
     404 for an unknown id, 409 for a name another group holds, 400 for an
     invalid field or a member id that is not an account.
     """
-    _require_admin(request)
+    require_admin(request)
     provided = body.model_fields_set
     updates: dict[str, Any] = {}
     if "name" in provided:
@@ -291,7 +270,7 @@ def delete_group(request: Request, group_id: str) -> dict:
     there: the caller deleted from a list it has already read, so a missing
     group means that list is stale.
     """
-    _require_admin(request)
+    require_admin(request)
     if not dal.delete_group(group_id):
         raise HTTPException(status_code=404, detail=f"Group {group_id!r} not found")
     return {"data": {"id": group_id}}

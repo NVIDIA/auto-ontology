@@ -2,6 +2,9 @@
 // All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import type { MarkdownChunk } from '@/types/markdown';
+import { splitCodeFences } from './markdownFences';
+
 export enum MessageType {
 	TEXT = 'text',
 	BOLD = 'bold',
@@ -11,6 +14,9 @@ export enum MessageType {
 	CHART = 'chart',
 	CHART_CAROUSEL = 'chart_carousel',
 	NEW_LINE = 'new_line',
+	INLINE_CODE = 'inline_code',
+	BULLET = 'bullet',
+	TABLE = 'table',
 }
 
 export type ContentSegment =
@@ -21,7 +27,69 @@ export type ContentSegment =
 	| { type: MessageType.CODE; text: string }
 	| { type: MessageType.CHART; text: string }
 	| { type: MessageType.CHART_CAROUSEL; text: string }
-	| { type: MessageType.NEW_LINE; text: string };
+	| { type: MessageType.NEW_LINE; text: string }
+	| { type: MessageType.INLINE_CODE; text: string }
+	| { type: MessageType.BULLET; children: ContentSegment[] }
+	| { type: MessageType.TABLE; header: ContentSegment[][]; rows: ContentSegment[][][] };
+
+const BULLET_RE = /^\s*[-•]\s+(.*)$/;
+const TABLE_ROW_RE = /^\s*\|.*\|\s*$/;
+const TABLE_SEPARATOR_RE = /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/;
+
+const splitCells = (line: string): string[] =>
+	line
+		.trim()
+		.replace(/^\||\|$/g, '')
+		.split('|')
+		.map((cell) => cell.trim());
+
+/** Parses the inline syntax (bold, links, `code`) of one line. */
+const parseInline = (line: string): ContentSegment[] => {
+	const parts: ContentSegment[] = [];
+	let lastIndex = 0;
+	const regex = /\*?<([^|]+)\|([^>]+)>\*?|\*{1,2}([^*]+)\*{1,2}|`([^`]+)`/g;
+	let match: RegExpExecArray | null;
+
+	while ((match = regex.exec(line)) !== null) {
+		if (match.index > lastIndex) {
+			parts.push({ type: MessageType.TEXT, text: line.slice(lastIndex, match.index) });
+		}
+
+		if (match[4]) {
+			parts.push({ type: MessageType.INLINE_CODE, text: match[4] });
+		} else {
+			const isWrappedInStars = match[0].startsWith('*') && match[0].endsWith('*');
+
+			if (isWrappedInStars && !match[0].includes('<')) {
+				parts.push({ type: MessageType.BOLD, text: match[3] });
+			} else if (match[1] && match[2]) {
+				parts.push({
+					type: isWrappedInStars ? MessageType.LINK_BOLD : MessageType.LINK,
+					url: match[1],
+					text: match[2],
+				});
+			}
+		}
+
+		lastIndex = regex.lastIndex;
+	}
+
+	if (lastIndex < line.length) {
+		parts.push({ type: MessageType.TEXT, text: line.slice(lastIndex) });
+	}
+
+	return parts;
+};
+
+const formatCode = (inner: string): ContentSegment => {
+	const langMatch = inner.match(/^(\S*)\n?([\s\S]*)$/);
+	const lang = (langMatch?.[1] ?? '').trim().toLowerCase();
+	const body = (langMatch?.[2] ?? '').trimEnd();
+
+	if (lang === 'chart') return { type: MessageType.CHART, text: body };
+	if (lang === 'chart-carousel') return { type: MessageType.CHART_CAROUSEL, text: body };
+	return { type: MessageType.CODE, text: inner };
+};
 
 /**
  * Parses a Slack-style mrkdwn string into a flat list of typed segments.
@@ -31,6 +99,9 @@ export type ContentSegment =
  *   ```chart-carousel ...``` → CHART_CAROUSEL
  *   ```code block```       → CODE
  *   *bold*                 → BOLD
+ *   `code`                 → INLINE_CODE
+ *   - item / • item        → BULLET
+ *   | a | b | + |---|---| → TABLE
  *   <url|label>            → LINK
  *   *<url|label>*          → LINK_BOLD
  *   "\n"                   → NEW_LINE (between lines, not at the very end)
@@ -39,77 +110,105 @@ export type ContentSegment =
  */
 export const formatAndModifyContent = (input: string): ContentSegment[] => {
 	const formattedText = input.trimStart().replace(/\.+$/, '');
-	const segments = formattedText.split(/(```[\s\S]*?```)/g);
+	return Array.from(splitCodeFences(formattedText)).flatMap<ContentSegment>((chunk) =>
+		chunk.kind === 'code' ? [formatCode(chunk.inner)] : formatTextChunk(chunk),
+	);
+};
 
-	return segments.flatMap<ContentSegment>((segment) => {
-		if (/^```[\s\S]*```$/.test(segment)) {
-			const inner = segment.replace(/^```|```$/g, '');
-			const langMatch = inner.match(/^(\S*)\n?([\s\S]*)$/);
-			const lang = (langMatch?.[1] ?? '').trim().toLowerCase();
-			const body = (langMatch?.[2] ?? '').trimEnd();
+const formatTextChunk = (chunk: Extract<MarkdownChunk, { kind: 'text' }>): ContentSegment[] => {
+	const lines = chunk.text.split('\n');
+	const fullLineEnd = lines.length - Number(chunk.endsMidLine);
+	const parts: ContentSegment[] = [];
 
-			if (lang === 'chart') {
-				return [{ type: MessageType.CHART, text: body }];
+	for (let i = 0; i < lines.length; i++) {
+		const line = lines[i];
+		if (
+			!(i === 0 && chunk.startsMidLine) &&
+			TABLE_ROW_RE.test(line) &&
+			i + 1 < fullLineEnd &&
+			TABLE_SEPARATOR_RE.test(lines[i + 1])
+		) {
+			const header = splitCells(line).map(parseInline);
+			const rows: ContentSegment[][][] = [];
+			i += 2;
+			while (i < fullLineEnd && TABLE_ROW_RE.test(lines[i])) {
+				rows.push(splitCells(lines[i]).map(parseInline));
+				i++;
 			}
-			if (lang === 'chart-carousel') {
-				return [{ type: MessageType.CHART_CAROUSEL, text: body }];
-			}
-
-			return [
-				{
-					type: MessageType.CODE,
-					// Preserve prior behaviour: CODE text is the fence body without fences.
-					text: inner,
-				},
-			];
+			i--; // the loop increment moves past the last table row
+			parts.push({ type: MessageType.TABLE, header, rows });
+			continue;
 		}
 
-		const lines = segment.split('\n');
-		const parts: ContentSegment[] = [];
+		const bullet = BULLET_RE.exec(line);
+		if (bullet) {
+			parts.push({ type: MessageType.BULLET, children: parseInline(bullet[1]) });
+			continue;
+		}
 
-		lines.forEach((line, index) => {
-			let lastIndex = 0;
-			const regex = /\*?<([^|]+)\|([^>]+)>\*?|\*([^*]+)\*/g;
-			let match: RegExpExecArray | null;
+		parts.push(...parseInline(line));
+		if (i < lines.length - 1) {
+			parts.push({ type: MessageType.NEW_LINE, text: '' });
+		}
+	}
 
-			while ((match = regex.exec(line)) !== null) {
-				if (match.index > lastIndex) {
-					parts.push({
-						type: MessageType.TEXT,
-						text: line.slice(lastIndex, match.index),
-					});
-				}
+	return parts;
+};
 
-				const isWrappedInStars = match[0].startsWith('*') && match[0].endsWith('*');
+const segmentsToText = (segments: ContentSegment[]): string =>
+	segments.map((segment) => ('text' in segment ? segment.text : '')).join('');
 
-				if (isWrappedInStars && !match[0].includes('<')) {
-					parts.push({
-						type: MessageType.BOLD,
-						text: match[3],
-					});
-				} else if (match[1] && match[2]) {
-					parts.push({
-						type: isWrappedInStars ? MessageType.LINK_BOLD : MessageType.LINK,
-						url: match[1],
-						text: match[2],
-					});
-				}
-
-				lastIndex = regex.lastIndex;
-			}
-
-			if (lastIndex < line.length) {
-				parts.push({
-					type: MessageType.TEXT,
-					text: line.slice(lastIndex),
-				});
-			}
-
-			if (index < lines.length - 1) {
-				parts.push({ type: MessageType.NEW_LINE, text: '' });
-			}
+/** The first markdown table in an answer as plain columns and rows, or null. */
+export const firstMarkdownTable = (
+	input: string,
+): { columns: string[]; rows: Record<string, string>[] } | null => {
+	const table = formatAndModifyContent(input).find((s) => s.type === MessageType.TABLE);
+	if (!table || table.type !== MessageType.TABLE) return null;
+	const columns = table.header.map((cell, i) => segmentsToText(cell) || `Column ${i + 1}`);
+	const rows = table.rows.map((row) => {
+		const out: Record<string, string> = {};
+		columns.forEach((column, i) => {
+			out[column] = segmentsToText(row[i] ?? []);
 		});
-
-		return parts;
+		return out;
 	});
+	return { columns, rows };
+};
+
+/**
+ * An answer's text cut around its first markdown table: the prose before and after it, and
+ * the table's own markdown. Fenced code blocks are skipped, never cut into, and stay in the
+ * prose. Null when there is no table outside a fence, or more than one.
+ */
+export const splitAtMarkdownTable = (input: string): { prose: string; table: string } | null => {
+	let start = -1;
+	let end = -1;
+	for (const chunk of splitCodeFences(input)) {
+		if (chunk.kind === 'code') continue;
+
+		const lines = chunk.text.split('\n');
+		const fullLineEnd = lines.length - Number(chunk.endsMidLine);
+		let offset = chunk.start;
+		for (let i = 0; i < fullLineEnd; ) {
+			if (
+				(i === 0 && chunk.startsMidLine) ||
+				!TABLE_ROW_RE.test(lines[i]) ||
+				i + 1 >= fullLineEnd ||
+				!TABLE_SEPARATOR_RE.test(lines[i + 1])
+			) {
+				offset += lines[i++].length + 1;
+				continue;
+			}
+			// A second table would be pulled out of its place among the prose: leave such answers whole.
+			if (start >= 0) return null;
+			start = offset;
+			offset += lines[i].length + lines[i + 1].length + 2;
+			i += 2;
+			while (i < fullLineEnd && TABLE_ROW_RE.test(lines[i])) offset += lines[i++].length + 1;
+			end = offset - 1;
+		}
+	}
+	if (start < 0) return null;
+	const prose = (input.slice(0, start) + input.slice(end + 1)).trim();
+	return { prose, table: input.slice(start, end) };
 };

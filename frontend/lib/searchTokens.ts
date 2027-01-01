@@ -37,6 +37,12 @@ export const searchTokens = (query: string): string[] => [
 	),
 ];
 
+/** A field matches only when it contains every token, like the backend's text search. */
+export const containsAllSearchTokens = (text: string, tokens: string[]): boolean => {
+	const folded = text.toLowerCase();
+	return tokens.length > 0 && tokens.every((token) => folded.includes(token));
+};
+
 /** The whole words a synonym must contain, as `synonym_word_tokens` splits them. */
 export const synonymWordTokens = (query: string): string[] => [
 	...new Set(query.toLowerCase().match(/[a-z0-9]+/g) ?? []),

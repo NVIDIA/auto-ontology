@@ -3,23 +3,41 @@
 
 import type { ChartColor } from './types';
 
-/** Named series colors. Green is the NVIDIA brand token; the rest are theme-stable hexes. */
+/** Named series colors. All AO theme tokens: green is the brand color, the rest are Objects and Status colors. */
 export const PALETTE: Record<ChartColor, string> = {
 	green: 'var(--color-brand)',
-	blue: '#4f9ff0',
-	amber: '#e8b500',
-	red: '#e5484d',
-	neutral: 'var(--result-chart-neutral, #8c8c95)',
+	blue: 'var(--color-obj-database)',
+	amber: 'var(--color-warning)',
+	red: 'var(--color-error)',
+	neutral: 'var(--color-secondary)',
 };
 
-/** Default color assignment order when a series omits an explicit color. */
-export const CYCLE: ChartColor[] = ['green', 'blue', 'amber', 'red', 'neutral'];
+/**
+ * Series colors, in order. The first four are the named colors; the rest are AO Objects
+ * colors, so a chart with many series (one line per salesperson) never repeats a color until
+ * it has used ten.
+ */
+export const CYCLE: string[] = [
+	PALETTE.green,
+	PALETTE.blue,
+	PALETTE.amber,
+	PALETTE.red,
+	'var(--color-obj-dashboard)',
+	'var(--color-obj-column)',
+	'var(--color-obj-tag)',
+	'var(--color-obj-table)',
+	'var(--color-obj-site)',
+	PALETTE.neutral,
+];
 
 /** Diverging colors for delta charts; gain/loss is also encoded by bar direction. */
 export const GAIN = PALETTE.green;
 export const LOSS = PALETTE.red;
 
-/** Resolve the color for series `index`, honoring its explicit color or cycling. */
-export function seriesColor(color: ChartColor | undefined, index: number): string {
-	return PALETTE[color ?? CYCLE[index % CYCLE.length]];
+/**
+ * The color for series `index`. Always from the AO list, in order: the agent's own color
+ * choice is ignored, so two series never share a color and nothing falls outside the theme.
+ */
+export function seriesColor(_color: ChartColor | undefined, index: number): string {
+	return CYCLE[index % CYCLE.length];
 }

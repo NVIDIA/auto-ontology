@@ -389,6 +389,26 @@ def test_find_by_expression_ignores_case_and_whitespace(world) -> None:
     assert hit == {"id": attr, "name": f"{world.prefix}-revenue"}
 
 
+def test_find_by_expression_keeps_string_literal_case(world) -> None:
+    """``'Open'`` and ``'OPEN'`` can select different rows."""
+    world.term("Revenue")
+    world.attribute(
+        "open",
+        "Revenue",
+        sql="SELECT 1",
+        expression="SELECT amount FROM p WHERE status = 'Open'",
+    )
+
+    assert (
+        sa.find_attr_by_expression(
+            term_id=world.terms["Revenue"],
+            expression="SELECT amount FROM p WHERE status = 'OPEN'",
+            exclude_id=None,
+        )
+        is None
+    )
+
+
 def test_find_by_expression_is_scoped_to_the_term(world) -> None:
     """Two terms may legitimately define the same SQL."""
     world.term("Revenue")
@@ -668,3 +688,12 @@ def test_a_blank_description_is_omitted_not_rendered_empty(world) -> None:
 def test_docs_are_empty_without_a_statement(world) -> None:
     world.term("Revenue")
     assert sa.fetch_sql_attribute_docs(world.attribute("orphan", "Revenue")) == []
+
+
+def test_no_ids_reads_no_docs(monkeypatch: pytest.MonkeyPatch) -> None:
+    def no_query(*_args: object) -> None:
+        raise AssertionError("queried with no ids")
+
+    monkeypatch.setattr(sa, "store", no_query)
+
+    assert sa.fetch_sql_attribute_docs_by_id([]) == {}

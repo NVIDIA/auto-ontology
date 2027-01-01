@@ -3,6 +3,8 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import base64
+from decimal import Decimal
+from typing import Any
 
 import pandas as pd
 import pytest
@@ -10,6 +12,7 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from pytest import MonkeyPatch
 
+from auto_ontology.catalog.extract import data_for_populate_tabular
 from auto_ontology.connectors.snowflake import (
     SnowflakeDatabase,
     _parse_connection_string,
@@ -198,3 +201,201 @@ def test_columns_spell_out_the_scale_of_a_number(monkeypatch: MonkeyPatch) -> No
     assert (
         "'NUMBER(' || NUMERIC_PRECISION || ',' || NUMERIC_SCALE || ')'" in captured_sql
     )
+
+
+class _FakeCursor:
+    def __init__(self, description: list[tuple[Any, ...]], rows: list[tuple[Any, ...]]):
+        self._description = description
+        self._rows = rows
+        self.description: list[tuple[Any, ...]] | None = None
+
+    def __enter__(self) -> "_FakeCursor":
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        return None
+
+    def execute(self, sql: str, parameters: list | None = None) -> None:
+        if not sql.startswith("USE WAREHOUSE"):
+            self.description = self._description
+
+    def fetchall(self) -> list[tuple[Any, ...]]:
+        return self._rows
+
+
+class _FakeConnection:
+    def __init__(self, cursor: _FakeCursor):
+        self._cursor = cursor
+
+    def __enter__(self) -> "_FakeConnection":
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        return None
+
+    def cursor(self) -> _FakeCursor:
+        return self._cursor
+
+
+def _execute(
+    monkeypatch: MonkeyPatch,
+    description: list[tuple[Any, ...]],
+    rows: list[tuple[Any, ...]],
+) -> pd.DataFrame:
+    cursor = _FakeCursor(description, rows)
+    monkeypatch.setattr(
+        "auto_ontology.connectors.snowflake.snowflake.connector.connect",
+        lambda **_: _FakeConnection(cursor),
+    )
+    return SnowflakeDatabase(_connection_string()).execute('SELECT "ID" FROM "T"')
+
+
+# Snowflake's cursor.description: (name, type_code, display_size, internal_size,
+# precision, scale, is_nullable). Type code 0 is FIXED, i.e. NUMBER(p, s).
+_NUMBER_38_0 = ("ID", 0, None, None, 38, 0, True)
+
+
+@pytest.mark.parametrize("value", [2**53 + 1, 2**63 - 1, -(2**53) - 1, 7])
+def test_an_integer_column_with_a_null_keeps_exact_values(
+    monkeypatch: MonkeyPatch, value: int
+) -> None:
+    """pandas would read the column as float64, rounding ids above 2**53."""
+    frame = _execute(monkeypatch, [_NUMBER_38_0], [(value,), (None,)])
+
+    assert frame["ID"].dtype == "object"
+    assert frame["ID"].tolist() == [value, None]
+    assert type(frame["ID"].iloc[0]) is int
+
+
+@pytest.mark.parametrize(
+    ("rows", "dtype", "values"),
+    [
+        ([(1,), (2,)], "int64", [1, 2]),
+        ([(None,), (None,)], "object", [None, None]),
+        ([], "object", []),
+    ],
+    ids=["no-null", "all-null", "no-rows"],
+)
+def test_an_integer_column_without_a_mixed_null_keeps_its_dtype(
+    monkeypatch: MonkeyPatch,
+    rows: list[tuple[Any, ...]],
+    dtype: str,
+    values: list[Any],
+) -> None:
+    frame = _execute(monkeypatch, [_NUMBER_38_0], rows)
+
+    assert frame["ID"].dtype == dtype
+    assert frame["ID"].tolist() == values
+
+
+def test_a_float_column_with_a_null_stays_float(monkeypatch: MonkeyPatch) -> None:
+    frame = _execute(
+        monkeypatch, [("ID", 1, None, None, None, None, True)], [(0.5,), (None,)]
+    )
+
+    assert frame["ID"].dtype == "float64"
+
+
+def test_only_the_integer_columns_are_rebuilt(monkeypatch: MonkeyPatch) -> None:
+    big = 2**53 + 1
+    description = [
+        ("RATIO", 1, None, None, None, None, True),
+        ("ID", 0, None, None, 38, 0, True),
+        ("AMOUNT", 0, None, None, 10, 2, True),
+    ]
+    rows = [(0.5, big, Decimal("1.25")), (None, None, None)]
+
+    frame = _execute(monkeypatch, description, rows)
+
+    assert frame["RATIO"].dtype == "float64"
+    assert frame["ID"].tolist() == [big, None]
+    assert frame["AMOUNT"].tolist() == [Decimal("1.25"), None]
+
+
+def test_catalog_extracts_table_view_and_column_comments(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    database = SnowflakeDatabase(_connection_string("schema=sales"))
+
+    def execute(sql: str) -> pd.DataFrame:
+        if "FROM INFORMATION_SCHEMA.TABLES" in sql:
+            assert "NULLIF(COMMENT, '') AS \"description\"" in sql
+            return pd.DataFrame(
+                [
+                    ("SALES", "ORDERS", "BASE TABLE", "Orders from the web store"),
+                    ("SALES", "RECENT_ORDERS", "VIEW", "Orders from the last 7 days"),
+                    ("SALES", "RETURNS", "BASE TABLE", None),
+                    ("PRIVATE", "ORDERS", "BASE TABLE", "Out of scope"),
+                ],
+                columns=["table_schema", "table_name", "table_type", "description"],
+            )
+        if "FROM INFORMATION_SCHEMA.COLUMNS" in sql:
+            assert "NULLIF(COMMENT, '') AS \"description\"" in sql
+            return pd.DataFrame(
+                [
+                    ("SALES", "ORDERS", "ID", "NUMBER(38,0)", False, 1, "Order ID"),
+                    (
+                        "SALES",
+                        "RECENT_ORDERS",
+                        "ID",
+                        "NUMBER(38,0)",
+                        False,
+                        1,
+                        "Recent order ID",
+                    ),
+                    ("SALES", "RETURNS", "ID", "NUMBER(38,0)", False, 1, None),
+                    (
+                        "PRIVATE",
+                        "ORDERS",
+                        "ID",
+                        "NUMBER(38,0)",
+                        False,
+                        1,
+                        "Out of scope",
+                    ),
+                ],
+                columns=[
+                    "table_schema",
+                    "table_name",
+                    "column_name",
+                    "data_type",
+                    "is_nullable",
+                    "ordinal_position",
+                    "description",
+                ],
+            )
+        if sql.startswith("SHOW VIEWS"):
+            return pd.DataFrame(
+                [
+                    (
+                        "SALES",
+                        "RECENT_ORDERS",
+                        "CREATE VIEW RECENT_ORDERS AS SELECT ID FROM ORDERS",
+                    )
+                ],
+                columns=["schema_name", "name", "text"],
+            )
+        if "QUERY_HISTORY" in sql:
+            return pd.DataFrame(columns=["end_time", "query_text"])
+        if sql.startswith(("SHOW PRIMARY KEYS", "SHOW IMPORTED KEYS")):
+            return pd.DataFrame()
+        pytest.fail(f"Unexpected introspection SQL: {sql}")
+
+    monkeypatch.setattr(database, "execute", execute)
+
+    catalog = data_for_populate_tabular(database)
+
+    tables = catalog["tables"].set_index("table_name")
+    assert list(tables.index) == ["ORDERS", "RECENT_ORDERS", "RETURNS"]
+    assert tables.loc["ORDERS", "description"] == "Orders from the web store"
+    assert tables.loc["RECENT_ORDERS", "description"] == "Orders from the last 7 days"
+    assert pd.isna(tables.loc["RETURNS", "description"])
+    columns = catalog["columns"].set_index(["table_name", "column_name"])
+    assert list(columns.index) == [
+        ("ORDERS", "ID"),
+        ("RECENT_ORDERS", "ID"),
+        ("RETURNS", "ID"),
+    ]
+    assert columns.loc[("ORDERS", "ID"), "description"] == "Order ID"
+    assert columns.loc[("RECENT_ORDERS", "ID"), "description"] == "Recent order ID"
+    assert pd.isna(columns.loc[("RETURNS", "ID"), "description"])

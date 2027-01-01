@@ -11,6 +11,8 @@ export type Owner = {
 	kind: OwnerKind;
 	/** Set for a group. A hex colour, the same value a group stores. */
 	color: string | null;
+	/** Address of a user's photo, when they have one. Never set for a group. */
+	image?: string | null;
 	/** `resource:action` strings the account's or the group's role grants. */
 	permissions: string[];
 	/** The signed-in account when it belongs to this group. Empty for a user. */

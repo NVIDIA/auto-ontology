@@ -2,8 +2,11 @@
 // All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import type { FeatureFlagKey } from '@/lib/featureFlags';
 import { requests } from './requests';
-import type { ResponseWithError } from './types';
+import type { ApiResponse, ResponseWithError } from './types';
+import type { SupplementEnrichment } from '@/types/supplements';
+import type { SupplementNote } from '@/types/terms';
 
 export type Prompt = {
 	id: string;
@@ -66,6 +69,29 @@ export const acronymsApi = {
 	delete: (id: string) => fetch(`/api/acronyms/${id}`, { method: 'DELETE' }),
 };
 
+export const supplementsApi = {
+	getEnrichments: (): Promise<ApiResponse<SupplementEnrichment[]>> =>
+		requests.get('supplements/enrichments'),
+
+	/** The notes on one catalog table (its own and its columns') or one column. */
+	getNotes: (
+		on: { tableId: string } | { columnId: string },
+	): Promise<ApiResponse<SupplementNote[]>> =>
+		requests.get(
+			'supplements/notes',
+			'tableId' in on ? { table_id: on.tableId } : { column_id: on.columnId },
+		),
+
+	/** Removes the note from the page of *pageId*, the node that page shows; it stays on its others. */
+	removeNote: (
+		id: string,
+		pageId: string,
+	): Promise<ResponseWithError<{ data: { id: string } }>> =>
+		requests.delete(
+			`supplements/notes/${encodeURIComponent(id)}?page_id=${encodeURIComponent(pageId)}`,
+		),
+};
+
 export const semanticCompilationApi = {
 	get: () => json<{ enabled: boolean }>('/api/configurations/semantic-compilation'),
 
@@ -109,7 +135,7 @@ export const piiDetectionApi = {
 		}),
 };
 
-// Instance-wide "Visualize SQL Results" toggle (Settings > Agent Settings).
+// Instance-wide "Visualize Query Results" toggle (Settings > Management).
 export const visualizationApi = {
 	get: (): Promise<ResponseWithError<{ enabled: boolean }>> =>
 		requests.get('configurations/visualization'),
@@ -118,7 +144,16 @@ export const visualizationApi = {
 		requests.put('configurations/visualization', { enabled }),
 };
 
-// Instance-wide timeout for SQL the text-to-SQL agent runs (Settings > Agent Settings).
+// Every registered feature flag (Settings > Management).
+export const featureFlagsApi = {
+	setEnabled: (
+		key: FeatureFlagKey,
+		enabled: boolean,
+	): Promise<ResponseWithError<{ key: FeatureFlagKey; enabled: boolean }>> =>
+		requests.put('configurations/feature-flags', { key, enabled }),
+};
+
+// Instance-wide timeout for SQL the text-to-SQL agent runs (Settings > Management).
 export const sqlQueryTimeoutApi = {
 	get: (): Promise<ResponseWithError<{ seconds: number }>> =>
 		requests.get('configurations/sql-query-timeout'),

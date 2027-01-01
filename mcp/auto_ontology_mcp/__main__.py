@@ -14,9 +14,10 @@ Usage::
     export AUTO_ONTOLOGY_API_URL=https://auto_ontology.example.com
     auto-ontology-mcp
 
-Without installing anything::
+Without installing anything (the package is not published to PyPI, so install it
+from GitHub)::
 
-    uvx --from auto-ontology-mcp auto-ontology-mcp
+    uvx --from "git+https://github.com/NVIDIA/auto-ontology.git#subdirectory=mcp" auto-ontology-mcp
 
 Callers sign in against Auto Ontology itself in a browser, so there is nothing to give the
 server up front and nothing for a user to mint by hand.

@@ -7,13 +7,22 @@
 import { useEffect, useRef, useState } from 'react';
 import type { Database, Schema, Table } from '@/types/datasources';
 import { DataModels, TableType } from '@/enums/datasources';
-import { Icon } from '@/common/icons';
+import { Checkbox } from '@/common/Checkbox';
+import { Icon, IconName } from '@/common/icons';
+import { Radio } from '@/common/Radio';
+import { Spinner } from '@/common/Spinner';
 import { catalogNodeInfo } from '@/components/dataPage/catalog-node-utils';
 import { getTableType } from '@/components/dataPage/get-table-type';
 import { Text } from '@/common/Text';
+import { Hint } from '@/common/Hint';
 
 const treeRowClassName =
-	'flex min-h-9 items-center gap-2 rounded-lg px-2 text-sm text-heading hover:bg-zinc-100/90 dark:text-zinc-200 dark:hover:bg-zinc-800/70';
+	'flex min-h-9 items-center gap-2 rounded-lg px-2 text-sm text-heading hover:bg-action-light-hover';
+
+// The design system's menu item: 32px, square, with the label and its icons
+// turning the action green on hover, for a tree that sits inside a dropdown.
+const menuRowClassName =
+	'group flex min-h-8 cursor-pointer select-none items-center gap-1 pr-2 text-sm leading-5 text-body hover:bg-action-light-hover hover:text-action-text';
 
 export type DataTreeSelectProps = {
 	databases: Database[];
@@ -69,6 +78,8 @@ export type DataTreeSelectProps = {
 	 * second border reads as a frame around a frame.
 	 */
 	framed?: boolean;
+	/** Draws the rows as a dropdown menu's items, as the design system has them, instead of as a form's. */
+	menu?: boolean;
 };
 
 type SelectionState = {
@@ -88,10 +99,11 @@ export const DataTreeSelect = ({
 	singleSelect = false,
 	selectionName,
 	framed = true,
+	menu = false,
 }: DataTreeSelectProps) => {
 	const [openIds, setOpenIds] = useState<Record<string, boolean>>({});
 	const [loadingIds, setLoadingIds] = useState<Record<string, boolean>>({});
-	const lastAppliedExpandKeyRef = useRef<number | undefined>(undefined);
+	const [appliedExpandKey, setAppliedExpandKey] = useState<number | undefined>(undefined);
 	const showTableRows = showSchemas && showTables;
 
 	const setLoading = (id: string, loading: boolean) => {
@@ -194,38 +206,37 @@ export const DataTreeSelect = ({
 		}
 	}, [databases, selectedItems, onSelectedItemsChange, showSchemas, showTableRows]);
 
-	useEffect(() => {
-		if (expandSelectedOnlyKey == null) return;
-		if (lastAppliedExpandKeyRef.current === expandSelectedOnlyKey) return;
-		lastAppliedExpandKeyRef.current = expandSelectedOnlyKey;
+	// Each new `expandSelectedOnlyKey` opens exactly the nodes that hold a
+	// selection, once. That is state following a prop, so it is adjusted while
+	// rendering (React re-renders at once, before anything is painted) rather
+	// than in an effect that would set it a commit late.
+	if (expandSelectedOnlyKey != null && appliedExpandKey !== expandSelectedOnlyKey) {
+		setAppliedExpandKey(expandSelectedOnlyKey);
 
 		const nextOpenIds: Record<string, boolean> = {};
-		if (!showSchemas) {
-			setOpenIds(nextOpenIds);
-			return;
-		}
-		databases.forEach((db) => {
-			const dbHasSelectedSchema = db.schemas.some(
-				(schema) =>
-					selectedItems.has(schema.id) ||
-					schema.tables.some((table) => selectedItems.has(table.id)),
-			);
-			if (selectedItems.has(db.id) || dbHasSelectedSchema) {
-				nextOpenIds[db.id] = true;
-			}
-
-			db.schemas.forEach((schema) => {
-				const schemaHasSelectedTable = schema.tables.some((table) =>
-					selectedItems.has(table.id),
+		if (showSchemas) {
+			databases.forEach((db) => {
+				const dbHasSelectedSchema = db.schemas.some(
+					(schema) =>
+						selectedItems.has(schema.id) ||
+						schema.tables.some((table) => selectedItems.has(table.id)),
 				);
-				if (selectedItems.has(schema.id) || schemaHasSelectedTable) {
-					nextOpenIds[schema.id] = true;
+				if (selectedItems.has(db.id) || dbHasSelectedSchema) {
+					nextOpenIds[db.id] = true;
 				}
-			});
-		});
 
+				db.schemas.forEach((schema) => {
+					const schemaHasSelectedTable = schema.tables.some((table) =>
+						selectedItems.has(table.id),
+					);
+					if (selectedItems.has(schema.id) || schemaHasSelectedTable) {
+						nextOpenIds[schema.id] = true;
+					}
+				});
+			});
+		}
 		setOpenIds(nextOpenIds);
-	}, [databases, selectedItems, expandSelectedOnlyKey, showSchemas]);
+	}
 
 	const toggleDatabase = async (db: Database) => {
 		if (!showSchemas) return;
@@ -332,37 +343,63 @@ export const DataTreeSelect = ({
 		onSelectionChange: () => void;
 		onToggle: () => void | Promise<void>;
 	}) => (
-		<div key={id} className={treeRowClassName} style={{ paddingLeft: 8 + depth * 14 }}>
+		<div
+			key={id}
+			className={menu ? menuRowClassName : treeRowClassName}
+			// In a menu the whole row is the option, as it is in the Objects and Tags
+			// menus. The expander and the checkbox answer for themselves, so a
+			// click that lands on one of them is theirs and not the row's.
+			onClick={
+				menu
+					? (event) => {
+							if ((event.target as HTMLElement).closest('button, input') === null) {
+								onSelectionChange();
+							}
+						}
+					: undefined
+			}
+			style={{ paddingLeft: (menu ? 12 : 8) + depth * 14 }}
+		>
 			<button
 				type="button"
 				onClick={() => {
 					void onToggle();
 				}}
-				className="inline-flex w-4 shrink-0 cursor-pointer items-center justify-center rounded text-[10px] text-secondary hover:bg-zinc-200/80 dark:hover:bg-zinc-700/80"
+				className={`inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded text-body ${menu ? 'group-hover:text-action-text' : ''}`}
 				aria-label={isOpen ? 'Collapse' : 'Expand'}
 			>
-				{loadingIds[id] ? '…' : hasChildren ? (isOpen ? '▼' : '▶') : '·'}
+				{loadingIds[id] ? (
+					<Spinner aria-label="Loading" />
+				) : hasChildren ? (
+					<Icon
+						name={isOpen ? IconName.ChevronDown : IconName.ChevronRight}
+						className="h-6 w-6"
+						aria-hidden
+					/>
+				) : null}
 			</button>
-			<input
-				type={singleSelect ? 'radio' : 'checkbox'}
-				name={singleSelect ? selectionName : undefined}
-				checked={selectionState.checked}
-				ref={(element) => {
-					if (element && !singleSelect) {
-						element.indeterminate = selectionState.indeterminate;
-					}
-				}}
-				onChange={onSelectionChange}
-				className={`h-4 w-4 cursor-pointer border-zinc-300 text-[#76b900] focus:ring-[#76b900]/40 dark:border-zinc-600 ${
-					singleSelect ? '' : 'rounded'
-				}`}
-			/>
-			<span className="inline-flex shrink-0" title={catalogNodeInfo[node].title} aria-hidden>
-				<Icon
-					name={catalogNodeInfo[node].icon}
-					className="h-4 w-4 text-zinc-500 dark:text-zinc-400"
+			{singleSelect ? (
+				<Radio
+					name={selectionName}
+					checked={selectionState.checked}
+					onChange={onSelectionChange}
 				/>
-			</span>
+			) : (
+				<Checkbox
+					checked={selectionState.checked}
+					indeterminate={selectionState.indeterminate}
+					onChange={onSelectionChange}
+					groupHover={menu}
+				/>
+			)}
+			<Hint text={catalogNodeInfo[node].title}>
+				<span className="inline-flex shrink-0" aria-hidden>
+					<Icon
+						name={catalogNodeInfo[node].icon}
+						className={`h-6 w-6 text-secondary ${menu ? 'group-hover:text-action-text' : ''}`}
+					/>
+				</span>
+			</Hint>
 			<Text text={label} />
 		</div>
 	);
@@ -387,13 +424,7 @@ export const DataTreeSelect = ({
 	};
 
 	return (
-		<div
-			className={
-				framed
-					? 'rounded-lg border border-zinc-200/90 bg-white/90 p-2 dark:border-zinc-700/90 dark:bg-zinc-950/40'
-					: ''
-			}
-		>
+		<div className={framed ? 'rounded-lg border border-divider bg-surface-default/90 p-2' : ''}>
 			<div className="max-h-[min(50vh,420px)] overflow-y-auto">
 				{databases.map((db) => {
 					// Folding a lone schema into its database's row saves a

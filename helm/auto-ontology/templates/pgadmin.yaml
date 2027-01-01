@@ -10,12 +10,14 @@ metadata:
   labels:
     {{- include "auto-ontology.componentLabels" (dict "Chart" .Chart "Release" .Release "Values" .Values "component" "pgadmin") | nindent 4 }}
 spec:
-  type: NodePort
+  type: {{ .Values.pgadmin.service.type }}
   ports:
     - name: http
       port: {{ .Values.pgadmin.service.port }}
       targetPort: 80
+      {{- if and (ne (toString .Values.pgadmin.service.type) "ClusterIP") .Values.pgadmin.service.nodePort }}
       nodePort: {{ .Values.pgadmin.service.nodePort }}
+      {{- end }}
   selector:
     {{- include "auto-ontology.componentSelectorLabels" (dict "root" . "component" "pgadmin") | nindent 4 }}
 ---

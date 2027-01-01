@@ -1,0 +1,13 @@
+<svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+<g id="AO-IL Toggle">
+<path id="track" d="M17.6765 17.0024H7.32353C4.91471 17.0024 3 14.9858 3 12.3884C3 9.79086 4.91471 8 7.32353 8H17.6765C20.0853 8 22 9.79086 22 12.3884C22 14.9858 20.0853 17.0024 17.6765 17.0024Z" fill-rule="evenodd" clip-rule="evenodd" fill="#5A5E64"/>
+<g id="knob copy 2">
+<path d="M8.5 17C10.9853 17 13 14.9853 13 12.5C13 10.0147 10.9853 8 8.5 8C6.01472 8 4 10.0147 4 12.5C4 14.9853 6.01472 17 8.5 17Z" fill-rule="evenodd" clip-rule="evenodd" fill="white"/>
+<mask id="stroke0_0_8" maskUnits="userSpaceOnUse" x="3" y="7" width="11" height="11" fill="black">
+<rect fill="white" x="3" y="7" width="11" height="11"/>
+<path d="M8.5 17C10.9853 17 13 14.9853 13 12.5C13 10.0147 10.9853 8 8.5 8C6.01472 8 4 10.0147 4 12.5C4 14.9853 6.01472 17 8.5 17Z" fill-rule="evenodd" clip-rule="evenodd"/>
+</mask>
+<path d="M8.5 17C10.9853 17 13 14.9853 13 12.5C13 10.0147 10.9853 8 8.5 8C6.01472 8 4 10.0147 4 12.5C4 14.9853 6.01472 17 8.5 17Z" stroke-width="2" stroke="#5A5E64" mask="url(#stroke0_0_8)"/>
+</g>
+</g>
+</svg>

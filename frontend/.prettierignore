@@ -22,3 +22,6 @@ yarn.lock
 # Copies of the repo-root notice files, kept byte-identical (dev_tools/tests/test_licensing.py)
 THIRD_PARTY_NOTICES.md
 CONTAINER_THIRD_PARTY_NOTICES.md
+
+# Generated from auto_ontology/infra/feature_flags.json (dev_tools/generate_frontend_feature_flags.py)
+lib/featureFlags.generated.ts

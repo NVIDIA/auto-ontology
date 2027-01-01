@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import sqlite3
 from collections.abc import Callable
+from pathlib import Path
 
 import pytest
 
@@ -210,6 +211,34 @@ def test_foreign_key_referencing_generated_column_resolves_declared_case(
     assert _references(db) == {("child", "ref_val", "parent", "gen_key")}
 
 
+def test_a_composite_foreign_keys_rows_share_one_constraint_name(
+    connector_factory: Callable[[str], SQLiteDatabase],
+) -> None:
+    """Superstore's shape: the pairs of one key share a name, another key's differ."""
+    db = connector_factory(
+        """
+        CREATE TABLE product (
+            product_id TEXT, region TEXT, PRIMARY KEY (product_id, region)
+        );
+        CREATE TABLE people (customer_id TEXT PRIMARY KEY);
+        CREATE TABLE orders (
+            product_id TEXT,
+            region TEXT,
+            customer_id TEXT,
+            FOREIGN KEY (product_id, region) REFERENCES product (product_id, region),
+            FOREIGN KEY (customer_id) REFERENCES people (customer_id)
+        );
+        """
+    )
+    names = {
+        row["column_name"]: row["constraint_name"]
+        for row in db.get_fks().to_dict("records")
+    }
+
+    assert names["product_id"] == names["region"]
+    assert names["customer_id"] != names["product_id"]
+
+
 def test_table_info_fallback_when_table_xinfo_returns_empty(
     connector_factory: Callable[[str], SQLiteDatabase],
     monkeypatch: pytest.MonkeyPatch,
@@ -232,3 +261,105 @@ def test_table_info_fallback_when_table_xinfo_returns_empty(
     legacy_cols = cols[cols["table_name"] == "legacy"]
     assert legacy_cols["column_name"].tolist() == ["id", "name"]
     assert legacy_cols["ordinal_position"].tolist() == [1, 2]
+
+
+def _types(db: SQLiteDatabase, table: str) -> dict[str, str]:
+    cols = db.get_columns()
+    rows = cols[cols["table_name"] == table]
+    return dict(zip(rows["column_name"], rows["data_type"]))
+
+
+def test_undeclared_columns_report_the_type_their_values_are_stored_as(
+    connector_factory: Callable[[str], SQLiteDatabase],
+) -> None:
+    """A column with no declared type keeps each value's own type, so ``'1'``
+    never matches a stored ``1``. Reporting the stored type keeps query writers
+    from quoting integer keys."""
+    db = connector_factory(
+        """
+        CREATE TABLE so_hdr (so_id, site_id, total, status_cd, payload, notes);
+        INSERT INTO so_hdr VALUES (1, 1, 10.5, 'R', x'00', NULL);
+        INSERT INTO so_hdr VALUES (2, 1, 20.0, 'P', x'01', NULL);
+        INSERT INTO so_hdr VALUES (3, 2, 7.25, 'C', x'02', NULL);
+        """
+    )
+    assert _types(db, "so_hdr") == {
+        "so_id": "INTEGER",
+        "site_id": "INTEGER",
+        "total": "REAL",
+        "status_cd": "TEXT",
+        "payload": "BLOB",
+        "notes": "TEXT",
+    }
+    # The inferred type is the one a comparison needs.
+    conn = db._conn
+    quoted = "SELECT COUNT(*) FROM so_hdr WHERE site_id = '1'"
+    assert tuple(conn.execute(quoted).fetchone()) == (0,)
+    unquoted = "SELECT COUNT(*) FROM so_hdr WHERE site_id = 1"
+    assert tuple(conn.execute(unquoted).fetchone()) == (2,)
+
+
+def test_undeclared_column_takes_the_most_common_storage_class(
+    connector_factory: Callable[[str], SQLiteDatabase],
+) -> None:
+    db = connector_factory(
+        """
+        CREATE TABLE mixed (code);
+        INSERT INTO mixed VALUES (1), (2), (3), ('n/a');
+        """
+    )
+    assert _types(db, "mixed") == {"code": "INTEGER"}
+
+
+def test_undeclared_column_named_like_sql_aliases_is_inferred(
+    connector_factory: Callable[[str], SQLiteDatabase],
+) -> None:
+    """Grouping by the expression keeps a column named ``storage`` or ``n``
+    from shadowing the inference query's own names. Mostly integers with one
+    repeated text value: grouping by the column's values would pick ``'x'``,
+    the largest value group, and report TEXT."""
+    db = connector_factory(
+        """
+        CREATE TABLE odd (storage, n);
+        INSERT INTO odd VALUES (1, 7), (2, 8), (3, 9), ('x', 'y'), ('x', 'z');
+        """
+    )
+    assert _types(db, "odd") == {"storage": "INTEGER", "n": "INTEGER"}
+
+
+def test_declared_types_are_kept_as_declared(
+    connector_factory: Callable[[str], SQLiteDatabase],
+) -> None:
+    """Only undeclared columns are inferred; a declared type is never overridden."""
+    db = connector_factory(
+        """
+        CREATE TABLE typed (id INTEGER, code TEXT, amount NUMERIC);
+        INSERT INTO typed VALUES (1, '7', 3);
+        """
+    )
+    assert _types(db, "typed") == {
+        "id": "INTEGER",
+        "code": "TEXT",
+        "amount": "NUMERIC",
+    }
+
+
+def test_read_only_blocks_writes_and_resets(tmp_path: Path) -> None:
+    db = _connector(tmp_path, "create table t(a); insert into t values (1);")
+
+    with pytest.raises(sqlite3.OperationalError):
+        db.execute("DELETE FROM t", read_only=True)
+    assert len(db.execute("SELECT * FROM t", read_only=True)) == 1
+
+    db.execute("DELETE FROM t")
+    assert len(db.execute("SELECT * FROM t")) == 0
+
+
+def test_read_only_keeps_a_query_only_setting_the_caller_made(tmp_path: Path) -> None:
+    db = _connector(tmp_path, "create table t(a); insert into t values (1);")
+    db.execute("PRAGMA query_only = ON")
+
+    db.execute("SELECT * FROM t", read_only=True)
+
+    with pytest.raises(sqlite3.OperationalError):
+        db.execute("DELETE FROM t")

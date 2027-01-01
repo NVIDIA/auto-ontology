@@ -2,6 +2,8 @@
 // All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import type { IconName } from '@/common/icons';
+import type { CertificationStatus } from '@/enums/certification';
 import { ComposerColumnType, ComposerSectionKind } from '@/enums/datasources';
 
 /** Certification state attached to a certifiable field (name / description). */
@@ -9,6 +11,31 @@ export type ComposerCertification = {
 	certified: boolean;
 	/** Renders the full pill (icon + status text) instead of the icon-only badge. */
 	showLabel?: boolean;
+	/** What the page's Certification card names the certified thing, e.g. "Table", with its icon. */
+	entity?: { label: string; icon: IconName };
+	/** The Certification card as one cell per certifiable part (a term: name, description, attributes). */
+	cells?: {
+		label: string;
+		icon: IconName;
+		status: CertificationStatus;
+		/** The certification id this cell changes in edit mode ('name', 'description'); a cell without one stays read-only. */
+		id?: string;
+	}[];
+};
+
+/** One labelled paragraph of a read-only text card. */
+export type TextCardItem = {
+	/** Keys the item's row, so a removal prompt left open stays with its item when the list reloads. */
+	id?: string;
+	label: string;
+	text: string;
+	/** Makes `text` a link to this page. */
+	href?: string;
+	/**
+	 * Offers to remove the item. Resolves to an error message, or null once
+	 * removed; the caller reloads the page, which drops the item.
+	 */
+	onRemove?: () => Promise<string | null>;
 };
 
 export type ComposerTextCardSection = {
@@ -16,6 +43,8 @@ export type ComposerTextCardSection = {
 	id: string;
 	title: string;
 	body: string;
+	/** Shown in place of `body` as one labelled paragraph each, on a card that is not editable. */
+	items?: TextCardItem[];
 	editable?: boolean;
 	suggestable?: boolean;
 	/** When set, renders a certification badge (view) / dropdown (edit) on the card. */
@@ -39,14 +68,12 @@ export type ComposerInfoGridSection = {
 	type: ComposerSectionKind.INFO_GRID;
 	id: string;
 	title: string;
-	items: { label: string; value: string }[];
+	items: { label: string; value: string; icon?: IconName }[];
 };
 
 type ComposerDataTableColumnBase = {
 	key: string;
 	label: string;
-	/** Horizontal alignment of the header and cell content. Defaults to `left`. */
-	align?: 'left' | 'center' | 'right';
 	/** Tailwind width class for the column (e.g. `w-44`). Best paired with a fixed table `layout`. */
 	width?: string;
 };
@@ -72,15 +99,20 @@ export type ComposerDataTableColumn =
 			/**
 			 * Renders the cell as a list of read-only pills (`TAGS`) or an icon-only
 			 * certification badge (`CERTIFICATION`, cell value is a
-			 * `CertificationStatus`) instead of plain text.
+			 * `CertificationStatus`) or a type icon (`DATA_TYPE`, cell value is the SQL type name) instead of plain text.
 			 */
-			type: ComposerColumnType.TAGS | ComposerColumnType.CERTIFICATION;
+			type:
+				| ComposerColumnType.TAGS
+				| ComposerColumnType.CERTIFICATION
+				| ComposerColumnType.DATA_TYPE;
 	  });
 
 export type ComposerDataTableSection = {
 	type: ComposerSectionKind.DATA_TABLE;
 	id: string;
 	title: string;
+	/** The card's title icon; the column icon when unset. */
+	icon?: IconName;
 	columns: ComposerDataTableColumn[];
 	rows: Record<string, string | string[]>[];
 	/** When set with `onDataTableRowClick`, rows become clickable using this field as id. */
@@ -89,6 +121,8 @@ export type ComposerDataTableSection = {
 	emptyMessage?: string;
 	/** Column sizing strategy. Defaults to `auto`. Use `fixed` with column `width`s to align tables. */
 	layout?: 'fixed' | 'auto';
+	/** Limits the Sort By menu to these column keys. Every column but tags is offered when unset. */
+	sortKeys?: string[];
 };
 
 export type ComposerLoadingPanelSection = {
@@ -121,6 +155,8 @@ export type ComposerRelatedTermsSection = {
 	type: ComposerSectionKind.RELATED_TERMS_CHIPS;
 	id: string;
 	title: string;
+	/** On a catalog page, 'right' draws the chips as a card in the right side column. */
+	side?: 'right';
 	terms: ComposerRelatedTermChip[];
 };
 
@@ -135,12 +171,16 @@ export type ComposerEntitiesSection = {
 	type: ComposerSectionKind.ENTITY_CHIPS;
 	id: string;
 	title: string;
+	/** On a catalog page, 'right' draws the chips as a card in the right side column. */
+	side?: 'right';
 	entities: ComposerEntity[];
 };
 
 export type ComposerTagChip = {
 	id: string;
 	name: string;
+	/** ISO 8601 creation time, for the picker's order. */
+	created?: string;
 };
 
 export type ComposerEntityTagsSection = {
@@ -168,6 +208,7 @@ export type ComposerOwnerOption = {
 	name: string;
 	kind: 'user' | 'group';
 	color: string | null;
+	image?: string | null;
 };
 
 export type ComposerOwnerSection = {

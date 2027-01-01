@@ -90,6 +90,13 @@ export const auth = betterAuth({
 	// Credential accounts come from the bootstrap admin (see seed-admin.ts) or
 	// from an admin invite link. Further users can also be provisioned via SSO.
 	emailAndPassword: { enabled: true, disableSignUp: true },
+	// Profile fields beyond Better Auth's own (name, image), set by the user on
+	// the My Profile page.
+	user: {
+		additionalFields: {
+			birthday: { type: 'string', required: false, input: true },
+		},
+	},
 	// MCP clients (Cursor, the Python SDK) register loopback HTTP and
 	// `cursor://` redirect URIs. Better Auth 1.7 defaults an omitted
 	// `application_type` to `web`, and Cursor sometimes sends `web` itself —
@@ -117,6 +124,23 @@ export const auth = betterAuth({
 						},
 					},
 				};
+			}
+
+			if (ctx.path === '/sso/register') {
+				// @better-auth/sso mounts this with only `sessionMiddleware` — any
+				// signed-in user, viewer included, can otherwise register an OIDC
+				// provider of their own choosing (see access.json: `sso: manage` is
+				// admin-only, but nothing short of this hook enforces it on the
+				// plugin's native route).
+				const session = await getAuthoritativeSessionFromCtx(ctx);
+				if (!session) throw new APIError('UNAUTHORIZED');
+				const sessionRoles = session.user.role?.split(',') ?? [];
+				if (!sessionRoles.includes(Role.Admin)) {
+					throw new APIError('FORBIDDEN', {
+						message: 'Registering an SSO provider requires the admin role.',
+					});
+				}
+				return;
 			}
 
 			const body = ctx.body;

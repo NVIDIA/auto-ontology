@@ -26,6 +26,28 @@ logger = logging.getLogger(__name__)
 _STATEMENT_TIMEOUT_ERRNO = 630
 
 
+# cursor.description type code for NUMBER(p, s); s == 0 makes it an integer.
+_FIXED_TYPE_CODE = 0
+
+
+def _keep_integers_exact(
+    frame: pd.DataFrame, description: Any, rows: list
+) -> pd.DataFrame:
+    """Rebuild integer columns that pandas turned into float64 as object.
+
+    pandas reads an integer column that holds a NULL as float64, which rounds
+    ids above 2**53 and shows the NULL as NaN.
+    """
+    dtypes = frame.dtypes
+    for position, desc in enumerate(description):
+        if dtypes.iloc[position] != "float64":
+            continue
+        if desc[1] == _FIXED_TYPE_CODE and desc[5] == 0:
+            values = [row[position] for row in rows]
+            frame.isetitem(position, pd.Series(values, dtype=object))
+    return frame
+
+
 def _quoted_identifier(name: str) -> str:
     """Return a Snowflake-quoted identifier (preserves case and special chars)."""
     return '"' + name.replace('"', '""') + '"'
@@ -282,8 +304,12 @@ class SnowflakeDatabase(SQLDatabase):
                 # Return the real column names as Snowflake reports them (unquoted
                 # identifiers come back UPPERCASE). The introspection queries below
                 # quote their aliases to keep their lowercase result keys stable.
-                columns = [desc[0] for desc in cur.description]
-                return pd.DataFrame(cur.fetchall(), columns=columns)
+                description = cur.description
+                columns = [desc[0] for desc in description]
+                rows = cur.fetchall()
+                return _keep_integers_exact(
+                    pd.DataFrame(rows, columns=columns), description, rows
+                )
 
     # ------------------------------------------------------------------
     # Schema introspection
@@ -310,7 +336,8 @@ class SnowflakeDatabase(SQLDatabase):
             SELECT
                 TABLE_SCHEMA AS "table_schema",
                 TABLE_NAME   AS "table_name",
-                TABLE_TYPE   AS "table_type"
+                TABLE_TYPE   AS "table_type",
+                NULLIF(COMMENT, '') AS "description"
             FROM INFORMATION_SCHEMA.TABLES
             WHERE TABLE_SCHEMA != 'INFORMATION_SCHEMA'
             ORDER BY TABLE_SCHEMA, TABLE_NAME
@@ -335,7 +362,8 @@ class SnowflakeDatabase(SQLDatabase):
                     ELSE DATA_TYPE
                 END              AS "data_type",
                 IS_NULLABLE = 'YES' AS "is_nullable",
-                ORDINAL_POSITION AS "ordinal_position"
+                ORDINAL_POSITION AS "ordinal_position",
+                NULLIF(COMMENT, '') AS "description"
             FROM INFORMATION_SCHEMA.COLUMNS
             WHERE TABLE_SCHEMA != 'INFORMATION_SCHEMA'
             ORDER BY TABLE_SCHEMA, TABLE_NAME, ORDINAL_POSITION
@@ -444,8 +472,12 @@ class SnowflakeDatabase(SQLDatabase):
                 "pk_schema_name": "referenced_schema",
                 "pk_table_name": "referenced_table",
                 "pk_column_name": "referenced_column",
+                "fk_name": "constraint_name",
             }
-        )[
+        )
+        if "constraint_name" not in df.columns:
+            df["constraint_name"] = None
+        df = df[
             [
                 "table_schema",
                 "table_name",
@@ -453,6 +485,7 @@ class SnowflakeDatabase(SQLDatabase):
                 "referenced_schema",
                 "referenced_table",
                 "referenced_column",
+                "constraint_name",
             ]
         ]
         return self._filter_by_schema(df)

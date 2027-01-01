@@ -21,6 +21,11 @@ from typing import TYPE_CHECKING, Any
 from sqlalchemy import delete, func, literal, select
 
 from auto_ontology.dal import schema as s
+from auto_ontology.dal.analysis_audit import (
+    analysis_order,
+    audit_columns,
+    owner_matching,
+)
 from auto_ontology.dal.session import store, write_transaction
 from auto_ontology.dal.sql_fragments import column_description_expr, name_contains
 from auto_ontology.dal.users import resolve_accessible_catalog_ids
@@ -112,7 +117,12 @@ def _out_of_zone(table_ids: list[str]):
 # ---------------------------------------------------------------------------
 
 
-def _matching(zone_ids: list[str] | None, search: str | None) -> list:
+def _matching(
+    zone_ids: list[str] | None,
+    search: str | None,
+    owner_ids: list[str] | None = None,
+    creator_ids: list[str] | None = None,
+) -> list:
     """The WHERE every read of the visible analysis set applies.
 
     One function so :func:`list_custom_analyses` and
@@ -126,6 +136,9 @@ def _matching(zone_ids: list[str] | None, search: str | None) -> list:
         conditions.append(~_out_of_zone(list(resolved["table_ids"])))
     if search and search.strip():
         conditions.append(name_contains(s.custom_analysis.c.name, search))
+    conditions.extend(owner_matching(s.custom_analysis, owner_ids))
+    if creator_ids:
+        conditions.append(s.custom_analysis.c.created_by.in_(creator_ids))
     return conditions
 
 
@@ -133,6 +146,10 @@ def list_custom_analyses(
     zone_ids: list[str] | None = None,
     *,
     search: str | None = None,
+    owner_ids: list[str] | None = None,
+    creator_ids: list[str] | None = None,
+    sort_by: str = "name",
+    descending: bool = False,
     skip: int = 0,
     limit: int | None = None,
 ) -> list[dict[str, Any]]:
@@ -146,9 +163,11 @@ def list_custom_analyses(
     *search*, when given, keeps the analyses whose name contains it,
     case-insensitively.
 
-    Ordered by name case-insensitively then by id — the id breaks ties between
-    same-named analyses, without which a page boundary could repeat one and
-    skip another. *skip* and *limit* select a window of that order, and *limit*
+    *owner_ids* filters by owner; *creator_ids* filters by original author.
+
+    Ordered by *sort_by* (see :func:`analysis_order`), name then id breaking
+    ties — without which a page boundary could repeat one analysis and skip
+    another. *skip* and *limit* select a window of that order, and *limit*
     omitted returns every matching analysis. Pair with
     :func:`count_custom_analyses` for the total.
     """
@@ -158,9 +177,10 @@ def list_custom_analyses(
             s.custom_analysis.c.name,
             s.custom_analysis.c.description,
             _sql_text().label("sql"),
+            *audit_columns(s.custom_analysis),
         )
-        .where(*_matching(zone_ids, search))
-        .order_by(func.lower(s.custom_analysis.c.name), s.custom_analysis.c.id)
+        .where(*_matching(zone_ids, search, owner_ids, creator_ids))
+        .order_by(*analysis_order(s.custom_analysis, sort_by, descending))
         .offset(skip or None)
     )
     if limit is not None:
@@ -173,11 +193,13 @@ def count_custom_analyses(
     zone_ids: list[str] | None = None,
     *,
     search: str | None = None,
+    owner_ids: list[str] | None = None,
+    creator_ids: list[str] | None = None,
 ) -> int:
     """The unpaged size of :func:`list_custom_analyses`, from the same filter."""
     rows = store().query_read(
         select(func.count(s.custom_analysis.c.id).label("total")).where(
-            *_matching(zone_ids, search)
+            *_matching(zone_ids, search, owner_ids, creator_ids)
         )
     )
     return int(rows[0]["total"]) if rows else 0
@@ -442,7 +464,18 @@ def custom_analysis_exists(database_name: str | None = None) -> bool:
 
 
 def detach_existing_sql_edges(analysis_id: str) -> None:
-    """Unlink every statement from the analysis, leaving the statements alone."""
+    """Unlink every statement from the analysis, leaving the statements alone.
+
+    First takes a row lock on the analysis (``FOR UPDATE``), held to the end of
+    the surrounding :func:`write_transaction`. A concurrent edit or delete of
+    the same analysis then waits, so the caller's existence re-check that
+    follows cannot be overtaken by a delete before its write.
+    """
+    store().query_read(
+        select(s.custom_analysis.c.id)
+        .where(s.custom_analysis.c.id == analysis_id)
+        .with_for_update()
+    )
     store().query_write(
         delete(s.custom_analysis__sql).where(
             s.custom_analysis__sql.c.analysis_id == analysis_id

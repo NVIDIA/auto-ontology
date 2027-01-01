@@ -4,17 +4,25 @@
 
 """HTTP client for the ingestion service API.
 
-Lightweight on purpose: it only depends on ``httpx`` so the server can trigger
+Lightweight on purpose: little more than ``httpx``, so the server can trigger
 ingest over HTTP without importing ``auto_ontology.ingestion_service.ingest``
 """
 
 from __future__ import annotations
 
+import json
 import logging
 import os
+import threading
+from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 import httpx
+from pydantic import BaseModel, Field
+
+from auto_ontology.documents.model import FileType
+from auto_ontology.infra.gateway_auth import gateway_headers
 
 logger = logging.getLogger(__name__)
 
@@ -22,6 +30,51 @@ DEFAULT_INGESTION_SERVICE_URL = "http://localhost:3002"
 
 # The service endpoints return 202 immediately, so a short timeout is enough.
 _REQUEST_TIMEOUT = 10.0
+
+# Handing over a file is not immediate: its bytes are sent, and its row may wait
+# for another upload of the same document or for a reset, which the service bounds
+# below this (``document_files.RESET_WAIT``). Per read or write, not in total.
+_UPLOAD_TIMEOUT = httpx.Timeout(60.0, connect=10.0)
+
+#: The header a file is described in. The body is then the file alone, so the
+#: service can hash it and write it to disk as it arrives; a multipart form
+#: would be written to disk whole before the route ran.
+DOCUMENT_HEADER = "x-auto-ontology-document"
+
+#: The longest file name taken. Bounds the header; file systems stop here too.
+MAX_FILE_NAME_CHARS = 255
+
+
+class DocumentUpload(BaseModel):
+    """What the ingestion service is told about a file sent to it."""
+
+    database_name: str = Field(min_length=1)
+    name: str = Field(min_length=1, max_length=MAX_FILE_NAME_CHARS)
+    file_name: str = Field(min_length=1, max_length=MAX_FILE_NAME_CHARS)
+    file_type: FileType
+    uploaded_by: str | None = None
+    replace: bool = False
+
+
+@dataclass(frozen=True)
+class QueuedDocument:
+    """The document's row; *created* is false when the file was already current."""
+
+    document: dict[str, Any]
+    created: bool
+
+
+class IngestionUnavailableError(Exception):
+    """The ingestion service could not be reached, or did not say it took the file."""
+
+
+class DocumentRefusedError(Exception):
+    """The ingestion service answered that it will not take the file."""
+
+    def __init__(self, status_code: int, detail: str, code: str | None) -> None:
+        self.status_code = status_code
+        self.code = code
+        super().__init__(detail)
 
 
 def _base_url() -> str:
@@ -34,7 +87,9 @@ def trigger_ingest(connection: dict[str, Any]) -> None:
     """Ask the ingestion service to ingest a connection (best-effort)."""
     url = f"{_base_url()}/ingest"
     try:
-        httpx.post(url, json=connection, timeout=_REQUEST_TIMEOUT).raise_for_status()
+        httpx.post(
+            url, json=connection, headers=gateway_headers(), timeout=_REQUEST_TIMEOUT
+        ).raise_for_status()
     except Exception:
         logger.exception("Failed to trigger ingest via %s", url)
 
@@ -47,9 +102,124 @@ def trigger_semantic_compile() -> None:
     """
     url = f"{_base_url()}/semantic/compile"
     try:
-        httpx.post(url, timeout=_REQUEST_TIMEOUT).raise_for_status()
+        httpx.post(
+            url, headers=gateway_headers(), timeout=_REQUEST_TIMEOUT
+        ).raise_for_status()
     except Exception:
         logger.exception("Failed to trigger semantic compile via %s", url)
+
+
+def trigger_conversation_graph_build() -> None:
+    """Ask the ingestion service to build the graphs waiting for it (best-effort).
+
+    The waiting builds are rows in the store, so a missed trigger only delays
+    them: the service also looks for them on a timer.
+    """
+    _nudge("/conversations/graph/build")
+
+
+def trigger_document_file_cleanup() -> None:
+    """Ask the ingestion service to drop files no document needs (best-effort).
+
+    For a document deleted while it was still being processed. The service also
+    looks for them on a timer.
+    """
+    _nudge("/documents/files/cleanup")
+
+
+def _nudge(path: str) -> None:
+    """Post to *path* from a thread of its own, for work the service's timer also does.
+
+    A slow service then does not hold up the response that led to it.
+    """
+    try:
+        threading.Thread(
+            target=_post_nudge, args=(path,), name="ingestion-nudge", daemon=True
+        ).start()
+    except RuntimeError as exc:
+        logger.warning(
+            "Could not start a thread to call %s (%s); "
+            "the ingestion service's timer will pick it up",
+            path,
+            exc,
+        )
+
+
+def _post_nudge(path: str) -> None:
+    url = f"{_base_url()}{path}"
+    try:
+        httpx.post(
+            url, headers=gateway_headers(), timeout=_REQUEST_TIMEOUT
+        ).raise_for_status()
+    except Exception as exc:
+        logger.warning(
+            "Could not call %s (%s); the ingestion service's timer will pick it up",
+            url,
+            exc,
+        )
+
+
+def send_document(path: Path, upload: DocumentUpload) -> QueuedDocument:
+    """Stream the file at *path* to the ingestion service, which queues it.
+
+    Not best-effort like the triggers: the file is held nowhere else, so an
+    upload that did not arrive has to be told to the uploader.
+    """
+    url = f"{_base_url()}/documents"
+    headers = {
+        **gateway_headers(),
+        "content-type": "application/octet-stream",
+        # ASCII, whatever the file is called: json escapes the rest.
+        DOCUMENT_HEADER: json.dumps(upload.model_dump(mode="json")),
+    }
+    try:
+        with path.open("rb") as body:
+            response = httpx.post(
+                url, content=body, headers=headers, timeout=_UPLOAD_TIMEOUT
+            )
+        answer = response.json()
+        if response.status_code in (409, 413):
+            raise DocumentRefusedError(
+                response.status_code, answer["detail"], answer.get("code")
+            )
+        response.raise_for_status()
+        return QueuedDocument(answer["data"], answer["created"])
+    except (httpx.ReadTimeout, httpx.ReadError, httpx.RemoteProtocolError) as exc:
+        # The file was sent and the answer never came, so it may be queued.
+        logger.exception("No answer about a document sent to %s", url)
+        raise IngestionUnavailableError(
+            "The ingestion service did not confirm the file. It may still be "
+            "queued: look for it in the list before uploading it again."
+        ) from exc
+    except (httpx.HTTPError, ValueError, KeyError) as exc:
+        logger.exception("Failed to send a document to %s", url)
+        raise IngestionUnavailableError(
+            "The ingestion service could not take the file. Try again in a moment."
+        ) from exc
+
+
+def trigger_slack_sync(channel: str | None = None, since: str | None = None) -> bool:
+    """Ask the ingestion service to read Slack channels now.
+
+    *channel* is a ``slack_channel_sync`` id; omitted, every enabled channel.
+    *since* is ``YYYY-MM-DD``. Returns whether the service accepted it: ``False``
+    when it cannot be reached or says the feature is off, which the caller
+    reports, since a person is waiting for this one.
+    """
+    url = f"{_base_url()}/slack/sync"
+    params = {
+        key: value
+        for key, value in (("channel", channel), ("since", since))
+        if value is not None
+    }
+    try:
+        httpx.post(
+            url, params=params, headers=gateway_headers(), timeout=_REQUEST_TIMEOUT
+        ).raise_for_status()
+    except Exception as exc:
+        logger.warning("Could not trigger a Slack sync via %s (%s)", url, exc)
+        return False
+    return True
 
 
 def is_semantic_compilation_running() -> bool:
@@ -72,7 +242,7 @@ def is_semantic_compilation_running() -> bool:
     """
     url = f"{_base_url()}/semantic/status"
     try:
-        response = httpx.get(url, timeout=_REQUEST_TIMEOUT)
+        response = httpx.get(url, headers=gateway_headers(), timeout=_REQUEST_TIMEOUT)
         response.raise_for_status()
         return bool(response.json().get("running", False))
     except Exception as exc:
@@ -95,6 +265,7 @@ def trigger_semantic_reset(database_name: str | None = None) -> None:
         httpx.post(
             url,
             params=params,
+            headers=gateway_headers(),
             timeout=_REQUEST_TIMEOUT,
         ).raise_for_status()
     except Exception:
@@ -108,6 +279,7 @@ def trigger_reset(database_name: str) -> None:
         httpx.post(
             url,
             params={"database_name": database_name},
+            headers=gateway_headers(),
             timeout=_REQUEST_TIMEOUT,
         ).raise_for_status()
     except Exception:

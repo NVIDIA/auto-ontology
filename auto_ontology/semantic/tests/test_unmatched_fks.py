@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
+from contextlib import nullcontext
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -72,6 +73,11 @@ def _unlinked(table: str, name: str) -> dict:
 @pytest.fixture
 def store() -> Iterator[dict[str, MagicMock]]:
     terms: dict[str, list[dict]] = {"employees": [{"id": "t1", "name": "Employee"}]}
+
+    def create_term(name: str, _description: str, table_id: str, **_: object) -> tuple:
+        terms.setdefault(table_id, []).append({"id": "t2", "name": name})
+        return "t2", name
+
     with (
         patch(f"{_MODULE}.fetch_table_by_id", side_effect=_TABLES.get),
         patch(f"{_MODULE}.fetch_table_context", side_effect=_CONTEXTS.__getitem__),
@@ -80,16 +86,19 @@ def store() -> Iterator[dict[str, MagicMock]]:
             side_effect=lambda table_id: (terms.get(table_id, []), []),
         ),
         patch(f"{_MODULE}.merge_column_attribute", return_value="attr") as merge,
+        patch("auto_ontology.semantic.visit_enter.write_transaction", new=nullcontext),
         patch(
             "auto_ontology.semantic.visit_enter.merge_column_attribute",
             return_value="attr",
         ) as commit_merge,
         patch(
             "auto_ontology.semantic.visit_enter.upsert_table_term",
-            return_value=("t2", "Employee Assignment"),
+            side_effect=create_term,
         ) as upsert,
         patch(f"{_MODULE}.extract_term") as extract,
         patch(f"{_MODULE}.find_unlinked_fk_columns") as unlinked,
+        patch(f"{_MODULE}.is_flag_enabled", return_value=True) as flag,
+        patch(f"{_MODULE}.fill_missing_column_descriptions") as describe,
     ):
         yield {
             "merge": merge,
@@ -97,6 +106,8 @@ def store() -> Iterator[dict[str, MagicMock]]:
             "upsert": upsert,
             "extract": extract,
             "unlinked": unlinked,
+            "flag": flag,
+            "describe": describe,
         }
 
 
@@ -199,12 +210,27 @@ def test_table_without_a_term_gets_one(store) -> None:
         "Who works on what",
         "employee_project",
         synonyms=[],
+        fallback_reason=None,
     )
     assert [c.kwargs["attr_name"] for c in store["commit_merge"].call_args_list] == [
         "Employee",
         "Project",
     ]
     store["merge"].assert_not_called()
+
+
+def test_inconclusive_column_is_left_unlinked(store: dict[str, MagicMock]) -> None:
+    deferred = {**_unlinked("employees", "manager_id"), "id": "deferred"}
+    other = {**_unlinked("employees", "department_id"), "id": "ready"}
+    store["unlinked"].return_value = [deferred, other]
+    with patch(f"{_MODULE}._attach_table", return_value=1) as attach:
+        assert (
+            unmatched_fks.attach_unmatched_fk_columns(
+                "hr", deferred_column_ids=frozenset({"deferred"})
+            )
+            == 1
+        )
+    assert attach.call_args.args[1] == {"department_id"}
 
 
 def test_nothing_unlinked_writes_nothing(store) -> None:
@@ -233,3 +259,59 @@ def test_cancellation_stops_between_tables(store) -> None:
         assert unmatched_fks.attach_unmatched_fk_columns("hr") == 0
 
     store["merge"].assert_not_called()
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_descriptions_follow_the_description_generation_flag(
+    store, enabled: bool
+) -> None:
+    store["unlinked"].return_value = [_unlinked("employees", "manager_id")]
+    store["flag"].return_value = enabled
+
+    assert unmatched_fks.attach_unmatched_fk_columns("hr") == 1
+
+    store["flag"].assert_called_once_with("description_generation_enabled")
+    assert store["describe"].called is enabled
+
+
+def test_a_table_whose_columns_all_wait_still_gets_a_term(
+    store: dict[str, MagicMock],
+) -> None:
+    store["unlinked"].return_value = [
+        _unlinked("employee_project", "employee_id"),
+        _unlinked("employee_project", "project_id"),
+        _unlinked("employees", "manager_id"),  # has its Term already
+    ]
+    store["extract"].return_value = TableTermsResult(
+        terms=[
+            TermProposal(
+                name="Employee Assignment",
+                description="Who works on what",
+                attributes=[
+                    TermAttributeAssignment(
+                        source_column="employee_id", display_name="Employee"
+                    )
+                ],
+            )
+        ]
+    )
+    waiting = frozenset(row["id"] for row in store["unlinked"].return_value)
+
+    assert (
+        unmatched_fks.attach_unmatched_fk_columns("hr", deferred_column_ids=waiting)
+        == 0
+    )
+
+    store["extract"].assert_called_once()
+    assert store["upsert"].call_args.args[2] == "employee_project"
+    store["commit_merge"].assert_not_called()
+    store["merge"].assert_not_called()
+
+    # The next compile linked one column and refuted the other: that one joins
+    # the Term made above, and no second Term appears.
+    store["unlinked"].return_value = [_unlinked("employee_project", "project_id")]
+    assert unmatched_fks.attach_unmatched_fk_columns("hr") == 1
+    store["upsert"].assert_called_once()
+    (attached,) = store["merge"].call_args_list
+    assert attached.kwargs["term_name"] == "Employee Assignment"
+    assert attached.kwargs["source_column"] == "project_id"

@@ -1,0 +1,367 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES.
+# All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+from typing import Any
+
+import pytest
+import sqlglot
+
+from auto_ontology.retrieval.text_to_sql.react import loop, requirements
+from auto_ontology.retrieval.text_to_sql.react import run_sql as run_sql_module
+from auto_ontology.retrieval.text_to_sql.react.context import ToolContext
+from auto_ontology.retrieval.text_to_sql.react.requirements import (
+    QuestionRequirements,
+    Requirement,
+    extract_requirements,
+    unmet,
+)
+from auto_ontology.retrieval.text_to_sql.tests.react_fakes import (
+    FakeCatalog,
+    SQLiteConnector,
+)
+
+SCRIPT = """
+CREATE TABLE sites (site_id INTEGER, code TEXT);
+CREATE TABLE sales_orders (order_id INTEGER, site_id INTEGER, status TEXT,
+  amount REAL, ordered_on TEXT);
+INSERT INTO sites VALUES (1, 'S0001'), (2, 'S0002');
+INSERT INTO sales_orders VALUES
+  (10, 1, 'SHIPPED', 20, '2016-01-05'), (11, 1, 'SHIPPED', 50, '2016-02-01'),
+  (12, 2, 'OPEN', 100, '2017-03-01'), (13, 2, 'SHIPPED', 5, '2016-01-20');
+"""
+CATALOG = {
+    "sites": ["site_id", "code"],
+    "sales_orders": ["order_id", "site_id", "status", "amount", "ordered_on"],
+}
+EVERY_SHIPPED = "What is the total amount of sites whose every order shipped?"
+UNCHECKED = "SELECT SUM(amount) AS total FROM sales_orders WHERE status = 'SHIPPED'"
+CHECKED = (
+    "SELECT SUM(o.amount) AS total FROM sales_orders o WHERE NOT EXISTS ("
+    "SELECT 1 FROM sales_orders x WHERE x.site_id = o.site_id "
+    "AND x.status <> 'SHIPPED')"
+)
+
+
+class _Model:
+    def with_structured_output(self, *_a: Any, **_k: Any) -> None:
+        raise AssertionError("extraction is patched in these tests")
+
+
+@pytest.fixture(autouse=True)
+def enable_requirements_check(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_REQUIREMENTS_CHECK", "true")
+
+
+@pytest.fixture
+def extracted(monkeypatch: pytest.MonkeyPatch) -> list[list[Requirement]]:
+    """Set ``extracted[0]`` to what the model reads from the question."""
+    calls: list[list[Requirement]] = [[]]
+
+    def fake(_llm: Any, _messages: Any, _schema: Any) -> QuestionRequirements:
+        calls.append(calls[0])
+        return QuestionRequirements(requirements=calls[0])
+
+    monkeypatch.setattr(requirements, "invoke_with_structured_output", fake)
+    return calls
+
+
+def _ctx(monkeypatch: pytest.MonkeyPatch, question: str) -> ToolContext:
+    catalog = FakeCatalog(CATALOG)
+    monkeypatch.setattr(run_sql_module, "catalog_for", lambda *_: catalog)
+    context = ToolContext(
+        connectors=[SQLiteConnector(SCRIPT)],
+        question=question,
+        prediction_llm=_Model(),
+    )
+    for name in CATALOG:
+        context.show_table(None, name)
+    return context
+
+
+def _every_shipped() -> Requirement:
+    return Requirement(
+        kind="population", phrase="whose every order shipped", quantifier="every"
+    )
+
+
+def test_an_unchecked_every_condition_is_held_back_once(
+    monkeypatch: pytest.MonkeyPatch, extracted: list[list[Requirement]]
+) -> None:
+    extracted[0] = [_every_shipped()]
+    ctx = _ctx(monkeypatch, EVERY_SHIPPED)
+
+    observation, submission = loop.submit(ctx, UNCHECKED)
+
+    assert submission is None
+    assert observation.startswith(
+        "Not accepted yet. The question states requirements this query does not "
+        'show:\n- "whose every order shipped": nothing in it checks the '
+        "condition across each entity's rows"
+    )
+    assert "submit this version again" in observation
+    assert ctx.connectors[0].executed == []
+    assert loop.submit(ctx, UNCHECKED)[0] == "Accepted."
+
+
+def test_a_query_that_checks_the_condition_is_accepted(
+    monkeypatch: pytest.MonkeyPatch, extracted: list[list[Requirement]]
+) -> None:
+    extracted[0] = [_every_shipped()]
+    ctx = _ctx(monkeypatch, EVERY_SHIPPED)
+
+    observation, submission = loop.submit(ctx, CHECKED)
+
+    assert observation == "Accepted."
+    assert submission.db_response.result == ['[{"total":70.0}]']
+
+
+def test_a_dropped_value_filter_is_named(
+    monkeypatch: pytest.MonkeyPatch, extracted: list[list[Requirement]]
+) -> None:
+    question = "What did site S0002 order in 2016?"
+    extracted[0] = [
+        Requirement(kind="value", phrase="site S0002", value="S0002"),
+        Requirement(kind="time", phrase="in 2016", value="2016"),
+    ]
+    ctx = _ctx(monkeypatch, question)
+
+    observation, _ = loop.submit(
+        ctx, "SELECT SUM(amount) FROM sales_orders WHERE ordered_on LIKE '2016-%'"
+    )
+
+    assert "\"site S0002\": no literal in the query holds 'S0002'." in observation
+    assert "in 2016" not in observation
+    assert (
+        loop.submit(
+            ctx,
+            "SELECT SUM(o.amount) FROM sales_orders o JOIN sites s "
+            "ON s.site_id = o.site_id WHERE s.code = 'S0002' "
+            "AND o.ordered_on >= '2016-01-01' AND o.ordered_on < '2017-01-01'",
+        )[0]
+        == "Accepted."
+    )
+
+
+def test_requirements_are_read_once_per_episode(
+    monkeypatch: pytest.MonkeyPatch, extracted: list[list[Requirement]]
+) -> None:
+    extracted[0] = [_every_shipped()]
+    ctx = _ctx(monkeypatch, EVERY_SHIPPED)
+
+    loop.submit(ctx, UNCHECKED)
+    loop.submit(ctx, CHECKED)
+
+    assert len(extracted) == 2
+
+
+def test_disabled_check_reads_nothing(
+    monkeypatch: pytest.MonkeyPatch, extracted: list[list[Requirement]]
+) -> None:
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_REQUIREMENTS_CHECK", "false")
+    extracted[0] = [_every_shipped()]
+    ctx = _ctx(monkeypatch, EVERY_SHIPPED)
+
+    assert loop.submit(ctx, UNCHECKED)[0] == "Accepted."
+    assert len(extracted) == 1
+    assert ctx.requirements is None
+
+
+def test_the_last_answer_attempt_is_not_held_back(
+    monkeypatch: pytest.MonkeyPatch, extracted: list[list[Requirement]]
+) -> None:
+    extracted[0] = [_every_shipped()]
+    ctx = _ctx(monkeypatch, EVERY_SHIPPED)
+    ctx.last_answer_attempt = True
+
+    assert loop.submit(ctx, UNCHECKED)[0] == "Accepted."
+
+
+def test_requirements_the_question_does_not_state_are_dropped(
+    extracted: list[list[Requirement]],
+) -> None:
+    question = "List the top five orders of site S0001 in 2016."
+    extracted[0] = [
+        Requirement(kind="value", phrase="site S0001", value="S0001"),
+        Requirement(kind="value", phrase="site S0001", value="S0003"),
+        Requirement(kind="value", phrase="status OPEN", value="OPEN"),
+        Requirement(kind="time", phrase="in 2016", value="2017"),
+        Requirement(kind="top_n", phrase="top five", value="5"),
+        Requirement(kind="top_n", phrase="top five", value="6"),
+        Requirement(kind="population", phrase="orders", quantifier="every", value="3"),
+    ]
+
+    kept = extract_requirements(_Model(), question)
+
+    assert [(r.kind, r.value) for r in kept] == [("value", "S0001"), ("top_n", "5")]
+
+
+def test_without_structured_output_nothing_is_read() -> None:
+    assert extract_requirements(object(), EVERY_SHIPPED) == []
+
+
+def _unmet(requirement: Requirement, sql: str) -> str | None:
+    return unmet(requirement, sqlglot.parse_one(sql))
+
+
+@pytest.mark.parametrize(
+    ("requirement", "sql", "met"),
+    [
+        (
+            Requirement(kind="value", phrase="Kestrel Components Ltd", value="Kestrel Components Ltd"),
+            "SELECT * FROM s WHERE name LIKE '%kestrel%'",
+            True,
+        ),
+        (Requirement(kind="value", phrase="site 7", value="7"), "SELECT * FROM s WHERE id = 7", True),
+        (Requirement(kind="value", phrase="site 7", value="7"), "SELECT * FROM s WHERE id = 8", False),
+        (Requirement(kind="time", phrase="in 2016", value="2016"), "SELECT * FROM o WHERE y = 2016", True),
+        (Requirement(kind="time", phrase="in 2016", value="2016"), "SELECT * FROM o WHERE d >= 20160101", True),
+        (Requirement(kind="time", phrase="in 2016", value="2016"), "SELECT * FROM o", False),
+        (Requirement(kind="top_n", phrase="top 3", value="3"), "SELECT * FROM o ORDER BY a DESC LIMIT 3", True),
+        (Requirement(kind="top_n", phrase="top 3", value="3"), "SELECT * FROM o ORDER BY a DESC", False),
+        (Requirement(kind="top_n", phrase="the highest", value="1"), "SELECT MAX(a) FROM o", True),
+        (Requirement(kind="distinct", phrase="distinct customers"), "SELECT COUNT(DISTINCT c) FROM o", True),
+        (Requirement(kind="distinct", phrase="distinct customers"), "SELECT c FROM o GROUP BY c", True),
+        (Requirement(kind="distinct", phrase="distinct customers"), "SELECT COUNT(c) FROM o", False),
+        (
+            Requirement(kind="population", phrase="groups with no orders", quantifier="none"),
+            "SELECT g.id FROM g LEFT JOIN o ON o.g = g.id WHERE o.id IS NULL",
+            True,
+        ),
+        (
+            Requirement(kind="population", phrase="groups with no orders", quantifier="none"),
+            "SELECT g.id FROM g WHERE g.id NOT IN (SELECT g FROM o)",
+            True,
+        ),
+        (
+            Requirement(kind="population", phrase="measured at least 3 times", quantifier="at_least", value="3"),
+            "SELECT i FROM m GROUP BY i HAVING COUNT(*) > 2",
+            True,
+        ),
+        (
+            Requirement(kind="population", phrase="every item measured 3 times", quantifier="every", value="3"),
+            "SELECT AVG(v) FROM m",
+            False,
+        ),
+    ],
+)  # fmt: skip
+def test_each_kind_is_met_by_what_can_express_it(
+    requirement: Requirement, sql: str, met: bool
+) -> None:
+    assert (_unmet(requirement, sql) is None) is met
+
+
+@pytest.mark.parametrize(
+    ("requirement", "sql", "met"),
+    [
+        (Requirement(kind="order", phrase="sorted by revenue"), "SELECT c, SUM(r) FROM o GROUP BY c ORDER BY 2 DESC", True),
+        (Requirement(kind="order", phrase="sorted by revenue"), "SELECT c, SUM(r) FROM o GROUP BY c", False),
+        (Requirement(kind="relative_time", phrase="in the last 3 months"), "SELECT * FROM o WHERE d >= DATE('now', '-3 months')", True),
+        (Requirement(kind="relative_time", phrase="in the last 3 months"), "SELECT * FROM o WHERE d >= CURRENT_DATE - INTERVAL '3' MONTH", True),
+        (Requirement(kind="relative_time", phrase="in the last 3 months"), "SELECT * FROM o WHERE d >= CAST('now' AS TIMESTAMP) - INTERVAL '3' MONTH", True),
+        (Requirement(kind="relative_time", phrase="in the last 3 months"), "SELECT * FROM o WHERE d >= '2026-09-01'", True),
+        (Requirement(kind="relative_time", phrase="in the last 3 months"), "SELECT * FROM o", False),
+        (Requirement(kind="columns", phrase="name, email and city", items=["name", "email", "city"]), "SELECT name, email, city FROM c", True),
+        (Requirement(kind="columns", phrase="name, email and city", items=["name", "email", "city"]), "SELECT * FROM c", True),
+        (Requirement(kind="columns", phrase="name, email and city", items=["name", "email", "city"]), "SELECT name, COUNT(*) FROM c GROUP BY name", False),
+        (Requirement(kind="ratio", phrase="what share of orders"), "SELECT SUM(x) * 1.0 / COUNT(*) FROM o", True),
+        (Requirement(kind="ratio", phrase="what share of orders"), "SELECT AVG(CASE WHEN s = 'late' THEN 1 ELSE 0 END) FROM o", True),
+        (Requirement(kind="ratio", phrase="the proportion of orders"), "SELECT amount, CUME_DIST() OVER (ORDER BY amount) FROM o", True),
+        (Requirement(kind="ratio", phrase="the proportion of orders"), "SELECT amount, PERCENT_RANK() OVER (ORDER BY amount) FROM o", True),
+        (Requirement(kind="ratio", phrase="the proportion of orders"), "SELECT c, RATIO_TO_REPORT(amount) OVER () FROM o", True),
+        (Requirement(kind="ratio", phrase="what share of orders"), "SELECT COUNT(*) FROM o WHERE s = 'late'", False),
+        (Requirement(kind="scale", phrase="in thousands", value="thousand"), "SELECT SUM(r) / 1000 FROM o", True),
+        (Requirement(kind="scale", phrase="in thousands", value="thousand"), "SELECT SUM(r) FROM o", False),
+    ],
+)  # fmt: skip
+def test_each_newer_kind_is_met_by_what_can_express_it(
+    requirement: Requirement, sql: str, met: bool
+) -> None:
+    assert (_unmet(requirement, sql) is None) is met
+
+
+def test_named_outputs_and_scales_must_be_in_the_question(
+    extracted: list[list[Requirement]],
+) -> None:
+    question = "List the name, email and city of customers, revenue in thousands."
+    extracted[0] = [
+        Requirement(kind="columns", phrase="name, email and city", items=["name", "email", "city"]),
+        Requirement(kind="columns", phrase="name, email and city", items=["name", "phone"]),
+        Requirement(kind="columns", phrase="name, email and city", items=["name"]),
+        Requirement(kind="scale", phrase="in thousands", value="thousand"),
+        Requirement(kind="scale", phrase="in thousands", value="million"),
+    ]  # fmt: skip
+
+    kept = extract_requirements(_Model(), question)
+
+    assert [(r.kind, r.value, r.items) for r in kept] == [
+        ("columns", None, ["name", "email", "city"]),
+        ("scale", "thousand", []),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("phrase", "value", "kept"),
+    [
+        ("the highest", "1", True),
+        ("the top customer", "1", True),
+        ("top one", "1", True),
+        ("top five orders", "1", False),
+        ("top 10 orders", "1", False),
+        ("top twenty-five orders", "25", True),
+        ("top twenty-five orders", "5", False),
+        ("top twenty five orders", "25", True),
+        ("top one hundred and twenty orders", "120", True),
+        ("top fifteen orders", "15", True),
+        ("the highest revenue in 2024", "1", True),
+        ("the highest revenue on 2024-03-01", "1", True),
+        ("top 1,000 customers", "1000", True),
+        ("top 1,000 customers", "1", False),
+        ("top 1,2 customers", "12", False),
+    ],
+)
+def test_a_top_n_is_kept_only_for_the_count_its_phrase_states(
+    phrase: str, value: str, kept: bool, extracted: list[list[Requirement]]
+) -> None:
+    extracted[0] = [Requirement(kind="top_n", phrase=phrase, value=value)]
+
+    assert bool(extract_requirements(_Model(), f"List {phrase}.")) is kept
+
+
+def test_a_written_population_count_is_read_whole(
+    extracted: list[list[Requirement]],
+) -> None:
+    phrase = "at least fifteen orders"
+    extracted[0] = [
+        Requirement(
+            kind="population", phrase=phrase, value="15", quantifier="at_least"
+        ),
+        Requirement(kind="population", phrase=phrase, value="5", quantifier="at_least"),
+    ]
+
+    kept = extract_requirements(_Model(), f"Customers with {phrase}.")
+
+    assert [r.value for r in kept] == ["15"]
+
+
+def test_a_negative_constant_keeps_its_sign() -> None:
+    sql = "SELECT * FROM s WHERE site_id = -7"
+
+    assert _unmet(Requirement(kind="value", phrase="site -7", value="-7"), sql) is None
+    assert _unmet(Requirement(kind="value", phrase="site 7", value="7"), sql) == (
+        "\"site 7\": no literal in the query holds '7'."
+    )
+
+
+def test_a_count_and_a_quantifier_are_both_named() -> None:
+    line = _unmet(
+        Requirement(
+            kind="population",
+            phrase="every item measured 3 times",
+            quantifier="every",
+            value="3",
+        ),
+        "SELECT AVG(v) FROM m",
+    )
+
+    assert line.startswith('"every item measured 3 times": the query has no 3; ')

@@ -6,13 +6,18 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, HTTPException, Path, Query, Request
+from typing import Literal
+
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request
 from pydantic import BaseModel, Field
 
 from auto_ontology.server.custom_analyses import service as custom_analyses_dal
+from auto_ontology.server.flags import require_flag
+from auto_ontology.server.identity import resolve_internal_user
 from auto_ontology.server.datasources import service as dal
 from auto_ontology.server.pagination import LIMIT_QUERY, SKIP_QUERY
 from auto_ontology.server.pql_analyses import service as pql_analyses_dal
+from auto_ontology.server.sql_utils import SqlParseError
 from auto_ontology.dal.owners import edit_subject
 from auto_ontology.server.models import NodeUpdateResult
 from auto_ontology.server.owners import enforce_edit, owner_from_body
@@ -55,10 +60,20 @@ class PqlAnalysisCreate(BaseModel):
 
 router = APIRouter()
 
+# The custom-analyses routes answer 404 while the feature is off.
+_CUSTOM_ANALYSIS_ENABLED = [Depends(require_flag("custom_analysis_enabled"))]
+# PQL analyses are examples for Kumo predictions, so they follow its flag.
+_KUMO_PREDICTION_ENABLED = [Depends(require_flag("kumo_prediction_enabled"))]
+
 
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
+
+def _csv(value: str | None) -> list[str]:
+    """Split a comma-separated query value, dropping blanks."""
+    return [item.strip() for item in (value or "").split(",") if item.strip()]
 
 
 def _count_payload(data: object) -> dict:
@@ -151,11 +166,31 @@ def list_databases() -> dict:
 # ---------------------------------------------------------------------------
 
 
-@router.get("/custom-analyses", response_model=CustomAnalysisPageResponse)
+@router.get(
+    "/custom-analyses",
+    response_model=CustomAnalysisPageResponse,
+    dependencies=_CUSTOM_ANALYSIS_ENABLED,
+)
 def list_custom_analyses(
     query: str | None = Query(
         default=None,
         description="Case-insensitive substring filter on the analysis name.",
+    ),
+    sort_by: Literal["name", "created", "modified", "created_by"] = Query(
+        default="name",
+        description=(
+            "What to order the analyses by; ``created_by`` orders by the "
+            "creator's account name. Ties fall back to name, then id."
+        ),
+    ),
+    descending: bool = Query(default=False, description="Reverse the order."),
+    filter_owner_ids: str | None = Query(
+        default=None,
+        description="Comma-separated user or group ids: only analyses owned by any of them.",
+    ),
+    filter_creator_ids: str | None = Query(
+        default=None,
+        description="Comma-separated user ids: only analyses created by any of them.",
     ),
     skip: int = SKIP_QUERY,
     limit: int | None = LIMIT_QUERY,
@@ -165,24 +200,41 @@ def list_custom_analyses(
     *query*, when given, keeps the analyses whose name contains it
     (case-insensitive).
 
-    Analyses come back ordered by name, and *skip*/*limit* select one page of
-    that order; ``total`` counts every match, so a caller knows when to stop
+    *filter_owner_ids* filters by owner and *filter_creator_ids* by original author.
+    When both are supplied, both filters must match. Analyses come
+    back ordered by *sort_by* (name by default, reversed with *descending*), and
+    *skip*/*limit* select one page of that order; ``total`` counts every match, so a caller knows when to stop
     asking. Omitting *limit* returns every matching analysis.
     """
+    owner_ids = _csv(filter_owner_ids)
+    creator_ids = _csv(filter_creator_ids)
     rows = custom_analyses_dal.list_custom_analyses(
-        zone_ids=None, search=query, skip=skip, limit=limit
+        zone_ids=None,
+        search=query,
+        owner_ids=owner_ids,
+        creator_ids=creator_ids,
+        sort_by=sort_by,
+        descending=descending,
+        skip=skip,
+        limit=limit,
     )
     # The count is a second read, so it is worth skipping for the request that
     # asked for everything: a whole unpaged list already is its own total.
     total = (
-        custom_analyses_dal.count_custom_analyses(zone_ids=None, search=query)
+        custom_analyses_dal.count_custom_analyses(
+            zone_ids=None, search=query, owner_ids=owner_ids, creator_ids=creator_ids
+        )
         if skip or limit is not None
         else len(rows)
     )
     return {**_count_payload(rows), "total": total}
 
 
-@router.post("/custom-analyses/validate", response_model=SqlValidationResponse)
+@router.post(
+    "/custom-analyses/validate",
+    response_model=SqlValidationResponse,
+    dependencies=_CUSTOM_ANALYSIS_ENABLED,
+)
 def validate_custom_analysis_sql(body: CustomAnalysisValidate) -> dict:
     """Validate a SQL expression against the full catalog.
 
@@ -191,13 +243,18 @@ def validate_custom_analysis_sql(body: CustomAnalysisValidate) -> dict:
     """
     try:
         result = custom_analyses_dal.validate_custom_analysis_sql(body.sql)
-    except custom_analyses_dal.CustomAnalysisSqlError as exc:
+    except SqlParseError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     return {"data": result}
 
 
-@router.post("/custom-analyses", status_code=201, response_model=CustomAnalysisResponse)
-def create_custom_analysis(body: CustomAnalysisCreate) -> dict:
+@router.post(
+    "/custom-analyses",
+    status_code=201,
+    response_model=CustomAnalysisResponse,
+    dependencies=_CUSTOM_ANALYSIS_ENABLED,
+)
+def create_custom_analysis(request: Request, body: CustomAnalysisCreate) -> dict:
     """Create a new CustomAnalysis with its Sql node.
 
     Strict insert: input shape is enforced by :class:`CustomAnalysisCreate`
@@ -216,19 +273,26 @@ def create_custom_analysis(body: CustomAnalysisCreate) -> dict:
             name=body.name,
             description=body.description,
             sql=body.sql,
+            created_by=resolve_internal_user(request, required=False),
         )
     except (
         custom_analyses_dal.CustomAnalysisNameConflict,
         custom_analyses_dal.CustomAnalysisSqlConflict,
     ) as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
-    except custom_analyses_dal.CustomAnalysisSqlError as exc:
+    except SqlParseError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     return {"data": row}
 
 
-@router.put("/custom-analyses/{analysis_id}", response_model=CustomAnalysisResponse)
-def update_custom_analysis(analysis_id: str, body: CustomAnalysisCreate) -> dict:
+@router.put(
+    "/custom-analyses/{analysis_id}",
+    response_model=CustomAnalysisResponse,
+    dependencies=_CUSTOM_ANALYSIS_ENABLED,
+)
+def update_custom_analysis(
+    request: Request, analysis_id: str, body: CustomAnalysisCreate
+) -> dict:
     """Replace a CustomAnalysis (matched by id) and re-link its Sql node.
 
     Returns 404 when no CustomAnalysis with ``analysis_id`` exists, 409
@@ -243,13 +307,14 @@ def update_custom_analysis(analysis_id: str, body: CustomAnalysisCreate) -> dict
             name=body.name,
             description=body.description,
             sql=body.sql,
+            modified_by=resolve_internal_user(request, required=False),
         )
     except (
         custom_analyses_dal.CustomAnalysisNameConflict,
         custom_analyses_dal.CustomAnalysisSqlConflict,
     ) as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
-    except custom_analyses_dal.CustomAnalysisSqlError as exc:
+    except SqlParseError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     if row is None:
@@ -260,7 +325,11 @@ def update_custom_analysis(analysis_id: str, body: CustomAnalysisCreate) -> dict
     return {"data": row}
 
 
-@router.delete("/custom-analyses/{analysis_id}", response_model=IdResponse)
+@router.delete(
+    "/custom-analyses/{analysis_id}",
+    response_model=IdResponse,
+    dependencies=_CUSTOM_ANALYSIS_ENABLED,
+)
 def delete_custom_analysis(analysis_id: str) -> dict:
     """Delete a CustomAnalysis (with its Sql node and VDB embedding).
 
@@ -282,32 +351,71 @@ def delete_custom_analysis(analysis_id: str) -> dict:
 # ---------------------------------------------------------------------------
 
 
-@router.get("/pql-analyses", response_model=PqlAnalysisPageResponse)
+@router.get(
+    "/pql-analyses",
+    response_model=PqlAnalysisPageResponse,
+    dependencies=_KUMO_PREDICTION_ENABLED,
+)
 def list_pql_analyses(
     query: str | None = Query(
         default=None,
         description="Case-insensitive substring filter on the analysis name.",
+    ),
+    sort_by: Literal["name", "created", "modified", "created_by"] = Query(
+        default="name",
+        description=(
+            "What to order the analyses by; ``created_by`` orders by the "
+            "creator's account name. Ties fall back to name, then id."
+        ),
+    ),
+    descending: bool = Query(default=False, description="Reverse the order."),
+    filter_owner_ids: str | None = Query(
+        default=None,
+        description="Comma-separated user or group ids: only analyses owned by any of them.",
+    ),
+    filter_creator_ids: str | None = Query(
+        default=None,
+        description="Comma-separated user ids: only analyses created by any of them.",
     ),
     skip: int = SKIP_QUERY,
     limit: int | None = LIMIT_QUERY,
 ) -> dict:
     """PqlAnalysis nodes ``{id, name, description, pql}``.
 
-    *query*, ``skip`` and ``limit`` behave as they do on ``/custom-analyses``:
-    a name filter over a page of the name order, with ``total`` counting
-    every match rather than the rows on this page.
+    *query*, *sort_by*, *descending*, *filter_owner_ids*, *filter_creator_ids*,
+    ``skip`` and ``limit``
+    behave as they do on ``/custom-analyses``: a filter over a page of the
+    chosen order, with ``total`` counting every match rather than the rows on
+    this page.
     """
-    rows = pql_analyses_dal.list_pql_analyses(search=query, skip=skip, limit=limit)
+    owner_ids = _csv(filter_owner_ids)
+    creator_ids = _csv(filter_creator_ids)
+    rows = pql_analyses_dal.list_pql_analyses(
+        search=query,
+        owner_ids=owner_ids,
+        creator_ids=creator_ids,
+        sort_by=sort_by,
+        descending=descending,
+        skip=skip,
+        limit=limit,
+    )
     total = (
-        pql_analyses_dal.count_pql_analyses(search=query)
+        pql_analyses_dal.count_pql_analyses(
+            search=query, owner_ids=owner_ids, creator_ids=creator_ids
+        )
         if skip or limit is not None
         else len(rows)
     )
     return {**_count_payload(rows), "total": total}
 
 
-@router.post("/pql-analyses", status_code=201, response_model=PqlAnalysisResponse)
-def create_pql_analysis(body: PqlAnalysisCreate) -> dict:
+@router.post(
+    "/pql-analyses",
+    status_code=201,
+    response_model=PqlAnalysisResponse,
+    dependencies=_KUMO_PREDICTION_ENABLED,
+)
+def create_pql_analysis(request: Request, body: PqlAnalysisCreate) -> dict:
     """Create a new PqlAnalysis (verified PQL example) and embed it.
 
     Returns 409 when ``name`` or ``pql`` is already used by another PqlAnalysis.
@@ -319,6 +427,7 @@ def create_pql_analysis(body: PqlAnalysisCreate) -> dict:
             name=body.name,
             description=body.description,
             pql=body.pql,
+            created_by=resolve_internal_user(request, required=False),
         )
     except (
         pql_analyses_dal.PqlAnalysisNameConflict,
@@ -328,8 +437,14 @@ def create_pql_analysis(body: PqlAnalysisCreate) -> dict:
     return {"data": row}
 
 
-@router.put("/pql-analyses/{analysis_id}", response_model=PqlAnalysisResponse)
-def update_pql_analysis(analysis_id: str, body: PqlAnalysisCreate) -> dict:
+@router.put(
+    "/pql-analyses/{analysis_id}",
+    response_model=PqlAnalysisResponse,
+    dependencies=_KUMO_PREDICTION_ENABLED,
+)
+def update_pql_analysis(
+    request: Request, analysis_id: str, body: PqlAnalysisCreate
+) -> dict:
     """Replace a PqlAnalysis (matched by id) and re-embed it.
 
     Returns 404 when no PqlAnalysis with ``analysis_id`` exists, and 409 when
@@ -341,6 +456,7 @@ def update_pql_analysis(analysis_id: str, body: PqlAnalysisCreate) -> dict:
             name=body.name,
             description=body.description,
             pql=body.pql,
+            modified_by=resolve_internal_user(request, required=False),
         )
     except (
         pql_analyses_dal.PqlAnalysisNameConflict,
@@ -356,7 +472,11 @@ def update_pql_analysis(analysis_id: str, body: PqlAnalysisCreate) -> dict:
     return {"data": row}
 
 
-@router.delete("/pql-analyses/{analysis_id}", response_model=IdResponse)
+@router.delete(
+    "/pql-analyses/{analysis_id}",
+    response_model=IdResponse,
+    dependencies=_KUMO_PREDICTION_ENABLED,
+)
 def delete_pql_analysis(analysis_id: str) -> dict:
     """Delete a PqlAnalysis (with its VDB embedding).
 

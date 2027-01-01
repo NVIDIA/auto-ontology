@@ -38,6 +38,9 @@ model Message {
   content         String       @default("")
   sql_code        String?      @map("sql_code")
   sql_response    String?      @map("sql_response")
+  // Catalog database an assistant answer ran against; null on user turns,
+  // chart bubbles and failed runs.
+  target_db       String?      @map("target_db")
   created_at      DateTime     @default(now()) @map("created_at") @db.Timestamptz
   conversation    Conversation @relation(fields: [conversation_id], references: [id], onDelete: Cascade)
 
@@ -46,9 +49,13 @@ model Message {
   @@schema("frontend")
 }
 
+// A custom prompt prefix on the Semantic Input page, read verbatim by the chat
+// agent. digests is no longer read: Supplements are Acronyms now. It stays
+// because `prisma db push` will not drop a column that holds data.
 model Prompt {
   id      String @id @default(uuid()) @db.Uuid
   content String @default("")
+  digests Json   @default("{}") @map("digests")
 
   @@map("prompts")
   @@schema("frontend")
@@ -58,11 +65,11 @@ model Prompt {
 // Python ingestion service via psycopg to gate background jobs.
 //
 // Known keys:
-//   semantic_compilation_enabled — "true"/"false", Settings > Semantic Compilation
-//   visualization_enabled        — "true"/"false", Settings > Agent Settings
+//   semantic_compilation_enabled — "true"/"false", Settings > Management
+//   visualization_enabled        — "true"/"false", Settings > Management
 //                                  (auto-generate visualizations for SQL results;
 //                                   a missing row means enabled)
-//   pii_detection_enabled        — "true"/"false", Settings > PII Settings
+//   pii_detection_enabled        — "true"/"false", Settings > Management
 //                                  (classify catalog columns as PII during ingest;
 //                                   a missing row means disabled)
 model Configuration {
@@ -74,10 +81,19 @@ model Configuration {
   @@schema("frontend")
 }
 
+// A Supplement on the Semantic Input page: a name and what it means, read
+// verbatim by the chat agent. The semantic compile of each database digests
+// "name: description" into notes on tables and columns and SQL attributes,
+// and records that in digests, keyed by database name: {digested_at, result}
+// when done, {error, failed_at} when the next compile should try again.
+// Editing the name or description empties digests, so every database digests
+// the new text. The API does not return digests: they name catalog tables
+// and columns.
 model Acronym {
   id          String   @id @default(uuid()) @db.Uuid
   name        String   @unique
   description String   @default("")
+  digests     Json     @default("{}") @map("digests")
   created_at  DateTime @default(now()) @map("created_at") @db.Timestamptz
   updated_at  DateTime @updatedAt @map("updated_at") @db.Timestamptz
 
@@ -95,6 +111,9 @@ model ConversationAnalytics {
   response           String?
   response_timestamp DateTime? @map("response_timestamp") @db.Timestamptz
   sql                String?
+  // Catalog database the answer ran against; null until answered and on
+  // failed runs.
+  target_db          String?   @map("target_db")
 
   @@index([user_id])
   @@map("conversation_analytics")
@@ -108,6 +127,8 @@ model User {
   email              String
   emailVerified      Boolean                 @default(false)
   image              String?
+  // YYYY-MM-DD, set by the user on their My Profile page.
+  birthday           String?
   createdAt          DateTime                @default(now())
   updatedAt          DateTime                @updatedAt
   role               String?

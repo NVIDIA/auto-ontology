@@ -86,7 +86,11 @@ from fastapi.responses import StreamingResponse
 
 from auto_ontology.dal import datasources as datasources_dal
 from auto_ontology.dal.terms import semantic_layer_calculated
-from auto_ontology.retrieval.text_to_sql.visualization import analyze_and_visualize
+from auto_ontology.infra.feature_flags import is_flag_enabled
+from auto_ontology.retrieval.text_to_sql.visualization import (
+    Visualization,
+    analyze_and_visualize,
+)
 from auto_ontology.server.chat.helpers import (
     NODE_LABELS,
     ChatRequest,
@@ -100,11 +104,14 @@ from auto_ontology.server.chat.conversation_dal import (
     persist_result_message,
     prepare_conversation,
 )
-from auto_ontology.server.chat.settings_dal import is_visualization_enabled
 from auto_ontology.server.chat.worker import PrewarmedWorker, get_pool
 from auto_ontology.server.identity import resolve_internal_user
 from auto_ontology.utils.llm_invoke import get_llm_client, get_non_reasoning_llm_client
-from auto_ontology.server.responses import ChatCancelResponse
+from auto_ontology.server.chat.starters import as_payload, fetch_starter_questions
+from auto_ontology.server.responses import (
+    ChatCancelResponse,
+    StarterQuestionsResponse,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -237,6 +244,10 @@ class _Slot:
     # never got a query past validation has no ``sql`` event and so persists
     # none. See ``_pump``.
     last_sql: str | None = None
+    # Set when the run ended in a worker-reported error. The worker is then
+    # replaced rather than returned to the pool: whatever failed may have left
+    # it in a state the next question, possibly another user's, would inherit.
+    worker_failed: bool = False
 
 
 # Keyed by authenticated user + conversation_id (or a per-request unique key
@@ -271,9 +282,9 @@ def _try_claim_slot(new_slot: _Slot) -> _Slot | None:
 def _release(slot: _Slot) -> None:
     """Free the slot and hand the worker back to the pool.
 
-    Idempotent. ``slot.cancelled`` decides whether the worker is killed
-    (cancel) or returned alive (natural end). The first caller wins; the
-    second is a no-op via ``slot.released``.
+    Idempotent. The worker is killed after a cancel or a worker error and
+    returned alive after a natural end. The first caller wins; the second is
+    a no-op via ``slot.released``.
     """
 
     if slot.released.is_set():
@@ -286,7 +297,7 @@ def _release(slot: _Slot) -> None:
             del _active_slots[slot.key]
 
     pool = get_pool()
-    if slot.cancelled.is_set():
+    if slot.cancelled.is_set() or slot.worker_failed:
         pool.replace(slot.worker)
     else:
         pool.return_alive(slot.worker)
@@ -343,12 +354,15 @@ def _build_charts_event(slot: _Slot, answer: dict[str, Any]) -> dict[str, Any] |
     if not sql_response_from_db:
         return None
 
-    charts: list[dict[str, Any]] | None = None
+    # A result shown as a table gets its short title from the same model call that
+    # chose the table, so it never waits for a call of its own.
+    visualization = Visualization()
     llm = _non_reasoning_llm or _reasoning_llm
     if llm is not None:
         try:
-            if is_visualization_enabled():
-                charts = analyze_and_visualize(
+            is_visualization_enabled = is_flag_enabled("visualization_enabled")
+            if is_visualization_enabled:
+                visualization = analyze_and_visualize(
                     llm=llm,
                     question=slot.question,
                     sql=str(answer.get("sql_code") or ""),
@@ -360,7 +374,9 @@ def _build_charts_event(slot: _Slot, answer: dict[str, Any]) -> dict[str, Any] |
     if slot.cancelled.is_set():
         return None
 
-    built = build_result_message(sql_response_from_db, charts)
+    built = build_result_message(
+        sql_response_from_db, visualization.charts, visualization.table_title
+    )
     if built is None:
         return None
     content, sql_response = built
@@ -408,9 +424,11 @@ def _pump(slot: _Slot) -> None:
             # Fall back to the last one streamed so the failed query is still
             # in history, matching what the user watched live.
             sql_code = answer.get("sql_code") or slot.last_sql
+            target_db = event.get("target_db") or None
         elif event_type == "error":
             response = str(event.get("message") or "")
             sql_code = slot.last_sql
+            target_db = None
         else:
             return
         if not response and not sql_code:
@@ -424,6 +442,7 @@ def _pump(slot: _Slot) -> None:
                     analytics_id=slot.analytics_id,
                     response=response,
                     sql_code=sql_code,
+                    target_db=target_db,
                 )
             else:
                 persist_analytics_result(
@@ -431,6 +450,7 @@ def _pump(slot: _Slot) -> None:
                     user_id=slot.user_id,
                     response=response,
                     sql_code=sql_code,
+                    target_db=target_db,
                 )
             persisted = True
         except Exception:  # noqa: BLE001 — persistence must not break SSE
@@ -465,6 +485,7 @@ def _pump(slot: _Slot) -> None:
                         slot.buffer.append(charts_event)
     except RuntimeError as exc:
         logger.exception("Agent stream failed")
+        slot.worker_failed = True
         error_event = {"type": "error", "message": f"Agent stream failed: {exc}"}
         persist_event(error_event)
         with slot.buffer_lock:
@@ -477,10 +498,10 @@ def _pump(slot: _Slot) -> None:
 def _subject_token(http_request: Request) -> str | None:
     """Return the caller's SSO JWT when a connection authenticates as the user.
 
-    The frontend forwards the browser user's SSO token (or a service caller's
-    own bearer token) as ``Authorization: Bearer``. Fail closed: when any
-    connection has "Authenticate as signed-in user" enabled, a request without a
-    token is rejected rather than allowed to run under that connection's PAT.
+    The frontend forwards the browser user's SSO token as
+    ``Authorization: Bearer``. Fail closed: when any connection has
+    "Authenticate as signed-in user" enabled, a request without a token is
+    rejected rather than allowed to run under that connection's PAT.
     """
     from auto_ontology.connectors.databricks_oauth import (
         any_connection_uses_sso_federation,
@@ -497,7 +518,7 @@ def _subject_token(http_request: Request) -> str | None:
             status_code=401,
             detail=(
                 "A connection is configured to authenticate as the signed-in "
-                "user, but the request carried no SSO bearer token."
+                "user, but the request carried no SSO token."
             ),
         )
     return token
@@ -662,6 +683,7 @@ async def chat_completions(
         subject_token=subject_token,
         conversation_history=conversation_history,
         evidence=request.evidence,
+        user_id=user_id,
     )
     threading.Thread(target=_pump, args=(slot,), daemon=True).start()
     asyncio.create_task(_watch_disconnect(http_request, slot))
@@ -712,6 +734,17 @@ async def chat_watch(conversation_id: UUID, request: Request) -> StreamingRespon
         media_type="text/event-stream",
         headers=_SSE_HEADERS,
     )
+
+
+@router.get("/chat/starter-questions", response_model=StarterQuestionsResponse)
+def chat_starter_questions() -> dict[str, Any]:
+    """Suggested first questions for the empty chat.
+
+    Built from the connected semantic layer (real measures, dates and entities
+    joined by foreign keys), one per visual: a trend, a ranking, a comparison
+    and a single total. Empty when the semantic layer has not been calculated.
+    """
+    return {"questions": as_payload(fetch_starter_questions())}
 
 
 @router.post("/chat/cancel", response_model=ChatCancelResponse)

@@ -5,6 +5,8 @@
 export enum ButtonTheme {
 	Primary = 'primary',
 	Secondary = 'secondary',
+	/** "White + Outline" without the fill: a grey outline over whatever is behind it. */
+	SecondaryClear = 'secondary-clear',
 	Outline = 'outline',
 	Danger = 'danger',
 	DangerOutline = 'danger-outline',
@@ -20,6 +22,8 @@ export enum ButtonTheme {
 	IconDanger = 'icon-danger',
 	/** Light bordered/tinted brand-accent button (text stays green, background only tints on hover). */
 	Soft = 'soft',
+	/** The design system's "Hyperlink + Outline": a bordered button with link-coloured text and icon. */
+	HyperlinkOutline = 'hyperlink-outline',
 }
 
 export enum Size {

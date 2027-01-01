@@ -19,6 +19,8 @@ from __future__ import annotations
 
 import os
 import uuid
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 
 import pytest
 
@@ -28,7 +30,6 @@ from sqlalchemy import select, update  # noqa: E402
 
 from auto_ontology.dal import datasources as d  # noqa: E402
 from auto_ontology.dal import schema as s  # noqa: E402
-from auto_ontology.dal.tests.fk_links import link_semantic_fk  # noqa: E402
 from auto_ontology.dal.session import store  # noqa: E402
 from auto_ontology.semantic.constants import (  # noqa: E402
     SQL_ATTR_SOURCE_BRIDGE,
@@ -179,11 +180,10 @@ def test_tables_for_schema_counts_columns_and_terms(world) -> None:
     # A second, distinct Term via the SEMANTIC_FK route.
     fk_attribute = world.attribute("customer-ref")
     _link(
-        s.column__has_attribute,
-        column_id=world.columns["tags.tag_id"],
+        s.column__semantic_fk,
+        column_id=world.columns["customers.customer_id"],
         attribute_id=fk_attribute,
     )
-    link_semantic_fk(world.columns["customers.customer_id"], fk_attribute)
     _link(s.column_attribute__term, attribute_id=fk_attribute, term_id=other)
 
     rows = _by_name(d.fetch_tables_for_schema(world.schema))
@@ -270,6 +270,277 @@ def test_tables_without_term_excludes_termed_tables(world) -> None:
 
     after = {r["name"] for r in d.fetch_all_tables_without_term(world.prefix)}
     assert after == before - {"orders"}
+
+
+@pytest.mark.parametrize("raises", [True, False], ids=["write-error", "missing-column"])
+def test_incomplete_table_term_write_can_be_retried(
+    world: World, monkeypatch: pytest.MonkeyPatch, raises: bool
+) -> None:
+    from auto_ontology.semantic import visit_enter
+    from auto_ontology.semantic.models import (
+        ColumnAttributeSpec,
+        TermAttributeAssignment,
+        TermProposal,
+    )
+
+    table_id = world.tables["orders"]
+    specs = {
+        column: ColumnAttributeSpec(
+            source_column=column,
+            name=column,
+            display_name=f"{world.prefix}-{column}",
+            datatype="numeric",
+        )
+        for column in ("order_id", "total")
+    }
+    terms = [
+        TermProposal(
+            name=f"{spec.display_name}-term",
+            attributes=[
+                TermAttributeAssignment(
+                    source_column=spec.source_column, display_name=spec.display_name
+                )
+            ],
+        )
+        for spec in specs.values()
+    ]
+    assignments = [(term, term.attributes) for term in terms]
+    term_names = [term.name for term in terms]
+    result_terms: list[str] = []
+    result_attrs: list[str] = []
+    merge = visit_enter.merge_column_attribute
+
+    def fail_second_attribute(**kwargs: str) -> str | None:
+        if kwargs["source_column"] == "total":
+            if raises:
+                raise RuntimeError("injected column write error")
+            return None
+        return merge(**kwargs)
+
+    with monkeypatch.context() as patches:
+        patches.setattr(visit_enter, "merge_column_attribute", fail_second_attribute)
+        message = "injected column write error" if raises else "Could not link column"
+        with pytest.raises(RuntimeError, match=message):
+            visit_enter.commit_terms(
+                assignments, specs, table_id, result_terms, result_attrs
+            )
+
+    assert "orders" in _by_name(d.fetch_all_tables_without_term(world.prefix))
+    persisted_terms = select(s.term.c.name).where(s.term.c.name.in_(term_names))
+    persisted_attrs = select(s.column_attribute.c.name).where(
+        s.column_attribute.c.table_id == table_id
+    )
+    assert store().query_read(persisted_terms) == []
+    assert store().query_read(persisted_attrs) == []
+    assert result_terms == result_attrs == []
+
+    visit_enter.commit_terms(assignments, specs, table_id, result_terms, result_attrs)
+
+    assert "orders" not in _by_name(d.fetch_all_tables_without_term(world.prefix))
+    assert {row["name"] for row in store().query_read(persisted_terms)} == set(
+        term_names
+    )
+    expected_attrs = [spec.display_name for spec in specs.values()]
+    assert {row["name"] for row in store().query_read(persisted_attrs)} == set(
+        expected_attrs
+    )
+    assert result_terms == term_names
+    assert result_attrs == expected_attrs
+
+
+def test_table_term_writes_retry_a_deadlock(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from auto_ontology.dal.terms import fetch_terms_and_attributes_for_table
+    from auto_ontology.semantic import visit_enter
+    from auto_ontology.semantic.models import (
+        ColumnAttributeSpec,
+        TermAttributeAssignment,
+        TermProposal,
+    )
+
+    first_allocated = Barrier(2, timeout=10)
+    started: set[str] = set()
+    allocate = visit_enter.upsert_table_term
+
+    def overlap_allocations(name, description, table_id, **kwargs):
+        result = allocate(name, description, table_id, **kwargs)
+        if table_id not in started:
+            started.add(table_id)
+            first_allocated.wait()
+        return result
+
+    monkeypatch.setattr(visit_enter, "upsert_table_term", overlap_allocations)
+
+    def compile_terms(
+        table_id: str, term_labels: tuple[str, str], columns: tuple[str, str]
+    ) -> None:
+        specs = {
+            column: ColumnAttributeSpec(
+                source_column=column,
+                name=column,
+                display_name=f"{world.prefix}-{column}",
+                datatype="text",
+            )
+            for column in columns
+        }
+        terms = [
+            TermProposal(
+                name=f"{world.prefix}-{label}",
+                attributes=[
+                    TermAttributeAssignment(
+                        source_column=column, display_name=specs[column].display_name
+                    )
+                ],
+            )
+            for label, column in zip(term_labels, columns, strict=True)
+        ]
+        term_names: list[str] = []
+        attr_names: list[str] = []
+        visit_enter.commit_terms(
+            [(term, term.attributes) for term in terms],
+            specs,
+            table_id,
+            term_names,
+            attr_names,
+        )
+        stored_terms, stored_attrs = fetch_terms_and_attributes_for_table(table_id)
+        assert len(term_names) == 2
+        assert set(term_names) == {term["name"] for term in stored_terms}
+        assert attr_names == [specs[column].display_name for column in columns]
+        assert set(attr_names) == {attr["name"] for attr in stored_attrs}
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        orders = pool.submit(
+            compile_terms, world.tables["orders"], ("a", "b"), ("order_id", "total")
+        )
+        customers = pool.submit(
+            compile_terms,
+            world.tables["customers"],
+            ("b", "a"),
+            ("customer_id", "name"),
+        )
+        orders.result(timeout=15)
+        customers.result(timeout=15)
+
+
+@pytest.mark.parametrize(
+    "has_second_target", [False, True], ids=["single-target", "two-targets"]
+)
+def test_fk_stages_wait_for_a_declared_target_that_rolled_back(
+    world: World, monkeypatch: pytest.MonkeyPatch, has_second_target: bool
+) -> None:
+    from auto_ontology.dal.attributes import (
+        find_column_attribute_by_column_id,
+        find_unlinked_fk_columns,
+        merge_column_attribute,
+    )
+    from auto_ontology.dal.session import write_transaction
+    from auto_ontology.dal.terms import upsert_table_term
+    from auto_ontology.semantic import semantic_fk, unmatched_fks
+
+    def write_attributes(table: str, *columns: str) -> None:
+        table_id = world.tables[table]
+        term_name = f"{world.prefix}-{table}"
+        assert upsert_table_term(term_name, "", table_id) is not None
+        for column in columns:
+            assert (
+                merge_column_attribute(
+                    term_name=term_name,
+                    table_id=table_id,
+                    source_column=column,
+                    attr_name=f"{world.prefix}-{column}",
+                    datatype="text",
+                )
+                is not None
+            )
+
+    source = world.columns["orders.customer_id"]
+    backup = world.column("orders", "backup_customer_id", 4)
+    target = world.columns["customers.customer_id"]
+    _link(s.column__foreign_key, source_column_id=backup, target_column_id=target)
+    if has_second_target:
+        _link(
+            s.column__foreign_key,
+            source_column_id=source,
+            target_column_id=world.columns["tags.tag_id"],
+        )
+    write_attributes("orders", "order_id", "total")
+    write_attributes("tags", "tag_id")
+    substitute = find_column_attribute_by_column_id(world.columns["tags.tag_id"])
+    assert substitute is not None
+
+    with pytest.raises(RuntimeError, match="later write failed"), write_transaction():
+        write_attributes("customers", "customer_id")
+        raise RuntimeError("later write failed")
+    assert find_column_attribute_by_column_id(target) is None
+
+    monkeypatch.setattr(semantic_fk, "_build_retriever", lambda _db: object())
+    monkeypatch.setattr(semantic_fk, "is_flag_enabled", lambda _key: False)
+    monkeypatch.setattr(
+        semantic_fk,
+        "_resolve_via_vdb",
+        lambda col, *_: substitute if col["id"] == source else None,
+    )
+    monkeypatch.setattr(unmatched_fks, "is_flag_enabled", lambda _key: False)
+    failed_ids = frozenset({world.tables["customers"]})
+    semantic_fk.resolve_semantic_fks(world.prefix, excluded_table_ids=failed_ids)
+    unmatched_fks.attach_unmatched_fk_columns(
+        world.prefix, excluded_table_ids=failed_ids
+    )
+
+    # Defer the entire source even with a healthy second target or an inferred
+    # substitute. The backup must also stay eligible through unmatched attachment.
+    assert {source, backup} <= {
+        row["id"] for row in find_unlinked_fk_columns(world.prefix)
+    }
+    healthy_fk = select(s.column__semantic_fk.c.attribute_id).where(
+        s.column__semantic_fk.c.column_id == world.columns["order_tag.tag_id"]
+    )
+    assert [row["attribute_id"] for row in store().query_read(healthy_fk)] == [
+        substitute
+    ]
+
+    with write_transaction():
+        write_attributes("customers", "customer_id", "name")
+    recovered = find_column_attribute_by_column_id(target)
+    assert recovered is not None
+    expected_edges = {(source, recovered), (backup, recovered)}
+    if has_second_target:
+        expected_edges.add((source, substitute))
+    assert semantic_fk.resolve_semantic_fks(world.prefix) == len(expected_edges)
+    edges = select(
+        s.column__semantic_fk.c.column_id, s.column__semantic_fk.c.attribute_id
+    ).where(s.column__semantic_fk.c.column_id.in_([source, backup]))
+    assert {
+        (row["column_id"], row["attribute_id"]) for row in store().query_read(edges)
+    } == expected_edges
+
+
+def test_table_keys_include_termed_tables_and_scope_to_one_database(
+    world: World,
+) -> None:
+    """Every table's key, compiled or not, and only from the database asked for."""
+    _add(s.catalog_table, schema_id=world.schema, name="ledger", pk=["entry_id"])
+    _link(
+        s.table__term,
+        table_id=world.tables["orders"],
+        term_id=world.term("Order"),
+    )
+    other_db = _add(s.catalog_database, name=f"{world.prefix}-other")
+    other_schema = _add(s.catalog_schema, database_id=other_db, name="shop")
+    _add(s.catalog_table, schema_id=other_schema, name="elsewhere", pk=["id"])
+    try:
+        rows = d.fetch_table_keys(world.prefix)
+
+        by_name = {row["name"]: row for row in rows}
+        assert set(by_name) == {"customers", "orders", "order_tag", "tags", "ledger"}
+        assert by_name["ledger"]["pk"] == ["entry_id"]
+        assert by_name["ledger"]["schema_name"] == "shop"
+    finally:
+        store().query_write(
+            s.catalog_database.delete().where(s.catalog_database.c.id == other_db)
+        )
 
 
 def test_tables_without_term_scopes_to_one_database(world) -> None:
@@ -408,11 +679,15 @@ def test_tables_by_ids_nests_column_summaries(world) -> None:
     )
     customer_ref = world.attribute("customer-ref")
     _link(
+        s.column__semantic_fk,
+        column_id=world.columns["orders.customer_id"],
+        attribute_id=customer_ref,
+    )
+    _link(
         s.column__has_attribute,
         column_id=world.columns["customers.customer_id"],
         attribute_id=customer_ref,
     )
-    link_semantic_fk(world.columns["orders.customer_id"], customer_ref)
     rows = {
         r["name"]: r
         for r in d.fetch_tables_by_ids(
@@ -435,6 +710,47 @@ def test_tables_by_ids_nests_column_summaries(world) -> None:
     assert columns["total"]["semantic_fk"] is None
 
 
+def test_tables_by_ids_describes_a_column_by_its_own_text_then_its_attribute(
+    world,
+) -> None:
+    """Both certified: own text first, a repeat of it left out."""
+    store().query_write(
+        s.catalog_column.update()
+        .where(s.catalog_column.c.id == world.columns["orders.total"])
+        .values(description="Order total", description_certified=True)
+    )
+    total = world.attribute("total", "What the order cost, in cents.")
+    _link(
+        s.column__has_attribute,
+        column_id=world.columns["orders.total"],
+        attribute_id=total,
+    )
+    order_id = world.attribute("order-id", "order id")
+    _link(
+        s.column__has_attribute,
+        column_id=world.columns["orders.order_id"],
+        attribute_id=order_id,
+    )
+    store().query_write(
+        s.column_attribute.update()
+        .where(s.column_attribute.c.id.in_([total, order_id]))
+        .values(certified=True)
+    )
+    store().query_write(
+        s.catalog_column.update()
+        .where(s.catalog_column.c.id == world.columns["orders.order_id"])
+        .values(description="Order ID", description_certified=True)
+    )
+    row = d.fetch_tables_by_ids([world.tables["orders"]])[0]
+    columns = {column["name"]: column for column in row["columns"]}
+
+    assert columns["total"]["description"] == (
+        "Order total. What the order cost, in cents."
+    )
+    assert columns["order_id"]["description"] == "Order ID."
+    assert columns["customer_id"]["description"] is None
+
+
 def test_tables_by_ids_is_empty_for_an_empty_list() -> None:
     assert d.fetch_tables_by_ids([]) == []
 
@@ -453,6 +769,37 @@ def test_tables_by_ids_normalises_absent_strings_to_empty(world) -> None:
     """Callers concatenate these into prompts; None would render as "None"."""
     row = d.fetch_tables_by_ids([world.tables["orders"]])[0]
     assert row["description"] == ""
+
+
+@pytest.mark.parametrize(
+    ("stored", "read"),
+    [
+        (None, None),
+        ("[]", []),
+        ("[null]", None),
+        ("[null, null]", None),
+        ("[ ]", None),
+        ('["open", "closed"]', ["open", "closed"]),
+        ('[null, "open"]', ["open"]),
+    ],
+)
+def test_tables_by_ids_reads_an_empty_list_only_for_the_empty_column_mark(
+    world, stored: str | None, read: list | None
+) -> None:
+    """An empty list is a claim that every row is NULL; only the mark makes it.
+
+    A stored list of JSON nulls decodes to ``[]`` too, but no count proved it.
+    """
+    store().query_write(
+        update(s.catalog_column)
+        .where(s.catalog_column.c.id == world.columns["orders.total"])
+        .values(sample_values=stored)
+    )
+
+    row = d.fetch_tables_by_ids([world.tables["orders"]])[0]
+    columns = {column["name"]: column for column in row["columns"]}
+
+    assert columns["total"]["sample_values"] == read
 
 
 # --------------------------------------------------------------------------
@@ -487,7 +834,11 @@ def test_table_context_fks_are_outgoing_only(world) -> None:
 
 
 def test_table_context_of_a_missing_table_is_empty_not_an_error() -> None:
-    assert d.fetch_table_context("no-such-table") == {"columns": [], "fks": []}
+    assert d.fetch_table_context("no-such-table") == {
+        "columns": [],
+        "fks": [],
+        "notes": [],
+    }
 
 
 def test_table_context_keeps_the_columns_own_description_apart(world) -> None:
@@ -562,6 +913,49 @@ def test_column_descriptions_never_replace_a_certified_one(world: World) -> None
     assert {
         r["name"]: (r["description"], r["description_certified"]) for r in rows
     } == {"blank": (None, True), "echo": ("ECHO", True)}
+
+
+# --------------------------------------------------------------------------
+# replace_column_descriptions
+# --------------------------------------------------------------------------
+
+
+def test_descriptions_are_replaced_only_while_unchanged(world: World) -> None:
+    world.table("ledger")
+    world.column("ledger", "kind", 1, description="Kind. Possible values: A, B.")
+    world.column("ledger", "edited", 2, description="Edited since it was read")
+    world.column(
+        "ledger",
+        "certified",
+        3,
+        description="Certified. Possible values: X.",
+        description_certified=True,
+    )
+
+    written = d.replace_column_descriptions(
+        world.tables["ledger"],
+        {
+            "kind": ("Kind. Possible values: A, B.", "Kind."),
+            "edited": ("As it was read", "Stale"),
+            "certified": ("Certified. Possible values: X.", "Certified."),
+        },
+    )
+
+    assert sorted(written) == ["certified", "kind"]
+    rows = store().query_read(
+        select(
+            s.catalog_column.c.name,
+            s.catalog_column.c.description,
+            s.catalog_column.c.description_certified,
+        ).where(s.catalog_column.c.table_id == world.tables["ledger"])
+    )
+    assert {
+        r["name"]: (r["description"], r["description_certified"]) for r in rows
+    } == {
+        "kind": ("Kind.", False),
+        "edited": ("Edited since it was read", False),
+        "certified": ("Certified.", True),
+    }
 
 
 # --------------------------------------------------------------------------
@@ -739,7 +1133,11 @@ def test_a_semantic_fk_counts_as_a_foreign_key(world) -> None:
         column_id=world.columns["tags.tag_id"],
         attribute_id=attribute,
     )
-    link_semantic_fk(world.columns["order_note.tag_ref"], attribute)
+    _link(
+        s.column__semantic_fk,
+        column_id=world.columns["order_note.tag_ref"],
+        attribute_id=attribute,
+    )
 
     rows = {r["table_name"]: r for r in d.fetch_bridge_table_candidates(world.prefix)}
     assert "order_note" in rows
@@ -814,3 +1212,113 @@ def test_an_fk_pointing_outside_the_catalog_disqualifies(world) -> None:
     assert "tag_link" not in [
         r["table_name"] for r in d.fetch_bridge_table_candidates(world.prefix)
     ]
+
+
+# --------------------------------------------------------------------------
+# Certification of the description a table or column shows
+# --------------------------------------------------------------------------
+
+
+def _shown(world: World, table: str) -> dict:
+    [found] = d.fetch_tables_by_ids([world.tables[table]])
+    return found
+
+
+def _certify(table, row_id: str, **values) -> None:
+    store().query_write(update(table).where(table.c.id == row_id).values(**values))
+
+
+def test_a_tables_certification_is_its_own_when_it_has_a_description(
+    world: World,
+) -> None:
+    _certify(s.catalog_table, world.tables["customers"], description_certified=True)
+
+    assert _shown(world, "customers")["description_certified"] is True
+
+
+def test_a_table_showing_its_terms_description_reports_the_terms_flag(
+    world: World,
+) -> None:
+    """``orders`` has no description, so it shows its Term's: the flag shown
+    must be the Term's, not the table's own unrelated one."""
+    term = world.term("Order", description="A purchase")
+    _link(s.table__term, table_id=world.tables["orders"], term_id=term)
+    assert _shown(world, "orders")["description_certified"] is False
+
+    _certify(s.term, term, description_certified=True)
+
+    shown = _shown(world, "orders")
+    assert shown["description"] == "A purchase"
+    assert shown["description_certified"] is True
+
+
+@pytest.fixture
+def notes(world: World):
+    """``notes.body`` with its own description and an attribute's."""
+    world.table("notes")
+    world.column("notes", "body", description="Own text")
+    attribute = world.attribute("body", description="Attribute text")
+    _link(
+        s.column__has_attribute,
+        column_id=world.columns["notes.body"],
+        attribute_id=attribute,
+    )
+
+    def body() -> dict:
+        [column] = _shown(world, "notes")["columns"]
+        return column
+
+    return world.columns["notes.body"], attribute, body
+
+
+def test_without_certification_the_attributes_description_is_shown(notes) -> None:
+    _, _, body = notes
+
+    assert body()["description"] == "Attribute text."
+    assert body()["description_certified"] is False
+
+
+def test_a_certified_own_description_is_shown_alone(notes) -> None:
+    column, _, body = notes
+    _certify(s.catalog_column, column, description_certified=True)
+
+    assert body()["description"] == "Own text."
+    assert body()["description_certified"] is True
+
+
+def test_a_certified_attribute_description_is_shown_alone(notes) -> None:
+    _, attribute, body = notes
+    _certify(s.column_attribute, attribute, certified=True)
+
+    assert body()["description"] == "Attribute text."
+    assert body()["description_certified"] is True
+
+
+def test_both_certified_are_shown_own_first(notes) -> None:
+    column, attribute, body = notes
+    _certify(s.catalog_column, column, description_certified=True)
+    _certify(s.column_attribute, attribute, certified=True)
+
+    assert body()["description"] == "Own text. Attribute text."
+    assert body()["description_certified"] is True
+
+
+def test_without_an_attribute_the_own_description_is_shown(world: World) -> None:
+    world.table("notes")
+    world.column("notes", "body", description="Own text")
+
+    [column] = _shown(world, "notes")["columns"]
+
+    assert column["description"] == "Own text."
+    assert column["description_certified"] is False
+
+
+def test_a_certified_flag_on_a_blank_description_certifies_nothing(
+    notes, world: World
+) -> None:
+    """A flag set on a column with no text must not certify the attribute's."""
+    column, _, body = notes
+    _certify(s.catalog_column, column, description=None, description_certified=True)
+
+    assert body()["description"] == "Attribute text."
+    assert body()["description_certified"] is False

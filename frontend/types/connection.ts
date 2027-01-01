@@ -32,6 +32,21 @@ export type PostgresConnectionParams = {
 	user: string;
 	password: string;
 	database: string;
+	/** Optional ingestion allowlist: only these schemas are ingested. Empty/absent = all. */
+	schemas?: string[];
+};
+
+export type RedshiftConnectionParams = {
+	type: ConnectionType.REDSHIFT;
+	host: string;
+	port: string;
+	user: string;
+	password: string;
+	database: string;
+	/** require (default) or verify-full. */
+	ssl_mode?: 'require' | 'verify-full';
+	/** Optional ingestion allowlist: only these schemas are ingested. Empty/absent = all. */
+	schemas?: string[];
 };
 
 export type MySqlConnectionParams = {
@@ -41,6 +56,24 @@ export type MySqlConnectionParams = {
 	user: string;
 	password: string;
 	database: string;
+};
+
+export type OracleConnectionParams = {
+	type: ConnectionType.ORACLE;
+	host: string;
+	port: string;
+	user: string;
+	password: string;
+	/** The service name; it is also the connection's identity. */
+	database: string;
+	/** `tcps` for TLS; empty or `tcp` for a plain connection. */
+	protocol?: string;
+	/** Base64 bytes of an uploaded CA certificate (PEM or DER); tcps only. */
+	ssl_ca_file?: string;
+	/** Expected server certificate subject DN, when it does not name the host; tcps only. */
+	ssl_server_cert_dn?: string;
+	/** Optional ingestion allowlist. Empty/absent = only the connecting user's schema. */
+	schemas?: string[];
 };
 
 export type SnowflakeConnectionParams = {
@@ -73,6 +106,68 @@ export type HeavyDBConnectionParams = {
 	protocol: string;
 };
 
+export type BigQueryConnectionParams = {
+	type: ConnectionType.BIGQUERY;
+	/** Unique connection identity, represented by the BigQuery URL path. */
+	database: string;
+	/** Google Cloud project billed for queries. */
+	project: string;
+	/** Defaults to service_account for backward compatibility. */
+	auth_mode: 'service_account' | 'adc';
+	/** Required for service_account; omitted when the backend uses ADC. */
+	credentials_json?: string;
+	/** Fully qualified project.dataset values available through this connection. */
+	datasets: string[];
+	/** Optional BigQuery processing location, such as US or EU. */
+	location?: string;
+};
+
+export type AthenaConnectionParams = {
+	type: ConnectionType.ATHENA;
+	/** The Athena data catalog. It is also the connection's identity. */
+	database: string;
+	/** AWS region, such as us-east-1. */
+	region: string;
+	/** Access key ID. */
+	user: string;
+	/** Secret access key. */
+	password: string;
+	/** Session token, for a temporary key pair only. */
+	session_token?: string;
+	/** Workgroup that runs the queries; `primary` when absent. */
+	workgroup?: string;
+	/** `s3://` location for query results, when the workgroup does not set one. */
+	output_location?: string;
+	/** Ingest the workgroup's query history. Off when absent. */
+	include_query_history?: boolean;
+	/** Optional ingestion allowlist. Empty/absent = every Glue database in the catalog. */
+	schemas?: string[];
+	/** Single Glue database entered on the form; sent as `schemas`, never persisted itself. */
+	schema?: string;
+};
+
+export type OdbcConnectionParams = {
+	type: ConnectionType.ODBC;
+	/** Unique connection identity; becomes the connector's database name. */
+	database: string;
+	/** An ODBC data source name. Exactly one of `dsn`, `filedsn` and `driver` is set. */
+	dsn?: string;
+	/** The path of an ODBC File DSN (`FILEDSN=`). */
+	filedsn?: string;
+	/** An installed ODBC driver name, for a DSN-less connection. */
+	driver?: string;
+	/** The catalog (qualifier) this connection covers; the driver's default when absent. */
+	catalog?: string;
+	/** `KEY=VALUE` lines passed to the driver verbatim (never the password). */
+	attributes?: string | Record<string, string>;
+	user?: string;
+	password?: string;
+	/** sqlglot dialect override; inferred from the driver's DBMS name when absent. */
+	dialect?: string;
+	/** Optional ingestion allowlist. Empty/absent = every schema in the catalog. */
+	schemas?: string[];
+};
+
 /**
  * Ingestion filters offered on every connector, regardless of type.
  *
@@ -91,9 +186,14 @@ export type TableFilterParams = {
 export type ConnectionParams = (
 	| DatabricksConnectionParams
 	| PostgresConnectionParams
+	| RedshiftConnectionParams
 	| MySqlConnectionParams
+	| OracleConnectionParams
 	| SnowflakeConnectionParams
 	| HeavyDBConnectionParams
+	| BigQueryConnectionParams
+	| AthenaConnectionParams
+	| OdbcConnectionParams
 ) &
 	TableFilterParams;
 

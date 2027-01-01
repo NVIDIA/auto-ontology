@@ -12,6 +12,7 @@ export {
 export {
 	ModalCreateNewItem,
 	type ModalCreateNewItemProps,
+	type ModalMessage,
 	type ModalSecondaryAction,
 } from './ModalCreateNewItem';
 export { ColumnAttributesModal, type ColumnAttributesModalTerm } from './ColumnAttributesModal';

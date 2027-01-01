@@ -17,17 +17,17 @@ const AdminLayout = ({ children }: { children: React.ReactNode }) => {
 
 	return (
 		<div className="flex h-full flex-col">
-			<div className="flex gap-1 border-b border-zinc-200 px-6 pt-3 dark:border-zinc-800">
+			<div className="flex gap-1 border-b border-divider px-6 pt-3">
 				{tabs.map((tab) => {
 					const active = pathname.startsWith(tab.href);
 					return (
 						<Link
 							key={tab.href}
 							href={tab.href}
-							className={`rounded-t-md border-b-2 px-3 py-2 text-sm font-medium transition-colors ${
+							className={`rounded-t-md border-b-2 px-3 py-2 text-sm font-semibold transition-colors ${
 								active
-									? 'border-[#76b900] text-[#76b900]'
-									: 'border-transparent text-secondary hover:text-body dark:hover:text-zinc-300'
+									? 'border-action text-action-text'
+									: 'border-transparent text-secondary hover:text-body'
 							}`}
 						>
 							{tab.label}

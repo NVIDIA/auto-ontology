@@ -18,10 +18,15 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.dialects.postgresql import insert
 
 from auto_ontology.dal import schema as s
+from auto_ontology.dal.analysis_audit import (
+    analysis_order,
+    audit_columns,
+    owner_matching,
+)
 from auto_ontology.dal.session import store
 from auto_ontology.dal.sql_fragments import name_contains
 from auto_ontology.semantic.constants import LABEL_PQL_ANALYSIS
@@ -48,32 +53,46 @@ class PqlAnalysisPqlConflict(Exception):
 # ---------------------------------------------------------------------------
 
 
-def _matching(search: str | None) -> list:
-    """The WHERE for *search*, or nothing at all when there is none.
+def _matching(
+    search: str | None,
+    owner_ids: list[str] | None = None,
+    creator_ids: list[str] | None = None,
+) -> list:
+    """The WHERE for the name, owner and creator filters.
 
     One function so :func:`list_pql_analyses` and :func:`count_pql_analyses`
     cannot come to disagree about what matches — a page and a total taken from
     different filters would leave the list asking for rows that are not there.
     """
-    if not search or not search.strip():
-        return []
-    return [name_contains(s.pql_analysis.c.name, search)]
+    conditions = []
+    if search and search.strip():
+        conditions.append(name_contains(s.pql_analysis.c.name, search))
+    conditions.extend(owner_matching(s.pql_analysis, owner_ids))
+    if creator_ids:
+        conditions.append(s.pql_analysis.c.created_by.in_(creator_ids))
+    return conditions
 
 
 def list_pql_analyses(
     *,
     search: str | None = None,
+    owner_ids: list[str] | None = None,
+    creator_ids: list[str] | None = None,
+    sort_by: str = "name",
+    descending: bool = False,
     skip: int = 0,
     limit: int | None = None,
 ) -> list[dict[str, Any]]:
-    """PqlAnalyses as ``{id, name, description, pql}``, paged.
+    """PqlAnalyses as ``{id, name, description, pql, ...audit columns}``, paged.
 
     *search*, when given, keeps the analyses whose name contains it,
     case-insensitively.
 
-    Ordered by name case-insensitively then by id — the id breaks ties between
-    same-named analyses, without which a page boundary could repeat one and
-    skip another. *skip* and *limit* select a window of that order, and *limit*
+    *owner_ids* filters by owner; *creator_ids* filters by original author.
+
+    Ordered by *sort_by* (see :func:`analysis_order`), name then id breaking
+    ties — without which a page boundary could repeat one analysis and skip
+    another. *skip* and *limit* select a window of that order, and *limit*
     omitted returns every matching analysis. Pair with
     :func:`count_pql_analyses` for the total.
     """
@@ -83,9 +102,10 @@ def list_pql_analyses(
             s.pql_analysis.c.name,
             s.pql_analysis.c.description,
             s.pql_analysis.c.pql,
+            *audit_columns(s.pql_analysis),
         )
-        .where(*_matching(search))
-        .order_by(func.lower(s.pql_analysis.c.name), s.pql_analysis.c.id)
+        .where(*_matching(search, owner_ids, creator_ids))
+        .order_by(*analysis_order(s.pql_analysis, sort_by, descending))
         .offset(skip or None)
     )
     if limit is not None:
@@ -94,10 +114,17 @@ def list_pql_analyses(
     return [dict(r) for r in store().query_read(statement)]
 
 
-def count_pql_analyses(*, search: str | None = None) -> int:
+def count_pql_analyses(
+    *,
+    search: str | None = None,
+    owner_ids: list[str] | None = None,
+    creator_ids: list[str] | None = None,
+) -> int:
     """The unpaged size of :func:`list_pql_analyses`, from the same filter."""
     rows = store().query_read(
-        select(func.count(s.pql_analysis.c.id).label("total")).where(*_matching(search))
+        select(func.count(s.pql_analysis.c.id).label("total")).where(
+            *_matching(search, owner_ids, creator_ids)
+        )
     )
     return int(rows[0]["total"]) if rows else 0
 
@@ -189,9 +216,8 @@ def upsert_pql_analysis_node(
     """Create or overwrite an analysis by id.
 
     The caller supplies the id — this is an upsert *by id*, not a merge by name,
-    so the service layer can decide identity before writing. Every field is
-    assigned rather than coalesced: it is a PUT, and the conflict checks above
-    have already run.
+    so creation and fixture seeding can supply their own identity. Editing an
+    existing analysis uses :func:`update_pql_analysis_node` instead.
     """
     statement = insert(s.pql_analysis).values(
         id=analysis_id, name=name, description=description, pql=pql
@@ -208,11 +234,27 @@ def upsert_pql_analysis_node(
     )
 
 
-def delete_pql_analysis_node(analysis_id: str) -> None:
-    """Delete the analysis. Nothing hangs off it, so nothing cascades."""
-    store().query_write(
-        delete(s.pql_analysis).where(s.pql_analysis.c.id == analysis_id)
+def update_pql_analysis_node(
+    analysis_id: str, name: str, description: str, pql: str
+) -> bool:
+    """Replace an existing analysis, returning false if its row is gone."""
+    rows = store().query_write(
+        update(s.pql_analysis)
+        .where(s.pql_analysis.c.id == analysis_id)
+        .values(name=name, description=description, pql=pql)
+        .returning(s.pql_analysis.c.id)
     )
+    return bool(rows)
+
+
+def delete_pql_analysis_node(analysis_id: str) -> bool:
+    """Delete the analysis, returning whether this statement removed it."""
+    rows = store().query_write(
+        delete(s.pql_analysis)
+        .where(s.pql_analysis.c.id == analysis_id)
+        .returning(s.pql_analysis.c.id)
+    )
+    return bool(rows)
 
 
 # ---------------------------------------------------------------------------

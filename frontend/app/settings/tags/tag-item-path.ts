@@ -50,6 +50,8 @@ export const tagItemPath = (item: TagItem): string | null => {
 	switch (item.type) {
 		case TagItemType.Term:
 			return focusUrl('/terms', item.id);
+		case TagItemType.Schema:
+			return catalogPath(item.database_id, item.id);
 		case TagItemType.Table:
 			return catalogPath(item.database_id, item.schema_id, item.id);
 		case TagItemType.Column:

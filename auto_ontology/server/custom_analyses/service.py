@@ -21,6 +21,13 @@ from auto_ontology.catalog.constants import (
     Labels,
     Props,
 )
+from auto_ontology.dal import schema as tables
+from auto_ontology.dal.session import write_transaction
+from auto_ontology.dal.analysis_audit import (
+    fetch_audit,
+    record_created,
+    record_edited,
+)
 from auto_ontology.dal.custom_analyses import (
     CustomAnalysisNameConflict,
     CustomAnalysisSqlConflict,
@@ -136,13 +143,17 @@ def create_custom_analysis(
     sql: str,
     *,
     embed: bool = True,
+    created_by: str | None = None,
 ) -> dict[str, Any]:
     """Create a fresh ``CustomAnalysis`` linked to its ``Sql`` node.
 
     Raises :class:`CustomAnalysisNameConflict` when ``name`` is already used.
     Raises :class:`CustomAnalysisSqlConflict` when ``sql`` is already attached.
     Raises :class:`CustomAnalysisSqlError` when the SQL can't be resolved.
-    Returns ``{id, name, description, sql}``.
+    Returns ``{id, name, description, sql}`` and the audit columns.
+
+    *created_by* is the acting user id from the gateway; the creator also owns
+    the analysis. Bulk loaders leave it ``None``, which reads as unassigned.
 
     *embed* exists for bulk loaders, and defaults to the interactive
     behaviour. Embedding inline is right when a user creates one analysis --
@@ -180,7 +191,10 @@ def create_custom_analysis(
         match_props={"name": name},
     )
 
-    row = _persist_analysis_with_sql(analysis_node, sql, query_obj)
+    with write_transaction():
+        row = _persist_analysis_with_sql(analysis_node, sql, query_obj)
+        record_created(tables.custom_analysis, row["id"], created_by)
+        row.update(fetch_audit(tables.custom_analysis, row["id"]))
 
     if embed:
         _embed_analysis(row["id"])
@@ -193,6 +207,8 @@ def update_custom_analysis(
     name: str,
     description: str,
     sql: str,
+    *,
+    modified_by: str | None = None,
 ) -> dict[str, Any] | None:
     """Replace name/description/sql of an existing ``CustomAnalysis`` by id.
 
@@ -221,8 +237,6 @@ def update_custom_analysis(
     # the analysis from its Sql node.
     query_obj = validate_sql(sql, get_dialects(), get_schemas())
 
-    detach_existing_sql_edges(analysis_id)
-
     analysis_node = CatalogNode(
         name=name,
         label=Labels.CUSTOM_ANALYSIS,
@@ -232,7 +246,18 @@ def update_custom_analysis(
         override_existing_props={"name": name, "description": description},
     )
 
-    row = _persist_analysis_with_sql(analysis_node, sql, query_obj)
+    with write_transaction():
+        # Detached inside the transaction so a failed save restores the old link.
+        # This also row-locks the analysis, so the re-check below is not overtaken
+        # by a concurrent delete.
+        detach_existing_sql_edges(analysis_id)
+        # A target deleted since the first check is refused (404) instead of being
+        # recreated by the catalog upsert.
+        if get_custom_analysis_by_id(analysis_id) is None:
+            return None
+        row = _persist_analysis_with_sql(analysis_node, sql, query_obj)
+        record_edited(tables.custom_analysis, analysis_id, modified_by)
+        row.update(fetch_audit(tables.custom_analysis, analysis_id))
 
     from auto_ontology.vdb import get_semantic_vdb
 

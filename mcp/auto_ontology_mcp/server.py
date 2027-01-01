@@ -61,10 +61,7 @@ check your assumptions after. A productive sequence is usually:
 1. `search_terms` to find out what a business word means here. Deployments
    differ: "active customer" is a defined term with specific SQL behind it,
    not something to guess at.
-2. `check_answerable` if you are unsure the question is in scope. It is far
-   cheaper than `ask_question` and tells you whether the semantic layer covers
-   the entities involved.
-3. `ask_question` to get the answer.
+2. `ask_question` to get the answer.
 
 `check_readiness` answers a different question: whether this deployment can
 answer anything at all. A deployment with no database connection reads normally
@@ -176,7 +173,7 @@ def build_client(settings: Settings) -> httpx.AsyncClient:
     request, so a single client can serve callers with different identities.
     """
     return httpx.AsyncClient(
-        base_url=settings.api_url,
+        base_url=settings.upstream_url,
         auth=CallerAuth(),
         timeout=settings.timeout_s,
         # An agent harness may fan out across several tools at once.
@@ -215,7 +212,7 @@ def build_server(settings: Settings) -> tuple[FastMCP, httpx.AsyncClient]:
     logger.info(
         "Auto Ontology MCP server built against %s (spec: %s). Callers sign in against "
         "that Auto Ontology deployment; this server holds no credentials.",
-        settings.api_url,
+        settings.upstream_url,
         settings.spec_path,
     )
     return mcp, client

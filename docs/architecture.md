@@ -18,7 +18,6 @@ two a step uses.
 - [Services](#services)
 - [Generate an ontology](#generate-an-ontology)
 - [Answer a question](#answer-a-question)
-- [Check answerability](#check-answerability)
 - [Settings](#settings)
 
 ## Services
@@ -39,7 +38,7 @@ flowchart LR
     ing["Ingestion and semantic compilation (FastAPI, port 3002)"]
     pg[("Postgres + pgvector: app data, catalog, ontology, embeddings")]
   end
-  src[("Source databases: 10 connectors")]
+  src[("Source databases: 13 connectors")]
   models["Model endpoints: NVIDIA NIM or OpenAI-compatible (reasoning, non-reasoning, embed, rerank)"]
   vault["Vault (optional): connection credentials"]
   kumo["KumoRFM (optional): predictions"]
@@ -67,12 +66,12 @@ flowchart LR
 | MCP server (3003) | Web app (3000) | Calls the public API as the signed-in user (`AUTO_ONTOLOGY_API_URL`) |
 | Web app | Backend (3001) | Proxies `/api/...` and forwards the user identity (`PYTHON_API_URL`) |
 | Web app | Postgres | Users, sessions, settings (Prisma, `frontend` schema) |
-| Backend | Ingestion service (3002) | Triggers ingest, delete, reset, and compile (`INGESTION_SERVICE_URL`) |
+| Backend | Ingestion service (3002) | Triggers ingest, delete, reset, and compile; takes uploaded documents (`INGESTION_SERVICE_URL`) |
 | Backend, ingestion service | Postgres + pgvector | Catalog, ontology, embeddings (`public` schema) |
 | Backend, ingestion service | Source databases | Answer queries; extract schemas and sample values |
 | Backend, ingestion service | Model endpoints | Every model call below |
 | Backend, ingestion service | Vault (optional) | Connection credentials, when Vault is configured (`VAULT_ADDR` and related variables) |
-| Backend | KumoRFM (optional) | Predictions, when `KUMO_RFM_API_URL` is set |
+| Backend | KumoRFM (optional) | Predictions, when the `kumo_prediction_enabled` flag is on (off by default; needs `KUMO_RFM_API_URL` to reach the service) |
 
 The MCP server isn't part of Docker Compose or the Helm chart; run it next to
 your deployment as described in [docs/mcp.md](./mcp.md). Keep ports 3001 and
@@ -117,10 +116,10 @@ flowchart TD
 
 Green: model call. Gray: deterministic (SQL or rules). Dashed: off by default or optional.
 
-Catalog ingest runs in the ingestion service at startup and whenever a
-connection is added. Semantic compilation is off until an admin turns it on in
-**Settings → Semantic Compilation**; then it runs at startup, every 24 hours,
-and on demand. Each compilation processes only tables that don't have a term
+Catalog ingest runs in the ingestion service at startup, every 24 hours, and
+whenever a connection is added. Semantic compilation is off until an admin
+turns it on in **Settings → Management**; then it runs at startup,
+every 24 hours, and on demand. Each compilation processes only tables that don't have a term
 yet, so terms you've edited are kept.
 
 ### Inputs
@@ -128,6 +127,7 @@ yet, so terms you've edited are kept.
 | Input | Source | Required |
 | --- | --- | --- |
 | Tables, columns, views, primary keys, declared foreign keys | Each connection | Yes |
+| Table and column descriptions | Comments in the source, where the connector reads them (PostgreSQL `COMMENT ON`, BigQuery table descriptions). A comment becomes the description of a table or column the first time it is catalogued. Later ingests keep the stored description, so edits made in the UI are not overwritten. A column with no stored description can receive its source comment on a later ingest that changes its data type or nullability. Compilation writes a description only for columns that have none. | No |
 | Query history | The connector, where the engine exposes it (for example Snowflake's `QUERY_HISTORY`) | No |
 | Custom analyses (saved SQL) | Created in the UI or API, or imported | No |
 | Prior ontologies and semantic models | **Settings → Import / Export** (Ossie YAML) | No |
@@ -139,7 +139,7 @@ yet, so terms you've edited are kept.
 | Step | Kind | Default | Controlled by |
 | --- | --- | --- | --- |
 | Extract tables, columns, keys, views, and query history | SQL | On | Connections (**Settings → Connections** or `CONNECTION_STRINGS`) |
-| Detect PII and tag columns | Rules first, then `REASONING` LLM for columns the rules can't decide | Off | **Settings → PII Settings** |
+| Detect PII and tag columns | Rules first, then `REASONING` LLM for columns the rules can't decide | Off | **Settings → Management** (PII Detection) |
 | Embed tables and columns into pgvector | `EMBED` | On | `EMBED_*` |
 | Replay tagging rules (only when compilation is off) | Rules | On when rules exist | **Settings → Rules** |
 
@@ -147,17 +147,21 @@ yet, so terms you've edited are kept.
 
 `auto_ontology/semantic/visit_enter.py` (`process_table`), three tables at a
 time. All LLM calls in compilation use the `REASONING` model, capped at
-`SEMANTIC_LLM_MAX_INFLIGHT` (6) concurrent requests.
+`SEMANTIC_LLM_MAX_INFLIGHT` (6) concurrent requests, or at `LLM_MAX_INFLIGHT`
+when that is set lower.
 
 | Step | Kind | Default | Controlled by |
 | --- | --- | --- | --- |
-| Sample up to 1,000 rows; mark a column unique when at least 95% of its sampled values are distinct (`distinct_ratio`); keep the lowest distinct values of suspected key columns | SQL | On | Needs a live connection |
-| Distinct values of low-cardinality columns | SQL | On | **Settings → Semantic Compilation → Distinct Value Scanning** |
-| Infer date formats from samples | Rules (`semantic/date_format.py`) | On | — |
-| Find foreign key candidates; mark junction tables | LLM, merged with declared keys (`semantic/fk_suggester.py`) | On | — |
-| Write column descriptions | LLM (`semantic/deterministic.py`) | On | — |
-| Name terms, with descriptions, synonyms, and display names | LLM (`semantic/term_extractor.py`) | On | — |
+| Sample up to 1,000 rows; mark a column unique when at least 95% of its sampled values are distinct (`distinct_ratio`); keep the lowest distinct values of suspected key columns | SQL | On | Needs a live connection. The sample runs when any of `data_profiling_enabled` (uniqueness and `distinct_ratio`), `columns_sample_values_enabled` (sample values) or `date_time_format_detection_enabled` is on; each saves only its own part |
+| Distinct values of low-cardinality columns | SQL | On | `distinct_value_probing_enabled` flag (**Settings → Management**); also needs `columns_sample_values_enabled` |
+| Find columns that hold no value: a column that is NULL in every sampled row is counted over the whole table, one `COUNT` statement per 500 columns. A column with no value is stored with an empty `sample_values` list, and text-to-SQL says so when it shows the column | SQL | On | Same flags as the distinct values step: `distinct_value_probing_enabled` and `columns_sample_values_enabled` |
+| Take sample values from column descriptions instead (`Possible values: …`, `Example: …`): the foreign key detection call below names the values and the passages listing them; the values are stored as `sample_values` and the passages removed from the description. No sample, distinct or key values are queried or stored; earlier ones are kept, since a recompile no longer sees removed values | LLM, in the foreign key detection call (`semantic/description_values.py`) | Off | `description_sample_values_enabled` flag (env `DESCRIPTION_SAMPLE_VALUES_ENABLED`); overrides `columns_sample_values_enabled`, `distinct_value_probing_enabled` and the key-value probes of `semantic_fk_validation_enabled` |
+| Infer date formats from samples | Rules (`semantic/date_format.py`) | On | `date_time_format_detection_enabled` flag |
+| Find foreign key candidates; mark junction tables | LLM, merged with declared keys (`semantic/fk_suggester.py`) | On; a table is marked as a junction only when the `junction_tables_enabled` flag is on (on by default; env `JUNCTION_TABLES_ENABLED`) | — |
+| Write column descriptions | LLM (`semantic/deterministic.py`) | When the `description_generation_enabled` flag is on (on by default; env `DESCRIPTION_GENERATION_ENABLED`). Also gates the descriptions written for unmatched foreign key columns | — |
+| Name terms, with descriptions, synonyms, and display names. The first call labels the first `TERM_COLUMN_BATCH_SIZE` (40) columns and sees the rest by name, type and a short description, so its terms cover the whole table; each further batch gets a follow-up call that assigns its columns to those terms, asking once more for any it leaves out. Columns whose follow-up fails, or that are still left out or given no usable label, keep their column names and are named in the compile log | LLM (`semantic/term_extractor.py`) | On | `TERM_COLUMN_BATCH_SIZE`, `TERM_MAX_TOKENS` (4,096) |
 | Embed terms | `EMBED` (`semantic/embed.py`) | On | — |
+| Propose derived-metric SQL attributes from each term's columns | LLM + rules (`semantic/sql_attribute_extractor.py`) | Off | `table_sql_attributes_enabled` flag (env `TABLE_SQL_ATTRIBUTES_ENABLED`) |
 
 ### Cross-table pass
 
@@ -166,12 +170,13 @@ time. All LLM calls in compilation use the `REASONING` model, capped at
 | Step | Kind | Default | Code |
 | --- | --- | --- | --- |
 | Group tables that are copies of one schema told apart by a name prefix (`OLD_ROOMS`, `NEW_ROOMS`) into term families, so later stages can tell the copies apart | Rules (+ `EMBED` to re-index changed attributes) | On | `semantic/term_families.py` (`resolve_term_families`) |
-| Link each foreign key column to the term attribute it references: declared key first; otherwise embedding search and an LLM pick, confirmed by comparing the two columns' distinct values, then a shortlist of keys whose values hold the column's. An inferred link is stored only if joining the two columns returns a row (retried with both sides cast to text), and never points into another family's copy of a table | `EMBED` + LLM + SQL | On (`PREVENT_SEMANTIC_FK_DB_QUERIES` turns off the value and join checks) | `semantic/semantic_fk.py` (`resolve_semantic_fks`) |
+| Link each foreign key column to the term attribute it references: declared key first; otherwise embedding search and an LLM pick, confirmed by comparing the two columns' distinct values, then a shortlist of keys whose values hold the column's. With validation on, an inferred link requires a matching row (retried with both sides cast to text) and a duplicate-free non-null target key after any explicit cast or trim. Sampled uniqueness nominates candidates; it does not verify the key. Concurrent checks share one duplicate scan per target and comparison mode. A timeout leaves the source eligible for a later compile rather than attaching it as an unmatched attribute. An inferred link never points into another family's copy of a table | `EMBED` + LLM + SQL | On; the value and join checks run only when the `semantic_fk_validation_enabled` flag is on (on by default; env `SEMANTIC_FK_VALIDATION_ENABLED`) | `semantic/semantic_fk.py` (`resolve_semantic_fks`) |
 | Choose one default join per group of alternative links | LLM, deterministic fallback | On | `select_semantic_fk_join_defaults` |
 | Attach foreign key columns no link was found for to their table's term, or to a new term for a junction table | LLM + `EMBED` | On | `semantic/unmatched_fks.py` (`attach_unmatched_fk_columns`) |
-| Suggest SQL attributes from up to 10 expressions per term in query history. Usage ranking isn't active yet, so these are the first 10 found, not the most used | Parse (rules) + LLM | On | `semantic/sql_attribute_suggester.py` |
+| Suggest SQL attributes from up to 10 expressions per term in query history. Usage ranking isn't active yet, so these are the first 10 found, not the most used | Parse (rules) + LLM | On | `sql_attributes_from_history_enabled` flag; `semantic/sql_attribute_suggester.py` |
 | Write SQL attributes for bridge tables; the reranker picks the term that owns each | LLM + `RERANK` | On | `semantic/bridge_tables.py` |
-| Describe each column attribute in one sentence from its term, column, samples, format, the foreign keys at either end, and its family | LLM | On | `semantic/attribute_descriptions.py` (`describe_column_attributes`) |
+| Describe each column attribute in one sentence from its term, column, samples, format, the foreign keys at either end, and its family | LLM | When the `description_generation_enabled` flag is on | `semantic/attribute_descriptions.py` (`describe_column_attributes`) |
+| Digest the Supplements (`frontend.acronyms`, read as `name: description`) this database hasn't digested: notes on tables and columns, and SQL attributes. Notes never rewrite a description: they are shown after it wherever it is embedded or shown to the SQL agent, and the Terms of noted tables are re-embedded. The Term, Column Attribute and catalog table and column pages show them under "Notes from Supplements" (a table's page also its columns'), where a person may remove one from that page, leaving it on the others, until the Supplement's text changes; removed from a Term's page, it also leaves that Term's embedded text, and removed from all its pages, it is deleted; a SQL attribute's page names the Supplement that drafted it until it is curated; and each Supplement on **Settings → Semantic Input** links to the pages it enriched. A note that contradicts a certified or person-edited Term or attribute description is not stored. A failure is logged and doesn't fail the compile | `EMBED` + LLM | Off; `supplement_digest_enabled` flag (env `SUPPLEMENT_DIGEST_ENABLED`). Flag or not, the compile starts by removing the notes and SQL attributes of deleted Supplements and the notes of edited ones (`remove_stale_supplements`) | `semantic/supplements.py` (`digest_supplements`) |
 | Replay tagging rules over the catalog and ontology | Rules | On when rules exist | `ingestion_service/semantic_scheduler.py` |
 
 `RERANK` is used only in the bridge-table step. Answering doesn't call it.
@@ -180,13 +185,16 @@ time. All LLM calls in compilation use the `REASONING` model, capped at
 
 - The ontology lives in Postgres (terms, column attributes, SQL attributes,
   semantic foreign keys) with embeddings in pgvector.
-- Test the draft with real questions in Chat, or with `check_answerable` and
-  `ask_question` over MCP.
+- Test the draft with real questions in Chat, or with `ask_question` over MCP.
 - Refine terms, descriptions, SQL attributes, and relationships in the UI or
   through the REST API. Edits are re-embedded when saved, so the next question
   uses them, and the next compilation keeps them: it compiles only tables that
   don't have a term yet. One exception: every compilation re-selects which
   semantic foreign key each join uses, so turning one off doesn't stick.
+- When the model fails to name a term, compilation stores a placeholder term
+  (generation status `fallback`) instead and logs its name. The table then has a term,
+  so later compilations skip it; edit the placeholder by hand, or reset the
+  semantic layer to regenerate it.
 - Certifying a name, description, or attribute marks it as reviewed in the UI
   and in search results. It doesn't change how the agent retrieves.
 - Import and export model definitions as Ossie YAML with **Settings → Import /
@@ -223,7 +231,7 @@ flowchart TD
   submit -- "accepted" --> ans
   submit -- "error, back to the model" --> agent
   agent -- "out of tool calls, or stops calling tools" --> ref
-  agent -. "predictive question, KUMO_RFM_API_URL set" .-> predict
+  agent -. "predictive question, KumoRFM enabled" .-> predict
   classDef model fill:#eaf5d6,stroke:#76b900,color:#111
   classDef det fill:#f2f2f2,stroke:#777,color:#111
   classDef react fill:#efe6f7,stroke:#7b3fa0,color:#111
@@ -240,16 +248,56 @@ Green: model call. Gray: deterministic (SQL or rules). Purple: model-chosen tool
 
 | Tool | What it does | Kind | Offered |
 | --- | --- | --- | --- |
-| `retrieve` | Searches the semantic layer by meaning (pgvector) and by name (substring search): terms stand for tables, attributes for columns, plus definitions (SQL attributes) and analyses. Tables and columns the semantic layer doesn't describe, such as foreign keys and link tables, are searched in the catalog directly. Every hit comes back as tables and columns with their descriptions, stored values, and references; definitions with their SQL; join paths from new tables to tables already shown (`find_join_path`); and near-copies of each table. Optional `kinds` narrows to terms, attributes, definitions, or analyses. With `purpose=information`, it shows each term with its description, synonyms, attributes, and definitions instead, and an empty query lists every table, or every term with `kinds=["term"]`. | `EMBED` + SQL, no LLM | Always |
+| `retrieve` | Searches the semantic layer by meaning (pgvector) and by name (substring search): terms stand for tables, attributes for columns, plus definitions (SQL attributes) and analyses. Tables and columns the semantic layer doesn't describe, such as foreign keys and link tables, are searched in the catalog directly. Every hit comes back as tables and columns with their descriptions, stored values, and references; definitions with their SQL; join paths from new tables to tables already shown (`find_join_path`); and near-copies of each table. Optional `kinds` narrows to terms, attributes, definitions, or analyses. With `purpose=information`, it shows each term with its description, synonyms, attributes, and definitions instead, and an empty query lists every table, or every term with `kinds=["term"]`. With `purpose=conversation`, off by default, it searches past conversation transcripts. | `EMBED` + SQL, no LLM | Always |
 | `run_sql` | Checks the query's table and column names against the catalog of the database it runs on, suggesting the closest real names for unknown ones, and rejects tables no `retrieve` result named. Then runs it under the SQL query timeout and returns up to 100 rows | SQL, no model | Always |
 | `submit` | Applies the same checks and runs the final query. A clean run is the answer; an error or a rewrite goes back to the model. For an information question, `sql` is left empty and `response` is the answer | SQL, no model | Always (with `TEXT_TO_SQL_REACT_SUBMIT_TOOL=false`, `run_sql(final=true)` answers instead) |
 | `grep` | Searches all rows of a `run_sql` result too long to show | Deterministic | Off; `TEXT_TO_SQL_REACT_GREP=true` |
-| `predict` | Builds a KumoRFM graph over the tables `retrieve` showed, writes PQL with the `NON_REASONING` model, and predicts. Ends the episode | `NON_REASONING` LLM + KumoRFM | Only when `KUMO_RFM_API_URL` is set |
+| `ask_user` | Asks the user a clarification question and returns the reply. Never answers; not offered on the last turn or after the queries run out | Caller's function | Off; `TEXT_TO_SQL_REACT_ASK_USER=true`, the caller sets `ToolContext.ask_user`, and the episode is in `sql` mode (`predict` would not see the reply) |
+| `predict` | Builds a KumoRFM graph over the tables `retrieve` showed, writes PQL with the `NON_REASONING` model, and predicts. Ends the episode | `NON_REASONING` LLM + KumoRFM | Only when the `kumo_prediction_enabled` flag is on (off by default); it also needs `KUMO_RFM_API_URL` to reach the service |
 
-Only the loop itself and `predict` call a language model. There's no separate
-intent classifier, SQL judge, or repair model: the reasoning model reads each
-tool result and decides what to do next, and the deterministic checks in
-`run_sql` and `submit` reject unknown names and failing queries.
+The loop uses the reasoning model, and `predict` uses the non-reasoning model.
+With `TEXT_TO_SQL_REACT_ANSWER_SYNTHESIS=true` (off by default; without it the
+agent never calls synthesis and the answer is the `submit.response` the model
+wrote before the query ran, exactly as before), the
+non-reasoning model writes the business answer after the final SQL query runs,
+from the executed rows and reviewed semantic provenance; the pre-execution
+`submit.response` is not shown to it and is not the authority for values. A narrow number check
+catches an answer written for a different query: when the rows hold numbers, the
+answer cites none of them, and every figure it does cite (other than years, small
+counts, and numbers from the question or SQL) is neither in the rows nor follows
+from them by a row count, sum, share of a column, or a difference or ratio, the
+answer goes back to the model once. An answer that cites its rows and adds a
+figure of its own passes; the check is deliberately not a proof of every number.
+If synthesis fails, or the rewrite is still contradicted, a
+deterministic answer made only from the rows replaces it: one `column = value`
+line per row, capped at ten rows. Answers in words without SQL, a query accepted
+without running (no budget left), and `predict` responses skip synthesis, since
+there are no executed rows to ground them in. A result too large to show the
+model whole (about 24,000 characters of rows) also skips it and keeps the
+`submit.response`, because a rewrite from part of the rows could not be checked.
+A result the database itself returned in part keeps the draft too, with a note
+that its figures may not cover every row.
+Each answer logs one `answer_synthesis outcome=...` line at INFO (`synthesized`,
+`synthesized_after_retry`, `retry_failed_fallback`, `model_failed_fallback`,
+`incomplete_result_draft_kept`, `not_run`, `disabled`, `no_structured_output`),
+so the share of each path can be counted. There's no separate intent classifier, SQL judge, or repair
+model: the reasoning model reads each tool result and decides what to do next,
+and the deterministic checks in `run_sql` and `submit` reject unknown names and
+failing queries.
+
+Two more `submit` checks are on by default.
+`TEXT_TO_SQL_REACT_FANOUT_CHECK=false` disables sending a query back once when a join
+repeats the rows an aggregate adds up. It flags only what profiling proves: a
+single-column join on a column whose sampled values repeat.
+`TEXT_TO_SQL_REACT_EMPTY_RESULT_CHECK=false` disables running up to four filters
+of an empty result on their own and, once per query, sending back the stored values for
+those that match nothing. Neither runs on the last answer attempt, and the
+empty-result check doesn't probe where queries are charged. The same setting
+covers a final query that returns, as a constant, what an earlier read of a
+table found nothing for (`SELECT NULL AS total` after a probe returned no
+rows): it reads no table, so it can't be recomputed when the data changes. It
+comes back once; submitted again, or on the last answer attempt, it is accepted
+and the answer says it is an observation of the current data.
 
 Questions about the data itself (which tables or columns exist, what a term
 means, how tables connect, how a measure is defined) are answered without SQL:
@@ -285,6 +333,9 @@ The ReAct agent doesn't ask clarifying questions.
 | `TEXT_TO_SQL_REACT_MAX_SIBLING_COUNTS` | 4 | Row counts one `retrieve` runs for near-copy tables |
 | `TEXT_TO_SQL_REACT_SIBLING_COUNT_TIMEOUT_S` | 5 | Seconds one of those row counts may run |
 | `TEXT_TO_SQL_REACT_SIBLINGS` | on | `false` stops `retrieve` from showing near-copy tables and their row counts |
+| `TEXT_TO_SQL_REACT_CLIP_CATALOG` | on | `retrieve` clips descriptions to `TEXT_TO_SQL_REACT_MAX_DESCRIPTION_CHARS` characters (160 by default), definition SQL to 500 and sample values to 5; `false` shows them whole |
+| `TEXT_TO_SQL_REACT_MAX_DESCRIPTION_CHARS` | 160 | Characters of one description in `retrieve` |
+| `TEXT_TO_SQL_REACT_MAX_INFORMATION_DESCRIPTION_CHARS` | 200 | Characters of one description in `retrieve(purpose="information")`; sample values there stay at 200 |
 | `TEXT_TO_SQL_REACT_MAX_PAGE_ROWS` | 100000 | Rows `grep` saves from one result |
 
 A repeated identical tool call isn't run again; the model is pointed to the
@@ -295,43 +346,95 @@ earlier result, and the repeat still counts against the tool budget.
 None of the ReAct tools are MCP tools. The MCP server's tools
 (`check_readiness`, `search_terms`, `get_term`, `get_term_columns`,
 `get_term_sql_attributes`, `get_sql_attribute`, `describe_table`,
-`check_answerable`, `ask_question`) call the public REST API from outside.
+`ask_question`) call the public REST API from outside.
 The ReAct tools run inside the backend and read the same catalog and ontology
 directly. `retrieve` covers what the term and table tools expose, and an MCP
 client reaches the ReAct agent through `ask_question`, which calls
 `POST /api/chat/completions`.
 
-## Check answerability
+## Uploaded files
 
-`POST /api/question-entity-coverage`, exposed over MCP as `check_answerable`,
-grades how well the ontology covers a question without writing SQL
-(`auto_ontology/retrieval/entity_coverage/`):
+**Settings → File Management** and `POST /api/documents` take one kind of
+request for every file. The server applies the same checks to both.
 
-1. `REASONING` LLM: extract the entities the question names.
-2. `EMBED` + `REASONING` LLM: search pgvector for candidate column
-   attributes, SQL attributes, custom analyses, and the subject term, and keep
-   the ones a model judges relevant (`CandidateRetrievalAgent`).
-3. Deterministic: grade coverage as the share of entities with a candidate
-   within the distance threshold.
+| File | Becomes | Who can find it |
+| --- | --- | --- |
+| json, txt or md holding a chat transcript as JSON | A conversation, stored before the request returns (`201`) | Its uploader |
+| json, txt or md holding a transcript with a broken message, or a ChatGPT, Claude, Gemini API or ShareGPT chat | Nothing; refused with `422` | No one |
+| docx, pptx, html, pdf, any other txt, md or json | A document, queued for the ingestion service (`202`) | Upload managers. It is shared, not private to its uploader |
 
-Chat doesn't call it. An agent calls it first and decides whether to ask the
-user to clarify.
+A file counts as a chat only if a speaker in it has a known role name: user,
+human, customer, assistant, ai, bot, model or agent. A chat with only other role
+names, in a format not listed above, or saved as plain text, is not recognised
+and becomes a shared document.
+
+A document moves through `queued`, `parsing` and `embedding` to `ready`, or to
+`failed` with the reason. An API caller polls `GET /api/documents/{file_id}`
+until it is one of the last two. The file itself is deleted at that point: only
+its text, split into chunks, and their embeddings are kept.
+
+- **Reading:** docx, pptx and html are read locally with Docling, and txt, md and
+  json by built-in readers. Pdf pages, and the pictures inside docx and pptx
+  files, are sent as images to the `PARSE` model, Nemotron Parse. No link in a
+  file is followed.
+  When that model does not answer, a pdf's own stored text is used: table layout,
+  headings and text inside pictures are lost, and a scanned page fails the
+  document. Upload the file again with `replace=true` to read it in full later.
+  A single page on which the model finds nothing also gets its stored text, if it
+  has any.
+  The document's `parser` says how it was read: `docling` (docx, pptx, html),
+  `text` (txt, md), `json`, and for a pdf `nemotron-parse` or
+  `pdf-stored-text` when any page came from the stored text.
+- **Replacing:** `replace=true` uploads a new version. The current one stays
+  searchable until the new one is ready, and text that did not change keeps its
+  embedding.
+- **Finding:** `GET /api/documents/search` returns the closest chunks. Each has
+  its page, slide, section or JSON path. The answering agent does not search
+  documents yet.
+- **Not read:** hidden slides, reviewer comments, files with macros, and files
+  that need a password.
+- **Personal data:** PII detection covers table columns only. Text in uploaded
+  documents is indexed without being checked.
+
+The ingestion service keeps waiting files on its own disk, so it runs as a
+single replica.
+
+### Page reader
+
+The `PARSE` model reads pdf pages and the pictures inside docx and pptx files.
+
+- **Key:** `PARSE_API_KEY`, or else the shared `DEFAULT_MODELS_API_KEY` or
+  `NVIDIA_API_KEY`. The endpoint and model follow from its prefix (`nvapi-` or
+  `sk-`). The shared endpoint and model are never used, because a chat model may
+  not be able to read a page.
+- **No usable key:** pdf uploads are refused and pictures are skipped. This
+  includes a shared `sk-` key when `DEFAULT_MODELS_ENDPOINT` is another
+  provider's: that key is not sent to NVIDIA. Set `PARSE_API_KEY` or your own
+  `PARSE_ENDPOINT`.
+- **Your own server:** it must serve Nemotron Parse, since no other model is
+  supported. Set `PARSE_ENDPOINT` to its OpenAI-compatible base URL,
+  such as `https://parse.internal:8000/v1`, and `PARSE_MODEL` to the model's name
+  there. An endpoint that ends in `/parse` is taken for NVIDIA's hosted API.
+
+Restart the backend and the ingestion service after a change. Files that were
+already read stay as they are until you upload them again with `replace=true`.
 
 ## Settings
 
 | Where | Setting | Affects |
 | --- | --- | --- |
 | **Settings → Connections** or `CONNECTION_STRINGS` | Source databases and connection tests | Ingest, answering |
-| **Settings → Semantic Compilation** | Enable compilation, Distinct Value Scanning, Reset Semantic Layer | Generate |
-| **Settings → PII Settings** | PII detection | Catalog ingest |
+| **Settings → Management** | Every feature flag (catalog ingest, PII detection, semantic layer stages, Semantic Compilation, agent features), Reset Semantic Layer, SQL query timeout | Ingest, generate, answering |
 | **Settings → Tags**, **Rules** | Tagging rules replayed after each pass | Catalog and ontology labels |
-| **Settings → Semantic Input** | Glossary definitions and custom prompts | Answering |
-| **Settings → Agent Settings** | SQL query timeout, Visualize SQL Results | Answering |
+| **Settings → Semantic Input** | Supplements (glossary definitions) and custom prompts | Answering; Supplements also the semantic layer, when their digest is on |
 | **Settings → Import / Export** | Ossie YAML import and export, Regenerate Embeddings | Ontology |
 | **Settings → Single Sign-On** | SSO | Access |
-| Environment (`.env`, Helm values) | `REASONING_*`, `NON_REASONING_*`, `EMBED_*`, `RERANK_*`, `DEFAULT_MODELS_*` | Every model call |
-| Environment | `KUMO_RFM_API_URL`, `KUMO_RFM_API_KEY`, `KUMO_MAX_*` | Predictions |
-| Environment | `TEXT_TO_SQL_REACT_*` | ReAct limits (see [Limits](#limits)) |
-| Environment | `SEMANTIC_LLM_MAX_INFLIGHT`, `PREVENT_SEMANTIC_FK_DB_QUERIES` | Compilation concurrency, and whether foreign key inference queries the source |
+| Environment (`.env`, Helm values) | `REASONING_*`, `NON_REASONING_*`, `EMBED_*`, `RERANK_*`, `PARSE_*`, `DEFAULT_MODELS_*` | Every model call |
+| Environment | `DOCUMENTS_PROCESSING_DIR` | Where [uploaded files](#uploaded-files) are kept while processed |
+| Environment | `KUMO_RFM_API_URL`, `KUMO_RFM_API_KEY`, `KUMO_PREDICTION_ENABLED`, `KUMO_MAX_*` | Predictions |
+| Environment | `TEXT_TO_SQL_REACT_*` | ReAct limits (see [Limits](#limits)) and the optional `submit` checks |
+| Environment | `SEMANTIC_PROBE_BUDGET_SECONDS`, `SEMANTIC_PROBE_MAX_TIMEOUTS`, `SEMANTIC_FK_CHECK_BUDGET_SECONDS` | How long one compile may spend on value probes and on foreign key checks per source |
+| Environment | `SEMANTIC_LLM_MAX_INFLIGHT`, `SEMANTIC_FK_VALIDATION_ENABLED`, `TABLE_SQL_ATTRIBUTES_ENABLED` | Compilation concurrency, whether foreign key inference queries the source, and whether terms get table-derived SQL attributes. The last two replace `PREVENT_SEMANTIC_FK_DB_QUERIES` (inverted: `true` there is `SEMANTIC_FK_VALIDATION_ENABLED=false`) and `ENABLE_TABLE_SQL_ATTRIBUTES`, which are no longer read |
+| Environment | `TERM_COLUMN_BATCH_SIZE`, `TERM_MAX_TOKENS` | Term extraction: columns per call, and the output token cap of the Term calls |
 
 [`.env.example`](../.env.example) documents every environment variable.

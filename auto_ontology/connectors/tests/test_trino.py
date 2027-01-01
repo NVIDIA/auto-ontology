@@ -170,6 +170,36 @@ def test_unknown_http_scheme_is_rejected() -> None:
         _parse_connection_string(f"trino://analyst@{HOST}:8080/hive?http_scheme=ftp")
 
 
+@pytest.mark.parametrize(
+    ("query", "expected"),
+    [
+        ("verify_ssl=", True),
+        ("verify_ssl=&verify_ssl=false", False),
+        ("verify_ssl=disabled", False),
+        ("verify_ssl=ture", False),
+        ("verify_ssl=%20", False),
+        ("verify_ssl=YES", True),
+        ("verify_ssl=%2574rue", True),
+    ],
+)
+def test_verify_ssl_keeps_existing_trino_url_behavior(
+    query: str, expected: bool
+) -> None:
+    settings = _parse_connection_string(f"trino://analyst@{HOST}:8080/hive?{query}")
+    assert settings["verify_ssl"] is expected
+
+
+def test_double_encoded_trino_query_options() -> None:
+    settings = _parse_connection_string(
+        f"trino://analyst@{HOST}/?catalog=%2568ive&schema=sales%2520data"
+        "&http_scheme=%2568ttps&source=app%252Fclient"
+    )
+    assert settings["http_scheme"] == "https"
+    assert settings["catalog"] == "hive"
+    assert settings["schema"] == "sales data"
+    assert settings["source"] == "app/client"
+
+
 def test_catalog_is_required() -> None:
     with pytest.raises(ValueError, match="catalog"):
         _parse_connection_string(f"trino://analyst@{HOST}:8080")
@@ -278,6 +308,88 @@ def test_execute_returns_a_frame_with_the_result_columns() -> None:
 
     assert list(frame.columns) == ["n"]
     assert frame["n"].tolist() == [1, 2]
+
+
+@pytest.mark.parametrize(
+    ("type_code", "value"),
+    [
+        ("bigint", 2**53 + 1),
+        ("integer", 2**31 - 1),
+        ("smallint", 32767),
+        ("tinyint", 127),
+    ],
+)
+def test_an_integer_column_with_a_null_keeps_exact_values(
+    type_code: str, value: int
+) -> None:
+    """pandas would read the column as float64, rounding ids above 2**53."""
+    database = _database()
+    fake = _wire(database)
+    fake.description = [("id", type_code)]
+    fake.rows = [[value], [None]]
+
+    frame = database.execute('SELECT "id" FROM "t"')
+
+    assert frame["id"].dtype == "object"
+    assert frame["id"].tolist() == [value, None]
+    assert type(frame["id"].iloc[0]) is int
+
+
+def test_an_upper_case_integer_type_name_is_still_kept_exact() -> None:
+    big = 2**53 + 1
+    database = _database()
+    fake = _wire(database)
+    fake.description = [("id", "BIGINT")]
+    fake.rows = [[big], [None]]
+
+    assert database.execute('SELECT "id" FROM "t"')["id"].tolist() == [big, None]
+
+
+@pytest.mark.parametrize(
+    ("rows", "dtype", "values"),
+    [
+        ([[1], [2]], "int64", [1, 2]),
+        ([[None], [None]], "object", [None, None]),
+        ([], "object", []),
+    ],
+    ids=["no-null", "all-null", "no-rows"],
+)
+def test_an_integer_column_without_a_mixed_null_keeps_its_dtype(
+    rows: list[list[Any]], dtype: str, values: list[Any]
+) -> None:
+    database = _database()
+    fake = _wire(database)
+    fake.description = [("id", "bigint")]
+    fake.rows = rows
+
+    frame = database.execute('SELECT "id" FROM "t"')
+
+    assert frame["id"].dtype == dtype
+    assert frame["id"].tolist() == values
+
+
+def test_a_double_column_with_a_null_stays_float() -> None:
+    database = _database()
+    fake = _wire(database)
+    fake.description = [("ratio", "double")]
+    fake.rows = [[0.5], [None]]
+
+    assert database.execute('SELECT "ratio" FROM "t"')["ratio"].dtype == "float64"
+
+
+def test_duplicate_integer_columns_with_nulls_are_each_kept_exact() -> None:
+    big = 2**53 + 1
+    database = _database()
+    fake = _wire(database)
+    fake.description = [("id", "bigint"), ("id", "bigint"), ("id", "double")]
+    fake.rows = [[big, None, 0.5], [None, big, None]]
+
+    frame = database.execute('SELECT a.id, b.id, c.id FROM "a", "b", "c"')
+
+    assert list(frame.columns) == ["id", "id", "id"]
+    assert frame.iloc[:, 0].tolist() == [big, None]
+    assert frame.iloc[:, 1].tolist() == [None, big]
+    assert frame.dtypes.iloc[2] == "float64"
 
 
 def test_a_statement_with_no_result_set_yields_an_empty_frame() -> None:

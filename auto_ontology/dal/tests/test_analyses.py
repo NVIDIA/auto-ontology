@@ -14,19 +14,26 @@ no rows are ever read.
 from __future__ import annotations
 
 import os
+import threading
+import time
 import uuid
+from typing import Any
 
 import pytest
 
 pytest.importorskip("sqlalchemy")
 
-from sqlalchemy import select  # noqa: E402
+from sqlalchemy import func, select, text  # noqa: E402
 
 from auto_ontology.dal import connections as conn  # noqa: E402
 from auto_ontology.dal import custom_analyses as ca  # noqa: E402
 from auto_ontology.dal import pql_analyses as pa  # noqa: E402
 from auto_ontology.dal import schema as s  # noqa: E402
-from auto_ontology.dal.session import store  # noqa: E402
+from auto_ontology.dal.session import (  # noqa: E402
+    get_engine,
+    store,
+    write_transaction,
+)
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -116,6 +123,53 @@ def world():
 
 def _mine(rows, world):
     return [r for r in rows if str(r.get("name", "")).startswith(world.prefix)]
+
+
+@pytest.mark.parametrize("kind", ["sql", "pql"])
+def test_analysis_lists_and_totals_distinguish_creator_from_owner(
+    world: World, kind: str
+) -> None:
+    is_sql = kind == "sql"
+    table = s.custom_analysis if is_sql else s.pql_analysis
+    list_analyses = ca.list_custom_analyses if is_sql else pa.list_pql_analyses
+    count_analyses = ca.count_custom_analyses if is_sql else pa.count_pql_analyses
+
+    def add(name: str, owner_id: str, created_by: str | None) -> str:
+        analysis_id = _add(
+            table,
+            name=f"{world.prefix}-{name}",
+            owner_id=owner_id,
+            created_by=created_by,
+        )
+        if is_sql:
+            query_id = _add(s.sql_query, sql_full_query=f"SELECT 1 /* {analysis_id} */")
+            world.queries.append(query_id)
+            _link(
+                s.custom_analysis__sql, analysis_id=analysis_id, sql_query_id=query_id
+            )
+        return analysis_id
+
+    first = add("a", "team", "alice")
+    second = add("b", "team", "bob")
+    third = add("c", "alice", "bob")
+    fourth = add("d", "alice", None)
+
+    def ids(**filters: Any) -> list[str]:
+        return [row["id"] for row in list_analyses(search=world.prefix, **filters)]
+
+    assert ids(creator_ids=["alice"]) == [first]
+    assert ids(creator_ids=["alice", "bob"], skip=1, limit=1) == [second]
+    assert count_analyses(search=world.prefix, creator_ids=["alice", "bob"]) == 3
+    assert ids(owner_ids=["alice"]) == [third, fourth]
+    assert ids(owner_ids=["team"], creator_ids=["bob"]) == [second]
+    assert (
+        count_analyses(search=world.prefix, owner_ids=["team"], creator_ids=["bob"])
+        == 1
+    )
+    assert ids(creator_ids=[]) == [first, second, third, fourth]
+    # No account holds these ids, so name breaks every tie; without the account
+    # table the id order gives the same answer.
+    assert ids(sort_by="created_by") == [first, second, third, fourth]
 
 
 # --------------------------------------------------------------------------
@@ -258,6 +312,78 @@ def test_detaching_sql_leaves_the_statement_alone(world) -> None:
     )
 
 
+def test_a_failed_save_restores_the_detached_sql_link(world) -> None:
+    """The detach is part of the save, so a later failure puts the link back."""
+    analysis = world.analysis("revenue", sql="SELECT 1")
+
+    with pytest.raises(RuntimeError):
+        with write_transaction():
+            ca.detach_existing_sql_edges(analysis)
+            assert ca.fetch_custom_analyses_with_sql([analysis])[0]["sql"] == ""
+            raise RuntimeError("audit write failed")
+
+    assert ca.fetch_custom_analyses_with_sql([analysis])[0]["sql"] == "SELECT 1"
+
+
+def test_a_second_save_waits_for_the_first_to_finish(world) -> None:
+    """Two saves of one analysis serialize on its row lock.
+
+    The analysis has no SQL link yet, so there is no link row for the second
+    save's ``DELETE`` to wait on: only the analysis row lock can block it.
+    """
+    analysis = world.analysis("revenue")
+    first_holds_lock = threading.Event()
+    release_first = threading.Event()
+    second_started = threading.Event()
+    second_done = threading.Event()
+
+    pids: dict[str, int] = {}
+
+    def backend_pid() -> int:
+        return store().query_read(select(func.pg_backend_pid().label("pid")))[0]["pid"]
+
+    def first() -> None:
+        with write_transaction():
+            pids["first"] = backend_pid()
+            ca.detach_existing_sql_edges(analysis)
+            first_holds_lock.set()
+            release_first.wait(timeout=10)
+
+    def second() -> None:
+        with write_transaction():
+            pids["second"] = backend_pid()
+            second_started.set()
+            ca.detach_existing_sql_edges(analysis)
+        second_done.set()
+
+    def first_blocks_second() -> bool:
+        with get_engine().connect() as connection:
+            blockers = connection.execute(
+                text("SELECT pg_blocking_pids(:pid)"), {"pid": pids["second"]}
+            ).scalar_one()
+        return pids["first"] in blockers
+
+    t1 = threading.Thread(target=first)
+    t2 = threading.Thread(target=second)
+    t1.start()
+    assert first_holds_lock.wait(timeout=10)
+    t2.start()
+    assert second_started.wait(timeout=10)
+    try:
+        # Postgres itself reports the first save's backend as blocking the second
+        # save's backend, rather than the test inferring it from timing.
+        deadline = time.monotonic() + 10
+        while not first_blocks_second():
+            assert time.monotonic() < deadline, "second save never blocked on the lock"
+            assert not second_done.is_set(), "second save finished without blocking"
+            time.sleep(0.05)
+    finally:
+        release_first.set()
+        t1.join(timeout=10)
+        t2.join(timeout=10)
+    assert second_done.is_set()
+
+
 def test_delete_removes_the_analysis_and_its_statement(world) -> None:
     """`DETACH DELETE ca, sql` deleted both, and that is preserved.
 
@@ -337,7 +463,12 @@ def test_pql_upsert_is_by_id_and_overwrites(pql) -> None:
     pa.upsert_pql_analysis_node(
         pql.pql_id, f"{pql.prefix}-churn", "revised", "PREDICT y"
     )
-    rows = [r for r in pa.list_pql_analyses() if r["name"].startswith(pql.prefix)]
+    fields = ("id", "name", "description", "pql")
+    rows = [
+        {key: r[key] for key in fields}
+        for r in pa.list_pql_analyses()
+        if r["name"].startswith(pql.prefix)
+    ]
     assert rows == [
         {
             "id": pql.pql_id,

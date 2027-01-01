@@ -107,6 +107,98 @@ _MYSQL_DIALECT_RULES = (
 )
 
 
+# Microsoft Fabric Warehouses and Lakehouse SQL endpoints speak T-SQL. The
+# Fabric connector rewrites a stray LIMIT into TOP, but the rest of the
+# model's Postgres habits fail at execution or, worse, return wrong numbers:
+# AVG over an INT column and INT / INT both truncate to an integer.
+_TSQL_DIALECT_RULES = (
+    "**T-SQL / Microsoft Fabric-specific (these OVERRIDE the generic rules above)**\n"
+    "- There is no LIMIT. Use `SELECT TOP (n) ...` or "
+    "`ORDER BY ... OFFSET 0 ROWS FETCH NEXT n ROWS ONLY`.\n"
+    "- INT / INT and AVG() over an INT column both truncate to an integer. Cast "
+    "the operand to FLOAT or DECIMAL first, e.g. `AVG(CAST(qty AS FLOAT))`, "
+    "`CAST(a AS FLOAT) / b`.\n"
+    "- NULLS FIRST / NULLS LAST are not supported. Sort NULLs explicitly: "
+    "`ORDER BY CASE WHEN col IS NULL THEN 1 ELSE 0 END, col DESC`.\n"
+    "- ORDER BY is not allowed inside a subquery or CTE unless it also uses TOP "
+    "or OFFSET/FETCH; order the outer query instead.\n"
+    "- WHERE, GROUP BY and HAVING cannot reference SELECT aliases. Repeat the "
+    "expression or wrap the query in a subquery/CTE.\n"
+    "- No `::` casts, ILIKE, EXTRACT, DATE_TRUNC or INTERVAL. Use CAST(), "
+    "UPPER()/LOWER() with LIKE, DATEPART(), DATEADD(), DATEDIFF(), "
+    "EOMONTH() and `CAST(col AS DATE)`.\n"
+    "- A comparison is not a value: write `CASE WHEN ... THEN 1 ELSE 0 END` "
+    "instead of selecting or summing a boolean expression.\n"
+    "- Fabric supports `||`, which returns NULL if either operand is NULL. "
+    "Use CONCAT() only when NULL operands should count as empty strings. "
+    "For other T-SQL engines, check whether `||` is supported.\n"
+    "- String equality and LIKE follow the effective collation, including "
+    "column overrides. Use an explicit COLLATE when the requested case "
+    "sensitivity differs. Quote identifiers with [brackets] or double quotes "
+    "using the EXACT case shown.\n\n"
+)
+
+
+# Oracle rejects several things the generic rules (and the model's habits from
+# other engines) produce. The connector runs SQL as written, so these rules are
+# the only guard; a miss comes back to the model as Oracle's own error.
+_ORACLE_DIALECT_RULES = (
+    "**Oracle-specific (STRICT — these OVERRIDE the generic rules above and will error at execution)**\n"
+    "- Oracle has no LIMIT. Wherever a rule above says to add LIMIT n, write "
+    "`FETCH FIRST n ROWS ONLY` after ORDER BY instead (`OFFSET m ROWS` before it to skip rows).\n"
+    "- Never put AS before a table or subquery alias: write `FROM orders o` and "
+    "`FROM (SELECT ...) t`, not `FROM orders AS o`. AS is only valid for column aliases.\n"
+    "- A SELECT with no table needs `FROM DUAL`.\n"
+    "- Do not end the statement with a semicolon.\n"
+    "- Oracle folds unquoted identifiers to UPPER case. Table and column names shown in "
+    "AVAILABLE TABLES / KNOWN COLUMN MAPPINGS in upper case need no quoting; a name containing "
+    "any lowercase letter must be wrapped in double quotes using the EXACT case shown.\n"
+    "- An empty string is NULL in Oracle: test with IS NULL / IS NOT NULL, never `= ''`.\n"
+    "- A column whose data type is BOOLEAN (Oracle 23ai and later) takes TRUE / FALSE or can be "
+    "used as a condition on its own. Any other column holding a flag stores it as text or a "
+    "number: compare against the stored value (for example 'Y'/'N' or 1/0) shown in the "
+    "sample values, never TRUE / FALSE.\n"
+    "- Use Oracle functions: NVL or COALESCE, SUBSTR, `||` for concatenation, TO_CHAR / TO_DATE "
+    "with an explicit format, TRUNC(date, 'MM') instead of DATE_TRUNC, EXTRACT(YEAR FROM d), "
+    "SYSDATE or CURRENT_DATE, ADD_MONTHS, and LISTAGG(...) WITHIN GROUP (ORDER BY ...). "
+    "Date literals are written `DATE 'YYYY-MM-DD'`.\n"
+    "- `/` never truncates in Oracle: NUMBER / NUMBER is fractional, so do not cast to make a "
+    "division fractional.\n"
+    "- GROUP BY, WHERE and HAVING cannot reference SELECT aliases. Repeat the full expression "
+    "or wrap the query in a subquery/CTE.\n\n"
+)
+
+
+# Redshift came from Postgres 8.0 and kept little of what Postgres added since,
+# so the model's Postgres habits fail at execution, and two of them return wrong
+# numbers rather than an error: AVG over an integer column and INT / INT both
+# truncate. Each line below was checked against a live Redshift cluster.
+_REDSHIFT_DIALECT_RULES = (
+    "**Amazon Redshift-specific (STRICT — these OVERRIDE the generic rules above)**\n"
+    "- AVG() over an INTEGER/BIGINT column and INT / INT both truncate to an "
+    "integer. Cast first, to a DECIMAL wide enough for the input and the result: "
+    "`AVG(CAST(qty AS DECIMAL(23,4)))`, `CAST(a AS DECIMAL(23,4)) / b` (23,4 "
+    "holds every BIGINT).\n"
+    "- No `FILTER (WHERE ...)`: move the condition into a CASE inside the same "
+    "aggregate and keep its argument: `SUM(CASE WHEN cond THEN amount END)`, "
+    "`AVG(CASE WHEN cond THEN x END)`, `COUNT(CASE WHEN cond THEN 1 END)` for "
+    "`COUNT(*) FILTER (WHERE cond)`.\n"
+    "- No `DISTINCT ON`: pick one row per group with "
+    "`ROW_NUMBER() OVER (PARTITION BY ... ORDER BY ...)` in a subquery and keep `= 1`.\n"
+    "- No STRING_AGG or ARRAY_AGG: use `LISTAGG(col, ',') WITHIN GROUP (ORDER BY ...)`.\n"
+    "- No make_interval() or AGE(). Use `DATEADD(day, -7, GETDATE())`, "
+    "`DATEDIFF(day, start_col, end_col)`, `interval '24 hours'`, DATE_TRUNC and "
+    "EXTRACT.\n"
+    "- There is no JSON or JSONB type and no `->` / `->>`. A JSON string is read "
+    "with `JSON_EXTRACT_PATH_TEXT(col, 'a', 'b')`; a SUPER column with dot paths "
+    "(`col.a.b`).\n"
+    "- generate_series() and array literals work only without a table; never join "
+    "them to a table.\n"
+    "- `x AS alias` can be reused later in the same SELECT, WHERE and GROUP BY "
+    "(lateral column aliases), but repeating the expression is always safe.\n\n"
+)
+
+
 def format_dialect_rules(dialect: str | None) -> str:
     """Return dialect-specific SQL rules for the ``dialect_rules`` prompt slot.
 
@@ -114,8 +206,12 @@ def format_dialect_rules(dialect: str | None) -> str:
     LEAST/GREATEST, stats aggregates, EXTRACT/DATE_TRUNC). Snowflake needs
     identifier-quoting and VARIANT/FLATTEN guidance for case-sensitive
     lowercase columns (Spider2 PATENTS etc.). MySQL needs the generic
-    division-cast rule lifted, since its casts round results. Returns '' for
-    other dialects.
+    division-cast rule lifted, since its casts round results. T-SQL (Microsoft
+    Fabric) needs TOP instead of LIMIT and casts against integer truncation.
+    Oracle needs its row-limiting and aliasing syntax, which the generic rules
+    get wrong. Redshift rejects most of what Postgres added after 8.0 and
+    truncates integer AVG and division.
+    Returns '' for other dialects.
     """
     normalized = (dialect or "").strip().lower()
     if normalized == "sqlite":
@@ -126,6 +222,12 @@ def format_dialect_rules(dialect: str | None) -> str:
         return _POSTGRES_DIALECT_RULES
     if normalized == "mysql":
         return _MYSQL_DIALECT_RULES
+    if normalized in ("fabric", "tsql"):
+        return _TSQL_DIALECT_RULES
+    if normalized == "oracle":
+        return _ORACLE_DIALECT_RULES
+    if normalized == "redshift":
+        return _REDSHIFT_DIALECT_RULES
     return ""
 
 

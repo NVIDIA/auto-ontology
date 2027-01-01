@@ -26,7 +26,7 @@ JSON.
 | -------- | ------- |
 | `step`   | An agent step starting or ending (`node`, `phase`, and `thought` on end), for showing progress. |
 | `sql`    | A query that passed validation and is about to run. |
-| `result` | The final `answer`: `response` (prose), `sql_code`, `sql_response_from_db` (rows), `thoughts` (step trace). |
+| `result` | The final `answer`: `response` (prose), `sql_code`, `sql_response_from_db` (rows), `thoughts` (step trace), and optional `citations` (`cited`, `read`, `noted`, `unread`, `unseen` receipts when the accepted answer cited past conversations). |
 | `charts` | A chart or table for the result (`content`, `sql_response`). Sent after `result` when the query ran and the request includes a `conversation_id`. |
 | `error`  | A `message` describing why the run failed. |
 
@@ -100,6 +100,7 @@ owns it. The web UI manages its own conversation IDs.
 
 Call the Next.js gateway (`APP_URL`, port 3000 in Docker Compose). It resolves
 the user and forwards an internal `x-auto-ontology-user-id` header to FastAPI
-(port 3001). FastAPI trusts that header without verifying it, so keep port 3001
-on a private network. A direct FastAPI request without `conversation_id` stays
-stateless; one with `conversation_id` requires the trusted identity header.
+(port 3001). FastAPI accepts requests only from the gateway, so do not call it
+directly, and keep port 3001 on a private network. A request without
+`conversation_id` stays stateless; one with `conversation_id` requires an
+authenticated user.

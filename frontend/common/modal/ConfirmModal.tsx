@@ -8,6 +8,7 @@ import { useEffect, useRef, type ReactNode } from 'react';
 import { Button } from '@/common/Button';
 import { Size, ButtonTheme } from '@/enums/button';
 import { Modal } from './Modal';
+import { Icon, IconName } from '@/common/icons';
 
 type Tone = 'danger' | 'default';
 
@@ -22,6 +23,8 @@ export type ConfirmModalProps = {
 	confirming?: boolean;
 	error?: string | null;
 	tone?: Tone;
+	/** Overrides the default trash icon shown in the header and confirm button. */
+	icon?: IconName;
 	className?: string;
 };
 
@@ -36,7 +39,8 @@ export const ConfirmModal = ({
 	confirming = false,
 	error = null,
 	tone = 'danger',
-	className = 'w-full max-w-sm',
+	icon: iconProp,
+	className = 'w-[413px] max-w-full overflow-hidden rounded-lg! shadow-[0_6px_12px_var(--color-shadow-key),0_8px_24px_var(--color-shadow-ambient)]!',
 }: ConfirmModalProps) => {
 	const cancelRef = useRef<HTMLButtonElement>(null);
 
@@ -44,10 +48,19 @@ export const ConfirmModal = ({
 		if (open) cancelRef.current?.focus();
 	}, [open]);
 
+	// A delete shows the trash; any other confirmation shows an icon only when it is given one.
+	const icon = iconProp ?? IconName.Trash;
+	const showTrash = tone === 'danger' || iconProp !== undefined;
+
 	return (
 		<Modal open={open} onClose={onCancel} className={className}>
-			<div className="flex items-center justify-between border-b border-zinc-200 px-6 py-4 dark:border-zinc-700">
-				<h3 className="text-base font-semibold text-heading dark:text-zinc-100">{title}</h3>
+			<div className="flex items-center gap-2 rounded-t-lg border-b border-[var(--color-menu-divider)] bg-surface-default px-4 py-3">
+				{showTrash && (
+					<Icon name={icon} className="h-6 w-6 shrink-0 text-heading" aria-hidden />
+				)}
+				<h3 className="flex h-6 min-w-0 flex-1 items-center text-sm font-semibold text-heading">
+					{title}
+				</h3>
 				<Button
 					onClick={onCancel}
 					disabled={confirming}
@@ -56,39 +69,41 @@ export const ConfirmModal = ({
 					iconOnly
 					aria-label="Close"
 				>
-					<svg className="h-5 w-5" viewBox="0 0 20 20" fill="currentColor" aria-hidden>
-						<path d="M6.28 5.22a.75.75 0 0 0-1.06 1.06L8.94 10l-3.72 3.72a.75.75 0 1 0 1.06 1.06L10 11.06l3.72 3.72a.75.75 0 1 0 1.06-1.06L11.06 10l3.72-3.72a.75.75 0 0 0-1.06-1.06L10 8.94 6.28 5.22Z" />
-					</svg>
+					<Icon name={IconName.CloseX} className="h-6 w-6" aria-hidden />
 				</Button>
 			</div>
-			<div className="space-y-4 p-6">
-				<div className="wrap-anywhere text-sm text-body dark:text-zinc-300">{message}</div>
+			<div className="p-4">
+				<div className="wrap-anywhere text-sm text-heading">{message}</div>
 				{error != null && (
-					<p className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700 dark:border-red-900/50 dark:bg-red-950/40 dark:text-red-300">
+					<p className="mt-4 rounded-lg border border-error-bg bg-error-bg px-3 py-2 text-sm text-error-text dark:border-error-bg dark:bg-error-bg">
 						{error}
 					</p>
 				)}
-				<div className="flex justify-end gap-2">
-					<Button
-						ref={cancelRef}
-						onClick={onCancel}
-						disabled={confirming}
-						theme={ButtonTheme.Secondary}
-						size={Size.REGULAR}
-					>
-						{cancelLabel}
-					</Button>
-					<Button
-						onClick={() => {
-							void onConfirm();
-						}}
-						loading={confirming}
-						theme={tone === 'danger' ? ButtonTheme.Danger : ButtonTheme.Primary}
-						size={Size.REGULAR}
-					>
-						{confirming ? `${confirmLabel}…` : confirmLabel}
-					</Button>
-				</div>
+			</div>
+			<div className="flex items-center justify-end gap-2 rounded-b-lg border-t border-divider px-4 py-3">
+				<Button
+					ref={cancelRef}
+					onClick={onCancel}
+					disabled={confirming}
+					theme={ButtonTheme.Outline}
+					size={Size.REGULAR}
+				>
+					{cancelLabel}
+				</Button>
+				<Button
+					onClick={() => {
+						void onConfirm();
+					}}
+					loading={confirming}
+					theme={tone === 'danger' ? ButtonTheme.DangerOutline : ButtonTheme.Primary}
+					size={Size.REGULAR}
+					iconPosition={showTrash && !confirming ? 'left' : undefined}
+				>
+					{showTrash && !confirming && (
+						<Icon name={icon} className="h-6 w-6" aria-hidden />
+					)}
+					{confirming ? `${confirmLabel}…` : confirmLabel}
+				</Button>
 			</div>
 		</Modal>
 	);

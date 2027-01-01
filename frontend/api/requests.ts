@@ -28,6 +28,20 @@ const api = axios.create({
 	},
 });
 
+// Server components call the backend directly, not through the Next.js route
+// handlers, so they carry the gateway token themselves. Imported on demand: the
+// module uses node:crypto and this file is also bundled for the browser, where
+// this branch never runs.
+if (isServer) {
+	api.interceptors.request.use(async (config) => {
+		const { buildGatewayHeaders } = await import('@/lib/server/gatewayAuth');
+		for (const [name, value] of Object.entries(buildGatewayHeaders())) {
+			config.headers.set(name, value);
+		}
+		return config;
+	});
+}
+
 const responseBody = <DataType>({ data }: AxiosResponse<DataType>): DataType => data;
 
 const extractServerMessage = (data: unknown): string | undefined => {
@@ -40,10 +54,19 @@ const extractServerMessage = (data: unknown): string | undefined => {
 	return typeof error === 'string' ? error : undefined;
 };
 
+const extractServerCode = (data: unknown): string | undefined => {
+	if (data == null || typeof data !== 'object') return undefined;
+	const { code } = data as { code?: unknown };
+	return typeof code === 'string' ? code : undefined;
+};
+
 const errorHandler = (err: AxiosError): ApiError => {
+	const code = err.response != null ? extractServerCode(err.response.data) : undefined;
 	return {
 		message: (err.response != null && extractServerMessage(err.response.data)) || err.message,
 		error: true,
+		...(err.response != null ? { status: err.response.status } : {}),
+		...(code != null ? { code } : {}),
 	};
 };
 

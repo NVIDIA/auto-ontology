@@ -50,6 +50,8 @@ export enum ComposerColumnType {
 	TEXT = 'text',
 	TAGS = 'tags',
 	CERTIFICATION = 'certification',
+	/** The cell is a SQL data type, drawn as its design system icon. */
+	DATA_TYPE = 'data_type',
 }
 
 export enum Usage {

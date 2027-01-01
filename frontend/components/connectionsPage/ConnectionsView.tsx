@@ -4,7 +4,7 @@
 
 'use client';
 
-import { useState } from 'react';
+import { type ReactNode, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Placeholders } from '@/assets/images/placeholders';
 import { Button } from '@/common/Button';
@@ -17,6 +17,10 @@ import { ConnectionModal } from '@/components/connectionsPage/ConnectionModal';
 import { ConfirmModal } from '@/common/modal';
 import { Toast } from '@/common/Toast';
 import { Icon, IconName } from '@/common/icons';
+import { Text } from '@/common/Text';
+import { TextVariant } from '@/enums/text';
+import { SettingsSection } from '@/components/settings/SettingsSection';
+import { ProductSpinner } from '@/common/Spinner';
 import { connectionsApi } from '@/api/connections';
 import {
 	connectionQueries,
@@ -25,7 +29,12 @@ import {
 } from '@/lib/queries/connections';
 import type { Connection } from '@/types/connection';
 
-export const ConnectionsView = () => {
+export type ConnectionsViewProps = {
+	/** Read-only CONNECTION_STRINGS list, shown above the UI-managed connections. */
+	envSection?: ReactNode;
+};
+
+export const ConnectionsView = ({ envSection = null }: ConnectionsViewProps) => {
 	const queryClient = useQueryClient();
 
 	// Prefetched by the root layout, so the cards are usually drawn on the
@@ -36,7 +45,7 @@ export const ConnectionsView = () => {
 		error: loadError,
 		refetch,
 	} = useQuery(connectionQueries.list());
-	const error = loadError?.message ?? null;
+	const error = loadError ? 'Unable to load connections.' : null;
 
 	/** Where a write puts what it just changed — the list the page reads from. */
 	const patchConnections = (update: Parameters<typeof patchConnectionList>[1]) =>
@@ -129,106 +138,142 @@ export const ConnectionsView = () => {
 		setDeletingConnection(null);
 	};
 
+	const header = (
+		<>
+			<div className="mb-5 flex items-center gap-2">
+				<Icon name={IconName.Connection} className="h-6 w-6 shrink-0 text-body" />
+				<Text as="h1" variant={TextVariant.PageTitle}>
+					Connections
+				</Text>
+			</div>
+			{envSection}
+		</>
+	);
+
+	// CONNECTION_STRINGS is what the app reads while it is set, so connections
+	// made here would not be used: only the connection strings are offered.
+	if (envSection) {
+		return header;
+	}
+
+	// Nothing of the page is shown until the list is known: the title and cards,
+	// or the empty state, would flash and then be swapped out.
 	if (loading) {
 		return (
-			<div className="flex h-full w-full flex-1 flex-col gap-4 p-6">
-				<div className="h-8 w-48 animate-pulse rounded-md bg-zinc-100 dark:bg-zinc-800/70" />
-				<ConnectionsInfoCardView connections={[]} loading />
+			<div className="flex flex-1 items-center justify-center">
+				<ProductSpinner aria-label="Loading connections" />
 			</div>
 		);
 	}
 
 	if (error) {
 		return (
-			<div className="flex h-full w-full flex-1 flex-col items-center justify-center gap-3 px-6">
-				<p className="text-sm text-red-600 dark:text-red-400">{error}</p>
-				<Button
-					theme={ButtonTheme.Secondary}
-					size={Size.REGULAR}
-					type="button"
-					onClick={() => {
-						void refetch();
-					}}
-				>
-					Retry
-				</Button>
-			</div>
+			<>
+				{header}
+				<SettingsSection title="Connections">
+					<div className="flex items-center justify-between gap-4">
+						<p className="text-sm text-secondary">
+							We couldn’t load your connections. Check your connection and try again.
+						</p>
+						<Button
+							theme={ButtonTheme.Secondary}
+							size={Size.REGULAR}
+							type="button"
+							onClick={() => {
+								void refetch();
+							}}
+						>
+							Try again
+						</Button>
+					</div>
+				</SettingsSection>
+			</>
 		);
 	}
 
 	return (
-		<div className="flex h-full w-full min-w-0 flex-1 flex-col items-start">
-			{connections.length === 0 ? (
-				<EmptyState
-					variant={EmptyStateVariant.Borderless}
-					illustration={<Placeholders.NoConnections />}
-					title="No Connections Created Yet"
-					action={{
-						label: 'Create New Connection',
-						icon: IconName.Database,
-						onClick: handleCreateConnection,
-					}}
+		<>
+			{header}
+			<div className="flex w-full min-w-0 flex-col">
+				<SettingsSection
+					title="Your Connections"
+					hint="Databases this workspace can read from. Passwords are stored securely and never shown."
+					action={
+						connections.length > 0 ? (
+							<Button
+								theme={ButtonTheme.Primary}
+								size={Size.REGULAR}
+								type="button"
+								onClick={handleCreateConnection}
+								iconPosition="left"
+							>
+								<Icon name={IconName.Database} className="h-6 w-6" />
+								Add Connection
+							</Button>
+						) : undefined
+					}
+				>
+					{connections.length === 0 ? (
+						<EmptyState
+							variant={EmptyStateVariant.Borderless}
+							illustration={<Placeholders.NoConnections />}
+							title="Connect your first database"
+							description="Add a connection to start exploring your data."
+							action={{
+								shadow: false,
+								label: 'Add Connection',
+								icon: IconName.Database,
+								onClick: handleCreateConnection,
+							}}
+						/>
+					) : (
+						<ConnectionsInfoCardView
+							connections={connections}
+							onEdit={handleEditConnection}
+							onDelete={handleDeleteRequest}
+							onSsoFederationChange={(databaseName, enabled) => {
+								void handleSsoFederationChange(databaseName, enabled);
+							}}
+							ssoFederationPending={ssoFederationPending}
+						/>
+					)}
+				</SettingsSection>
+
+				<ConfirmModal
+					open={deletingConnection !== null}
+					title="Remove Connection"
+					message={
+						deletingConnection ? (
+							<>
+								Are you sure you want to remove{' '}
+								<strong>{deletingConnection}</strong>? The connection goes away
+								immediately; its ingested data is cleaned up in the background. This
+								action cannot be undone.
+							</>
+						) : null
+					}
+					confirmLabel="Remove"
+					onConfirm={handleDeleteConfirm}
+					onCancel={handleDeleteClose}
+					confirming={deleting}
+					error={deleteError}
 				/>
-			) : (
-				<div className="flex w-full flex-col items-start gap-5">
-					<div className="flex w-full justify-end">
-						<Button
-							theme={ButtonTheme.Primary}
-							size={Size.REGULAR}
-							type="button"
-							onClick={handleCreateConnection}
-							iconPosition="left"
-							shadow
-						>
-							<Icon name={IconName.Database} className="h-4 w-4" />
-							Create New Connection
-						</Button>
-					</div>
-					<ConnectionsInfoCardView
-						connections={connections}
-						onEdit={handleEditConnection}
-						onDelete={handleDeleteRequest}
-						onSsoFederationChange={(databaseName, enabled) => {
-							void handleSsoFederationChange(databaseName, enabled);
-						}}
-						ssoFederationPending={ssoFederationPending}
-					/>
-				</div>
-			)}
 
-			<ConfirmModal
-				open={deletingConnection !== null}
-				title="Remove Connection"
-				message={
-					deletingConnection ? (
-						<>
-							Are you sure you want to remove <strong>{deletingConnection}</strong>?
-							The connection goes away immediately; its ingested data is cleaned up in
-							the background. This action cannot be undone.
-						</>
-					) : null
-				}
-				confirmLabel="Remove"
-				onConfirm={handleDeleteConfirm}
-				onCancel={handleDeleteClose}
-				confirming={deleting}
-				error={deleteError}
-			/>
+				<ConnectionModal
+					key={`${connectionModalOpen}:${editingConnection?.database_name ?? ''}`}
+					open={connectionModalOpen}
+					connection={editingConnection}
+					onConfirm={handleConnectionModalConfirm}
+					onCancel={handleConnectionModalClose}
+				/>
 
-			<ConnectionModal
-				key={`${connectionModalOpen}:${editingConnection?.database_name ?? ''}`}
-				open={connectionModalOpen}
-				connection={editingConnection}
-				onConfirm={handleConnectionModalConfirm}
-				onCancel={handleConnectionModalClose}
-			/>
-
-			<Toast
-				open={ssoError !== null}
-				message={ssoError ?? ''}
-				variant={ToastVariant.Error}
-				onClose={() => setSsoError(null)}
-			/>
-		</div>
+				<Toast
+					open={ssoError !== null}
+					message={ssoError ?? ''}
+					variant={ToastVariant.Error}
+					onClose={() => setSsoError(null)}
+				/>
+			</div>
+		</>
 	);
 };

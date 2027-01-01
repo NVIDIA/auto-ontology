@@ -13,6 +13,13 @@ type ListResponse = ApiPagedResponse<CustomAnalysis[]>;
 export type CustomAnalysesListParams = PageParams & {
 	/** Case-insensitive substring filter on the analysis name. */
 	query?: string;
+	/** What to order by; `created_by` is the creator's name. The server breaks ties by name, then id. */
+	sortBy?: 'name' | 'created' | 'modified' | 'created_by';
+	descending?: boolean;
+	/** Only analyses owned by any of these user or group ids. */
+	filterOwnerIds?: string[];
+	/** Only analyses created by any of these user ids. */
+	filterCreatorIds?: string[];
 };
 
 export type CustomAnalysisCreatePayload = {
@@ -30,6 +37,12 @@ export const analyses = {
 	list: (params?: CustomAnalysesListParams): Promise<ListResponse> =>
 		requests.get<ListResult>('custom-analyses', {
 			...(params?.query ? { query: params.query } : {}),
+			...(params?.sortBy ? { sort_by: params.sortBy } : {}),
+			...(params?.descending ? { descending: true } : {}),
+			...(params?.filterOwnerIds?.length ? { filter_owner_ids: params.filterOwnerIds } : {}),
+			...(params?.filterCreatorIds?.length
+				? { filter_creator_ids: params.filterCreatorIds }
+				: {}),
 			...pageQuery(params),
 		}),
 	validate: (sql: string): Promise<ValidateResponse> =>

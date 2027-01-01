@@ -30,9 +30,24 @@ from dataclasses import dataclass
 from sqlalchemy import delete, select, union
 
 from auto_ontology.dal import schema as s
-from auto_ontology.dal.concepts import delete_orphan_concepts
+from auto_ontology.dal.column_attribute_reviews import (
+    mark_column_reviews_of_deleted_sources,
+)
+from auto_ontology.dal.scope_lock import hold_scope
 from auto_ontology.dal.session import store, write_transaction
-from auto_ontology.vdb import get_data_vdb, get_semantic_vdb
+from auto_ontology.dal.sql_attribute_reviews import (
+    flag_untracked_of_sources,
+    mark_reviews_of_deleted_sources,
+)
+from auto_ontology.dal.supplements import clear_supplement_digests
+from auto_ontology.vdb import (
+    get_conversation_semantic_vdb,
+    get_conversation_vdb,
+    get_data_vdb,
+    get_document_vdb,
+    get_one_hop_path_vdb,
+    get_semantic_vdb,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -72,8 +87,6 @@ def _delete_scoped_semantic(database_name: str) -> int:
 
     * a **TermFamily** through its schema;
     * a **Term** through the tables that represent it;
-    * a **Concept** through its Terms: it goes once none is left;
-    * a **semantic FK** through its column, whatever Concept it targets;
     * a **ColumnAttribute** through its ``table_id``;
     * a **SqlAttribute** and a **CustomAnalysis** through the tables their SQL
       references.
@@ -132,34 +145,6 @@ def _delete_scoped_semantic(database_name: str) -> int:
     deleted += len(
         store().query_write(
             delete(s.term).where(s.term.c.id.in_(term_ids)).returning(s.term.c.id)
-        )
-    )
-
-    # Semantic FK: owned by its column, so it goes even when it targets a
-    # Concept that survives.
-    deleted += len(
-        store().query_write(
-            delete(s.column__semantic_fk)
-            .where(
-                s.column__semantic_fk.c.column_id.in_(
-                    select(s.catalog_column.c.id).where(
-                        s.catalog_column.c.table_id.in_(tables)
-                    )
-                )
-            )
-            .returning(s.column__semantic_fk.c.column_id)
-        )
-    )
-
-    # Concept: deleted once no Term belongs to it. A Concept whose shared Term
-    # survives keeps its keys and the FKs into them, which other databases'
-    # tables may hold.
-    deleted += delete_orphan_concepts(
-        row["id"]
-        for row in store().query_read(
-            select(s.catalog_database.c.id).where(
-                s.catalog_database.c.name == database_name
-            )
         )
     )
 
@@ -224,7 +209,6 @@ def _delete_all_semantic() -> int:
     deleted = 0
     for table in (
         s.term_family,
-        s.concept,
         s.term,
         s.column_attribute,
         s.sql_attribute,
@@ -241,7 +225,9 @@ def delete_semantic_layer(database_name: str | None = None) -> int:
     """Delete semantic rows and their pgvector embeddings. Catalog rows survive.
 
     Custom analyses, SQL and predictive alike, are part of what goes: they are
-    user-authored, so nothing recompiles them afterwards.
+    user-authored, so nothing recompiles them afterwards. The Supplements'
+    digests of the database are forgotten, so the next compile writes again
+    what they wrote.
 
     Returns the number of **pgvector rows** deleted, not database rows — the
     caller reports it as "embeddings removed". The row count is logged.
@@ -257,6 +243,7 @@ def _delete_semantic_rows(database_name: str | None) -> int:
         deleted = _delete_all_semantic()
     else:
         deleted = _delete_scoped_semantic(database_name)
+    clear_supplement_digests(database_name)
     logger.info(
         "delete_semantic_layer: removed %d semantic rows for database %s",
         deleted,
@@ -380,10 +367,17 @@ def _delete_data_rows(database_name: str | None = None) -> int:
             )
         ]
 
+    flag_untracked_of_sources(database_name)
     statement = delete(s.catalog_database)
     if database_name is not None:
         statement = statement.where(s.catalog_database.c.name == database_name)
-    deleted = len(store().query_write(statement.returning(s.catalog_database.c.id)))
+    deleted_ids = [
+        row["id"]
+        for row in store().query_write(statement.returning(s.catalog_database.c.id))
+    ]
+    mark_reviews_of_deleted_sources(deleted_ids)
+    mark_column_reviews_of_deleted_sources(deleted_ids)
+    deleted = len(deleted_ids)
     logger.info(
         "delete_data_layer: removed %d database rows for database %s",
         deleted,
@@ -394,12 +388,26 @@ def _delete_data_rows(database_name: str | None = None) -> int:
 
 
 def _delete_data_vectors(database_name: str | None) -> int:
-    """The non-transactional half — see :func:`_delete_semantic_vectors`."""
-    data_vdb = get_data_vdb()
-    if database_name is None:
-        data_deleted = data_vdb.delete_all()
-    else:
-        data_deleted = len(data_vdb.delete_by_database(database_name))
+    """The non-transactional half — see :func:`_delete_semantic_vectors`.
+
+    Covers every data-tier collection: the catalog's, the conversation turns',
+    the conversation graph's nodes and paths, and the document chunks'. Their
+    rows are swept by the cascade off ``catalog_database``, but vectors are not
+    foreign keys and nothing removes them implicitly -- a collection left out
+    here would keep answering searches for rows that are gone.
+    """
+    data_deleted = 0
+    for vdb in (
+        get_data_vdb(),
+        get_conversation_vdb(),
+        get_conversation_semantic_vdb(),
+        get_one_hop_path_vdb(),
+        get_document_vdb(),
+    ):
+        if database_name is None:
+            data_deleted += vdb.delete_all()
+        else:
+            data_deleted += len(vdb.delete_by_database(database_name))
 
     logger.info(
         "delete_data_layer: removed %d data pgvector rows for database %s",
@@ -416,22 +424,28 @@ def delete_all_data(database_name: str | None = None) -> ResetResult:
     represent it, a SqlAttribute by the tables its SQL hits. Delete the catalog
     first and those links are already gone, so the semantic pass would find
     nothing to scope and leave every Term behind.
-    """
-    # Both layers in one transaction. Previously each delete autocommitted, so
-    # a failure part-way through left the semantic layer gone and the catalog
-    # intact -- and the semantic layer is user-authored, so nothing recompiles
-    # it. That is exactly the half-state this function's ordering rule exists
-    # to avoid, and the ordering alone could not prevent it.
-    with write_transaction():
-        _delete_semantic_rows(database_name)
-        _delete_data_rows(database_name)
 
-    # Outside the transaction on purpose: pgvector is reached over its own
-    # connection and cannot be rolled back with the rows. Doing it after the
-    # commit means a crash here leaves orphaned vectors, which the next embed
-    # pass overwrites -- the tolerable direction of the two.
-    semantic_rows = _delete_semantic_vectors(database_name)
-    data_rows = _delete_data_vectors(database_name)
+    The scope is held across both halves (:func:`hold_scope`), so an upload
+    cannot recreate it between the commit and the vector deletes and lose its
+    vectors to the second half.
+    """
+    with hold_scope(database_name):
+        # Both layers in one transaction. Previously each delete autocommitted,
+        # so a failure part-way through left the semantic layer gone and the
+        # catalog intact -- and the semantic layer is user-authored, so nothing
+        # recompiles it. That is exactly the half-state this function's
+        # ordering rule exists to avoid, and the ordering alone could not
+        # prevent it.
+        with write_transaction():
+            _delete_semantic_rows(database_name)
+            _delete_data_rows(database_name)
+
+        # Outside the transaction on purpose: pgvector is reached over its own
+        # connection and cannot be rolled back with the rows. Doing it after
+        # the commit means a crash here leaves orphaned vectors, which the next
+        # embed pass overwrites -- the tolerable direction of the two.
+        semantic_rows = _delete_semantic_vectors(database_name)
+        data_rows = _delete_data_vectors(database_name)
 
     result = ResetResult(
         database_name=database_name,

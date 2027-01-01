@@ -25,6 +25,14 @@ class VisualizationDecisionModel(BaseModel):
             "distribution, aggregate, or visualization."
         ),
     )
+    table_title: Optional[str] = Field(
+        default=None,
+        description=(
+            "Only with render_as 'table': a title of at most eight words that names "
+            "what the table lists, in sentence case, without a trailing period, e.g. "
+            "'Top 20 recent invoices with customers'. Null for a chart."
+        ),
+    )
 
 
 class PlotRecommendation(BaseModel):
@@ -106,6 +114,10 @@ Use "chart" when:
 Numeric columns such as counts do not by themselves make a detail/listing request
 chartable. Choose "table" whenever charting would answer only one facet of the
 question or discard requested information.
+
+When you choose "table", also give table_title: name what the table lists in at most
+eight words. Do not repeat the question word for word, and do not mention SQL or the
+database. Leave table_title null when you choose "chart".
 """
 
 VISUALIZATION_PROMPT = """\

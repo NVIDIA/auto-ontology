@@ -24,13 +24,13 @@ from __future__ import annotations
 
 import logging
 from collections import Counter
-from typing import Any
+from typing import Any, TypedDict
 
-from sqlalchemy import and_, func, literal, select
+from sqlalchemy import and_, case, func, literal, or_, select
 
 from auto_ontology.catalog.constants import Edges, Labels
 from auto_ontology.dal import schema as s
-from auto_ontology.dal.concepts import fetch_term_concepts, semantic_fk_attribute_links
+from auto_ontology.dal.attributes import semantic_fk_is_data_backed
 
 # Private on purpose, and imported across modules on purpose: these are the one
 # definition of a table's column/sql/term counts, and the SQL shared them the
@@ -41,6 +41,7 @@ from auto_ontology.dal.datasources import _count_of, _terms_count
 from auto_ontology.dal.session import store
 from auto_ontology.dal.sql_attributes import fetch_sql_attribute_counts
 from auto_ontology.dal.sql_fragments import table_description_expr
+from auto_ontology.dal.tags import TARGET_TABLE, fetch_tags_map
 from auto_ontology.dal.terms import (
     build_term_table_maps,
     fetch_all_terms,
@@ -59,7 +60,6 @@ from auto_ontology.semantic.constants import (
     LABEL_TERM,
     REL_HAS_ATTRIBUTE,
     REL_REPRESENTS,
-    REL_SAME_CONCEPT,
     REL_SEMANTIC_FK,
     SEMANTIC_SOURCE,
 )
@@ -232,6 +232,11 @@ _TABLE_REF_COLUMNS = (
 #: field is capped rather than paged like every other field on that payload.
 _MAX_REFERENCING_COLUMNS = 50
 
+#: Cap on the semantic FKs one table's details return. A shared dimension can be
+#: referenced from very many columns; outgoing edges are listed first so a
+#: table's own references survive the cap.
+_MAX_TABLE_SEMANTIC_FKS = 100
+
 
 def _visible_table(table_filter: list[str] | None):
     """``catalog_table`` is inside the accessible set, or ``True`` when unscoped."""
@@ -267,10 +272,8 @@ def _attribute_link():
     with the type carried along, because every reader that walks a column to its
     attribute has to walk both -- a foreign-key-shaped column (a ``user_id``) is
     linked by SEMANTIC_FK rather than HAS_ATTRIBUTE -- while still being able to
-    say which one it actually took. A SEMANTIC_FK reaches the attributes of
-    its Concept key's member columns.
+    say which one it actually took.
     """
-    referencing = semantic_fk_attribute_links("exploration_fk_attribute")
     return (
         select(
             s.column__has_attribute.c.column_id,
@@ -279,8 +282,8 @@ def _attribute_link():
         )
         .union(
             select(
-                referencing.c.column_id,
-                referencing.c.attribute_id,
+                s.column__semantic_fk.c.column_id,
+                s.column__semantic_fk.c.attribute_id,
                 literal(REL_SEMANTIC_FK).label("rel_type"),
             )
         )
@@ -454,7 +457,7 @@ def fetch_table_exploration_details(
     """
     resolved = resolve_accessible_catalog_ids(zone_ids)
     if resolved is not None and table_id not in resolved["table_ids"]:
-        return {"queries": [], "terms": [], "terms_total": 0}
+        return {"queries": [], "terms": [], "terms_total": 0, "semantic_fks": []}
 
     queries = store().query_read(
         select(s.sql_query.c.id, s.sql_query.c.sql_full_query.label("sql"))
@@ -509,7 +512,96 @@ def fetch_table_exploration_details(
             if row["id"]
         ],
         "terms_total": int(total[0]["total"]) if total else 0,
+        "semantic_fks": _fetch_table_semantic_fks(
+            table_id, None if resolved is None else list(resolved["table_ids"])
+        ),
     }
+
+
+def _fetch_table_semantic_fks(
+    table_id: str, table_filter: list[str] | None
+) -> list[dict[str, Any]]:
+    """The semantic FKs leaving or reaching *table_id*, with how each was made.
+
+    An edge runs from a source column to the column owning the referenced
+    attribute. Both ends must be visible; outgoing edges come first, then by
+    name, capped at :data:`_MAX_TABLE_SEMANTIC_FKS`. The evidence fields are
+    ``None`` for an edge written before they were recorded. ``data_backed``
+    is :func:`semantic_fk_is_data_backed` of the method, the same judgement
+    join routes shown to the SQL agent are marked by.
+    """
+    fk = s.column__semantic_fk
+    source_column = s.catalog_column.alias("sfk_source_column")
+    source_table = s.catalog_table.alias("sfk_source_table")
+    source_schema = s.catalog_schema.alias("sfk_source_schema")
+    target_column = s.catalog_column.alias("sfk_target_column")
+    target_table = s.catalog_table.alias("sfk_target_table")
+    target_schema = s.catalog_schema.alias("sfk_target_schema")
+    outgoing = case((source_table.c.id == table_id, 0), else_=1).label("direction_rank")
+    statement = (
+        select(
+            source_table.c.id.label("source_table_id"),
+            source_table.c.name.label("source_table_name"),
+            source_schema.c.name.label("source_schema_name"),
+            source_column.c.id.label("source_column_id"),
+            source_column.c.name.label("source_column_name"),
+            target_table.c.id.label("target_table_id"),
+            target_table.c.name.label("target_table_name"),
+            target_schema.c.name.label("target_schema_name"),
+            target_column.c.id.label("target_column_id"),
+            target_column.c.name.label("target_column_name"),
+            fk.c.attribute_id.label("column_attribute_id"),
+            fk.c.use_in_join_paths,
+            fk.c.method,
+            fk.c.containment,
+            fk.c.vector_distance,
+            fk.c.join_verified,
+            fk.c.rationale,
+            outgoing,
+        )
+        .select_from(
+            fk.join(source_column, source_column.c.id == fk.c.column_id)
+            .join(source_table, source_table.c.id == source_column.c.table_id)
+            .join(source_schema, source_schema.c.id == source_table.c.schema_id)
+            .join(
+                s.column__has_attribute,
+                s.column__has_attribute.c.attribute_id == fk.c.attribute_id,
+            )
+            .join(
+                target_column,
+                target_column.c.id == s.column__has_attribute.c.column_id,
+            )
+            .join(target_table, target_table.c.id == target_column.c.table_id)
+            .join(target_schema, target_schema.c.id == target_table.c.schema_id)
+        )
+        .where(or_(source_table.c.id == table_id, target_table.c.id == table_id))
+        .distinct()
+        .order_by(
+            outgoing,
+            source_table.c.name,
+            source_column.c.name,
+            target_table.c.name,
+            target_column.c.name,
+            source_column.c.id,
+            target_column.c.id,
+        )
+        .limit(_MAX_TABLE_SEMANTIC_FKS)
+    )
+    if table_filter is not None:
+        statement = statement.where(
+            source_table.c.id.in_(table_filter), target_table.c.id.in_(table_filter)
+        )
+    return [
+        {
+            **{
+                key: value
+                for key, value in dict(row).items()
+                if key != "direction_rank"
+            },
+            "data_backed": semantic_fk_is_data_backed(row["method"]),
+        }
+        for row in store().query_read(statement)
+    ]
 
 
 def fetch_term_exploration_details(
@@ -586,7 +678,8 @@ def fetch_column_exploration_details(
     ``column_attribute``
         The attribute this column carries, by HAS_ATTRIBUTE *or* SEMANTIC_FK —
         ``relationship_type`` names which, since a foreign-key-shaped column is
-        linked the second way. ``None`` for the majority of columns.
+        linked the second way. ``term_id`` names its owning Term when in scope.
+        ``None`` for the majority of columns.
     ``foreign_key_column``
         The column its own physical foreign key points at, with that column's
         full catalog path so the client can graft it on as an expandable node
@@ -618,12 +711,14 @@ def fetch_column_exploration_details(
     )
 
     link = _attribute_link()
+    term_link = s.column_attribute__term
     attr_rows = store().query_read(
         select(
             s.column_attribute.c.id,
             s.column_attribute.c.name,
             s.column_attribute.c.description,
             link.c.rel_type.label("relationship_type"),
+            term_link.c.term_id,
         )
         .select_from(
             link.join(
@@ -632,11 +727,15 @@ def fetch_column_exploration_details(
                     s.column_attribute.c.id == link.c.attribute_id,
                     s.column_attribute.c.source == SEMANTIC_SOURCE,
                 ),
-            )
+            ).outerjoin(term_link, term_link.c.attribute_id == s.column_attribute.c.id)
         )
         .where(link.c.column_id == column_id, owned)
         .limit(1)
     )
+    attribute = dict(attr_rows[0]) if attr_rows else None
+    if attribute is not None and attribute["term_id"] is not None:
+        if not term_is_in_scope(attribute["term_id"], zone_ids, resolved):
+            attribute["term_id"] = None
 
     fk_rows = store().query_read(
         select(*_COLUMN_REF_COLUMNS)
@@ -690,7 +789,7 @@ def fetch_column_exploration_details(
     )
 
     return {
-        "column_attribute": dict(attr_rows[0]) if attr_rows else None,
+        "column_attribute": attribute,
         "foreign_key_column": dict(fk_rows[0]) if fk_rows else None,
         "referencing_columns": [dict(row) for row in referencing_rows if row["id"]],
         "sql_queries": [dict(row) for row in sql_rows if row["id"] and row["sql"]],
@@ -1141,11 +1240,17 @@ def fetch_exploration_related_nodes(
 # ---------------------------------------------------------------------------
 
 
+class _ExplorationGraphPayload(TypedDict):
+    nodes: list[dict[str, Any]]
+    links: list[dict[str, Any]]
+    has_more_nodes: bool
+
+
 def fetch_data_exploration_graph(
     zone_ids: list[str] | None = None,
     limit: int = MAX_EXPLORATION_GRAPH_NODES,
     database_id: str | None = None,
-) -> dict[str, list[dict[str, Any]]]:
+) -> _ExplorationGraphPayload:
     """The whole data-layer graph in one payload.
 
     Built server-side so the client renders it from one request instead of
@@ -1200,11 +1305,18 @@ def fetch_data_exploration_graph(
         )
     if database_id is None:
         limit = max(1, min(limit, MAX_EXPLORATION_GRAPH_NODES))
-        statement = statement.limit(limit)
+        # Read one extra row to distinguish a full page from a truncated graph.
+        statement = statement.limit(limit + 1)
 
     nodes = [dict(r) for r in store().query_read(statement)]
+    has_more_nodes = database_id is None and len(nodes) > limit
+    if has_more_nodes:
+        nodes = nodes[:limit]
     node_ids = {row["id"] for row in nodes}
     zones_by_table = fetch_table_zones_map(zone_ids, data_ids_by_zone=resolved)
+    # Only the tables drawn, so the client can filter by tag without reading a tag's
+    # (admin-only, unscoped) target list.
+    tags_by_table = fetch_tags_map(TARGET_TABLE, sorted(node_ids))
     edges = fetch_data_exploration_edges(zone_ids=zone_ids, data_ids_by_zone=resolved)
 
     degree: Counter[str] = Counter()
@@ -1213,10 +1325,12 @@ def fetch_data_exploration_graph(
         degree[edge["target"]] += 1
 
     return {
+        "has_more_nodes": has_more_nodes,
         "nodes": [
             {
                 **row,
                 "zones": zones_by_table.get(row["id"], []),
+                "tag_ids": [tag["id"] for tag in tags_by_table.get(row["id"], [])],
                 "relationship_count": degree[row["id"]],
             }
             for row in nodes
@@ -1248,7 +1362,7 @@ def fetch_semantic_exploration_graph(
     zone_ids: list[str] | None = None,
     limit: int = MAX_EXPLORATION_GRAPH_NODES,
     database_id: str | None = None,
-) -> dict[str, list[dict[str, Any]]]:
+) -> _ExplorationGraphPayload:
     """The whole semantic-layer graph in one payload.
 
     Built server-side so the client renders it from one request instead of
@@ -1327,15 +1441,6 @@ def fetch_semantic_exploration_graph(
                 types.update(paths_by_pair.get((term_id, table_id), ()))
                 types.update(paths_by_pair.get((other_id, table_id), ()))
 
-    concepts = fetch_term_concepts(visible)
-    for term_id in visible:
-        concept = concepts.get(term_id)
-        for other_id in concept["term_ids"] if concept else ():
-            if other_id != term_id and other_id in visible:
-                key = tuple(sorted((term_id, other_id)))
-                link_keys.add(key)
-                link_types.setdefault(key, set()).add(REL_SAME_CONCEPT)
-
     nodes = sorted(
         (
             {
@@ -1347,17 +1452,19 @@ def fetch_semantic_exploration_graph(
                 "relationship_count": degree.get(term["id"], 0),
                 "column_attributes_count": column_counts.get(term["id"], 0),
                 "sql_attributes_count": sql_counts.get(term["id"], 0),
-                "concept": concepts.get(term["id"]),
             }
             for term in terms
         ),
         key=lambda node: node["name"],
     )
+    has_more_nodes = False
     if database_id is None:
         limit = max(1, min(limit, MAX_EXPLORATION_GRAPH_NODES))
+        has_more_nodes = len(nodes) > limit
         nodes = nodes[:limit]
     kept = {node["id"] for node in nodes}
     return {
+        "has_more_nodes": has_more_nodes,
         "nodes": nodes,
         "links": [
             {

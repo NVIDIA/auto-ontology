@@ -215,3 +215,73 @@ def test_unknown_names_are_ignored(catalogs):
     )
 
     assert _row(s.catalog_table, target.orders)["description"] is None
+
+
+def test_a_description_of_more_than_one_word_is_certified(catalogs):
+    target, _ = catalogs
+    apply_metadata_batch(
+        target.name,
+        [
+            {"table_name": "orders", "description": "customer orders"},
+            {"table_name": "items", "description": "items"},
+        ],
+        [
+            {"table_name": "orders", "column_name": "total", "description": "a  b"},
+            {"table_name": "orders", "column_name": "id", "description": " id "},
+        ],
+        certify=True,
+    )
+
+    assert _row(s.catalog_table, target.orders)["description_certified"] is True
+    assert _row(s.catalog_table, target.items)["description_certified"] is False
+    assert _row(s.catalog_column, target.orders_total)["description_certified"] is True
+    assert _row(s.catalog_column, target.orders_id)["description_certified"] is False
+
+
+def test_a_batch_with_nothing_to_say_keeps_the_certification(catalogs):
+    target, _ = catalogs
+    apply_metadata_batch(
+        target.name,
+        [{"table_name": "orders", "description": "customer orders"}],
+        [
+            {
+                "table_name": "orders",
+                "column_name": "total",
+                "description": "order total",
+            }
+        ],
+        certify=True,
+    )
+
+    apply_metadata_batch(
+        target.name,
+        [{"table_name": "orders"}],
+        [{"table_name": "orders", "column_name": "total"}],
+        certify=True,
+    )
+
+    assert _row(s.catalog_table, target.orders)["description_certified"] is True
+    assert _row(s.catalog_column, target.orders_total)["description_certified"] is True
+
+
+def test_without_certify_a_batch_leaves_every_flag_alone(catalogs):
+    """Only a caller that vouches for its text certifies it."""
+    target, _ = catalogs
+    store().query_write(
+        s.catalog_column.update()
+        .where(s.catalog_column.c.id == target.orders_id)
+        .values(description="Curated id", description_certified=True)
+    )
+
+    apply_metadata_batch(
+        target.name,
+        [{"table_name": "orders", "description": "customer orders"}],
+        [
+            {"table_name": "orders", "column_name": "total", "description": "a b"},
+            {"table_name": "orders", "column_name": "id", "description": "id"},
+        ],
+    )
+
+    assert _row(s.catalog_table, target.orders)["description_certified"] is False
+    assert _row(s.catalog_column, target.orders_total)["description_certified"] is False
+    assert _row(s.catalog_column, target.orders_id)["description_certified"] is True

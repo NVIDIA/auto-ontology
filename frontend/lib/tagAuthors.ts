@@ -19,6 +19,7 @@
  */
 
 import { getPrisma } from '@/lib/prisma';
+import { userPhotoUrl } from '@/lib/userPhoto';
 import { userCan } from '@/auth/permissions';
 import { PROXY_CACHE_CONTROL } from '@/auth/proxy-backend';
 import type { ResolvedUser } from '@/auth/resolve-user';
@@ -41,8 +42,14 @@ export const authorsRequested = (req: Request, user: ResolvedUser): boolean =>
 	new URL(req.url).searchParams.get(AUTHORS_PARAM) === AUTHORS_PARAM_ON &&
 	userCan(user, { tag: ['manage'] });
 
-/** Only what a row needs: a name to print, and an email to fall back to. */
-const authorSelect = { id: true, name: true, email: true } as const;
+/** Only what a row needs: a name to print, an email to fall back to, and the photo to draw. */
+const authorSelect = {
+	id: true,
+	name: true,
+	email: true,
+	image: true,
+	updatedAt: true,
+} as const;
 
 type Row = Record<string, unknown>;
 
@@ -92,7 +99,8 @@ const respond = (body: string, upstream: Response): Response =>
 
 /**
  * The backend's answer with `created_by_user` / `modified_by_user` — and, on a
- * page of tagged objects, `tagged_by_user` — added beside the ids it stored.
+ * page of tagged objects, `tagged_by_user`; on a conversation upload,
+ * `uploaded_by_user` — added beside the ids it stored.
  *
  * Every branch that cannot add them answers with the body unchanged rather than
  * failing: an error response, a body that is not the expected envelope, or a
@@ -114,7 +122,7 @@ export const withTagAuthors = async (upstream: Response): Promise<Response> => {
 	// Mutated in place below, so the envelope keeps whatever else it carries —
 	// a list's `count`, a page's `total`.
 	const rows = rowsIn(payload as Row);
-	// One lookup for all three columns, since a tag curated and a label applied
+	// One lookup for every author column, since a tag curated and a label applied
 	// are commonly the same person and the union is what makes that one row read.
 	const ids = [
 		...new Set(
@@ -123,6 +131,7 @@ export const withTagAuthors = async (upstream: Response): Promise<Response> => {
 					lookupId(row.created_by),
 					lookupId(row.modified_by),
 					lookupId(row.tagged_by),
+					lookupId(row.uploaded_by),
 				])
 				.filter((id): id is string => id !== null),
 		),
@@ -135,7 +144,12 @@ export const withTagAuthors = async (upstream: Response): Promise<Response> => {
 			where: { id: { in: ids } },
 			select: authorSelect,
 		});
-		authors = new Map(users.map((user) => [user.id, user]));
+		authors = new Map(
+			users.map((user) => [
+				user.id,
+				{ id: user.id, name: user.name, email: user.email, image: userPhotoUrl(user) },
+			]),
+		);
 	} catch {
 		return respond(body, upstream);
 	}
@@ -154,6 +168,10 @@ export const withTagAuthors = async (upstream: Response): Promise<Response> => {
 		if ('tagged_by' in row) {
 			const taggedBy = lookupId(row.tagged_by);
 			row.tagged_by_user = taggedBy === null ? null : (authors.get(taggedBy) ?? null);
+		}
+		if ('uploaded_by' in row) {
+			const uploadedBy = lookupId(row.uploaded_by);
+			row.uploaded_by_user = uploadedBy === null ? null : (authors.get(uploadedBy) ?? null);
 		}
 	}
 

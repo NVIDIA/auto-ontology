@@ -64,13 +64,26 @@ def _get_candidates_information(
 
     ids_and_labels = [{"label": x["label"], "id": x["id"]} for x in results]
     props_by_id = expand_info(ids_and_labels)
+    enriched: list[dict] = []
     for c in results:
         cid = c.get("id")
-        if cid is None:
+        extra = (props_by_id.get(cid) or props_by_id.get(str(cid))) if cid else None
+        is_definition = c.get("label") == LABEL_SQL_ATTRIBUTE
+        # A vector can outlive its definition or be quarantined by catalog
+        # reconciliation. Its raw text includes SQL, so never fall back to it.
+        if is_definition and not extra:
             continue
-        extra = props_by_id.get(cid) or props_by_id.get(str(cid))
         if isinstance(extra, dict):
             c.update(extra)
+            if is_definition:
+                # Editing writes the catalog before the replacement vector.
+                # Use the live statement even if a re-embed was interrupted.
+                text = f"sql_attribute: {c['name']}"
+                if c.get("description"):
+                    text += f", description: {c['description']}"
+                if c.get("term_name"):
+                    text += f", term: {c['term_name']}"
+                c["text"] = f"{text}, sql: {c['sql']}"
             rel_tabs = c.get("relevant_tables")
             if isinstance(rel_tabs, list):
                 c["relevant_tables"] = [
@@ -78,13 +91,14 @@ def _get_candidates_information(
                     for t in rel_tabs
                     if isinstance(t, dict)
                 ]
+        enriched.append(c)
 
-    results.sort(
+    enriched.sort(
         key=lambda item: float(
             item.get("score") if item.get("score") is not None else float("inf")
         )
     )
-    return results
+    return enriched
 
 
 def _dedupe_best_score_sort_cap(combined: list[dict]) -> list[dict]:

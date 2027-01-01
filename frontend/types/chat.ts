@@ -9,6 +9,8 @@ export type ChatMessage = {
 	sql?: string;
 	sqlResponse?: string;
 	thoughts?: string;
+	/** The run ended in an error (set for this session's failed answers; not persisted). */
+	failed?: boolean;
 	timestamp: number;
 };
 
@@ -65,6 +67,8 @@ export type ResultEvent = {
 		sql_response_from_db?: SqlResult;
 		thoughts?: string;
 	};
+	/** Catalog database the run was scoped to, or null when it had none. */
+	target_db?: string | null;
 };
 
 export type ErrorEvent = {
@@ -99,4 +103,15 @@ export type Conversation = {
 	title: string;
 	messages: ChatMessage[];
 	createdAt: number;
+};
+
+export type StarterQuestion = {
+	/** The visual the question is shaped to produce. */
+	kind: 'trend' | 'ranking' | 'comparison' | 'kpi';
+	text: string;
+};
+
+export type StarterQuestionsProps = {
+	/** Asks the question; resolves false when it was refused. */
+	onAsk: (text: string) => Promise<boolean>;
 };

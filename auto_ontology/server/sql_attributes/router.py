@@ -9,6 +9,7 @@ from __future__ import annotations
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
+from auto_ontology.dal import supplements as supplements_dal
 from auto_ontology.dal import terms as terms_dal
 from auto_ontology.dal.owners import CATALOG_EDIT, edit_subject
 from auto_ontology.server.identity import resolve_internal_user
@@ -72,14 +73,19 @@ def list_sql_attributes() -> dict:
 
 @router.get("/sql-attributes/{attr_id}", response_model=SqlAttributeResponse)
 def get_sql_attribute(attr_id: str) -> dict:
-    """One SqlAttribute by id, including its resolved zones."""
+    """One SqlAttribute by id, including its resolved zones and the Supplement it came from."""
     row = dal.get_full_sql_attribute_by_id(attr_id, zone_ids=None)
     if row is None:
         raise HTTPException(
             status_code=404,
             detail=f"SqlAttribute {attr_id!r} not found",
         )
-    return {"data": row}
+    return {
+        "data": {
+            **row,
+            "supplement": supplements_dal.fetch_supplement_of_sql_attribute(attr_id),
+        }
+    }
 
 
 @router.get(
@@ -233,7 +239,7 @@ def patch_sql_attribute(
         )
     except dal.SqlAttributeNameConflict as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
-    except ValueError as exc:
+    except (ValueError, dal.SqlAttributeSqlError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     if row is None:

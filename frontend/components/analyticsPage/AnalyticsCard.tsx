@@ -1,0 +1,58 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES.
+// All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+import { Icon, IconName } from '@/common/icons';
+import { UserAvatar } from '@/common/UserAvatar';
+import { SqlCodeCard } from '@/common/SqlCodeCard';
+import { initials } from '@/lib/initials';
+import type { ConversationAnalytics } from '@/types/analytics';
+
+/**
+ * One recorded question as a card, laid out like the glossary's term card: the
+ * question as the title row with who asked it, the reasoning as its description,
+ * then the SQL that answered it in the same "SQL Code" card the Analyses page uses.
+ */
+export const AnalyticsCard = ({ row }: { row: ConversationAnalytics }) => {
+	const person = row.user.name || row.user.email;
+	return (
+		<li className="rounded-lg border border-divider bg-surface-default p-5">
+			<div className="flex flex-wrap items-center justify-between gap-x-5 gap-y-2">
+				<div className="flex min-w-0 items-center gap-1">
+					<Icon name={IconName.ChartLine} className="h-6 w-6 shrink-0 text-body" />
+					<h2
+						className="min-w-0 truncate text-xl leading-7 font-semibold text-body"
+						title={row.question ?? ''}
+					>
+						{row.question || '—'}
+					</h2>
+				</div>
+				<div className="flex shrink-0 items-center gap-3 text-sm text-body">
+					{row.source != null && row.source !== '' && (
+						<span className="uppercase">{row.source}</span>
+					)}
+					<span className="flex items-center gap-1">
+						<UserAvatar size="md" image={row.user.image}>
+							{initials(person)}
+						</UserAvatar>
+						{person}
+					</span>
+				</div>
+			</div>
+
+			<div className="py-1">
+				{row.response != null && row.response.trim() !== '' ? (
+					<p className="line-clamp-3 text-sm whitespace-pre-wrap wrap-anywhere text-body">
+						{row.response}
+					</p>
+				) : (
+					<p className="text-sm text-secondary italic">No Reasoning Recorded</p>
+				)}
+			</div>
+
+			{row.sql != null && row.sql.trim() !== '' && (
+				<SqlCodeCard code={row.sql} className="mt-3" />
+			)}
+		</li>
+	);
+};

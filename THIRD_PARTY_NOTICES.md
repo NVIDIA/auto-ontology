@@ -24,8 +24,12 @@ build artifact — see `pyproject.toml`, `frontend/package.json`, and the
 | --- | --- | --- | --- |
 | Alembic | >=1.19.1 | MIT | https://github.com/sqlalchemy/alembic |
 | apache-ossie-nvidia-auto-ontology | git (`nvidia`) | Apache-2.0 | https://github.com/apache/ossie-converters |
+| azure-identity (optional `fabric` extra) | >=1.27.0 | MIT | https://github.com/Azure/azure-sdk-for-python |
+| boto3 | >=1.35.0 | Apache-2.0 | https://github.com/boto/boto3 |
 | cryptography | >=50.0.1 | Apache-2.0 OR BSD-3-Clause | https://github.com/pyca/cryptography |
 | databricks-sql-connector (`databricks-sql-connector[pyarrow]`) | >=4.4.0 | Apache-2.0 | https://github.com/databricks/databricks-sql-python |
+| docling-core (installed by `docling-slim`) | >=2.109.0 | MIT | https://github.com/docling-project/docling-core |
+| docling-slim (`docling-slim[convert-core,format-html,format-office]`) | >=2.159.2 | MIT | https://github.com/docling-project/docling |
 | DuckDB | >=1.5.5 | MIT | https://github.com/duckdb/duckdb-python |
 | FastAPI | >=0.141.1 | MIT | https://github.com/fastapi/fastapi |
 | HTTPX | >=0.28.1 | BSD-3-Clause | https://github.com/encode/httpx |
@@ -39,7 +43,10 @@ build artifact — see `pyproject.toml`, `frontend/package.json`, and the
 | mysql-connector-python | >=26.7.0 | GPL-2.0 with Universal FOSS Exception — see note below | https://github.com/mysql/mysql-connector-python |
 | NumPy | >=2.5.2 | BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0 | https://github.com/numpy/numpy |
 | openai | ==2.44.0 | Apache-2.0 | https://github.com/openai/openai-python |
+| oracledb (python-oracledb) | >=26.1.0 | Apache-2.0 OR UPL-1.0 | https://github.com/oracle/python-oracledb |
 | pandas | >=2.3.3,<3 | BSD-3-Clause | https://github.com/pandas-dev/pandas |
+| Pillow | >=13.0.0 | MIT-CMU — see note below | https://github.com/python-pillow/Pillow |
+| presto-python-client | >=0.8.4,<0.9 | Apache-2.0 | https://github.com/prestodb/presto-python-client |
 | psycopg (`psycopg[binary]`) | >=3.3.4 | LGPL-3.0-only — see note below | https://github.com/psycopg/psycopg |
 | psycopg-pool | >=3.3.1 | LGPL-3.0-only | https://github.com/psycopg/psycopg |
 | pure-sasl | >=0.6.2 | MIT | https://github.com/thobbs/pure-sasl |
@@ -47,14 +54,18 @@ build artifact — see `pyproject.toml`, `frontend/package.json`, and the
 | pyheavydb | >=8.0.1.post1 | Apache-2.0 | https://github.com/heavyai/pyheavydb |
 | PyHive (`pyhive[hive-pure-sasl]`) | >=0.7.0 | Apache-2.0 | https://github.com/dropbox/PyHive |
 | pyjks | >=20.0.0 | MIT | https://github.com/kurtbrose/pyjks |
+| pyodbc (optional `fabric` extra) | >=5.3.0 | MIT | https://github.com/mkleehammer/pyodbc |
+| pypdfium2 | >=5.16.0 | BSD-3-Clause OR Apache-2.0 — see note below | https://github.com/pypdfium2-team/pypdfium2 |
+| python-docx (installed by `docling-slim`) | >=1.2.0 | MIT | https://github.com/python-openxml/python-docx |
 | python-dotenv | >=1.2.3 | BSD-3-Clause | https://github.com/theskumar/python-dotenv |
 | python-multipart | >=0.0.32 | Apache-2.0 | https://github.com/Kludex/python-multipart |
+| python-pptx (installed by `docling-slim`) | >=1.0.2 | MIT | https://github.com/scanny/python-pptx |
 | PyYAML | >=6.0.3 | MIT | https://github.com/yaml/pyyaml |
 | regex | >=2026.7.19 | Apache-2.0 AND CNRI-Python | https://github.com/mrabarnett/mrab-regex |
 | Requests | >=2.34.2 | Apache-2.0 | https://github.com/psf/requests |
 | snowflake-connector-python | >=4.7.2 | Apache-2.0 | https://github.com/snowflakedb/snowflake-connector-python |
 | SQLAlchemy | >=2.0.52 | MIT | https://github.com/sqlalchemy/sqlalchemy |
-| SQLGlot | >=30.17.0 | MIT | https://github.com/tobymao/sqlglot |
+| SQLGlot (`sqlglot[c]`) | >=30.17.0 | MIT | https://github.com/tobymao/sqlglot |
 | Thrift | >=0.24.0 | Apache-2.0 | https://github.com/apache/thrift |
 | thrift-sasl | >=0.4.3 | Apache-2.0 | https://github.com/cloudera/thrift_sasl |
 | tqdm | >=4.70.0 | MPL-2.0 AND MIT | https://github.com/tqdm/tqdm |
@@ -73,6 +84,18 @@ The `pyarrow` extra of `databricks-sql-connector` installs Apache Arrow's
 `pyarrow` (Apache-2.0), whose wheel bundles the Arrow C++ libraries and
 their own notices.
 
+The `c` extra of `sqlglot` installs `sqlglotc` (MIT, same project), prebuilt
+mypyc-compiled extension modules for SQLGlot's tokenizer, parser and
+generator. The wheels embed mypyc's runtime library, part of mypy (MIT).
+
+The `pypdfium2` wheel bundles a prebuilt PDFium (BSD-3-Clause) and the
+libraries built into it, among them FreeType, HarfBuzz, ICU, libjpeg-turbo,
+OpenJPEG, libpng, libtiff, Little CMS and zlib. Their license texts ship in the
+wheel under `BUILD_LICENSES/`.
+
+The `Pillow` wheel likewise bundles the image libraries it is built with; their
+license texts are in the wheel's `LICENSE`.
+
 `mysql-connector-python` is licensed under GPL-2.0 with Oracle's Universal
 FOSS Exception, which lets it be combined with software under OSI-approved
 licenses such as Apache-2.0. It is used unmodified.
@@ -82,6 +105,16 @@ licenses such as Apache-2.0. It is used unmodified.
 `kumo-relational-engine` 1.0.0, all Apache-2.0. `kumo-relational-engine`
 bundles Mermaid (MIT); its license text ships in the wheel as
 `kumo_relational_engine/rfm/assets/MERMAID_LICENSE`.
+
+The optional `fabric` extra (`uv sync --extra fabric`, or the backend image
+built with `--build-arg WITH_FABRIC=true`) installs `pyodbc` and
+`azure-identity`; the latter pulls in `azure-core`, `msal` and
+`msal-extensions`, all MIT. The extra is not installed by default.
+
+The optional `odbc` extra (`uv sync --extra odbc`, or the backend image built
+with `--build-arg WITH_ODBC=true`) installs `pyodbc`, MIT. The image then also
+installs Ubuntu's `unixodbc` package (unixODBC; its libraries are LGPL-2.1),
+used unmodified. Neither is installed by default.
 
 ### Backend development dependencies (not redistributed)
 
@@ -141,7 +174,7 @@ accompanies each upstream project at the URLs above.
 | dotenv | ^17.4.2 | BSD-2-Clause | https://github.com/motdotla/dotenv |
 | graphology | ^0.26.0 | MIT | https://github.com/graphology/graphology |
 | jose | ^6.1.0 | MIT | https://github.com/panva/jose |
-| Next.js (next) | 16.3.8 | MIT | https://github.com/vercel/next.js |
+| Next.js (next) | 16.4.6 | MIT | https://github.com/vercel/next.js |
 | node-postgres (pg) | ^8.20.0 | MIT | https://github.com/brianc/node-postgres |
 | React (react) | 19.2.4 | MIT | https://github.com/facebook/react |
 | React DOM (react-dom) | 19.2.4 | MIT | https://github.com/facebook/react |
@@ -197,6 +230,7 @@ accompanies each upstream project at the URLs above.
 - **GNU General Public License v2.0 (GPL-2.0)** —
   https://www.gnu.org/licenses/old-licenses/gpl-2.0.html; **Universal FOSS
   Exception, Version 1.0** — https://oss.oracle.com/licenses/universal-foss-exception/
+- **MIT-CMU License** — https://spdx.org/licenses/MIT-CMU.html
 - **CNRI Python License (CNRI-Python)** — https://opensource.org/license/cnri-python/
 - **ISC License** — https://opensource.org/license/isc-license-txt/
 - **PostgreSQL License** — https://opensource.org/license/postgresql/

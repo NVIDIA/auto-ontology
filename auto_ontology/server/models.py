@@ -27,28 +27,36 @@ from __future__ import annotations
 
 from datetime import datetime
 from enum import StrEnum
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
 __all__ = [
+    "SlackAvailableChannel",
+    "SlackChannelSync",
+    "SlackConnection",
+    "SlackConnectionCreated",
+    "SlackConnectionTest",
     "ApiModel",
     "ColumnAttribute",
     "ColumnRef",
     "ColumnSummary",
-    "ConceptRef",
+    "ConversationDetails",
     "CustomAnalysis",
     "DataExplorationGraph",
     "DataGraphNode",
     "DatabaseSummary",
-    "EntityCoverageCandidate",
-    "EntityCoverageResult",
+    "DeletedFile",
+    "DocumentChunk",
+    "DocumentDetails",
+    "DocumentSearchHit",
     "ExplorationEdge",
     "ExplorationRelatedNode",
     "ExplorationRelatedNodes",
     "ForeignKeyRef",
     "GlobalSearchBreadcrumb",
     "GlobalSearchItem",
+    "GlobalSearchTag",
     "GraphLink",
     "IdRef",
     "NodeUpdateResult",
@@ -66,6 +74,7 @@ __all__ = [
     "TableColumns",
     "TableExplorationDetails",
     "TableExplorationTerm",
+    "TableSemanticFk",
     "TableSqlQuery",
     "TableSummary",
     "Tag",
@@ -80,6 +89,8 @@ __all__ = [
     "TermListItem",
     "TermSummary",
     "TermTable",
+    "UploadConflict",
+    "UploadedFile",
     "Group",
     "GroupRole",
     "GroupUser",
@@ -153,6 +164,13 @@ class GlobalSearchBreadcrumb(ApiModel):
     id: str | None = None
 
 
+class GlobalSearchTag(ApiModel):
+    """A tag on a hit, for the chips on its card."""
+
+    id: str
+    name: str
+
+
 class GlobalSearchItem(ApiModel):
     """One global-search hit: identity plus optional certified/parent path.
 
@@ -166,9 +184,21 @@ class GlobalSearchItem(ApiModel):
     table_type: str | None = None
     description: str | None = None
     certified: bool | str | None = None
+    certification_status: Literal["certified", "partial", "pending", "error"] | None = (
+        Field(
+            default=None,
+            description=(
+                "Effective certification, using the same states as the search filter. "
+                "Only terms can be partial; only an incompatible attribute review is an error."
+            ),
+        )
+    )
     parent_id: str | None = None
     breadcrumbs: list[GlobalSearchBreadcrumb] = Field(default_factory=list)
     synonyms: list[str] = Field(default_factory=list)
+    modified: str | None = None
+    owner_id: str | None = None
+    tags: list[GlobalSearchTag] = Field(default_factory=list)
 
 
 # ---------------------------------------------------------------------------
@@ -211,6 +241,8 @@ class Zone(ApiModel):
     color: str | None = None
     label: str | None = None
     enabled: bool | None = None
+    owner_id: str | None = None
+    members: list[str] = []
     items: list[ZoneItem | str] | None = None
 
 
@@ -293,6 +325,11 @@ class SchemaSummary(ApiModel):
     description: str | None = None
     tables_count: int | None = None
     owner_id: str | None = None
+    # When the schema was added to the catalog; None for schemas that predate it.
+    created: datetime | None = None
+    # A schema's page is built from the database's list, as a table's is from
+    # the schema's, so its chips travel with the row.
+    tags: list[TagChip] = Field(default_factory=list)
 
 
 class DatabaseSummary(ApiModel):
@@ -303,6 +340,11 @@ class DatabaseSummary(ApiModel):
     description: str | None = None
     num_of_schemas: int | None = None
     owner_id: str | None = None
+    # The connector type (e.g. "snowflake"), when one was recorded.
+    dialect: str | None = None
+    created: datetime | None = None
+    # When the catalog was last pulled from the source; None if never.
+    pulled: datetime | None = None
     schemas: list[SchemaSummary] = Field(default_factory=list)
 
 
@@ -391,16 +433,16 @@ class Tag(ApiModel):
 
 
 class TagTargetType(StrEnum):
-    """Which of the five things a tag points at.
+    """Which of the six things a tag points at.
 
     Used on both sides of tagging: it is the ``type`` of a :class:`TagItem` a
     tag's page reads, and the ``type`` the attach and detach routes validate
     against — which is what makes an unknown kind a 422 from FastAPI's own
-    validation, listing the five it does accept.
+    validation, listing the six it does accept.
 
-    The five strings are also the keys ``auto_ontology.dal.tags`` resolves to a
+    The six strings are also the keys ``auto_ontology.dal.tags`` resolves to a
     ``tag_target`` column, and they are spelled out here rather than imported
-    from it: this module is the shape of the API, and pulling a five-string
+    from it: this module is the shape of the API, and pulling a six-string
     vocabulary out of the DAL made every importer of it load SQLAlchemy and the
     whole table metadata too. ``auto_ontology/server/tests/test_tag_target_type.py`` is
     what keeps the two spellings identical, since a kind the DAL has no column
@@ -408,6 +450,7 @@ class TagTargetType(StrEnum):
     """
 
     TERM = "term"
+    SCHEMA = "schema"
     TABLE = "table"
     COLUMN = "column"
     COLUMN_ATTRIBUTE = "column_attribute"
@@ -426,9 +469,9 @@ class TagItemRule(ApiModel):
 
 
 class TagItem(ApiModel):
-    """One object carrying a tag, whichever of the five kinds it is.
+    """One object carrying a tag, whichever of the six kinds it is.
 
-    ``type`` is what tells them apart, as :class:`TagTargetType` spells the five.
+    ``type`` is what tells them apart, as :class:`TagTargetType` spells the six.
 
     ``path`` says where the object sits — ``database.schema`` for a Table,
     ``database.schema.table`` for a Column, and the owning Term for either kind
@@ -533,6 +576,131 @@ class Rule(ApiModel):
 
 
 # ---------------------------------------------------------------------------
+# Conversation uploads
+# ---------------------------------------------------------------------------
+
+
+class ConversationDetails(ApiModel):
+    """What only an uploaded transcript has.
+
+    ``origin`` is ``upload`` for a file, or ``app`` for a chat from the app
+    remembered by the ingestion service.
+    """
+
+    conversation_id: str
+    turns: int
+    graph_built_at: datetime | None = None
+    origin: str
+
+
+class DocumentDetails(ApiModel):
+    """What only an uploaded document has.
+
+    ``document_key`` is the same for every version of a document. A row with
+    ``replaces_id`` is an update still on its way to replacing that version, or
+    one that failed to. The counts are null until the step that sets them.
+    ``has_update`` is whether such a row is there for this one; deleting this
+    one deletes both. ``pictures_skipped`` counts the pictures in an Office file that were not
+    read, so their text is not searchable.
+    """
+
+    document_key: str
+    replaces_id: str | None = None
+    has_update: bool = False
+    page_count: int | None = None
+    chunk_count: int | None = None
+    chunks_reused: int | None = None
+    picture_count: int | None = None
+    pictures_read: int | None = None
+    pictures_skipped: int | None = None
+    parser: str | None = None
+    parser_version: str | None = None
+    embedding_model: str | None = None
+
+
+class UploadedFile(ApiModel):
+    """A file uploaded through the app, and how far it has got.
+
+    ``kind`` says which of ``conversation`` and ``document`` is set. A chat
+    transcript is a conversation: private to its uploader, and one of
+    ``ingesting``, ``ingested``, ``building``, ``ready``, ``failed`` or
+    ``deleting``; ``ingested`` already means turn search answers from it. Any
+    other file is a document, shared with everyone: ``queued``, ``parsing``,
+    ``embedding``, ``ready``, ``failed`` or ``deleting``.
+
+    ``name`` is what a second upload has to match to replace this one: a transcript's
+    conversation id, or a document's file name. ``error`` says why a file
+    stopped. ``uploaded_by`` is the uploader's user id from the gateway header.
+    """
+
+    id: str
+    kind: Literal["conversation", "document"]
+    name: str
+    file_name: str
+    file_type: str
+    size_bytes: int
+    status: str
+    error: str | None = None
+    uploaded_by: str | None = None
+    uploaded_at: datetime
+    conversation: ConversationDetails | None = None
+    document: DocumentDetails | None = None
+
+
+class DeletedFile(ApiModel):
+    """The uploaded file that was deleted."""
+
+    id: str
+    kind: Literal["conversation", "document"]
+
+
+class UploadConflict(ApiModel):
+    """Why an upload was refused with 409.
+
+    ``code`` is for a caller deciding what to offer: only ``exists`` is one that
+    uploading again with ``replace=true`` gets past. ``in_progress`` passes once
+    the processing or delete under way ends. The rest are about transcripts:
+    ``lost`` means the upload was replaced, deleted or reset while it ingested.
+    ``owned`` means the requested ``conversation_id`` is another user's
+    transcript, which no one else may replace; another id gets past it.
+    ``ambiguous`` means the uploader has several copies of this file, from
+    before 1.6; deleting the ones not wanted gets past it.
+    """
+
+    detail: str
+    code: Literal["exists", "in_progress", "lost", "owned", "ambiguous"]
+
+
+class DocumentChunk(ApiModel):
+    """One searchable passage of a document, and where in the file it is.
+
+    ``locator`` has what the format offers: ``page``, ``slide``,
+    ``section_path`` or ``json_path``.
+    """
+
+    id: str
+    ordinal: int
+    kind: str
+    content: str
+    locator: dict[str, Any]
+
+
+class DocumentSearchHit(ApiModel):
+    """A passage that matched a search, with what a citation of it needs."""
+
+    document_id: str
+    document_key: str
+    name: str
+    file_name: str
+    ordinal: int
+    label: str
+    locator: dict[str, Any]
+    content: str
+    content_hash: str
+    score: float
+
+
+# ---------------------------------------------------------------------------
 # Terms and attributes
 # ---------------------------------------------------------------------------
 
@@ -565,17 +733,85 @@ class TermTable(ApiModel):
     db_id: str | None = None
 
 
+class SupplementNote(ApiModel):
+    """A note the digest of a Supplement put on a table or a column.
+
+    ``supplement_name`` is null once the Supplement is deleted and before the
+    next compile removes its notes. ``table_name`` is set on a Term's notes,
+    which are on its tables, and ``column_name`` on a table's notes that are
+    on one of its columns. ``id`` is what removing the note names.
+    """
+
+    id: str
+    supplement_id: str
+    supplement_name: str | None = None
+    table_name: str | None = None
+    column_name: str | None = None
+    text: str
+
+
+class SupplementRef(ApiModel):
+    """The Supplement a SqlAttribute was drafted from; ``name`` is null once it is deleted."""
+
+    id: str
+    name: str | None = None
+
+
+class EnrichedNode(ApiModel):
+    """A Term, ColumnAttribute or SqlAttribute a Supplement's digest enriched.
+
+    ``term_id`` is the Term whose page shows an attribute.
+    """
+
+    id: str
+    name: str | None = None
+    term_id: str | None = None
+
+
+class EnrichedTable(ApiModel):
+    """A table a Supplement noted, with the catalog ids its page is found by."""
+
+    id: str
+    name: str | None = None
+    schema_id: str | None = None
+    database_id: str | None = None
+
+
+class EnrichedColumn(EnrichedTable):
+    """A column a Supplement noted, with its table."""
+
+    table_id: str | None = None
+    table_name: str | None = None
+
+
+class SupplementEnrichment(ApiModel):
+    """The pages a Supplement's digest enriched, each list ordered by name.
+
+    ``terms`` show its notes on their tables, ``column_attributes`` its notes
+    on their columns; ``sql_attributes`` are those it wrote.
+    """
+
+    supplement_id: str
+    terms: list[EnrichedNode] = Field(default_factory=list)
+    column_attributes: list[EnrichedNode] = Field(default_factory=list)
+    sql_attributes: list[EnrichedNode] = Field(default_factory=list)
+    tables: list[EnrichedTable] = Field(default_factory=list)
+    columns: list[EnrichedColumn] = Field(default_factory=list)
+
+
 class TermDetail(Term):
     """One Term with the tables that represent it and its related terms.
 
     ``tags`` is resolved here and on the paged list. The list reads them once
-    for the page, which is what its cards draw.
+    for the page, which is what its cards draw. ``supplement_notes`` are the
+    notes on its tables.
     """
 
     table_count: int | None = None
     tables: list[TermTable] = Field(default_factory=list)
     related_terms: list[TermSummary] = Field(default_factory=list)
     tags: list[TagChip] = Field(default_factory=list)
+    supplement_notes: list[SupplementNote] = Field(default_factory=list)
     # Null until a person saves an edit. ``modified_by`` null with a timestamp
     # is an edit that carried no identity, shown as Auto Generated.
     created: datetime | None = None
@@ -617,7 +853,8 @@ class ColumnAttribute(ApiModel):
     """A ColumnAttribute of a Term.
 
     ``primary_column`` is the HAS_ATTRIBUTE owner and ``referenced_columns``
-    the SEMANTIC_FK sources; both are absent from the patch response, which
+    the SEMANTIC_FK sources; ``supplement_notes`` are the notes on the
+    primary column. All three are absent from the patch response, which
     echoes only the fields it wrote.
     """
 
@@ -630,10 +867,14 @@ class ColumnAttribute(ApiModel):
     table_id: str | None = None
     sample_values: list[str] | None = None
     certified: bool | None = None
+    review_status: Literal["pending", "untracked", "current", "incompatible"] | None = (
+        None
+    )
     zones: list[ZoneChip] | None = None
     tags: list[TagChip] | None = None
     primary_column: ColumnRef | None = None
     referenced_columns: list[ColumnRef] | None = None
+    supplement_notes: list[SupplementNote] | None = None
     created: datetime | None = None
     modified: datetime | None = None
     created_by: str | None = None
@@ -643,8 +884,10 @@ class ColumnAttribute(ApiModel):
 class SqlAttribute(ApiModel):
     """A SqlAttribute with its owning Term and the SQL text behind it.
 
-    ``zones`` is resolved only by the single-attribute read; ``sql_id`` and
-    ``database_name`` only by the create/update writes.
+    ``zones`` and ``supplement`` are resolved only by the single-attribute
+    read; ``sql_id`` and ``database_name`` only by the create/update writes.
+    ``supplement`` is the Supplement whose digest wrote the attribute, until a
+    person certifies or edits it.
     """
 
     id: str
@@ -656,12 +899,16 @@ class SqlAttribute(ApiModel):
     sql: str | None = None
     sql_id: str | None = None
     certified: bool | None = None
+    review_status: Literal["pending", "untracked", "current", "incompatible"] | None = (
+        None
+    )
     term_id: str | None = None
     term_name: str | None = None
     database_name: str | None = None
     owner_id: str | None = None
     zones: list[ZoneChip] | None = None
     tags: list[TagChip] | None = None
+    supplement: SupplementRef | None = None
     created: datetime | None = None
     modified: datetime | None = None
     created_by: str | None = None
@@ -687,6 +934,11 @@ class CustomAnalysis(ApiModel):
     name: str | None = None
     description: str | None = None
     sql: str | None = None
+    owner_id: str | None = None
+    created: datetime | None = None
+    modified: datetime | None = None
+    created_by: str | None = None
+    modified_by: str | None = None
 
 
 class SqlValidationResult(ApiModel):
@@ -703,6 +955,11 @@ class PqlAnalysis(ApiModel):
     name: str | None = None
     description: str | None = None
     pql: str | None = None
+    owner_id: str | None = None
+    created: datetime | None = None
+    modified: datetime | None = None
+    created_by: str | None = None
+    modified_by: str | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -761,14 +1018,16 @@ class DataGraphNode(ApiModel):
     sql_count: int | None = None
     terms_count: int | None = None
     zones: list[ZoneChip] = Field(default_factory=list)
+    tag_ids: list[str] = Field(default_factory=list)
     relationship_count: int | None = None
 
 
 class DataExplorationGraph(ApiModel):
-    """``{nodes, links}`` for the data layer, in one response."""
+    """Nodes and links for the data layer, with truncation metadata."""
 
     nodes: list[DataGraphNode] = Field(default_factory=list)
     links: list[ExplorationEdge] = Field(default_factory=list)
+    has_more_nodes: bool = False
 
 
 class GraphLink(ApiModel):
@@ -777,21 +1036,11 @@ class GraphLink(ApiModel):
     ``relationship_types`` names the relationship kind(s)
     (``REPRESENTS``, ``HAS_ATTRIBUTE``, ``SEMANTIC_FK``) connecting either
     term to a table they share, for labeling the connection in the graph.
-    ``SAME_CONCEPT`` links two terms that are members of one Concept, whether
-    or not they share a table.
     """
 
     source: str
     target: str
     relationship_types: list[str] = Field(default_factory=list)
-
-
-class ConceptRef(ApiModel):
-    """The Concept a term belongs to, and every term that is a member of it."""
-
-    id: str
-    name: str
-    term_ids: list[str] = Field(default_factory=list)
 
 
 class SemanticGraphNode(ApiModel):
@@ -805,14 +1054,14 @@ class SemanticGraphNode(ApiModel):
     relationship_count: int | None = None
     column_attributes_count: int | None = None
     sql_attributes_count: int | None = None
-    concept: ConceptRef | None = None
 
 
 class SemanticExplorationGraph(ApiModel):
-    """``{nodes, links}`` for the semantic layer, in one response."""
+    """Nodes and links for the semantic layer, with truncation metadata."""
 
     nodes: list[SemanticGraphNode] = Field(default_factory=list)
     links: list[GraphLink] = Field(default_factory=list)
+    has_more_nodes: bool = False
 
 
 class TableSqlQuery(ApiModel):
@@ -841,12 +1090,58 @@ class TableExplorationTerm(TermSummary):
     relationship_types: list[str] = Field(default_factory=list)
 
 
+class TableSemanticFk(ApiModel):
+    """One semantic FK leaving or reaching a table, and how it was made.
+
+    The edge runs from ``source_column`` to ``target_column``, the column that
+    owns the referenced attribute. ``method`` is ``declared`` (a database
+    constraint), ``llm_pick`` (the model's pick among vector-search hits, not
+    checked against values), ``value_confirmed`` (a vector-search hit whose key
+    holds the FK's values), ``value_match`` (the model's pick among keys
+    found by values alone), ``meaning_judged`` (the values matched only
+    because the key holds nearly every value in the FK's range, so the model
+    judged names and descriptions alone) or ``extension_key`` (the model
+    judged the source table an extension of the target's, and demoted its
+    key to reference it). ``containment`` is the share of the
+    FK's compared values found in the key, ``vector_distance`` the chosen
+    hit's retriever distance, ``join_verified`` whether joining the two
+    columns returned a row, and ``rationale`` the model's stated reason. Each
+    is ``None`` when it was not measured or the edge predates them.
+    ``data_backed`` is whether the data backs the edge: false for
+    ``llm_pick``, ``meaning_judged`` and an edge with no method, even when
+    ``join_verified`` is true, since one shared value is not a key
+    relationship. The SQL agent is shown join routes over the first two as
+    unverified.
+    """
+
+    source_table_id: str
+    source_table_name: str | None = None
+    source_schema_name: str | None = None
+    source_column_id: str
+    source_column_name: str | None = None
+    target_table_id: str
+    target_table_name: str | None = None
+    target_schema_name: str | None = None
+    target_column_id: str
+    target_column_name: str | None = None
+    column_attribute_id: str
+    use_in_join_paths: bool = True
+    method: str | None = None
+    containment: float | None = None
+    vector_distance: float | None = None
+    join_verified: bool | None = None
+    rationale: str | None = None
+    data_backed: bool = False
+
+
 class TableExplorationDetails(ApiModel):
-    """The table-detail modal: its SQL queries and one page of its Terms."""
+    """The table-detail modal: its SQL queries, one page of its Terms, and
+    the semantic FKs leaving or reaching it (outgoing first, capped)."""
 
     queries: list[TableSqlQuery] = Field(default_factory=list)
     terms: list[TableExplorationTerm] = Field(default_factory=list)
     terms_total: int | None = None
+    semantic_fks: list[TableSemanticFk] = Field(default_factory=list)
 
 
 class TermExplorationTable(ApiModel):
@@ -890,6 +1185,7 @@ class ColumnExplorationAttribute(ApiModel):
     name: str | None = None
     description: str | None = None
     relationship_type: str | None = None
+    term_id: str | None = None
 
 
 class ColumnExplorationForeignKeyColumn(ApiModel):
@@ -1167,26 +1463,69 @@ class SsoFederationState(ApiModel):
     sso_federation: bool
 
 
-# ---------------------------------------------------------------------------
-# Entity coverage
-# ---------------------------------------------------------------------------
+class SlackConnection(ApiModel):
+    """A Slack workspace the app can read with a bot token.
 
-
-class EntityCoverageCandidate(ApiModel):
-    """One retrieved semantic candidate, ranked by vector distance."""
-
-    label: str | None = None
-    attribute: str | None = None
-    term: str | None = None
-    id: str | None = None
-
-
-class EntityCoverageResult(ApiModel):
-    """A 0–1 coverage grade with the candidates it was graded from.
-
-    ``uncovered_entities`` is only present when the flow was asked for it.
+    The token is never returned. ``token_in_database`` is true when it is kept
+    unencrypted on the connection because Vault is not configured: a warning
+    for whoever manages it. ``channels`` is how many channels are chosen for
+    sync.
     """
 
-    coverage: float
-    candidates: list[EntityCoverageCandidate] = Field(default_factory=list)
-    uncovered_entities: list[str] | None = None
+    id: str
+    name: str
+    team_id: str
+    team_name: str
+    bot_user_id: str
+    workspace_url: str
+    created_by: str | None = None
+    created_at: datetime
+    token_in_database: bool = False
+    channels: int = 0
+
+
+class SlackConnectionCreated(ApiModel):
+    """A connection just made."""
+
+    connection: SlackConnection
+
+
+class SlackConnectionTest(ApiModel):
+    """What Slack says the stored token belongs to."""
+
+    team_id: str
+    team_name: str
+    bot_user_id: str
+
+
+class SlackChannelSync(ApiModel):
+    """A channel chosen for sync, and how its last sync went.
+
+    ``status`` is ``idle``, ``syncing``, ``ok``, ``failed`` or ``needs_invite``
+    (the bot is not in the channel). ``created_by`` is who chose the channel;
+    chat recalls what it taught for the channel's members alone.
+    """
+
+    id: str
+    connection_id: str
+    connection_name: str
+    channel_id: str
+    channel_name: str
+    is_private: bool
+    database_name: str
+    enabled: bool
+    created_by: str | None = None
+    status: str
+    error: str | None = None
+    threads: int = 0
+    last_run_at: datetime | None = None
+    last_success_at: datetime | None = None
+
+
+class SlackAvailableChannel(ApiModel):
+    """A channel the bot is in, with its sync row when it is chosen."""
+
+    channel_id: str
+    channel_name: str
+    is_private: bool
+    sync: SlackChannelSync | None = None

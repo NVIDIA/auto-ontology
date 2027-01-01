@@ -60,7 +60,7 @@ were there last quarter?"*
 
 `ask_question` is the one that answers questions: it runs Auto-Ontology's text-to-SQL agent
 and returns the answer, the SQL it ran, and the rows. The rest — `search_terms`,
-`describe_table`, `check_answerable` and friends — let an agent learn the
+`describe_table` and friends — let an agent learn the
 vocabulary and check its assumptions first.
 
 Every tool reads, and every tool works through the semantic layer: there is none

@@ -19,6 +19,10 @@ export const connectionsApi = {
 
 	isEnvSource: () => requests.get<boolean>('connections/source'),
 
+	// CONNECTION_STRINGS entries, credentials replaced with `***` by the backend.
+	getEnv: (): Promise<ApiResponse<string[]>> =>
+		requests.get<ResponseWithCount<string[]>>('connections/env'),
+
 	create: (input: ConnectionInput): Promise<CreateResponse> =>
 		requests.post<{ data: Connection }>('connections', { connection: input }),
 
@@ -39,8 +43,9 @@ export const connectionsApi = {
 
 	// Rewrites every setting except the connection's identity: `database` (which
 	// doubles as the connection's name) and `type` come back as a 422 if they
-	// differ from the stored ones. Credentials left blank keep their stored
-	// value, since `getAll` strips them and the edit form has none to send back.
+	// differ from the stored ones. `getAll` strips credentials, so one left blank
+	// keeps its stored value, but only while the server settings and user are
+	// unchanged. A new Athena key pair drops the stored session token.
 	update: (databaseName: string, input: ConnectionInput): Promise<CreateResponse> =>
 		requests.put<{ data: Connection }>(`connections/${encodeURIComponent(databaseName)}`, {
 			connection: input,
