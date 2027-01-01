@@ -592,3 +592,18 @@ def test_each_path_logs_its_outcome(
 
     assert "answer_synthesis outcome=synthesized rows=2" in caplog.text
     assert "answer_synthesis outcome=incomplete_result_draft_kept rows=1" in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("value", "shown"),
+    [
+        (12345678901.23, "12345678901.23"),
+        (1234567890123.0, "1234567890123.0"),
+        (0.0042, "0.0042"),
+    ],
+)
+def test_fallback_answer_states_float_values_exactly(value: float, shown: str) -> None:
+    """The fallback must not round a float away from the attached rows (#1066)."""
+    response = answer_synthesis.deterministic_answer([{"total": value}])
+
+    assert response == f"The executed result is: total = {shown}."

@@ -102,7 +102,10 @@ def _format_value(value: Any) -> str:
     if value is None:
         return "NULL"
     if isinstance(value, float):
-        return format(value, ".12g")
+        # repr is the shortest string that reads back as this exact float;
+        # a fixed-precision format rounds large values away from the rows
+        # the fallback is meant to state verbatim.
+        return repr(value)
     if isinstance(value, (dict, list)):
         value = json.dumps(value, ensure_ascii=False, default=str)
     text = str(value)
