@@ -115,9 +115,15 @@ def test_other_catalog_types_produce_the_same_questions(
 
 
 def test_array_types_are_not_measures_or_labels() -> None:
-    for datatype in ("numeric[]", "decimal(18,2)[]", "array<decimal(18,2)>"):
+    for datatype in (
+        "numeric[]",
+        "decimal(18,2)[]",
+        "decimal(18,2)[3]",
+        "array<decimal(18,2)>",
+    ):
         assert _measure_score(_attr("Stock", "Quantity", datatype, "t")) == 0
-    for datatype in ("string[]", "array<string>", "str[]"):
+    assert _family("decimal(18,2)") == "numeric"
+    for datatype in ("string[]", "array<string>", "str[]", "varchar(10)[2]"):
         assert _family(datatype) is None
 
 

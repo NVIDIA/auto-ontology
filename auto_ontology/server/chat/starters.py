@@ -119,7 +119,9 @@ def _base_type(datatype: str) -> str:
     base = datatype.strip().lower()
     while base.startswith(("nullable(", "lowcardinality(")) and base.endswith(")"):
         base = base[base.index("(") + 1 : -1].strip()
-    if base.endswith("[]") or base.startswith(("array<", "struct<", "map<", "_")):
+    if re.search(r"\[\s*\d*\s*\]$", base) or base.startswith(
+        ("array<", "struct<", "map<", "_")
+    ):
         return ""
     base = base.partition("(")[0].strip()
     return base.removesuffix(" unsigned").strip()
