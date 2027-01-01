@@ -49,6 +49,7 @@ from auto_ontology.server.pagination import LIMIT_QUERY, SKIP_QUERY
 from auto_ontology.server.responses import (
     DeletedFileResponse,
     DocumentChunkPageResponse,
+    DocumentPassageResponse,
     DocumentSearchResponse,
     UploadedFilePageResponse,
     UploadedFileResponse,
@@ -349,6 +350,24 @@ def search_documents(
     from auto_ontology.documents.search import search_documents as search
 
     return {"data": [asdict(hit) for hit in search(query, k)]}
+
+
+@router.get("/documents/passage", response_model=DocumentPassageResponse)
+def get_cited_passage(
+    request: Request,
+    document_key: str = Query(min_length=1, max_length=200),
+    ordinal: int = Query(ge=0, le=2**31 - 1),
+    content_hash: str = Query(min_length=1, max_length=200),
+) -> dict[str, Any]:
+    """Open the passage of a document that a chat answer cites.
+
+    The three parameters are those of one of the answer's `document_citations`.
+    For anyone who uses chat. While **Documents in Chat** is off the status is
+    `disabled`, whether or not the document still exists. Text that has
+    changed since is never returned in place of the text cited.
+    """
+    resolve_internal_user(request, required=True)
+    return {"data": service.cited_passage(document_key, ordinal, content_hash)}
 
 
 @router.get(

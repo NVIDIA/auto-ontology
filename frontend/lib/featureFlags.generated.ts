@@ -29,6 +29,7 @@ export const FEATURE_FLAG_DEFAULTS = {
 	app_conversation_enabled: false,
 	slack_conversation_enabled: false,
 	conversation_briefing_enabled: true,
+	document_chat_enabled: false,
 };
 
 export type FeatureFlagKey = keyof typeof FEATURE_FLAG_DEFAULTS;
@@ -172,5 +173,11 @@ export const FEATURE_FLAG_DETAILS: Record<FeatureFlagKey, FeatureFlagDetails> = 
 		group: "Conversation Memory",
 		category: "Conversations - retrieval",
 		description: "Writes dated notes on each past conversation when its memory is built, and lets the agent list its subjects, outline and notes before searching it.",
+	},
+	document_chat_enabled: {
+		name: "Documents in Chat",
+		group: "Documents",
+		category: "Documents - retrieval",
+		description: "Lets the chat agent answer from the files uploaded in File Management, and cite them. Every user who can chat can get answers from every uploaded document, and documents are not checked for personal data.",
 	},
 };

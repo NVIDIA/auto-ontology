@@ -30,7 +30,7 @@ from typing import Any
 import httpx
 from fastmcp import Context, FastMCP
 from fastmcp.exceptions import ToolError
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
 from auto_ontology_mcp.config import Settings
 
@@ -89,6 +89,17 @@ class CheckedCitations(BaseModel):
     )
 
 
+class DocumentCitation(BaseModel):
+    """A passage of an uploaded document that the answer uses."""
+
+    label: str = Field(description="The file name, and where in it the passage is.")
+    document_key: str = Field(description="Identifies the document.")
+    ordinal: int = Field(description="The passage's position in the document.")
+    content_hash: str = Field(
+        description="Identifies the text cited, which may have changed since."
+    )
+
+
 class DataAnswer(BaseModel):
     """Structured result of one ``ask_question`` call."""
 
@@ -114,6 +125,13 @@ class DataAnswer(BaseModel):
             "Checked conversation citations submitted with the answer, "
             "distinguishing read, note-derived, previewed (unread), and unseen "
             "references. None when no conversation locators remain."
+        ),
+    )
+    document_citations: list[DocumentCitation] = Field(
+        default_factory=list,
+        description=(
+            "The passages of uploaded documents the answer uses. Empty when it "
+            "uses none."
         ),
     )
 
@@ -187,6 +205,17 @@ def _parse_citations(raw: Any) -> CheckedCitations | None:
     )
 
 
+def _parse_document_citations(raw: Any) -> list[DocumentCitation]:
+    """The well-formed document citations of a ``result`` answer payload."""
+    parsed: list[DocumentCitation] = []
+    for item in raw if isinstance(raw, list) else []:
+        try:
+            parsed.append(DocumentCitation.model_validate(item))
+        except ValidationError:
+            logger.warning("Dropping a malformed document citation")
+    return parsed
+
+
 def _parse_rows(raw: Any) -> list[dict[str, Any]]:
     """Normalise the agent's result payload into a list of row dicts.
 
@@ -223,6 +252,7 @@ def _build_answer(payload: dict[str, Any]) -> DataAnswer:
         truncated=len(rows) > MAX_ROWS,
         reasoning=str(payload.get("thoughts") or ""),
         citations=_parse_citations(payload.get("citations")),
+        document_citations=_parse_document_citations(payload.get("document_citations")),
     )
 
 

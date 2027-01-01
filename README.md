@@ -349,7 +349,13 @@ Admins upload files under **Settings → File Management** or with
 json. A file that holds a chat transcript as JSON becomes a conversation; any
 other file becomes a document. Documents are searchable with
 `GET /api/documents/search`, and each result names its page, slide, section, or
-JSON path. The chat agent does not answer from documents yet.
+JSON path.
+
+Chat can answer from documents too. Turn on **Documents in Chat** under
+**Settings → Configurations**; it is off by default. An answer then lists the
+passages it used under **Sources**, such as "Q3 Review.pptx, slide 2", and
+selecting one opens its text. When sources disagree, a certified definition wins
+over a document, a document wins over a past conversation, and the answer says so.
 
 Check a chat export before you upload it, because documents are shared:
 
@@ -366,7 +372,7 @@ Who can use each source:
 | Data (connected databases)         | Everyone who uses chat. With per-user Databricks sign-in, each user sees what their account allows |
 | Slack channels                     | Only members of the channel who use the app                                                        |
 | Conversations (uploads, app chats) | Only the person who uploaded the transcript or had the chat                                        |
-| Documents                          | Admins, through search. Planned for everyone once chat answers from documents                      |
+| Documents                          | Everyone who uses chat, once **Documents in Chat** is on. Searching them directly is for admins    |
 
 Documents are shared, not private to the uploader, and their text is not checked
 for personal data. Upload only what every user may read.

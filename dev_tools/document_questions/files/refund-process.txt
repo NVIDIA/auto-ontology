@@ -1,0 +1,7 @@
+Refund process
+
+1. The clerk opens a refund request and records the rental number.
+2. A refund of $20 or less is approved by the clerk.
+3. A refund above $20 is approved by the store manager.
+4. A refund above $100 is approved by the regional finance lead.
+5. Approved refunds are paid within 3 business days to the original payment method.

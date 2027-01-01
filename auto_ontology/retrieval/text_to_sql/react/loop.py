@@ -63,6 +63,14 @@ from auto_ontology.retrieval.text_to_sql.react.conversation import (
     cutoff_refusal,
     read_turn,
     unread_refusal,
+    with_uploads_caution,
+)
+from auto_ontology.retrieval.text_to_sql.react.documents import (
+    UNVERIFIED,
+    documents,
+    named_citations,
+    uncited_refusal,
+    unsourced_answer,
 )
 from auto_ontology.retrieval.text_to_sql.react.empty_result import (
     empty_result_rejection,
@@ -130,6 +138,8 @@ def _prose_sources(ctx: ToolContext) -> str:
         offered.append("the catalog (purpose=information)")
     if prompts.conversation_answers_offered(ctx.conversation_answers):
         offered.append("past conversations (purpose=conversation)")
+    if prompts.document_answers_offered(ctx.document_answers):
+        offered.append("the uploaded documents (purpose=document)")
     return " or ".join(offered)
 
 
@@ -161,28 +171,35 @@ def submit(
     *cited* is what the answer rests on, offered only when
     :func:`config.citations_recorded` is on. It is read against what the
     episode was shown and written down. Naming a turn that was never read
-    fails a submission once, under :func:`config.citations_read_first`, and
-    nothing else about it does. The gate below is unchanged: the rule is
-    still that something was looked up.
+    fails a submission once, under :func:`config.citations_read_first`. An
+    answer in words that had only documents to rest on and names no passage is
+    sent back once, then replaced (:func:`.documents.unsourced_answer`). The
+    gate below is unchanged: the rule is still that something was looked up.
     """
     # Before the checks, so that a submission recorded at any of the exits
     # below carries what it claimed; every attempt overwrites it, one citing
     # nothing included, since the submission that stands is the last one made.
-    # Under the same two conditions that put cited in the schema: a model can
-    # still send an argument it was not offered, and a SQL episode has no turn
-    # a citation could name.
-    if config.citations_recorded() and prompts.conversation_answers_offered(
-        ctx.conversation_answers
-    ):
-        ctx.citations = citations(ctx, cited) if cited else None
+    # Under the same condition that puts cited in the schema: a model can still
+    # send an argument it was not offered, and a SQL episode has nothing a
+    # citation could name.
+    sql = (sql or "").strip().rstrip(";")
+    unsourced = False
+    if prompts.citations_offered(ctx.conversation_answers, ctx.document_answers):
+        ctx.citations = citations(ctx, named_citations(cited)) if cited else None
+        unsourced = not sql and unsourced_answer(ctx)
+        # One retry in all: an answer sent back for a made-up id is not sent
+        # back again for naming none.
+        sent_back = ctx.citation_asked or bool(ctx.unread_refused)
         # The cutoff first: telling the model to read a turn it may not use
         # spends a call on a refusal.
-        if refusal := cutoff_refusal(ctx) or unread_refusal(ctx):
+        refusal = cutoff_refusal(ctx)
+        if refusal is None and not (unsourced and sent_back):
+            refusal = unread_refusal(ctx) or uncited_refusal(ctx, unsourced)
+        if refusal:
             return refusal, None
-    sql = (sql or "").strip().rstrip(";")
     if not sql:
         if not prompts.prose_answers_offered(
-            ctx.information_answers, ctx.conversation_answers
+            ctx.information_answers, ctx.conversation_answers, ctx.document_answers
         ):
             return "Error: sql is empty.", None
         response = (response or "").strip()
@@ -197,15 +214,28 @@ def submit(
                 "Error: response must be real content, not an ellipsis placeholder.",
                 None,
             )
-        # Either source will do, and which one is not checked against what the
+        # Any source will do, and which one is not checked against what the
         # answer says: the rule is that the words were looked up, not that they
         # came from a particular place.
-        if not (ctx.information_retrieved or ctx.conversation_retrieved):
+        if not (
+            ctx.information_retrieved
+            or ctx.conversation_retrieved
+            or ctx.document_retrieved
+        ):
             return (
                 f"Not accepted. An answer without SQL has to come from "
                 f"{_prose_sources(ctx)}: retrieve what you will say first, or "
                 "write a query.",
                 None,
+            )
+        if unsourced:
+            # Also on the last attempt, which leaves no turn to name a passage:
+            # refusing there would end the question with no answer at all.
+            logger.info("Withheld a document answer that names no passage")
+            return (
+                "Accepted, but the user is told that no answer could be "
+                "verified: it cites no passage.",
+                Submission("", UNVERIFIED, "", None),
             )
         return "Accepted.", Submission("", response, assumptions, None)
     connector = connector_for(ctx, sql)
@@ -366,17 +396,19 @@ def _retrieve(
     recorded_through: str | None = None,
     recorded_before: str | None = None,
 ) -> str:
-    """The SQL view, or one of the other two when their source is switched on.
+    """The SQL view, or one of the others when its source is switched on.
 
-    One function rather than a tool each, because the three are one search
-    rendered three ways and the stated direction is that the sources converge.
-    A view is cheap to fold into another view; three sibling tools are not.
+    One function rather than a tool each, because they are one search
+    rendered in several ways and the stated direction is that the sources converge.
+    A view is cheap to fold into another view; sibling tools are not.
     """
     refusal = _set_cutoff(ctx, purpose, recorded_through, recorded_before)
     if refusal is not None:
         return refusal
     if purpose == "knowledge" and ctx.knowledge is not None:
-        return ctx.knowledge(query)
+        found = ctx.knowledge(query)
+        ctx.other_source_searched = True
+        return found
     if purpose == "information" and (
         prompts.information_answers_offered(ctx.information_answers)
         or ctx.information_lookup
@@ -392,7 +424,9 @@ def _retrieve(
     ):
         # The search sets conversation_retrieved itself: a refused query or a
         # missing database returns without searching, and is not evidence.
-        return conversation(ctx, query)
+        return with_uploads_caution(ctx, conversation(ctx, query))
+    if purpose == "document" and prompts.document_answers_offered(ctx.document_answers):
+        return documents(ctx, query)
     if purpose != "sql" or not ctx.calculation_answers:
         # The catalog is the SQL view, so falling through to it when querying
         # is switched off searches a source this episode was told not to use.
@@ -407,13 +441,18 @@ def _retrieve(
                 ctx.information_answers,
                 ctx.conversation_answers,
                 _lookups(ctx),
+                document_answers=ctx.document_answers,
             )
         )
         return (
             f"Error: purpose {purpose!r} is not available here. "
             f"Use {offered or 'submit'} instead."
         )
-    return retrieve(ctx, query, kinds)
+    found = retrieve(ctx, query, kinds)
+    # An empty query is refused without a search, so it is no source.
+    if (query or "").strip():
+        ctx.other_source_searched = True
+    return found
 
 
 def _subjects(ctx: ToolContext) -> str:
@@ -698,18 +737,21 @@ def _dispatch(
         ctx.information_answers,
         ctx.conversation_answers,
         _lookups(ctx),
+        document_answers=ctx.document_answers,
     )
     first_purpose = purposes[0] if purposes else "sql"
     handlers: dict[str, Callable[..., str]] = {
         ToolName.RETRIEVE: lambda query="", kinds=None, purpose=first_purpose, recorded_through=None, recorded_before=None: (
             _retrieve(ctx, query, kinds, purpose, recorded_through, recorded_before)
         ),
-        ToolName.READ_TURN: lambda conversation="", turn=0: read_turn(
-            ctx, conversation, turn
+        ToolName.READ_TURN: lambda conversation="", turn=0: with_uploads_caution(
+            ctx, read_turn(ctx, conversation, turn), conversation
         ),
         ToolName.SUBJECTS: lambda: _subjects(ctx),
-        ToolName.OUTLINE: lambda: _outline(ctx),
-        ToolName.NOTES: lambda start="", end="": _notes(ctx, start, end),
+        ToolName.OUTLINE: lambda: with_uploads_caution(ctx, _outline(ctx)),
+        ToolName.NOTES: lambda start="", end="": with_uploads_caution(
+            ctx, _notes(ctx, start, end)
+        ),
         ToolName.RUN_SQL: lambda sql="": run_sql(ctx, sql),
         ToolName.GREP: lambda page=0, pattern="", offset=0: grep(
             ctx, page, pattern, offset
@@ -815,6 +857,7 @@ def run_episode(
         calculation_answers=ctx.calculation_answers,
         information_answers=ctx.information_answers,
         conversation_answers=ctx.conversation_answers,
+        document_answers=ctx.document_answers,
         conversation_briefing=briefing,
         answer_shape=briefing,
         summary_coverage=briefing,
@@ -884,6 +927,7 @@ def run_episode(
             calculation_answers=ctx.calculation_answers,
             information_answers=ctx.information_answers,
             conversation_answers=ctx.conversation_answers,
+            document_answers=ctx.document_answers,
             conversation_briefing=briefing,
             ask_user=asks,
             lookups=_lookups(ctx),
@@ -919,6 +963,7 @@ def run_episode(
                 calculation_answers=ctx.calculation_answers,
                 information_answers=ctx.information_answers,
                 conversation_answers=ctx.conversation_answers,
+                document_answers=ctx.document_answers,
             )
             messages.append(HumanMessage(content=last_call))
             trajectory.append({"role": "human", "content": last_call})
@@ -978,6 +1023,7 @@ def run_episode(
                 calculation_answers=ctx.calculation_answers,
                 information_answers=ctx.information_answers,
                 conversation_answers=ctx.conversation_answers,
+                document_answers=ctx.document_answers,
             )
             messages.append(HumanMessage(content=nudge))
             trajectory.append({"role": "human", "content": nudge})

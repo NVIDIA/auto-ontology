@@ -30,6 +30,8 @@ from __future__ import annotations
 
 import logging
 import time
+from collections.abc import Callable
+from contextlib import AbstractContextManager, nullcontext
 
 import pandas as pd
 
@@ -62,7 +64,10 @@ TURN_COLUMNS = [
 
 
 def ingest_conversation(
-    conversation: Conversation, *, database_name: str
+    conversation: Conversation,
+    *,
+    database_name: str,
+    write_guard: Callable[[], AbstractContextManager[object]] = nullcontext,
 ) -> pd.DataFrame:
     """Write *conversation*'s turns to the store, return what landed.
 
@@ -90,7 +95,7 @@ def ingest_conversation(
         )
 
     rows: list[dict[str, object]] = []
-    with write_transaction():
+    with write_guard(), write_transaction():
         database_id = upsert_row(
             Labels.DB, {"name": database_name}, {"name": database_name}
         )
@@ -137,7 +142,10 @@ def ingest_conversation(
     # After the commit: a rolled-back write still has these turns, and their
     # vectors with them.
     if removed:
-        _forget_turn_vectors(database_name=database_name, turn_ids=removed)
+        # The vector store commits separately. Recheck the reservation after
+        # the turn deletion commits, never while it can still roll back.
+        with write_guard():
+            _forget_turn_vectors(database_name=database_name, turn_ids=removed)
     return pd.DataFrame(rows, columns=TURN_COLUMNS)
 
 
@@ -260,6 +268,7 @@ def run_conversation_ingest(
     *,
     database_name: str,
     reset: bool = True,
+    write_guard: Callable[[], AbstractContextManager[object]] = nullcontext,
 ) -> int:
     """Write, embed and index one conversation. Returns the rows written.
 
@@ -268,7 +277,8 @@ def run_conversation_ingest(
     vectors, once every chunk is written: those whose id is not one of its
     current, non-empty turns. A turn the embed endpoint refused is still one,
     so it keeps its previous vector (#967). The other conversations sharing the
-    ``database_name`` keep theirs either way.
+    ``database_name`` keep theirs either way. Guarded uploads always reconcile
+    the transcript, since a previous attempt may have left deleted turns indexed.
     """
     database_name = database_name.strip()
     if not database_name:
@@ -281,7 +291,11 @@ def run_conversation_ingest(
         database_name,
     )
 
-    turns_df = ingest_conversation(conversation, database_name=database_name)
+    # A replaced upload must not publish turns or vectors, even if its final
+    # status update would be refused. Never keep the guard over model calls.
+    turns_df = ingest_conversation(
+        conversation, database_name=database_name, write_guard=write_guard
+    )
     embed_rows = ConversationEmbeddingRowsOp(database_name=database_name)(turns_df)
 
     vdb = None
@@ -296,36 +310,34 @@ def run_conversation_ingest(
             continue
         if vdb is None:
             vdb = get_conversation_vdb()
-        rows_written += vdb.run(records, upsert=True)
+        with write_guard():
+            rows_written += vdb.run(records, upsert=True)
 
-    if reset and vdb is not None:
-        # After the writes, and only of ids that are not current turns. Clearing
-        # the conversation before writing dropped the previous vector of any
-        # turn the endpoint refused, and left nothing if a write failed in
-        # between (#967). A dead endpoint writes nothing and so deletes nothing,
-        # leaving retrieval the previous run rather than an empty index.
-        #
-        # The ids kept are read from the store now, not taken from this run's
-        # transcript: an attempt that outlived its lease and was replaced by a
-        # longer upload would otherwise delete the newer turns' vectors.
-        #
-        # Best effort: every turn is indexed by now, so a failed prune leaves
-        # stale vectors for the next reset to clear rather than failing an
-        # upload whose transcript is already searchable.
+    # A predecessor can lose its reservation between committing a shrink and
+    # dropping the tail vectors. Those ids won't be returned by another DELETE.
+    # The winner must reconcile even without a reset or any embedding chunks.
+    if (reset and vdb is not None) or (
+        write_guard is not nullcontext and not turns_df.empty
+    ):
         conversation_id = str(conversation.conversation_id)
-        try:
-            vdb.delete_by_conversation(
-                database_name,
-                conversation_id,
-                keep_ids=_indexable_turn_ids(database_name, conversation_id),
-            )
-        except Exception:
-            logger.exception(
-                "Could not prune the stale vectors of conversation %s "
-                "(database %s); its turns are indexed, the next reset retries.",
-                conversation_id,
-                database_name,
-            )
+        with write_guard():
+            # Read the live keep set under the reservation, not from this run's
+            # chunks: a refused turn still needs its previous vector (#967).
+            try:
+                if vdb is None:
+                    vdb = get_conversation_vdb()
+                vdb.delete_by_conversation(
+                    database_name,
+                    conversation_id,
+                    keep_ids=_indexable_turn_ids(database_name, conversation_id),
+                )
+            except Exception:
+                logger.exception(
+                    "Could not prune the stale vectors of conversation %s "
+                    "(database %s); the next refresh retries.",
+                    conversation_id,
+                    database_name,
+                )
 
     logger.info(
         "Conversation ingestion finished for %s -- %d turn(s), "

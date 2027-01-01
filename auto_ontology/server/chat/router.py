@@ -78,7 +78,7 @@ import threading
 import time
 import uuid
 from dataclasses import dataclass, field
-from typing import Any, Generator
+from typing import Any, Generator, TYPE_CHECKING
 from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Request
@@ -112,6 +112,9 @@ from auto_ontology.server.responses import (
     ChatCancelResponse,
     StarterQuestionsResponse,
 )
+
+if TYPE_CHECKING:
+    from auto_ontology.retrieval.text_to_sql.follow_up import HistoryTurn
 
 logger = logging.getLogger(__name__)
 
@@ -425,10 +428,12 @@ def _pump(slot: _Slot) -> None:
             # in history, matching what the user watched live.
             sql_code = answer.get("sql_code") or slot.last_sql
             target_db = event.get("target_db") or None
+            citations = answer.get("document_citations") or None
         elif event_type == "error":
             response = str(event.get("message") or "")
             sql_code = slot.last_sql
             target_db = None
+            citations = None
         else:
             return
         if not response and not sql_code:
@@ -443,6 +448,7 @@ def _pump(slot: _Slot) -> None:
                     response=response,
                     sql_code=sql_code,
                     target_db=target_db,
+                    document_citations=citations,
                 )
             else:
                 persist_analytics_result(
@@ -634,7 +640,7 @@ async def chat_completions(
         displaced.cancelled.set()
         _release(displaced)
 
-    conversation_history: list[dict[str, str | None]] = []
+    conversation_history: list[HistoryTurn] = []
     if request.conversation_id is not None and user_id is not None:
         try:
             prepared = await asyncio.to_thread(
@@ -662,6 +668,7 @@ async def chat_completions(
                 "question": turn.question,
                 "response": turn.response,
                 "sql_code": turn.sql_code,
+                "documents": list(turn.documents),
             }
             for turn in prepared.history
         ]

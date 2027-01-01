@@ -48,9 +48,13 @@ const conversationMatches: Exact<
 	z.infer<typeof conversationSchema>
 > = true;
 
+/** `document_citations` is a JSON column, which Prisma types as any JSON value. */
 const messageMatches: Exact<
-	Serialized<Prisma.MessageGetPayload<{ select: typeof messageSelect }>>,
-	z.infer<typeof messageSchema>
+	Omit<
+		Serialized<Prisma.MessageGetPayload<{ select: typeof messageSelect }>>,
+		'document_citations'
+	>,
+	Omit<z.infer<typeof messageSchema>, 'document_citations'>
 > = true;
 
 const acronymMatches: Exact<

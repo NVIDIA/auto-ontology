@@ -9,9 +9,11 @@ from __future__ import annotations
 import logging
 import uuid
 from dataclasses import dataclass
+from typing import Any
 
 import psycopg
 from psycopg.rows import dict_row
+from psycopg.types.json import Jsonb
 
 from auto_ontology.infra.postgres import FRONTEND_SCHEMA, get_postgres_connection_string
 
@@ -35,6 +37,9 @@ class ConversationTurn:
     question: str
     response: str
     sql_code: str | None = None
+    #: The document passages the answer cited, by label. What it took from them
+    #: may have changed since, so a follow-up must not repeat it as settled.
+    documents: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -58,6 +63,13 @@ def _is_context_assistant(row: dict) -> bool:
     return bool(content or row["sql_code"])
 
 
+def _cited_documents(row: dict) -> tuple[str, ...]:
+    """The labels of the passages *row* cites, each once."""
+    citations = row.get("document_citations") or []
+    labels = (str(citation.get("label") or "") for citation in citations)
+    return tuple(dict.fromkeys(label for label in labels if label))
+
+
 def _rows_to_history(rows: list[dict]) -> list[ConversationTurn]:
     turns: list[ConversationTurn] = []
     pending_question: str | None = None
@@ -73,6 +85,7 @@ def _rows_to_history(rows: list[dict]) -> list[ConversationTurn]:
                     question=pending_question[:_MAX_QUESTION_CHARS],
                     response=(row["content"] or "").strip()[:_MAX_RESPONSE_CHARS],
                     sql_code=(row["sql_code"] or "")[:_MAX_SQL_CHARS] or None,
+                    documents=_cited_documents(row),
                 )
             )
             pending_question = None
@@ -122,9 +135,15 @@ def prepare_conversation(
             if owner is None or owner["user_id"] != user_id:
                 raise ConversationAccessError(conversation_str)
 
+            # Read through to_jsonb so that a database whose frontend schema has
+            # no document_citations column yet reads as citing nothing. Only for
+            # answers: it converts the whole row, and a result row can be large.
             cur.execute(
                 f"""
-                SELECT role, content, sql_code, sql_response
+                SELECT role, content, sql_code, sql_response,
+                       CASE WHEN role = 'assistant' AND sql_response IS NULL
+                            THEN to_jsonb(messages) -> 'document_citations'
+                       END AS document_citations
                 FROM {FRONTEND_SCHEMA}.messages
                 WHERE conversation_id = %s
                 ORDER BY created_at ASC, id ASC
@@ -165,12 +184,14 @@ def persist_assistant_result(
     response: str,
     sql_code: str | None,
     target_db: str | None = None,
+    document_citations: list[dict[str, Any]] | None = None,
 ) -> None:
     """Persist one final assistant turn and complete its analytics row.
 
     *target_db* is the catalog database the answer was produced against. It is
     left ``None`` for a run that failed, so a stored database means the turn
-    holds an answer rather than an error message.
+    holds an answer rather than an error message. *document_citations* is which
+    passages of the uploaded documents the answer cites.
     """
 
     conversation_str = str(conversation_id)
@@ -182,14 +203,33 @@ def persist_assistant_result(
             )
             if cur.fetchone() is None:
                 raise ConversationAccessError(conversation_str)
+            message_id = str(uuid.uuid4())
             cur.execute(
                 f"""
                 INSERT INTO {FRONTEND_SCHEMA}.messages
                     (id, conversation_id, role, content, sql_code, target_db, created_at)
                 VALUES (%s, %s, 'assistant', %s, %s, %s, NOW())
                 """,
-                (str(uuid.uuid4()), conversation_str, response, sql_code, target_db),
+                (message_id, conversation_str, response, sql_code, target_db),
             )
+            if document_citations:
+                # On its own and in a savepoint: the frontend adds the column,
+                # and may be upgraded second. Until then the answer is kept
+                # without its citations rather than lost with them.
+                try:
+                    with conn.transaction():
+                        cur.execute(
+                            f"""
+                            UPDATE {FRONTEND_SCHEMA}.messages
+                            SET document_citations = %s WHERE id = %s
+                            """,
+                            (Jsonb(document_citations), message_id),
+                        )
+                except psycopg.errors.UndefinedColumn:
+                    logger.warning(
+                        "messages.document_citations does not exist yet; saved "
+                        "an answer without its citations"
+                    )
             cur.execute(
                 f"""
                 UPDATE {FRONTEND_SCHEMA}.conversation_analytics

@@ -2,12 +2,29 @@
 // All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+/** A passage of an uploaded document that an answer cites. */
+export type DocumentCitation = {
+	document_key: string;
+	ordinal: number;
+	content_hash: string;
+	/** The file and the place in it: `Q3 Review.pptx, slide 2`. */
+	label: string;
+};
+
+/** What a citation opens. `text` is there only while the document still has the text cited. */
+export type DocumentPassage = {
+	status: 'current' | 'changed' | 'unavailable' | 'disabled';
+	label: string | null;
+	text: string | null;
+};
+
 export type ChatMessage = {
 	id: string;
 	role: 'user' | 'assistant';
 	content: string;
 	sql?: string;
 	sqlResponse?: string;
+	documentCitations?: DocumentCitation[];
 	thoughts?: string;
 	/** The run ended in an error (set for this session's failed answers; not persisted). */
 	failed?: boolean;
@@ -65,6 +82,7 @@ export type ResultEvent = {
 		response: string;
 		sql_code?: string;
 		sql_response_from_db?: SqlResult;
+		document_citations?: DocumentCitation[] | null;
 		thoughts?: string;
 	};
 	/** Catalog database the run was scoped to, or null when it had none. */

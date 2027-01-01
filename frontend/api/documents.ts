@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { pageQuery, requests } from './requests';
+import type { DocumentCitation, DocumentPassage } from '@/types/chat';
 import type {
 	DeletedUploadedFile,
 	DocumentUploadInput,
@@ -47,6 +48,14 @@ export const documentsApi = {
 		formData.append('file', file);
 		return requests.postForm<{ data: UploadedFile }>('documents', formData, { replace });
 	},
+
+	/** Opens the passage a chat answer cites, if the document still has that text. */
+	passage: ({ document_key, ordinal, content_hash }: DocumentCitation) =>
+		requests.get<{ data: DocumentPassage }>('documents/passage', {
+			document_key,
+			ordinal,
+			content_hash,
+		}),
 
 	/** Queues a conversation's graph to be built again; a document has none. */
 	rebuild: (id: string) =>

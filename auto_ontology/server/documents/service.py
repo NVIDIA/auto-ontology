@@ -36,6 +36,10 @@ from auto_ontology.documents.errors import InvalidFileError, ParserUnavailableEr
 from auto_ontology.documents.model import FileType
 from auto_ontology.documents.sandbox import count_pdf_pages, file_holds_transcript
 from auto_ontology.documents.transcripts import holds_transcript
+from auto_ontology.infra.feature_flags import (
+    DOCUMENT_CHAT_ENABLED_KEY,
+    is_flag_enabled,
+)
 from auto_ontology.server.conversation_uploads import service as conversations
 from auto_ontology.server.ingestion import proxy as ingestion
 
@@ -44,6 +48,7 @@ logger = logging.getLogger(__name__)
 __all__ = [
     "FileTooLargeError",
     "Upload",
+    "cited_passage",
     "delete_document",
     "public_conversation",
     "public_document",
@@ -284,3 +289,29 @@ def delete_document(document_id: str) -> DeletedDocument | None:
     # Its file is on the ingestion service's disk if it was still in the queue.
     ingestion.trigger_document_file_cleanup()
     return deleted
+
+
+def cited_passage(
+    document_key: str, ordinal: int, content_hash: str
+) -> dict[str, str | None]:
+    """The passage an answer cited, as a ``DocumentPassage``.
+
+    ``disabled`` while chat does not answer from documents: nothing is read
+    then, so it says nothing about whether the document still exists.
+    """
+    if not is_flag_enabled(DOCUMENT_CHAT_ENABLED_KEY):
+        return {"status": "disabled"}
+    # Importing the reader is what registers it.
+    from auto_ontology.documents.evidence import DOCUMENT as DOCUMENT_REFERENCE
+    from auto_ontology.retrieval.evidence import Reference, resolve
+
+    excerpt = resolve(
+        Reference(DOCUMENT_REFERENCE, document_key, str(ordinal), content_hash),
+        scope=None,
+        owner=None,
+    )
+    if excerpt is None:
+        return {"status": "unavailable"}
+    if excerpt.truncated:
+        return {"status": "changed", "label": excerpt.label}
+    return {"status": "current", "label": excerpt.label, "text": excerpt.text}

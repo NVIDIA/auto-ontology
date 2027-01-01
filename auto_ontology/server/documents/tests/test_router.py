@@ -26,7 +26,11 @@ from starlette.datastructures import UploadFile
 from auto_ontology.dal.conversation_uploads import DeletedUpload
 from auto_ontology.dal.documents import DeletedDocument, DocumentInProgressError
 from auto_ontology.dal.uploaded_files import UPLOADS_SCOPE
-from auto_ontology.documents import limits
+from auto_ontology.documents import (
+    evidence,  # noqa: F401 -- registers the reader the tests replace
+    limits,
+)
+from auto_ontology.retrieval.evidence import READERS, Excerpt, Reference
 from auto_ontology.server import owners
 from auto_ontology.server.conversation_uploads import service
 from auto_ontology.server.documents import router as files_router
@@ -870,3 +874,73 @@ def test_the_old_routes_are_gone() -> None:
 
     assert "/api/documents" in paths
     assert not [path for path in paths if "conversation-uploads" in path]
+
+
+_CITED = {"document_key": "k1", "ordinal": 2, "content_hash": "h"}
+
+
+@pytest.fixture
+def chat_uses_documents(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(files_service, "is_flag_enabled", lambda _key: True)
+
+
+@pytest.mark.usefixtures("chat_uses_documents")
+@pytest.mark.parametrize(
+    ("excerpt", "expected"),
+    [
+        (
+            Excerpt("Q3.pdf, page 3", "The text."),
+            {"status": "current", "label": "Q3.pdf, page 3", "text": "The text."},
+        ),
+        (
+            Excerpt("Q3.pdf, page 3 (changed since cited)", "", truncated=True),
+            {
+                "status": "changed",
+                "label": "Q3.pdf, page 3 (changed since cited)",
+                "text": None,
+            },
+        ),
+        (None, {"status": "unavailable", "label": None, "text": None}),
+    ],
+)
+def test_anyone_in_chat_opens_a_cited_passage(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    excerpt: Excerpt | None,
+    expected: dict[str, Any],
+) -> None:
+    # Where the router looks it up: it imports the name.
+    monkeypatch.setattr(
+        files_router, "enforce_edit", lambda *_a: pytest.fail("admin only")
+    )
+    read = MagicMock(return_value=excerpt)
+    monkeypatch.setitem(READERS, "document", read)
+
+    response = client.get(
+        "/api/documents/passage", params=_CITED, headers={_USER_HEADER: "user-7"}
+    )
+
+    assert response.json() == {"data": expected}
+    assert read.call_args.args[0] == Reference("document", "k1", "2", "h")
+
+
+def test_a_passage_stays_closed_while_chat_does_not_use_documents(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(files_service, "is_flag_enabled", lambda _key: False)
+    monkeypatch.setitem(READERS, "document", lambda *_a: pytest.fail("read"))
+
+    response = client.get(
+        "/api/documents/passage", params=_CITED, headers={_USER_HEADER: "user-7"}
+    )
+
+    # Not "unavailable": the document may well still exist.
+    assert response.json()["data"]["status"] == "disabled"
+
+
+def test_a_passage_is_not_opened_for_no_one(client: TestClient) -> None:
+    response = client.get(
+        "/api/documents/passage", params=_CITED, headers={_USER_HEADER: ""}
+    )
+
+    assert response.status_code == 401

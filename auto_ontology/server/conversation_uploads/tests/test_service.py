@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import datetime, timezone
 from typing import Any
 
@@ -197,6 +197,7 @@ class _Store:
     def install(self, monkeypatch: pytest.MonkeyPatch) -> None:
         dal = service.uploads_dal
         monkeypatch.setattr(dal, "start_upload", self.start)
+        monkeypatch.setattr(dal, "ingest_write", lambda _: nullcontext())
         monkeypatch.setattr(dal, "transcript_owners", self.owners_of)
         monkeypatch.setattr(dal, "uploader_files", self.files_of)
         monkeypatch.setattr(dal, "finish_ingest", self.finish)
@@ -317,7 +318,7 @@ def test_an_upload_is_recorded_ingested_and_marked_done(
     ingested: list[tuple[Any, str]] = []
     held_while_ingesting: list[str] = []
 
-    def ingest(conversation: Any, *, database_name: str) -> int:
+    def ingest(conversation: Any, *, database_name: str, **_kwargs: Any) -> int:
         ingested.append((conversation, database_name))
         held_while_ingesting.extend(shared)
         return len(conversation.turns)
@@ -606,6 +607,26 @@ def test_a_failed_ingest_whose_row_was_taken_deletes_nothing(
         _upload()
 
     assert "discard" not in store.names()
+
+
+def test_a_replaced_attempt_leaves_the_graph_and_the_row_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store = _Store(exists=True)
+    store.install(monkeypatch)
+
+    def lost(_upload: Any) -> Any:
+        raise service.uploads_dal.LostIngestAttempt
+
+    monkeypatch.setattr(service.uploads_dal, "ingest_write", lost)
+    monkeypatch.setattr(
+        service, "run_conversation_ingest", lambda *_a, **_k: pytest.fail("ingested")
+    )
+
+    with pytest.raises(service.UploadLostError):
+        _upload(replace=True)
+
+    assert store.names() == ["start"]
 
 
 @pytest.mark.parametrize(("embedded", "fails"), [(0, True), (1, True), (2, False)])

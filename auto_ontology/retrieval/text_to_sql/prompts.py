@@ -231,10 +231,33 @@ def format_dialect_rules(dialect: str | None) -> str:
     return ""
 
 
+#: Marks a turn of the history whose answer cited uploaded documents.
+FROM_DOCUMENTS = "Taken from uploaded documents"
+
+#: Without it the rewrite copies a document's rule out of the earlier answer,
+#: and the agent takes it for the user's own: it is neither looked up again,
+#: though the document may have changed, nor cited.
+_FOLLOW_UP_DOCUMENTS = f"""
+A turn marked "{FROM_DOCUMENTS}" got its rules, definitions, limits and other
+facts from those files, which may have changed since. When the current question
+depends on one of them:
+- name the thing and its document in standalone_question, for example "How many
+  premium titles are there, as rental-policy.md defines a premium title?"
+- never put the value or rule itself in standalone_question, nor a condition
+  taken from that turn's SQL: it has to be looked up again.
+A value the user stated in their own words is theirs. Keep it.
+"""
+
+
 def create_follow_up_resolution_prompt(
-    *, question: str, conversation_history: str
+    *, question: str, conversation_history: str, cites_documents: bool = False
 ) -> str:
-    """Build the prompt that turns a contextual follow-up into a standalone query."""
+    """Build the prompt that turns a contextual follow-up into a standalone query.
+
+    *cites_documents* says that a turn of the history is marked
+    :data:`FROM_DOCUMENTS`, and adds how to treat one.
+    """
+    documents = _FOLLOW_UP_DOCUMENTS if cites_documents else ""
 
     return f"""
 You resolve conversational follow-up questions for a data assistant.
@@ -251,7 +274,7 @@ Return:
   context needed to answer the current request.
 - For an independent question, set is_follow_up=false and copy the current
   question unchanged into standalone_question.
-
+{documents}
 Do not answer the question and do not generate SQL.
 
 COMPLETED CONVERSATION HISTORY:

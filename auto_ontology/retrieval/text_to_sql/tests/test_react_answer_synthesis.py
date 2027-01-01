@@ -11,7 +11,9 @@ from types import SimpleNamespace
 
 import pytest
 
+from auto_ontology.retrieval.evidence import Reference
 from auto_ontology.retrieval.text_to_sql.react import answer_synthesis
+from auto_ontology.retrieval.text_to_sql.react.context import DocumentPassage
 
 
 @pytest.fixture(autouse=True)
@@ -592,3 +594,49 @@ def test_each_path_logs_its_outcome(
 
     assert "answer_synthesis outcome=synthesized rows=2" in caplog.text
     assert "answer_synthesis outcome=incomplete_result_draft_kept rows=1" in caplog.text
+
+
+def test_synthesis_is_given_the_documents_the_answer_cites(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A number only a cited document states does not send the answer back."""
+    calls = []
+    answer = "336 rentals were late. rental-policy.md allows 120 hours."
+
+    def invoke(_llm: object, messages: list, _schema: object) -> object:
+        calls.append(messages)
+        return answer_synthesis.GroundedAnswer(response=answer)
+
+    monkeypatch.setattr(answer_synthesis, "invoke_with_structured_output", invoke)
+
+    def write(documents: list[DocumentPassage]) -> str:
+        calls.clear()
+        return answer_synthesis.synthesize_answer(
+            StructuredLLM(),
+            question="How many rentals were late?",
+            sql="SELECT count(*) FROM rental WHERE late",
+            draft="stale 999",
+            assumptions="Late is over 120 hours.",
+            result=['[{"count":336}]'],
+            documents=documents,
+        )
+
+    source = DocumentPassage(
+        Reference("document", "k1", "0", "h"),
+        "rental-policy.md, section Late",
+        "rental-policy.md",
+        "A rental is late after 120 hours.",
+    )
+    assert write([source]) == answer
+    system, human = calls[0]
+    assert "name the document by its file name" in system.content
+    assert json.loads(human.content)["cited_documents"] == [
+        {"source": source.label, "text": source.text}
+    ]
+    assert len(calls) == 1
+
+    # Without documents the prompt is the one it was, and so is the number check.
+    assert write([]) == "The executed result is: count = 336."
+    system, human = calls[0]
+    assert system.content == answer_synthesis._SYSTEM_PROMPT
+    assert "cited_documents" not in json.loads(human.content)

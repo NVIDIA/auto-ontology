@@ -37,6 +37,7 @@ from auto_ontology.server.models import (
     DatabaseSummary,
     DeletedFile,
     DocumentChunk,
+    DocumentPassage,
     DocumentSearchHit,
     GlobalSearchItem,
     ExplorationEdge,
@@ -365,6 +366,10 @@ SlackConnectionTestResponse = DataResponse[SlackConnectionTest]
 SlackChannelSyncResponse = DataResponse[SlackChannelSync]
 SlackChannelSyncListResponse = ListResponse[SlackChannelSync]
 SlackAvailableChannelListResponse = ListResponse[SlackAvailableChannel]
+
+
+class DocumentPassageResponse(DataResponse[DocumentPassage]):
+    """The passage behind one citation."""
 
 
 class DocumentSearchResponse(_Payload):

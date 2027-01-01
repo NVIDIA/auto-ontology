@@ -80,6 +80,7 @@ class ResponseAgent(BaseAgent):
             "sql_code": sql_code,
             "sql_columns": sql_columns,
             "custom_analyses_used": path_state.get("custom_analyses_used", []),
+            "document_citations": path_state.get("document_citations", []),
             "sql_response_from_db": sql_response_from_db,
             "sql_is_snapshot": bool(path_state.get("sql_is_snapshot")),
         }

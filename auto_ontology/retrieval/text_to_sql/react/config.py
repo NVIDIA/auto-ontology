@@ -57,6 +57,7 @@ def max_sql_runs() -> int:
 #: general one was set before it can decide to stand aside for it.
 _OBSERVATION_CAP = "TEXT_TO_SQL_REACT_MAX_OBSERVATION_CHARS"
 _CONVERSATION_CAP = "TEXT_TO_SQL_REACT_MAX_CONVERSATION_OBSERVATION_CHARS"
+_DOCUMENT_CAP = "TEXT_TO_SQL_REACT_MAX_DOCUMENT_OBSERVATION_CHARS"
 _WHOLE_NOTES_CAP = "TEXT_TO_SQL_REACT_MAX_WHOLE_NOTES_CHARS"
 
 
@@ -87,6 +88,33 @@ def max_conversation_observation_chars() -> int:
     if os.environ.get(_OBSERVATION_CAP, "").strip():
         return max_observation_chars()
     return 24000
+
+
+#: The least one document search may return: room for one whole passage. A
+#: passage is up to 8,000 characters, and its tag, its label and the escaping
+#: of tags inside it add up to 1,200. A note may take half the room, and 200
+#: characters are kept back for the closing line, so this is a little over
+#: twice a passage.
+MIN_DOCUMENT_OBSERVATION_CHARS = 19000
+
+
+def max_document_observation_chars() -> int:
+    """Ceiling on one document search.
+
+    A passage is a page, a slide or a section and may run to 8,000 characters,
+    so the general ceiling would often hold only one.
+
+    Never below :data:`MIN_DOCUMENT_OBSERVATION_CHARS`, whichever setting the
+    value comes from: a passage that is cut cannot be cited, so under a smaller
+    ceiling a long passage could never support an answer.
+    """
+    if os.environ.get(_DOCUMENT_CAP, "").strip():
+        ceiling = _int_env(_DOCUMENT_CAP, 24000)
+    elif os.environ.get(_OBSERVATION_CAP, "").strip():
+        ceiling = max_observation_chars()
+    else:
+        ceiling = 24000
+    return max(ceiling, MIN_DOCUMENT_OBSERVATION_CHARS)
 
 
 def max_whole_notes_chars() -> int:

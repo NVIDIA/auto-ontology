@@ -8,7 +8,14 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { cancelChat, streamChat, watchChat } from '@/api/chat';
 import { conversationsApi, toConversation } from '@/api/conversations';
 import { GENERIC_ANSWER_ERROR, buildSqlAnswerMessage, isResultMessage } from '@/lib/answerMessages';
-import type { ChartsEvent, ChatMessage, GraphStep, ResultEvent, StepEvent } from '@/types/chat';
+import type {
+	ChartsEvent,
+	ChatMessage,
+	DocumentCitation,
+	GraphStep,
+	ResultEvent,
+	StepEvent,
+} from '@/types/chat';
 
 let nextId = 0;
 const uid = () => `msg-${Date.now()}-${nextId++}`;
@@ -103,7 +110,13 @@ export const useChat = () => {
 	const appendAssistantMessage = useCallback(
 		(
 			content: string,
-			extras?: { sql?: string; sqlResponse?: string; thoughts?: string; failed?: boolean },
+			extras?: {
+				sql?: string;
+				sqlResponse?: string;
+				documentCitations?: DocumentCitation[];
+				thoughts?: string;
+				failed?: boolean;
+			},
 		) => {
 			const assistantMsg: ChatMessage = {
 				id: uid(),
@@ -111,6 +124,7 @@ export const useChat = () => {
 				content,
 				sql: extras?.sql,
 				sqlResponse: extras?.sqlResponse,
+				documentCitations: extras?.documentCitations,
 				thoughts: extras?.thoughts,
 				failed: extras?.failed,
 				timestamp: Date.now(),
@@ -126,7 +140,13 @@ export const useChat = () => {
 	const appendSqlAnswerMessage = useCallback(
 		(answer: ResultEvent['answer']) => {
 			const msg = buildSqlAnswerMessage(answer);
-			if (msg) appendAssistantMessage(msg.content, { sql: msg.sql, thoughts: msg.thoughts });
+			if (msg) {
+				appendAssistantMessage(msg.content, {
+					sql: msg.sql,
+					documentCitations: msg.documentCitations,
+					thoughts: msg.thoughts,
+				});
+			}
 		},
 		[appendAssistantMessage],
 	);

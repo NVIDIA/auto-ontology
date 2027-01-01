@@ -6,7 +6,7 @@
 
 import { useCallback, useMemo, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import type { ChatMessage } from '@/types/chat';
+import type { ChatMessage, DocumentCitation } from '@/types/chat';
 import { Tag } from '@/common/Tag';
 import { Button, CopyButton } from '@/common/Button';
 import { Modal } from '@/common/modal';
@@ -21,6 +21,7 @@ import {
 	type Source,
 } from '@/lib/sqlSources';
 import { Hint } from '@/common/Hint';
+import { DocumentPassageModal } from './DocumentPassageModal';
 
 type AnswerDetailsProps = {
 	/** The answer whose query is shown: the latest assistant message that ran SQL. */
@@ -82,8 +83,8 @@ const CardHeader = ({
 /**
  * "Answer Details" column of the Chat design: the tables the answer was read
  * from and the generated query as a dark read-only panel with its execution
- * status. The chat API returns no document citations, so Sources lists the
- * tables the query itself reads.
+ * status. Sources lists the tables the query itself reads, then the document
+ * passages the answer cites.
  */
 export const AnswerDetails = ({
 	message,
@@ -99,6 +100,8 @@ export const AnswerDetails = ({
 	const [sourcesExpanded, setSourcesExpanded] = useState(false);
 	const sources = useMemo(() => sourcesOf(sql), [sql]);
 	const resolved = useResolvedSources(sources);
+	const citations = message.documentCitations ?? [];
+	const [passage, setPassage] = useState<DocumentCitation | null>(null);
 	const openSource = useCallback(
 		async (source: Source) => {
 			setOpening(source.name);
@@ -149,6 +152,34 @@ export const AnswerDetails = ({
 					</div>
 				</li>
 			))}
+			{citations.map((citation, index) => (
+				<li
+					key={`${citation.document_key}-${citation.ordinal}-${citation.content_hash}`}
+					className="flex min-h-[61px] items-center border-b border-divider p-2.5 last:border-b-0"
+				>
+					<div className="flex min-w-0 flex-1 items-center gap-[9px]">
+						<div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-divider">
+							<Icon name={IconName.File} className="h-6 w-6 text-body" aria-hidden />
+						</div>
+						<p className="min-w-0 flex-1 text-sm font-semibold wrap-anywhere text-body">
+							[{sources.length + index + 1}] {citation.label}
+						</p>
+						<Hint text="Open passage">
+							<button
+								type="button"
+								onClick={() => {
+									setSourcesExpanded(false);
+									setPassage(citation);
+								}}
+								aria-label={`Open ${citation.label}`}
+								className="flex size-6 shrink-0 cursor-pointer items-center justify-center rounded text-body transition-colors hover:bg-action-light-hover hover:text-action-text focus-visible:bg-action-light-hover focus-visible:text-action-text focus-visible:outline-2 focus-visible:outline-action"
+							>
+								<Icon name={IconName.GoToLink} className="size-6" aria-hidden />
+							</button>
+						</Hint>
+					</div>
+				</li>
+			))}
 		</ul>
 	);
 
@@ -192,7 +223,7 @@ export const AnswerDetails = ({
 				)}
 			</div>
 
-			{sources.length > 0 && (
+			{sources.length + citations.length > 0 && (
 				<section className="shrink-0 overflow-hidden rounded-lg border border-divider bg-surface-default">
 					<CardHeader icon={IconName.Description} title="Sources">
 						<Button
@@ -243,6 +274,7 @@ export const AnswerDetails = ({
 					</div>
 				</div>
 			</section>
+			<DocumentPassageModal citation={passage} onClose={() => setPassage(null)} />
 			<Modal
 				open={sourcesExpanded}
 				dismissible

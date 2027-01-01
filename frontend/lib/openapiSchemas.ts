@@ -34,6 +34,14 @@ export const conversationSchema = z.object({
 	updated_at: timestamp(),
 });
 
+/** A passage of an uploaded document, as `GET /api/documents/passage` takes it. */
+export const documentCitationSchema = z.object({
+	document_key: z.string(),
+	ordinal: z.number().int(),
+	content_hash: z.string(),
+	label: z.string().describe('The file and the place in it, such as `Q3 Review.pptx, slide 2`.'),
+});
+
 export const messageSchema = z.object({
 	id: uuid(),
 	conversation_id: uuid(),
@@ -44,6 +52,10 @@ export const messageSchema = z.object({
 		.string()
 		.nullable()
 		.describe('Serialised result table / chart payload for the bubble.'),
+	document_citations: z
+		.array(documentCitationSchema)
+		.nullable()
+		.describe('The passages of uploaded documents the answer cites; null when it cites none.'),
 	created_at: timestamp(),
 });
 

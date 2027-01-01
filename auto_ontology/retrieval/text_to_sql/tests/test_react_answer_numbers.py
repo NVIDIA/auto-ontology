@@ -245,3 +245,90 @@ def test_a_figure_from_the_assumptions_is_caught_when_rows_hold_no_numbers() -> 
     assert contradicted_numbers(
         "Acme, with 9,876 units", rows, unverified="earlier we saw 9,876 units"
     ) == ["9,876"]
+
+
+_REVIEW = [("q3-review.html", "The catalogue closed the quarter at 1,000 films.")]
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "The database contains 1,000 films.",
+        "There are 1,000 films.",
+        "The database contains 1,000 films, as the Q3 review says.",
+        "The Q3 review covers this. There are 1,000 films in the database.",
+        "The database contains 1,000 films per the Q3 review.",
+        "The database's 1,000 films match the Q3 review.",
+    ],
+)
+def test_a_document_figure_given_as_the_data_is_flagged(answer: str) -> None:
+    rows = [{"film_count": 634}]
+
+    assert contradicted_numbers(answer, rows, documents=_REVIEW) == ["1,000"]
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "There are 634 films. The Q3 review says 1,000.",
+        "The Q3 review says the catalogue closed at 1,000 films.",
+        "The document's 1,000 films differ from the data.",
+        "q3-review.html looks back at the quarter, which closed at 1,000 films.",
+    ],
+)
+def test_a_document_figure_given_as_the_documents_passes(answer: str) -> None:
+    rows = [{"film_count": 634}]
+
+    assert contradicted_numbers(answer, rows, documents=_REVIEW) == []
+
+
+def test_a_figure_no_document_states_is_flagged_beside_one() -> None:
+    answer = "The Q3 review says 1,200 films."
+
+    assert contradicted_numbers(answer, [{"film_count": 634}], documents=_REVIEW) == [
+        "1,200"
+    ]
+
+
+def test_a_stale_figure_a_document_also_states_is_still_caught() -> None:
+    rows = [{"film_count": 634}]
+    drafted = "The database has 1,000 films."
+
+    assert contradicted_numbers(
+        "There are 634 films, or 1,000 rows.",
+        rows,
+        unverified=drafted,
+        documents=_REVIEW,
+    ) == ["1,000"]
+    assert not contradicted_numbers(
+        "There are 634 films. The Q3 review says 1,000.",
+        rows,
+        unverified=drafted,
+        documents=_REVIEW,
+    )
+
+
+@pytest.mark.parametrize(
+    "after", ["That 1,000 is older.", "It also says 40 films were sold, of 1,000."]
+)
+def test_a_figure_of_a_document_named_before_is_not_stale(after: str) -> None:
+    assert not contradicted_numbers(
+        f"There are 634 films. The Q3 review differs. {after}",
+        [{"film_count": 634}],
+        unverified="The review says 1,000 films, 40 sold.",
+        documents=[(_REVIEW[0][0], f"{_REVIEW[0][1]} 40 were sold.")],
+    )
+
+
+def test_quoting_a_document_does_not_excuse_the_same_figure_given_as_the_data() -> None:
+    answer = (
+        "There are 634 films. The Q3 review says 1,000. "
+        "The database contains 1,000 films."
+    )
+
+    assert contradicted_numbers(
+        answer,
+        [{"film_count": 634}],
+        unverified="The database has 1,000 films.",
+        documents=_REVIEW,
+    ) == ["1,000"]

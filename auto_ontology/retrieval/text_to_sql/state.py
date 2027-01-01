@@ -52,6 +52,9 @@ class AgentRequest(TypedDict):
     calculation: NotRequired[bool]
     information: NotRequired[bool]
     conversation: NotRequired[bool]
+    # Answering from the uploaded documents, which are shared with everyone who
+    # uses chat. Off by default for the reason *conversation* is.
+    document: NotRequired[bool]
     # Who is asking. *conversation* reads only this user's transcripts, and
     # none without one.
     user_id: NotRequired[str]
@@ -96,6 +99,7 @@ class AgentState(TypedDict):
     calculation: NotRequired[bool]
     information: NotRequired[bool]
     conversation: NotRequired[bool]
+    document: NotRequired[bool]
     # The request's ``user_id``: whose transcripts conversation memory reads.
     memory_owner: NotRequired[str | None]
     calculation_only: NotRequired[bool]
@@ -121,31 +125,36 @@ def get_standalone_question(state: AgentState) -> str:
     return processing_question or initial_question
 
 
-#: What each of the three may do when the caller says nothing.
+#: What each source may do when the caller says nothing.
 #:
 #: The defaults differ because the history does. Querying the data and
 #: answering from the catalog have always been on, and turning either off would
-#: change what existing callers get; conversation search is new, and most
-#: databases have no conversation memory to search.
-SOURCE_DEFAULTS = {"calculation": True, "information": True, "conversation": False}
+#: change what existing callers get; conversation and document search are newer,
+#: and most deployments have nothing in either.
+SOURCE_DEFAULTS = {
+    "calculation": True,
+    "information": True,
+    "conversation": False,
+    "document": False,
+}
 
 
 def resolve_sources(state: Mapping[str, Any]) -> dict[str, bool]:
-    """Which of the three an episode may use, from a payload or an agent state.
+    """Which of the sources an episode may use, from a payload or an agent state.
 
     One function for both, because the payload's keys are copied into the state
-    unchanged and two readings of the same three flags would eventually
+    unchanged and two readings of the same flags would eventually
     disagree.
 
     ``calculation_only`` is the older spelling of the first alone, and
-    overrides the three rather than sitting beside them: it is set by graders
+    overrides the others rather than sitting beside them: it is set by graders
     that score the SQL text, and a grader that cannot read a prose answer
     cannot read one the caller also asked for. Two spellings disagreeing is a
     caller's mistake, and the safe reading is the one that still produces a
     query.
     """
     if state.get("calculation_only"):
-        return {"calculation": True, "information": False, "conversation": False}
+        return {name: name == "calculation" for name in SOURCE_DEFAULTS}
     return {
         name: bool(state.get(name, default))
         for name, default in SOURCE_DEFAULTS.items()

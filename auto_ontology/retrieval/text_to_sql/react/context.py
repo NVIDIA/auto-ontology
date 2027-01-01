@@ -61,6 +61,16 @@ class SubmitOutcome:
     follow_up: str = ""
 
 
+@dataclass(frozen=True)
+class DocumentPassage:
+    """A passage of a document as the model was shown it."""
+
+    reference: Reference
+    label: str
+    file_name: str
+    text: str
+
+
 @dataclass
 class ToolContext:
     """Per-question inputs and memory for the ReAct tools.
@@ -197,6 +207,15 @@ class ToolContext:
     unreadable — which the answer names neutrally, without claiming a
     side was followed.
 
+    ``document_answers`` and ``document_retrieved`` are the same pair for the
+    uploaded documents. ``document_passages`` holds each passage a search showed
+    the model, under the short id it was shown with: the id is what an answer
+    cites, and one that is not here was never shown. ``citation_asked`` is
+    whether ``submit`` has already sent an answer back to name its passages.
+    ``other_source_searched`` is whether the SQL view of the catalog or the
+    caller's ``knowledge`` was searched, which have no flag of their own: an
+    answer that had only documents to rest on has to name a passage.
+
     ``shown`` and ``received`` are what the episode has been given to read, as
     evidence references. ``shown`` is everything a search printed, the turns
     named by their question alone included; ``received`` is the narrower set
@@ -263,6 +282,11 @@ class ToolContext:
     information_retrieved: bool = False
     conversation_answers: bool = False
     conversation_retrieved: bool = False
+    document_answers: bool = False
+    document_retrieved: bool = False
+    document_passages: dict[str, DocumentPassage] = field(default_factory=dict)
+    citation_asked: bool = False
+    other_source_searched: bool = False
     #: Conversation searches that ran, and undated notes reads that returned
     #: notes. A summary submitted after a notes read is sent back once when
     #: few searches ran since.
