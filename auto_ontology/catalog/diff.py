@@ -62,7 +62,10 @@ def accumulate_updated_column(
 ):
     # verify that the node with the correct id is in hand
     # new_schema.replace_id(column_in_intersection.props_y["id"], column_in_intersection.props_x["id"])
-    new_column_node_props = column_in_intersection.props_files
+    new_column_node_props = column_in_intersection.props_files.copy()
+    # An unknown source position should not erase a previously known one.
+    if new_column_node_props.get("ordinal_position") is None:
+        new_column_node_props.pop("ordinal_position", None)
     new_column_node_props["id"] = column_in_intersection.props_graph["id"]
     items_to_update_in_graph.append(
         {
@@ -208,15 +211,17 @@ def update_diff_from_existing_schema(new_schema, latest_timestamp):
             suffixes=("_graph", "_files"),
         )
 
-        list_of_props = ["data_type", "is_nullable"]
+        list_of_props = ["data_type", "is_nullable", "ordinal_position"]
         if len(list_of_props) > 0:
             column_diffs = []
             for prop in list_of_props:
-                column_diff = columns_merge[
-                    columns_merge[f"{prop}_graph"].astype(str)
-                    != columns_merge[f"{prop}_files"].astype(str)
-                ]
-                column_diffs.append(column_diff)
+                incoming = columns_merge[f"{prop}_files"]
+                changed = columns_merge[f"{prop}_graph"].astype(str) != incoming.astype(
+                    str
+                )
+                if prop == "ordinal_position":
+                    changed &= incoming.notna()
+                column_diffs.append(columns_merge[changed])
             columns_to_update = pd.concat(column_diffs, ignore_index=True, axis=0)
             columns_to_update.drop_duplicates(
                 set(columns_to_update.columns)
