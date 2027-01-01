@@ -272,8 +272,8 @@ def search_semantic(
     :func:`_within_cutoff`), before the note is rendered from it and before
     the nodes' turns are picked. *bounds* is the memory's
     :func:`~auto_ontology.retrieval.conversation.cutoff.recorded_by`, read
-    here when not given; a caller searching more than once under one cutoff
-    passes it to read the memory's dates once. The turns themselves are not filtered here:
+    here when not given; callers may pass the bounds for this read.
+    The turns themselves are not filtered here:
     the vector route and widening add turns of their own, and the caller,
     which says how many it left out, filters all of them in one place.
 

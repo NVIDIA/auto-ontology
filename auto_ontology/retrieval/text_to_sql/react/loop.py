@@ -31,13 +31,8 @@ from langchain_core.messages import (
 
 from auto_ontology.connectors.base import SQLDatabase
 from auto_ontology.conversations.semantic.digest import HEADINGS_ONLY, digest_listing
-from auto_ontology.conversations.store import turn_anchors
 from auto_ontology.infra.feature_flags import is_conversation_briefing_enabled
-from auto_ontology.retrieval.conversation.cutoff import (
-    admits_nothing,
-    parse_cutoff,
-    recorded_by,
-)
+from auto_ontology.retrieval.conversation.cutoff import parse_cutoff
 from auto_ontology.retrieval.conversation.inventory import inventory_listing
 from auto_ontology.retrieval.conversation.outline import outline_listing
 from auto_ontology.retrieval.conversation.requests import standing_requests_section
@@ -58,10 +53,12 @@ from auto_ontology.retrieval.text_to_sql.react import (
 )
 from auto_ontology.retrieval.text_to_sql.react.context import SubmitStatus, ToolContext
 from auto_ontology.retrieval.text_to_sql.react.conversation import (
+    _DATES_CHANGED,
     citations,
     conversation,
     cutoff_refusal,
     read_turn,
+    refresh_cutoff_dates,
     unread_refusal,
 )
 from auto_ontology.retrieval.text_to_sql.react.empty_result import (
@@ -309,6 +306,11 @@ def _call_key(name: str, args: dict) -> str:
     return f"{name}:{json.dumps(args, sort_keys=True, default=str)}"
 
 
+def _dates_changed_since(ctx: ToolContext, revision: int) -> bool:
+    refresh_cutoff_dates(ctx)
+    return ctx.date_revision != revision
+
+
 def _set_cutoff(
     ctx: ToolContext,
     purpose: str,
@@ -324,7 +326,10 @@ def _set_cutoff(
         # Leaving the date out does not lift a limit that holds nothing: the
         # user may have meant it, and a search without it would show them
         # the turns they excluded.
-        return (purpose == "conversation" and ctx.cutoff_admits_nothing) or None
+        if purpose == "conversation" and ctx.cutoff_admits_nothing:
+            refresh_cutoff_dates(ctx)
+            return ctx.cutoff_admits_nothing or None
+        return None
     if purpose != "conversation":
         return (
             "Error: recorded_through and recorded_before apply to conversation "
@@ -336,25 +341,17 @@ def _set_cutoff(
     if (
         ctx.recorded_cutoff is not None
         and cutoff != ctx.recorded_cutoff
-        and not ctx.cutoff_admits_nothing
+        and ctx.cutoff_accepted
     ):
         return (
             f"Error: this question is already limited to evidence "
             f"{ctx.recorded_cutoff.phrase()}, and that limit holds for every "
             "search. Search again without a different one."
         )
-    if ctx.recorded_cutoff == cutoff:
-        return ctx.cutoff_admits_nothing or None
     if ctx.memory_scope == "":
         return "No database selected, so there are no conversations to search."
-    if not ctx.recorded_dates_read and not ctx.recorded_anchors:
-        ctx.recorded_anchors = turn_anchors(ctx.memory_scope, owner=ctx.memory_owner)
-        ctx.recorded_bounds = recorded_by(ctx.recorded_anchors)
-    ctx.recorded_dates_read = True
-    # Kept even when it holds nothing; only then may a restated date replace
-    # it, which is how a misread year is corrected.
     ctx.recorded_cutoff = cutoff
-    ctx.cutoff_admits_nothing = admits_nothing(cutoff, ctx.recorded_bounds) or ""
+    refresh_cutoff_dates(ctx)
     return ctx.cutoff_admits_nothing or None
 
 
@@ -686,9 +683,7 @@ def _ask_user(ctx: ToolContext, question: str) -> str:
     return reply
 
 
-def _dispatch(
-    ctx: ToolContext, name: str, args: dict, offered: list[str]
-) -> tuple[str, Submission | Prediction | None]:
+def _default_purpose(ctx: ToolContext) -> str:
     # A model that omits *purpose* gets the first source this episode offers,
     # not whichever one happened to be written here. Defaulting to "sql" sent a
     # conversation-only episode to the catalog, which on a database of
@@ -699,7 +694,13 @@ def _dispatch(
         ctx.conversation_answers,
         _lookups(ctx),
     )
-    first_purpose = purposes[0] if purposes else "sql"
+    return purposes[0] if purposes else "sql"
+
+
+def _dispatch(
+    ctx: ToolContext, name: str, args: dict, offered: list[str]
+) -> tuple[str, Submission | Prediction | None]:
+    first_purpose = _default_purpose(ctx)
     handlers: dict[str, Callable[..., str]] = {
         ToolName.RETRIEVE: lambda query="", kinds=None, purpose=first_purpose, recorded_through=None, recorded_before=None: (
             _retrieve(ctx, query, kinds, purpose, recorded_through, recorded_before)
@@ -900,6 +901,7 @@ def run_episode(
     calls = 0
     nudges = 0
     made: set[str] = set()
+    dated_calls: dict[str, int] = {}
     draft: str | None = None
     out_of_queries = False
     notes_read = False
@@ -1002,7 +1004,14 @@ def run_episode(
                 # Past the budget a reply gets one answer attempt; each attempt
                 # can run SQL, so further ones in the same reply are refused.
                 observation, answer = (prompts.out_of_calls_for(mode), None)
-            elif key in made and not answers and name != ToolName.ASK_USER:
+            elif (
+                key in made
+                and not answers
+                and name != ToolName.ASK_USER
+                and not (
+                    key in dated_calls and _dates_changed_since(ctx, dated_calls[key])
+                )
+            ):
                 # Counted though not run: otherwise a model that repeats one
                 # call never reaches the budget and the episode never ends.
                 # ask_user refuses its own repeats, and only once answered: a
@@ -1018,6 +1027,16 @@ def run_episode(
                 follow_ups = ctx.follow_ups
                 notes_reads = ctx.whole_notes_reads
                 observation, answer = _dispatch(ctx, name, args, offered)
+                if ctx.recorded_cutoff is not None and (
+                    name == ToolName.READ_TURN
+                    or (
+                        name == ToolName.RETRIEVE
+                        and args.get("purpose", _default_purpose(ctx)) == "conversation"
+                    )
+                ):
+                    dated_calls[key] = ctx.date_revision
+                    if observation == _DATES_CHANGED:
+                        made.discard(key)
                 if ctx.follow_ups != follow_ups:
                     # The draft answered the question before; submitted for
                     # the follow-up when the budget ends, it would be wrong.

@@ -38,6 +38,7 @@ from auto_ontology.dal.uploaded_files import UPLOADS_SCOPE
 from auto_ontology.retrieval.conversation import SemanticHits, TurnHit, search_semantic
 from auto_ontology.retrieval.conversation.cutoff import (
     RecordedCutoff,
+    admits_nothing,
     read_recorded,
     recorded_by,
 )
@@ -187,23 +188,26 @@ def _full_turns(hits: SemanticHits) -> set[tuple[str, int]]:
     return set(chosen)
 
 
-def _cutoff_dates(
-    ctx: ToolContext,
-) -> tuple[dict[tuple[str, int], str | None], dict[tuple[str, int], date | None]]:
-    """The memory's stored dates and their bounds, read once an episode.
+_DATES_CHANGED = "The recorded dates changed during this read. Try again."
 
-    ``_set_cutoff`` stores them when it accepts the cutoff; read here when it
-    was not the one that set it.
-    """
-    if (
-        not ctx.recorded_dates_read
-        and not ctx.recorded_anchors
-        and ctx.memory_scope != ""
-    ):
-        ctx.recorded_anchors = turn_anchors(ctx.memory_scope, owner=ctx.memory_owner)
-        ctx.recorded_bounds = recorded_by(ctx.recorded_anchors)
-    ctx.recorded_dates_read = True
-    return ctx.recorded_anchors, ctx.recorded_bounds
+
+def refresh_cutoff_dates(ctx: ToolContext) -> None:
+    """Refresh availability without ever reopening an accepted cutoff."""
+    cutoff = ctx.recorded_cutoff
+    if cutoff is None:
+        return
+    anchors = turn_anchors(ctx.memory_scope, owner=ctx.memory_owner)
+    if anchors != ctx.recorded_anchors:
+        ctx.recorded_anchors = anchors
+        ctx.recorded_bounds = recorded_by(anchors)
+        ctx.date_revision += 1
+        ctx.note_within_cutoff = False
+    error = admits_nothing(cutoff, ctx.recorded_bounds)
+    if error and ctx.cutoff_accepted:
+        error = f"Error: no turn in this memory was {cutoff.phrase()}. The accepted limit stays."
+    ctx.cutoff_admits_nothing = error or ""
+    if not error:
+        ctx.cutoff_accepted = True
 
 
 def _within_cutoff(
@@ -292,7 +296,9 @@ def conversation(ctx: ToolContext, query: str) -> str:
             cutoff=None,
         )
     else:
-        anchors, bounds = _cutoff_dates(ctx)
+        refresh_cutoff_dates(ctx)
+        revision = ctx.date_revision
+        anchors, bounds = ctx.recorded_anchors, ctx.recorded_bounds
         hits = search_semantic(
             query,
             database_name=ctx.memory_scope,
@@ -300,6 +306,9 @@ def conversation(ctx: ToolContext, query: str) -> str:
             cutoff=ctx.recorded_cutoff,
             bounds=bounds,
         )
+        refresh_cutoff_dates(ctx)
+        if ctx.date_revision != revision:
+            return _DATES_CHANGED
     ctx.conversation_retrieved = True
     ctx.conversation_searches += 1
     limited = ""
@@ -521,7 +530,7 @@ def _outside_cutoff(ctx: ToolContext, conversation_id: str, index: int) -> str |
     cutoff = ctx.recorded_cutoff
     if cutoff is None:
         return None
-    anchors, bounds = _cutoff_dates(ctx)
+    anchors, bounds = ctx.recorded_anchors, ctx.recorded_bounds
     key = (str(conversation_id), int(index))
     if cutoff.admits(bounds.get(key)):
         return None
@@ -561,6 +570,8 @@ def read_turn(ctx: ToolContext, conversation: str, turn: int) -> str:
     except (TypeError, ValueError):
         return f"Error: turn is a turn number, and {turn!r} is not one."
 
+    refresh_cutoff_dates(ctx)
+    revision = ctx.date_revision
     if (outside := _outside_cutoff(ctx, str(conversation), index)) is not None:
         limit = ctx.recorded_cutoff.phrase()  # type: ignore[union-attr]
         return (
@@ -569,6 +580,9 @@ def read_turn(ctx: ToolContext, conversation: str, turn: int) -> str:
         )
     reference = Reference(TURNS, str(conversation), str(index))
     excerpt = resolve(reference, ctx.memory_scope, ctx.memory_owner)
+    refresh_cutoff_dates(ctx)
+    if revision != ctx.date_revision:
+        return _DATES_CHANGED
     if excerpt is None:
         return (
             f"No turn {index} in {str(conversation)[:_LINE_CHARS]!r}. The "
@@ -673,6 +687,7 @@ def cutoff_refusal(ctx: ToolContext) -> str | None:
         or ctx.last_answer_attempt
     ):
         return None
+    refresh_cutoff_dates(ctx)
     outside: list[str] = []
     reasons: list[str] = []
     for text in record.cited:

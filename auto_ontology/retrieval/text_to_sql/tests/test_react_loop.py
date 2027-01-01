@@ -11,6 +11,7 @@ import pytest
 from langchain_core.messages import AIMessage, ToolMessage
 
 from auto_ontology.retrieval.conversation.cutoff import RecordedCutoff
+from auto_ontology.retrieval.text_to_sql.react import conversation as conversation_tools
 from auto_ontology.retrieval.evidence import Reference
 from auto_ontology.retrieval.text_to_sql.prompts import format_dialect_rules
 from auto_ontology.retrieval.text_to_sql.react import config, loop, prompts
@@ -1203,7 +1204,7 @@ def may_memory(
     conversation_ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
 ) -> ToolContext:
     monkeypatch.setattr(
-        loop,
+        conversation_tools,
         "turn_anchors",
         lambda _db, owner: {("1", 0): "May-10-2024", ("1", 1): "May-20-2024"},
     )
@@ -2472,7 +2473,6 @@ def test_a_chosen_database_that_came_out_empty_searches_and_reads_nothing(
     conversation_ctx.database_chosen = True
     for name in ("search_semantic", "resolve", "turn_anchors"):
         monkeypatch.setattr(tools, name, lambda *_, **__: pytest.fail(name))
-    monkeypatch.setattr(loop, "turn_anchors", lambda *_, **__: pytest.fail("dates"))
 
     assert tools.conversation(conversation_ctx, "launch").startswith(
         "No database selected"

@@ -1195,7 +1195,7 @@ def test_citations_inside_the_cutoff_or_without_one_pass(
     assert conv_module.cutoff_refusal(limited) is None
 
 
-def test_the_memory_s_dates_are_read_once_under_a_cutoff(
+def test_citation_check_refreshes_dates_once_for_multiple_citations(
     limited: ToolContext, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _found(monkeypatch, FakeHits())
@@ -1210,13 +1210,14 @@ def test_the_memory_s_dates_are_read_once_under_a_cutoff(
     conversation(limited, "reservations")
     conversation(limited, "hotel")
     read_turn(limited, "h2h", 1)
+    before_submit = len(reads)
     limited.citations = citations(limited, ["h2h#1", "h2h#3"])
     conv_module.cutoff_refusal(limited)
 
-    assert reads == ["shop"]
+    assert reads[before_submit:] == ["shop"]
 
 
-def test_a_memory_with_no_dates_is_read_once_too(
+def test_a_memory_with_no_dates_can_gain_an_eligible_turn(
     limited: ToolContext, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _found(monkeypatch, FakeHits())
@@ -1224,14 +1225,15 @@ def test_a_memory_with_no_dates_is_read_once_too(
 
     def anchors(database_name: str, *, owner: str | None) -> dict:
         reads.append(database_name)
-        return {}
+        return {} if len(reads) <= 2 else _MAY_DATES
 
     monkeypatch.setattr(conv_module, "turn_anchors", anchors)
 
     conversation(limited, "reservations")
+    assert not limited.recorded_bounds
     conversation(limited, "hotel")
 
-    assert reads == ["shop"]
+    assert limited.recorded_bounds[("h2h", 1)] == date(2024, 5, 18)
 
 
 def _note_search(ctx: ToolContext, monkeypatch: pytest.MonkeyPatch) -> None:
