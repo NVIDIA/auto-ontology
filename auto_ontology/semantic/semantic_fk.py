@@ -23,7 +23,8 @@ Algorithm
       columns' containment holds. Below that, the LLM's pick alone still stands
       when the names share a word and its values match far more often than
       values that cannot refer to the key do (``_beats_chance``): sampled data
-      drops parent rows. Integers are compared with themselves shifted by a
+      drops parent rows. It gives way to a hit whose containment holds and that
+      passes (c) and (d). Integers are compared with themselves shifted by a
       few, text with unrelated key columns of similar length. Text with
       surrounding whitespace is compared trimmed, here and in the join check.
       A count that times out is retried once over a capped set of FK values,
@@ -382,13 +383,13 @@ def _resolve_semantic_fks(
                 col, retriever, database_name, keys, families, trace=trace
             )
             if attr_id and keys is not None:
-                if not _passes_coincidence_guard(keys, col, attr_id, trace=trace):
-                    return None if trace.unchecked else False
-                # The meaning decision can outlive an earlier source's proof.
-                verified = _join_returns_rows(keys, col, attr_id, check_fanout=True)
-                if verified is not True:
-                    return verified
-                trace.join_verified = True
+                outcome = (
+                    trace.join_verified
+                    if trace.edge_checked
+                    else _check_edge(keys, col, attr_id, trace)
+                )
+                if outcome is not True:
+                    return outcome
             # The VDB where-filter already scopes hits to database_name, but
             # it's a query-time filter over a collection shared by every
             # ingested database, not physical isolation -- the same shape of
@@ -1024,6 +1025,10 @@ class _Trace:
     join_verified: bool | None = None
     rationale: str | None = None
     unchecked: bool = False  # An unavailable count is not a negative result.
+    # Whether _check_edge already ran on the chosen attribute, with its outcome
+    # in join_verified. A second run could fail and leave the column without any
+    # edge.
+    edge_checked: bool = False
 
     def evidence(self) -> SemanticFkEvidence | None:
         if self.method is None:
@@ -1185,6 +1190,11 @@ def _confirm_by_values(
     (:func:`is_value_search_ambiguous`) — ``votes.VoteTypeId`` in ``1..16``
     is contained in ``comments.Id`` without referring to it.
 
+    A pick that stands only by :func:`_beats_chance` is taken when no other
+    hit is. To replace it, a hit also has to pass :func:`_check_edge`: a hit
+    refused later would leave the column without any edge. A hit whose check did
+    not finish is returned, and the trace defers the column.
+
     Hits the full columns reject are added to *rejected*, so the value-only
     search does not offer them again on their stored values.
     """
@@ -1198,6 +1208,8 @@ def _confirm_by_values(
         hit_id = (hit.get("metadata") or {}).get("id")
         if hit_id and hit_id not in ordered and not _on_own_table(col, hit):
             ordered.append(hit_id)
+    # The pick's share when it is below MIN_CONTAINMENT but beats chance.
+    low_share: float | None = None
     for attribute_id in ordered:
         key_values = keys.values(attribute_id)
         share = containment(fk_values, key_values, limit=KEY_DISTINCT_VALUES_LIMIT)
@@ -1245,11 +1257,8 @@ def _confirm_by_values(
                     trace=trace,
                 )
             ):
-                if trace is not None:
-                    trace.confirmed(
-                        hits, attribute_id, selected, counts.matched / counts.total
-                    )
-                return attribute_id
+                low_share = full
+                continue
             logger.info(
                 "resolve_semantic_fks [values]: %s.%s — hit %s holds %s of its "
                 "values over %s; not taken",
@@ -1264,6 +1273,11 @@ def _confirm_by_values(
             if rejected is not None and counts and counts.complete:
                 rejected.add(attribute_id)
             continue
+        judged = _Trace()
+        if low_share is not None:
+            judged.edge_checked = True
+            if _check_edge(keys, col, attribute_id, judged, replaces=True) is False:
+                continue
         if attribute_id != selected:
             logger.info(
                 "resolve_semantic_fks [values]: %s.%s confirmed by values on "
@@ -1279,7 +1293,16 @@ def _confirm_by_values(
             # A capped count's share is over an arbitrary subset of the values.
             share = full if counts and counts.complete else None
             trace.confirmed(hits, attribute_id, selected, share)
+            trace.edge_checked = judged.edge_checked
+            trace.join_verified = judged.join_verified
+            if judged.method is not None:
+                trace.method = judged.method
+                trace.rationale = judged.rationale
         return attribute_id
+    if selected and low_share is not None:
+        if trace is not None:
+            trace.confirmed(hits, selected, selected, low_share)
+        return selected
     if selected:
         logger.info(
             "resolve_semantic_fks [values]: %s.%s — no vector-search hit holds "
@@ -1447,11 +1470,37 @@ def _join_returns_rows(
     return False
 
 
+def _check_edge(
+    keys: _KeyIndex,
+    col: dict[str, Any],
+    attribute_id: str,
+    trace: _Trace,
+    *,
+    replaces: bool = False,
+) -> bool | None:
+    """Whether an inferred edge may be stored, or None to defer the column.
+
+    It has to pass the coincidence guard and the join check. *trace* records
+    what they found. *replaces* is set for a hit that would replace a pick
+    that beat chance.
+    """
+    if not _passes_coincidence_guard(
+        keys, col, attribute_id, replaces=replaces, trace=trace
+    ):
+        return None if trace.unchecked else False
+    # The meaning decision can outlive an earlier source's proof.
+    verified = _join_returns_rows(keys, col, attribute_id, check_fanout=True)
+    if verified is True:
+        trace.join_verified = True
+    return verified
+
+
 def _passes_coincidence_guard(
     keys: _KeyIndex,
     col: dict[str, Any],
     attribute_id: str,
     *,
+    replaces: bool = False,
     trace: _Trace | None = None,
 ) -> bool:
     """Whether an inferred edge survives the check for coincidental values.
@@ -1467,6 +1516,13 @@ def _passes_coincidence_guard(
     A text column named exactly like its target key always goes to the
     meaning: ``book_authors.Name`` and ``users.Name`` can share every first
     name, and the shared name is the only reason the column was nominated.
+
+    A shared word is not enough for a hit that *replaces* a pick that beat
+    chance, since that pick's name shares a word too: a dense
+    ``customer_segments.id`` holds every ``customer_id`` of a sampled
+    ``customers``. There the range and the meaning decide as if no word matched.
+    A range query that runs out of time or memory defers the column, and after
+    any other failure the meaning decides.
     """
     target = keys.target(attribute_id)
     if target is None:
@@ -1475,27 +1531,39 @@ def _passes_coincidence_guard(
         is_string_type(col.get("data_type"))
         and str(col.get("name") or "").lower() == str(target["column_name"]).lower()
     )
-    if not same_text_name and _names_share_a_word(
+    shares_a_word = _names_share_a_word(
         str(col.get("name") or ""),
         str(target["column_name"]),
         str(target["table_name"]),
-    ):
+    )
+    if not same_text_name and shares_a_word and not replaces:
         return True
+    names = (
+        "a shared word cannot replace a pick that beat chance"
+        if shares_a_word
+        else "the names share no word"
+    )
     if same_text_name:
         reason = "a text column named like its key, so equal labels prove nothing"
     elif col.get("is_pii"):
-        reason = (
-            "the FK is tagged PII, so its range is not read, and the names "
-            "share no word"
-        )
+        reason = f"the FK is tagged PII, so its range is not read, and {names}"
     else:
         try:
             share = _dense_key_share(keys.connector, col, target)
         except FkCheckBudgetExhausted:
             return False
-        if share is None or share < _DENSE_KEY_SHARE:
-            return True
-        reason = f"key holds {share:.0%} of the FK's range and the names share no word"
+        except Exception as exc:
+            if not replaces:
+                return True
+            if _gave_up(exc):
+                if trace is not None:
+                    trace.unchecked = True
+                return False
+            reason = f"the FK's range could not be read and {names}"
+        else:
+            if share is None or share < _DENSE_KEY_SHARE:
+                return True
+            reason = f"key holds {share:.0%} of the FK's range and {names}"
     label = (
         f"{col.get('table_name')}.{col.get('name')} -> "
         f"{target['table_name']}.{target['column_name']}"
@@ -1563,26 +1631,25 @@ def _dense_key_share(
 ) -> float | None:
     """Share of the integers in *col*'s value range that the target key holds.
 
-    ``None`` when the FK's values are not integers or a query cannot run: the
-    share is defined only over an integer range.
+    ``None`` when the FK's values are not integers: the share is defined only
+    over an integer range.
 
     Raises:
         FkCheckBudgetExhausted: the run may not query the source any more.
+        Exception: a query failed, so the share is unknown.
     """
     try:
         bounds = execute_fk_check(connector, _range_sql(connector, col))
     except Exception as exc:
         if _gave_up(exc):
             _record_fk_failure(connector, "FK coincidence", col, target, exc)
-        if isinstance(exc, FkCheckBudgetExhausted):
-            raise
         logger.info(
             "resolve_semantic_fks [coincidence]: %s.%s range query failed (%s)",
             col.get("table_name"),
             col.get("name"),
             type(exc).__name__,
         )
-        return None
+        raise
     if bounds is None or len(bounds) == 0:
         return None
     low, high = bounds.iloc[0, 0], bounds.iloc[0, 1]
@@ -1596,15 +1663,13 @@ def _dense_key_share(
     except Exception as exc:
         if _gave_up(exc):
             _record_fk_failure(connector, "FK coincidence", col, target, exc)
-        if isinstance(exc, FkCheckBudgetExhausted):
-            raise
         logger.info(
             "resolve_semantic_fks [coincidence]: %s.%s key count failed (%s)",
             target["table_name"],
             target["column_name"],
             type(exc).__name__,
         )
-        return None
+        raise
     if held is None or len(held) == 0:
         return None
     return float(held.iloc[0, 0] or 0) / (high - low + 1)
@@ -1778,7 +1843,7 @@ def _beats_chance(
         share * 100,
         kind,
         "nothing measurable" if best is None else f"up to {best:.1%}",
-        "taken" if beats else "not taken",
+        "beats chance" if beats else "not taken",
     )
     return beats
 

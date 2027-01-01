@@ -596,6 +596,225 @@ def test_pick_held_as_often_as_chance_is_not_taken() -> None:
     )
 
 
+_CUSTOMER_IDS = [20 * i + 7 for i in range(1, 1001)]
+
+
+def _prospects_or(
+    table: str, column: str, key_values: list
+) -> tuple[semantic_fk._KeyIndex, dict, list[dict]]:
+    """``orders.customer_id``, 3 of its 1,000 values in ``prospects.customer_id``.
+
+    The other hit, ``other``, is *column* of *table*, holding *key_values*.
+    """
+    prospects = _CUSTOMER_IDS[:3] + [20 * i + 17 for i in range(1, 998)]
+    keys, _ = _sqlite_keys(
+        "CREATE TABLE orders (customer_id INTEGER);"
+        + _rows("orders", _CUSTOMER_IDS)
+        + "CREATE TABLE prospects (customer_id INTEGER);"
+        + _rows("prospects", prospects)
+        + f"CREATE TABLE {table} ({column} INTEGER);"
+        + _rows(table, key_values),
+        [
+            _key_row(
+                "prospects",
+                "table-2",
+                sorted(prospects)[:20],
+                table_name="prospects",
+                column_name="customer_id",
+            ),
+            _key_row(
+                "other",
+                "table-3",
+                sorted(key_values)[:20],
+                table_name=table,
+                column_name=column,
+            ),
+        ],
+    )
+    hits = [
+        _hit("prospects", "table-2", score=0.2),
+        _hit("other", "table-3", score=0.4),
+    ]
+    return keys, _fk_column(None, name="customer_id"), hits
+
+
+def test_a_hit_holding_every_value_replaces_a_pick_kept_by_the_chance_check() -> None:
+    keys, column, hits = _prospects_or("customers", "customer_id", _CUSTOMER_IDS)
+    trace = semantic_fk._Trace()
+
+    selected = semantic_fk._confirm_by_values(
+        column, _CUSTOMER_IDS[:20], hits, "prospects", keys, trace=trace
+    )
+
+    assert selected == "other"
+    assert trace.containment == 1.0
+    assert trace.vector_distance == 0.4
+
+
+def test_a_pick_kept_by_the_chance_check_stands_without_a_better_hit() -> None:
+    keys, column, hits = _prospects_or("customers", "customer_id", _CUSTOMER_IDS[:500])
+    trace = semantic_fk._Trace()
+
+    selected = semantic_fk._confirm_by_values(
+        column, _CUSTOMER_IDS[:20], hits, "prospects", keys, trace=trace
+    )
+
+    assert selected == "prospects"
+    assert trace.containment == 0.003
+    assert trace.vector_distance == 0.2
+
+
+@pytest.mark.parametrize(("accepted", "taken"), [(True, "other"), (False, "prospects")])
+def test_a_dense_unrelated_key_replaces_a_low_share_pick_only_by_meaning(
+    accepted: bool, taken: str
+) -> None:
+    """A dense ``visits.id`` holds every ``customer_id`` whatever they refer to."""
+    keys, column, hits = _prospects_or("visits", "id", list(range(1, 20008)))
+    trace = semantic_fk._Trace()
+    trace.rationale = "the pick's reason"
+    with patch(
+        "auto_ontology.semantic.semantic_fk._judge_by_meaning",
+        return_value=(accepted, "the judgement's reason"),
+    ):
+        selected = semantic_fk._confirm_by_values(
+            column, _CUSTOMER_IDS[:20], hits, "prospects", keys, trace=trace
+        )
+
+    assert selected == taken
+    assert trace.edge_checked is accepted
+    assert (trace.method, trace.rationale) == (
+        ("meaning_judged", "the judgement's reason")
+        if accepted
+        else ("value_confirmed", "the pick's reason")
+    )
+
+
+def test_a_better_hit_without_a_judgement_defers_the_column() -> None:
+    keys, column, hits = _prospects_or("visits", "id", list(range(1, 20008)))
+    trace = semantic_fk._Trace()
+    with patch(
+        "auto_ontology.semantic.semantic_fk._judge_by_meaning",
+        return_value=(None, "no answer"),
+    ):
+        selected = semantic_fk._confirm_by_values(
+            column, _CUSTOMER_IDS[:20], hits, "prospects", keys, trace=trace
+        )
+
+    assert selected == "other"
+    assert trace.edge_checked
+    assert trace.join_verified is None
+
+
+def test_a_better_hit_that_is_not_unique_leaves_the_low_share_pick() -> None:
+    keys, column, hits = _prospects_or(
+        "customers", "customer_id", _CUSTOMER_IDS + _CUSTOMER_IDS[-1:]
+    )
+    trace = semantic_fk._Trace()
+
+    selected = semantic_fk._confirm_by_values(
+        column, _CUSTOMER_IDS[:20], hits, "prospects", keys, trace=trace
+    )
+
+    assert selected == "prospects"
+    assert trace.containment == 0.003
+    assert not trace.edge_checked
+
+
+def _sampled_customers(
+    *, is_pii: bool = False
+) -> tuple[dict[str, Any], list[int], list[dict[str, Any]], Any]:
+    """An FK whose pick holds 40% of it, and a dense key that holds all of it."""
+    fk_values = [10 * i + 1000 for i in range(1, 1001)]
+    customers = [v for i, v in enumerate(fk_values) if i % 5 < 2]
+    segments = list(range(1, 20001))
+    keys, _ = _sqlite_keys(
+        "CREATE TABLE orders (customer_id INTEGER);"
+        + _rows("orders", fk_values)
+        + "CREATE TABLE customers (customer_id INTEGER);"
+        + _rows("customers", customers)
+        + "CREATE TABLE customer_segments (id INTEGER);"
+        + _rows("customer_segments", segments),
+        [
+            _key_row(
+                "customers",
+                "table-2",
+                customers[:20],
+                table_name="customers",
+                column_name="customer_id",
+            ),
+            _key_row(
+                "segments",
+                "table-3",
+                segments[:20],
+                table_name="customer_segments",
+                column_name="id",
+            ),
+        ],
+    )
+    column = _fk_column(None, name="customer_id") | {"is_pii": is_pii}
+    hits = [
+        _hit("customers", "table-2", score=0.2),
+        _hit("segments", "table-3", score=0.4),
+    ]
+    return column, fk_values, hits, keys
+
+
+@pytest.mark.parametrize("is_pii", [False, True])
+@pytest.mark.parametrize(
+    ("accepted", "taken"), [(True, "segments"), (False, "customers")]
+)
+def test_a_shared_word_does_not_let_a_dense_key_replace_a_low_share_pick(
+    accepted: bool, taken: str, is_pii: bool
+) -> None:
+    """``customer_segments.id`` holds every ``customer_id`` of sampled customers."""
+    column, fk_values, hits, keys = _sampled_customers(is_pii=is_pii)
+    trace = semantic_fk._Trace()
+    with patch(
+        "auto_ontology.semantic.semantic_fk._judge_by_meaning",
+        return_value=(accepted, "the judgement's reason"),
+    ) as judge:
+        selected = semantic_fk._confirm_by_values(
+            column, fk_values[:20], hits, "customers", keys, trace=trace
+        )
+
+    judge.assert_called_once()
+    assert selected == taken
+    assert trace.method == ("meaning_judged" if accepted else "value_confirmed")
+    assert trace.containment == (1.0 if accepted else 0.4)
+
+
+@pytest.mark.parametrize("failing", ["_range_sql", "_keys_in_range_sql"])
+@pytest.mark.parametrize(
+    ("error", "taken", "deferred"),
+    [
+        (TimeoutError("canceled"), "segments", True),
+        (ValueError("no such function"), "customers", False),
+    ],
+)
+def test_a_dense_key_does_not_replace_a_pick_when_its_range_is_unknown(
+    error: Exception, taken: str, deferred: bool, failing: str
+) -> None:
+    """A timeout defers the column; after another failure the meaning decides."""
+    column, fk_values, hits, keys = _sampled_customers()
+    trace = semantic_fk._Trace()
+    with (
+        patch(f"auto_ontology.semantic.semantic_fk.{failing}", side_effect=error),
+        patch(
+            "auto_ontology.semantic.semantic_fk._judge_by_meaning",
+            return_value=(False, "the judgement's reason"),
+        ) as judge,
+    ):
+        selected = semantic_fk._confirm_by_values(
+            column, fk_values[:20], hits, "customers", keys, trace=trace
+        )
+
+    assert judge.called is not deferred
+    assert selected == taken
+    # A returned hit whose check did not finish is never stored.
+    assert trace.edge_checked is deferred
+    assert trace.join_verified is None
+
+
 def test_hits_other_than_the_pick_never_stand_below_the_threshold() -> None:
     keys = _keys([_key_row("case-id", "table-2", list(range(100, 120)))])
     with (
@@ -2248,6 +2467,30 @@ def test_inferred_fk_is_dropped_when_the_coincidence_guard_rejects_it() -> None:
     )
 
     assert created == 0
+    merge.assert_not_called()
+
+
+def test_an_fk_that_was_already_checked_is_not_checked_again() -> None:
+    created, _connector, join, merge = _run_inferred_resolution(
+        join_ok=False,
+        guard_ok=False,
+        resolve=_tracing(edge_checked=True, join_verified=True),
+    )
+
+    assert created == 1
+    join.assert_not_called()
+    merge.assert_called_once()
+
+
+def test_an_fk_whose_earlier_check_did_not_finish_defers_the_column() -> None:
+    deferred: set[str] = set()
+    created, _connector, join, merge = _run_inferred_resolution(
+        join_ok=True, resolve=_tracing(edge_checked=True), deferred=deferred
+    )
+
+    assert created == 0
+    assert deferred == {"col-1"}
+    join.assert_not_called()
     merge.assert_not_called()
 
 
