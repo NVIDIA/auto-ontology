@@ -14,6 +14,8 @@ from __future__ import annotations
 
 import json
 import os
+import re
+from contextlib import closing
 from typing import Any
 import uuid
 
@@ -1976,6 +1978,374 @@ def test_attributes_to_describe_skip_described_ones(describable) -> None:
     assert row["term_description"] == "A buyer"
     assert row["table_name"] == "customers"
     assert row["family_prefix"] == "NEW_"
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_documented_scales_survive_attribute_generation_and_scoped_retrieval(
+    world: World, monkeypatch: pytest.MonkeyPatch, reverse: bool
+) -> None:
+    from auto_ontology.retrieval.text_to_sql.react import information
+    from auto_ontology.semantic import attribute_descriptions
+
+    score = (
+        "Higher scores mean earlier delivery. Delay risk is High below 30, "
+        "Medium from 30 through 69, and Low at 70 or above. Timeliness and "
+        "delay risk use the same cutoffs in opposite directions."
+    )
+    vendor = "Vendor risk is low below 5 points and high at 5 points or above."
+    columns = [("score", score), ("vendor_risk", vendor)]
+    if reverse:
+        columns.reverse()
+    world.table("deliveries")
+    term = world.term("Delivery")
+    for position, (name, description) in enumerate(columns, 1):
+        world.column(
+            "deliveries", name, position, data_type="INT", description=description
+        )
+        attribute = world.attribute(name, owner=f"deliveries.{name}")
+        _link(s.column_attribute__term, attribute_id=attribute, term_id=term)
+
+    monkeypatch.setattr(
+        attribute_descriptions,
+        "describe_columns",
+        lambda *_args, **_kwargs: {
+            "score": "Delay risk is high below 30 and low at 70 or above.",
+            "vendor_risk": "Uses the same cutoffs as timeliness.",
+        },
+    )
+    database = f"{world.prefix}-shopdb"
+    assert attribute_descriptions.describe_column_attributes(database) == 2
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_MAX_INFORMATION_DESCRIPTION_CHARS", "200")
+    reader = ToolContext(connectors=[], database_name=database)
+    other = ToolContext(connectors=[], database_name="other")
+    for name, description in columns:
+        hits = [
+            {
+                "label": react_catalog.LABEL_COLUMN_ATTRIBUTE,
+                "id": world.attributes[name],
+            }
+        ]
+        assert description in information.render_hits(reader, name, hits)
+        assert description not in information.render_hits(other, name, hits)
+
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_ATTRIBUTE_DESCRIPTIONS", "true")
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_CLIP_CATALOG", "true")
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_MAX_DESCRIPTION_CHARS", "160")
+    (table,) = d.fetch_tables_by_ids([world.tables["deliveries"]])
+    text = react_catalog._table_block(table, set(), seen_before=False)
+    assert (
+        "Higher scores mean earlier delivery. Delay risk is High <30, Medium 30–69, and Low ≥70."
+        in text
+    )
+    assert (
+        "Timeliness and delay risk use the same cutoffs in opposite directions." in text
+    )
+    assert vendor in text
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_water_tiers_from_the_persisted_description(
+    world: World, monkeypatch: pytest.MonkeyPatch, reverse: bool
+) -> None:
+    from auto_ontology.retrieval.text_to_sql.react import information, loop
+    from auto_ontology.retrieval.text_to_sql.tests.react_fakes import SQLiteConnector
+    from auto_ontology.semantic import attribute_descriptions
+
+    rule = (
+        "Turbidity in NTU. Clarity is High below 3, Medium from 3 through 6, Low at 7 or above. "
+        "Cloudiness is Low below 3, Medium from 3 through 6, High at 7 or above. "
+        "The measures run in opposite directions."
+    )
+    columns = ["turbidity", "station"]
+    if reverse:
+        columns.reverse()
+    world.table("water_samples")
+    term = world.term("Water")
+    for position, name in enumerate(columns, 1):
+        world.column(
+            "water_samples",
+            name,
+            position,
+            data_type="INT",
+            description=rule if name == "turbidity" else "Monitoring station code.",
+        )
+        attr = world.attribute(name, owner=f"water_samples.{name}")
+        _link(s.column_attribute__term, attribute_id=attr, term_id=term)
+    monkeypatch.setattr(
+        attribute_descriptions,
+        "describe_columns",
+        lambda *_a, **_kw: {
+            "turbidity": "Cloudiness is high at 7 or above.",
+            "station": "Station code.",
+        },
+    )
+    db = f"{world.prefix}-shopdb"
+    assert attribute_descriptions.describe_column_attributes(db) == 2
+    attr_id = world.attributes["turbidity"]
+    stored = store().query_read(
+        select(s.column_attribute.c.description).where(
+            s.column_attribute.c.id == attr_id
+        )
+    )
+    assert stored[0]["description"] == rule
+
+    reader = ToolContext(connectors=[], database_name=db)
+    other = ToolContext(connectors=[], database_name="other")
+    hits = [{"label": react_catalog.LABEL_COLUMN_ATTRIBUTE, "id": attr_id}]
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_MAX_INFORMATION_DESCRIPTION_CHARS", "200")
+    evidence = information.render_hits(reader, "water", hits)
+    assert rule in evidence
+    assert rule not in information.render_hits(other, "water", hits)
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_MAX_INFORMATION_DESCRIPTION_CHARS", "80")
+    assert rule[:79] + "…" in information.render_hits(reader, "water", hits)
+
+    # A deterministic reader takes both the bounds and labels from what it saw.
+    connector = SQLiteConnector(f"CREATE TABLE water_samples ({', '.join(columns)});")
+    connector.database_name = db
+    reader.connectors.append(connector)
+    reader.show_table("public", "water_samples")
+    with closing(connector._conn) as conn:
+        conn.executemany(
+            "INSERT INTO water_samples (turbidity) VALUES (?)",
+            [(v,) for v in (1, 2, 3, 3, 5, 6, 7, 9, 10, 11, 14)],
+        )
+        for measure, expected in [("Clarity", [2, 4, 5]), ("Cloudiness", [5, 4, 2])]:
+            match = re.search(
+                rf"{measure} is (High|Low) below (\d+), Medium from \d+ through (\d+), (High|Low) at",
+                evidence,
+            )
+            assert match
+            low, start, end, high = match.groups()
+            sql = (
+                "SELECT tier, COUNT(*) AS n FROM (SELECT CASE "
+                f"WHEN turbidity < {start} THEN '{low}' WHEN turbidity > {end} THEN '{high}' "
+                "ELSE 'Medium' END AS tier FROM water_samples) t GROUP BY tier"
+            )
+            observation, answer = loop.submit(reader, sql)
+            assert answer is not None, observation
+            counts = {
+                row["tier"]: row["n"]
+                for row in json.loads("".join(answer.db_response.result))
+            }
+            assert [counts[tier] for tier in ("High", "Medium", "Low")] == expected
+
+
+@pytest.mark.parametrize("target_format", [None, "YYMMDD"])
+def test_a_referenced_scale_identifies_which_column_uses_the_format(
+    world: World, monkeypatch: pytest.MonkeyPatch, target_format: str | None
+) -> None:
+    from auto_ontology.semantic import attribute_descriptions
+
+    world.table("days")
+    world.column(
+        "days",
+        "day_key",
+        data_type="INT",
+        format=target_format,
+        description="Keys below 240101 refer to archived orders.",
+    )
+    world.table("orders")
+    world.column("orders", "placed", data_type="INT", format="YYYYMMDD")
+    _link(
+        s.column_attribute__term,
+        attribute_id=world.attribute("day", owner="days.day_key"),
+        term_id=world.term("Day"),
+    )
+    world.references("orders.placed", "day")
+    monkeypatch.setattr(
+        attribute_descriptions,
+        "describe_columns",
+        lambda *_args, **_kwargs: {"day_key": "Calendar day."},
+    )
+    assert (
+        attribute_descriptions.describe_column_attributes(f"{world.prefix}-shopdb") == 1
+    )
+
+    (orders,) = d.fetch_tables_by_ids([world.tables["orders"]])
+    line = react_catalog._column_line(orders["columns"][0], {})
+    if target_format:
+        assert "Format of days.day_key: YYMMDD." in line
+    assert "Scale of days.day_key: Keys below 240101" in line
+    assert "format: YYYYMMDD" in line
+
+
+@pytest.mark.parametrize(
+    "source", ["generated", "curated", "blank_local", "local", "certified"]
+)
+def test_late_reference_does_not_turn_a_target_scale_into_a_local_rule(
+    world: World, monkeypatch: pytest.MonkeyPatch, source: str
+) -> None:
+    from auto_ontology.semantic import attribute_descriptions
+
+    database = f"{world.prefix}-shopdb"
+    rule = "Keys below 240101 refer to archived orders."
+    local = "Keys below 20240101 refer to older records."
+    world.table("days")
+    world.column("days", "day_key", data_type="INT", description=rule)
+    attr = world.attribute("day", owner="days.day_key")
+    _link(s.column_attribute__term, attribute_id=attr, term_id=world.term("Day"))
+    monkeypatch.setattr(
+        attribute_descriptions,
+        "describe_columns",
+        lambda *a, **kw: {"day_key": "Calendar day."},
+    )
+    if source == "generated":
+        assert attribute_descriptions.describe_column_attributes(database) == 1
+    else:
+        _describe(world, "day", rule)
+    assert attribute_descriptions.describe_column_attributes(database) == 0
+    world.table("orders")
+    world.column(
+        "orders",
+        "placed",
+        data_type="INT",
+        format="YYYYMMDD",
+        description=local if source == "certified" else None,
+        description_certified=source == "certified",
+    )
+    world.references("orders.placed", "day")
+    if source in ("blank_local", "local"):
+        world.attribute("placed", owner="orders.placed")
+        if source == "local":
+            _describe(world, "placed", local)
+    assert attribute_descriptions.describe_column_attributes(database) == 0
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_ATTRIBUTE_DESCRIPTIONS", "true")
+    (orders,) = d.fetch_tables_by_ids([world.tables["orders"]])
+    line = react_catalog._column_line(
+        react_catalog._with_own_descriptions(orders)["columns"][0], {}
+    )
+    assert "format: YYYYMMDD" in line and "references public.days.day_key" in line
+    if source in ("certified", "local"):
+        assert local in line and rule not in line and "Referenced scale:" not in line
+    else:
+        assert f"Referenced scale: {rule}" in line
+    (days,) = d.fetch_tables_by_ids([world.tables["days"]])
+    assert days["columns"][0]["description"] == rule
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_ATTRIBUTE_DESCRIPTIONS", "false")
+    assert rule not in react_catalog._column_line(
+        react_catalog._with_own_descriptions(orders)["columns"][0], {}
+    )
+
+
+@pytest.mark.parametrize(
+    "change", ["shared", "replace", "edit", "format", "late_share"]
+)
+@pytest.mark.parametrize(
+    ("source", "draft"),
+    [
+        ("Keys below 240101 are archived.", "Calendar day."),
+        ("High risk at 90 or above.", "High risk above 90."),
+    ],
+)
+def test_generated_scale_requires_unchanged_single_owner(
+    world: World, monkeypatch: pytest.MonkeyPatch, change: str, source: str, draft: str
+) -> None:
+    from auto_ontology.semantic import attribute_descriptions as stage
+
+    world.table("days")
+    src = world.column("days", "code", description=source, format="YYMMDD")
+    attr = world.attribute("day", owner="days.code")
+    _link(s.column_attribute__term, attribute_id=attr, term_id=world.term("Day"))
+    world.database("another")
+    world.table("history", database="another")
+    other = world.column(
+        "history",
+        "date_key",
+        description="Keys below 20240101 are archived.",
+        format="YYYYMMDD",
+    )
+    links = s.column__has_attribute
+    if change == "shared":
+        _link(links, attribute_id=attr, column_id=other)
+
+    def generate(*args: object, **kwargs: object) -> dict[str, str]:
+        if change == "replace":
+            store().query_write(links.delete().where(links.c.attribute_id == attr))
+        if change in ("replace", "late_share"):
+            _link(links, attribute_id=attr, column_id=other)
+        if change in ("edit", "format"):
+            data = (
+                {"format": "YYYYMMDD"}
+                if change == "format"
+                else {"description": "Keys below 230101 are archived."}
+            )
+            store().query_write(
+                s.catalog_column.update()
+                .where(s.catalog_column.c.id == src)
+                .values(**data)
+            )
+        return {"code": draft}
+
+    monkeypatch.setattr(stage, "describe_columns", generate)
+    assert stage.describe_column_attributes(f"{world.prefix}-shopdb") == 0
+    assert (
+        store().query_read(
+            select(s.column_attribute.c.description).where(
+                s.column_attribute.c.id == attr
+            )
+        )[0]["description"]
+        is None
+    )
+    (table,) = d.fetch_tables_by_ids([world.tables["history"]])
+    assert source not in table["columns"][0]["description"]
+
+
+@pytest.mark.parametrize("aligned", [True, False])
+def test_referenced_cutoff_belongs_to_displayed_target(
+    world: World, aligned: bool
+) -> None:
+    world.table("orders")
+    world.column("orders", "code")
+    keys = sorted([world.attribute(k) for k in ("alpha", "omega")])
+    if aligned:
+        keys.reverse()
+    for key, table, cutoff in zip(keys, ["z_days", "a_days"], [300, 100], strict=True):
+        world.table(table)
+        cid = world.column(table, "id")
+        _link(s.column__has_attribute, column_id=cid, attribute_id=key)
+        _link(
+            s.column__semantic_fk,
+            column_id=world.columns["orders.code"],
+            attribute_id=key,
+        )
+        store().query_write(
+            s.column_attribute.update()
+            .where(s.column_attribute.c.id == key)
+            .values(description=f"Keys below {cutoff} are archived.", certified=True)
+        )
+    (orders,) = d.fetch_tables_by_ids([world.tables["orders"]])
+    line = react_catalog._column_line(orders["columns"][0], {})
+    assert "references public.a_days.id" in line and "below 300" not in line
+    assert "below 100" in line
+
+
+@pytest.mark.parametrize("reviewed", [True, False])
+def test_after_scale_edit_the_old_cutoff_is_not_shown(
+    world: World, monkeypatch: pytest.MonkeyPatch, reviewed: bool
+) -> None:
+    from auto_ontology.semantic import attribute_descriptions as stage
+
+    world.table("days")
+    cid = world.column("days", "code", description="Keys below 100 are archived.")
+    attr = world.attribute("code", owner="days.code")
+    _link(s.column_attribute__term, attribute_id=attr, term_id=world.term("Day"))
+    monkeypatch.setattr(
+        stage, "describe_columns", lambda *a, **kw: {"code": "Calendar day."}
+    )
+    db = f"{world.prefix}-shopdb"
+    assert stage.describe_column_attributes(db) == 1
+    if reviewed:
+        store().query_write(
+            s.column_attribute.update()
+            .where(s.column_attribute.c.id == attr)
+            .values(description="Reviewed rule: below 150.", modified=func.now())
+        )
+    assert d.patch_catalog_node(cid, {"description": "Keys below 200 are archived."})
+    stage.describe_column_attributes(db)
+    (days,) = d.fetch_tables_by_ids([world.tables["days"]])
+    line = days["columns"][0]["description"]
+    assert "below 100" not in line
+    assert ("below 150" if reviewed else "below 200") in line
 
 
 def test_semantic_fk_ends_name_the_owning_column(describable) -> None:

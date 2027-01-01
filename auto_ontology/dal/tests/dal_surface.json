@@ -35,7 +35,7 @@
     "semantic_fk_is_data_backed": "(method: 'str | None') -> 'bool'",
     "semantic_fk_rank": "(method: 'str | None', containment: 'float | None' = None, vector_distance: 'float | None' = None, join_verified: 'bool | None' = None) -> 'SemanticFkRank'",
     "set_semantic_fk_join_defaults": "(edges: 'list[tuple[str, str]]', enabled: 'set[tuple[str, str]]') -> 'bool'",
-    "store_attribute_descriptions": "(descriptions: 'dict[str, str]') -> 'int'",
+    "store_attribute_descriptions": "(descriptions: 'dict[str, str]', *, scale_sources: 'dict[str, dict[str, Any]] | None' = None) -> 'int'",
     "update_column_attribute": "(attr_id: 'str', term_id: 'str', *, name: 'str | None' = None, description: 'str | None' = None, certified: 'bool | None' = None, modified_by: 'str | None' = None, touch: 'bool' = False) -> 'dict[str, Any] | None'"
   },
   "candidates": {

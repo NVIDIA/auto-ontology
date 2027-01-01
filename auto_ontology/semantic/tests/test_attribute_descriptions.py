@@ -43,7 +43,7 @@ def dal() -> Iterator[dict[str, MagicMock]]:
         patch(f"{_MODULE}.fetch_semantic_fk_ends", return_value=[]) as ends,
         patch(
             f"{_MODULE}.store_attribute_descriptions",
-            side_effect=lambda descriptions: len(descriptions),
+            side_effect=lambda descriptions, **kwargs: len(descriptions),
         ) as store,
         patch(f"{_MODULE}.describe_columns") as describe,
     ):
@@ -110,6 +110,196 @@ def test_every_fact_reaches_the_prompt(dal) -> None:
             "attr:customers.joined": "When the customer signed up, as YYMMDD.",
         }
     )
+
+
+@pytest.mark.parametrize(
+    ("source", "summary", "expected"),
+    [
+        (
+            "Yield and efficiency rise together. High yield starts at 80 kg per hectare.",
+            "Efficiency falls as yield increases.",
+            "Yield and efficiency rise together. High yield starts at 80 kg per hectare.",
+        ),
+        (
+            "Pressure below 12 kPa is low. The safe limit is disputed.",
+            "Pressure below 12 kPa is safe.",
+            "Pressure below 12 kPa is low. The safe limit is disputed.",
+        ),
+        (None, "High risk above 90 points.", None),
+        ("value", "Higher scores mean greater risk.", None),
+        ("Yield in kg.", "Yield and cost move in opposite directions.", "Yield in kg."),
+        ("Heat output in kW.", "High risk above 90 points.", "Heat output in kW."),
+        (
+            "Elapsed time in seconds.",
+            "Time to finish in seconds.",
+            "Time to finish in seconds.",
+        ),
+    ],
+)
+def test_a_scale_must_come_from_its_own_column(
+    dal: dict[str, MagicMock], source: str | None, summary: str, expected: str | None
+) -> None:
+    dal["rows"].return_value = [
+        _row("measurements", "value", column_description=source)
+    ]
+    dal["describe"].return_value = {"value": summary}
+
+    stage.describe_column_attributes("plant")
+
+    stored = dal["store"].call_args.args[0]
+    assert stored == ({"attr:measurements.value": expected} if expected else {})
+
+
+@pytest.mark.parametrize(
+    ("source", "summary", "expected"),
+    [
+        pytest.param(
+            "Higher scores mean greater risk.",
+            "Higher scores mean less risk.",
+            "Higher scores mean greater risk.",
+            id="recognized-direction-control",
+        ),
+        pytest.param(
+            None,
+            "High risk above 90 points.",
+            None,
+            id="recognized-missing-evidence-control",
+        ),
+        pytest.param(
+            "Risk rises as the score increases.",
+            "Risk falls as the score increases.",
+            "Risk rises as the score increases.",
+            id="direction-paraphrase-contradiction",
+        ),
+        pytest.param(
+            None,
+            "Risk rises as the score increases.",
+            None,
+            id="direction-paraphrase-missing-evidence",
+        ),
+        pytest.param(
+            "High risk means 90 or more points.",
+            "Low risk means 90 or more points.",
+            "High risk means 90 or more points.",
+            id="numeric-comparison-paraphrase-contradiction",
+        ),
+        pytest.param(
+            None,
+            "High risk means 90 or more points.",
+            None,
+            id="numeric-comparison-paraphrase-missing-evidence",
+        ),
+        pytest.param(
+            None,
+            "Recorded at two or more locations.",
+            "Recorded at two or more locations.",
+            id="ordinary-quantity",
+        ),
+        pytest.param(
+            None,
+            "The score increases after an update.",
+            "The score increases after an update.",
+            id="ordinary-update",
+        ),
+    ],
+)
+def test_review_scale_guard_paraphrases(
+    dal: dict[str, MagicMock],
+    source: str | None,
+    summary: str,
+    expected: str | None,
+) -> None:
+    """Synthetic fixed replies: equivalent scale claims need the same guard."""
+    dal["rows"].return_value = [
+        _row("measurements", "value", column_description=source)
+    ]
+    dal["describe"].return_value = {"value": summary}
+
+    stage.describe_column_attributes("synthetic_review")
+
+    stored = dal["store"].call_args.args[0]
+    assert stored == ({"attr:measurements.value": expected} if expected else {})
+
+
+def test_only_a_documented_scale_gets_an_owner_label(
+    dal: dict[str, MagicMock],
+) -> None:
+    dated = _row(
+        "orders", "placed", column_description="Format: YYMMDD.", format="YYMMDD"
+    )
+    region = _row("orders", "region", column_description="Delivery area.")
+    score = _row("orders", "score", column_description="High risk above 90 points.")
+    batch = [dated, region, score, _row("orders", "code"), _row("orders", "total")]
+    dal["describe"].return_value = {
+        "placed": "Dates below 240101 are archived.",
+        "region": "High risk above 90 points.",
+        "score": "Delivery risk.",
+        "code": "The order code. Codes above 90 mean priority.",
+        "total": "Total order price.",
+    }
+
+    stage._describe_round(
+        batch, {}, {r["attribute_id"]: ["items.order"] for r in batch}
+    )
+
+    dal["store"].assert_called_once_with(
+        {
+            "attr:orders.placed": "Format: YYMMDD.",
+            "attr:orders.region": "Delivery area.",
+            "attr:orders.score": "Scale of orders.score: High risk above 90 points.",
+            "attr:orders.total": "Total order price.",
+        },
+        scale_sources={row["attribute_id"]: row for row in (dated, region, score)},
+    )
+
+
+@pytest.mark.parametrize("included", [True, False])
+def test_a_documented_cutoff_keeps_the_value_format_once(
+    dal: dict[str, MagicMock], included: bool
+) -> None:
+    source = "Values below 240101 are legacy order dates."
+    dal["rows"].return_value = [
+        _row(
+            "orders",
+            "placed",
+            column_description=source + (" Format: YYMMDD." if included else ""),
+            format="YYMMDD",
+        )
+    ]
+    dal["describe"].return_value = {"placed": "Order date as YYMMDD."}
+
+    stage.describe_column_attributes("shop")
+
+    written = dal["store"].call_args.args[0]["attr:orders.placed"]
+    assert source in written
+    assert written.count("YYMMDD") == 1
+    assert written.startswith("Format of orders.placed: YYMMDD.")
+
+
+def test_a_long_scale_cannot_hide_the_actual_format_inside_a_different_one(
+    dal: dict[str, MagicMock],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from auto_ontology.retrieval.text_to_sql.react import information
+
+    source = "Legacy extracts use YYYYMMDD. Values below 240101 are archived. " * 4
+    dal["rows"].return_value = [
+        _row("orders", "placed", column_description=source, format="YYMMDD")
+    ]
+    dal["describe"].return_value = {"placed": "Order date as YYMMDD."}
+
+    stage.describe_column_attributes("shop")
+
+    written = dal["store"].call_args.args[0]["attr:orders.placed"]
+    assert written.startswith(
+        "Format of orders.placed: YYMMDD. Legacy extracts use YYYYMMDD."
+    )
+    assert source.strip() in written
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_MAX_INFORMATION_DESCRIPTION_CHARS", "200")
+    shown = information._attribute_line(
+        {"attr_name": "Placed", "attr_description": written}
+    )
+    assert "Format of orders.placed: YYMMDD. Legacy extracts use YYYYMMDD." in shown
 
 
 def test_a_reference_out_of_the_column_is_named(dal) -> None:

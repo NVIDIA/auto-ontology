@@ -9,6 +9,7 @@ means depends on what it is linked to, and the links — semantic FKs, term
 families — are only known after every table was visited. This last stage
 writes one sentence per undescribed attribute from its Term, table and column,
 its type, samples and format, the FKs at either end of it, and its family.
+An explicit scale is kept in the owning column's words.
 
 The Column keeps its own short description, and the attribute's embedding is
 built from that, so nothing is re-embedded here.
@@ -34,6 +35,7 @@ from auto_ontology.utils.sample_values import (
     parse_sample_values,
     stringify_sample_values,
 )
+from auto_ontology.utils.scale_rules import SCALE_RULE
 
 logger = logging.getLogger(__name__)
 
@@ -60,6 +62,8 @@ Rules:
 - State a reference as a business relationship ("identifies the customer who \
 placed the order"), not as a table and column name.
 - When a value format is given, state it.
+- Keep units, thresholds and direction with the measure they describe. Leave \
+relationships between scales open when the evidence is missing or conflicting.
 - Only what the evidence supports — no speculation.
 """
     + EVIDENCE_RULES
@@ -179,13 +183,39 @@ def _describe_round(
         },
         reask_prompt=prompt_for,
     )
-    return store_attribute_descriptions(
-        {
-            row["attribute_id"]: text
-            for name, text in generated.items()
-            for row in by_column[name]
-        }
-    )
+    descriptions: dict[str, str] = {}
+    scale_sources: dict[str, dict[str, Any]] = {}
+    for name, text in generated.items():
+        for row in by_column[name]:
+            source = _distinct(_text(row.get("column_description")), name)
+            source_scale = SCALE_RULE.search(source)
+            description = text
+            if source_scale or SCALE_RULE.search(text):
+                # Discard the whole draft when its rule has no source. Even
+                # unlabelled fallback text is specific to the physical owner.
+                if not source:
+                    continue
+                description = source
+                scale_sources[row["attribute_id"]] = row
+            if source_scale:
+                # A referencing FK may inherit this text. Name the owner of
+                # the scale even when the target has no physical format.
+                owner = f"{row['table_name']}.{name}"
+                prefix = ""
+                if value_format := _text(row.get("format")):
+                    marker = f"Format: {value_format}."
+                    source = source.removeprefix(marker + " ").removesuffix(
+                        " " + marker
+                    )
+                    prefix = f"Format of {owner}: {value_format}. "
+                if referrers.get(row["attribute_id"]):
+                    prefix += f"Scale of {owner}: "
+                description = prefix + source
+            if description:
+                descriptions[row["attribute_id"]] = description
+    if scale_sources:
+        return store_attribute_descriptions(descriptions, scale_sources=scale_sources)
+    return store_attribute_descriptions(descriptions)
 
 
 def _prompt(

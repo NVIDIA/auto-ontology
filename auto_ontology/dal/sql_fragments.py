@@ -44,7 +44,12 @@ def _non_blank(column: ColumnElement) -> ColumnElement:
     return func.nullif(func.trim(func.coalesce(column, "")), "")
 
 
-def _attribute_description(column_id: ColumnElement, link_table) -> ColumnElement:
+def _attribute_description(
+    column_id: ColumnElement,
+    link_table: FromClause,
+    *,
+    target: ColumnElement | None = None,
+) -> ColumnElement:
     """First non-blank ColumnAttribute description reachable via *link_table*."""
     attribute = s.column_attribute
     return (
@@ -55,6 +60,7 @@ def _attribute_description(column_id: ColumnElement, link_table) -> ColumnElemen
         .where(
             link_table.c.column_id == column_id,
             _non_blank(attribute.c.description).isnot(None),
+            attribute.c.id == target if target is not None else True,
         )
         # Ordering by id keeps the answer the same between calls. Which
         # attribute wins when a column has several is still arbitrary, but it
@@ -66,7 +72,10 @@ def _attribute_description(column_id: ColumnElement, link_table) -> ColumnElemen
 
 
 def _attribute_certified(
-    column_id: ColumnElement, link_table: FromClause
+    column_id: ColumnElement,
+    link_table: FromClause,
+    *,
+    target: ColumnElement | None = None,
 ) -> ColumnElement:
     """Effective certification of the attribute :func:`_attribute_description` picks.
 
@@ -84,6 +93,7 @@ def _attribute_certified(
         .where(
             link_table.c.column_id == column_id,
             _non_blank(attribute.c.description).isnot(None),
+            attribute.c.id == target if target is not None else True,
         )
         .order_by(attribute.c.id)
         .limit(1)

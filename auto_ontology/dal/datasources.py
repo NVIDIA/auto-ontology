@@ -40,8 +40,8 @@ from sqlalchemy import values as sa_values
 from auto_ontology.dal import schema as s
 from auto_ontology.dal.session import store, write_transaction
 from auto_ontology.dal.sql_fragments import (
-    column_attribute_certified_expr,
-    column_attribute_description_expr,
+    _attribute_description,
+    _attribute_certified,
     column_description_expr,
     table_description_certified_expr,
     table_description_expr,
@@ -55,6 +55,7 @@ from auto_ontology.dal.tags import (
 )
 from auto_ontology.dal.users import resolve_accessible_catalog_ids
 from auto_ontology.semantic.constants import SQL_ATTR_SOURCE_BRIDGE
+from auto_ontology.utils.scale_rules import SCALE_RULE
 from auto_ontology.utils.sample_values import (
     dump_sample_values,
     parse_sample_values,
@@ -1240,11 +1241,12 @@ def fetch_columns_for_table(
     return table
 
 
-def _semantic_fk_target_expr() -> ColumnElement:
+def _semantic_fk_target_expr(*, attribute_id: bool = False) -> ColumnElement:
     """``schema.table.column`` a catalog column's semantic FK lands on.
 
     The FK points at an attribute; the column that owns the attribute is the
-    target. Correlated on ``catalog_column``.
+    target. Correlated on ``catalog_column``. With *attribute_id*, return the
+    exact attribute behind the displayed target rather than its label.
     """
     semantic_owner = s.column__has_attribute.alias("semantic_fk_owner")
     semantic_target = s.catalog_column.alias("semantic_fk_target")
@@ -1252,7 +1254,9 @@ def _semantic_fk_target_expr() -> ColumnElement:
     semantic_schema = s.catalog_schema.alias("semantic_fk_schema")
     return (
         select(
-            func.concat_ws(
+            semantic_owner.c.attribute_id
+            if attribute_id
+            else func.concat_ws(
                 ".",
                 semantic_schema.c.name,
                 semantic_table.c.name,
@@ -1283,6 +1287,7 @@ def _semantic_fk_target_expr() -> ColumnElement:
             semantic_schema.c.name,
             semantic_table.c.name,
             semantic_target.c.name,
+            semantic_owner.c.attribute_id,
         )
         .limit(1)
         .scalar_subquery()
@@ -1356,6 +1361,47 @@ def fetch_tables_by_ids(table_ids: list[str]) -> list[dict[str, Any]]:
     if not table_ids:
         return []
     semantic_fk_target = _semantic_fk_target_expr()
+    # The reference label is selected by physical name, while the fallback
+    # description is selected by attribute ID. Never pair independent picks.
+    links = s.column__semantic_fk
+    ambiguous = (
+        select(1)
+        .select_from(links)
+        .where(links.c.column_id == s.catalog_column.c.id)
+        .correlate(s.catalog_column)
+        .offset(1)
+        .exists()
+    )
+    # Use one target selection for label, description and certification.
+    # Preserve the single-link fallback, even for a logical-only target.
+    target = _semantic_fk_target_expr(attribute_id=True)
+    owned = s.column__has_attribute
+    column_id = s.catalog_column.c.id
+    local = _attribute_description(column_id, owned)
+    reference = case(
+        (ambiguous, _attribute_description(column_id, links, target=target)),
+        else_=_attribute_description(column_id, links),
+    )
+    certified = case(
+        (local.isnot(None), _attribute_certified(column_id, owned)),
+        (ambiguous, _attribute_certified(column_id, links, target=target)),
+        else_=_attribute_certified(column_id, links),
+    )
+    attr = s.column_attribute
+    reviewed = (
+        select(1)
+        .select_from(owned.join(attr, attr.c.id == owned.c.attribute_id))
+        .where(
+            owned.c.column_id == s.catalog_column.c.id,
+            or_(
+                attr.c.modified.is_not(None),
+                attr.c.imported_id.is_not(None),
+                attr.c.certified.is_(True),
+            ),
+        )
+        .correlate(s.catalog_column)
+        .exists()
+    )
     try:
         rows = store().query_read(
             select(
@@ -1372,8 +1418,9 @@ def fetch_tables_by_ids(table_ids: list[str]) -> list[dict[str, Any]]:
                 s.catalog_column.c.data_type,
                 s.catalog_column.c.description.label("own_description"),
                 s.catalog_column.c.description_certified.label("own_certified"),
-                column_attribute_description_expr().label("attribute_description"),
-                column_attribute_certified_expr().label("attribute_certified"),
+                local.label("owned_attribute"),
+                reference.label("referenced_attribute"),
+                certified.label("attribute_certified"),
                 s.catalog_column.c.format,
                 s.catalog_column.c.sample_values,
                 s.catalog_column.c.sample_values_complete,
@@ -1381,6 +1428,7 @@ def fetch_tables_by_ids(table_ids: list[str]) -> list[dict[str, Any]]:
                 s.catalog_column.c.is_nullable,
                 s.catalog_column.c.is_not_useful,
                 semantic_fk_target.label("semantic_fk"),
+                reviewed.label("reviewed_owner"),
             )
             .select_from(
                 _table_join().join(
@@ -1425,10 +1473,33 @@ def fetch_tables_by_ids(table_ids: list[str]) -> list[dict[str, Any]]:
         # `name` is NOT NULL, so this cannot fire today -- kept so the shape
         # stays the same if that ever changes.
         if row["column_name"]:
+            # A link may have been added after the target was described. Label
+            # only the fallback, never a local rule or the stored review text.
+            attribute = row["owned_attribute"]
+            # Recompilation skips nonblank descriptions. Prefer the current
+            # physical rule over an older generated copy without editing text.
+            own = row["own_description"]
+            if (
+                attribute
+                and own
+                and not row["reviewed_owner"]
+                and not row["attribute_certified"]
+                and attribute != own
+                and SCALE_RULE.search(attribute)
+                and SCALE_RULE.search(own)
+            ):
+                attribute = own
+            if not attribute and (attribute := row["referenced_attribute"]):
+                if SCALE_RULE.search(attribute):
+                    if (
+                        not attribute.startswith(("Scale of ", "Referenced scale: "))
+                        and ". Scale of " not in attribute
+                    ):
+                        attribute = f"Referenced scale: {attribute}"
             description, certified = _shown_description(
                 row["own_description"],
                 bool(row["own_certified"]),
-                row["attribute_description"],
+                attribute,
                 bool(row["attribute_certified"]),
             )
             table["columns"].append(

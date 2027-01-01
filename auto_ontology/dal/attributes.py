@@ -969,7 +969,44 @@ def fetch_semantic_fk_ends(database_name: str) -> list[dict[str, Any]]:
     return [dict(row) for row in store().query_read(statement)]
 
 
-def store_attribute_descriptions(descriptions: dict[str, str]) -> int:
+def _scale_source_is_current(row: dict[str, Any]) -> ColumnElement[bool]:
+    """A physical rule must still have exactly the owner that supplied it.
+
+    Check across databases, not only the one being compiled. Evaluate in the
+    UPDATE so a relink or edit committed during generation invalidates the draft.
+    """
+    links = s.column__has_attribute
+    column = s.catalog_column
+    table = s.catalog_table
+    owner = links.c.attribute_id == row["attribute_id"]
+    current = (
+        select(1)
+        .select_from(
+            links.join(column, column.c.id == links.c.column_id).join(
+                table, table.c.id == column.c.table_id
+            )
+        )
+        .where(
+            owner,
+            column.c.id == row["column_id"],
+            column.c.name == row["column_name"],
+            table.c.id == row["table_id"],
+            table.c.name == row["table_name"],
+            column.c.description.is_not_distinct_from(row["column_description"]),
+            column.c.format.is_not_distinct_from(row["format"]),
+            column.c.data_type.is_not_distinct_from(row["data_type"]),
+        )
+        .exists()
+    )
+    shared = select(1).where(owner, links.c.column_id != row["column_id"]).exists()
+    return and_(current, ~shared)
+
+
+def store_attribute_descriptions(
+    descriptions: dict[str, str],
+    *,
+    scale_sources: dict[str, dict[str, Any]] | None = None,
+) -> int:
     """Write descriptions onto attributes that still have none.
 
     Keyed by attribute id. An attribute described in the meantime — by a person
@@ -979,10 +1016,22 @@ def store_attribute_descriptions(descriptions: dict[str, str]) -> int:
     if not descriptions:
         return 0
     attribute = s.column_attribute
+    eligible = attribute.c.id.in_(list(descriptions))
+    if scale_sources:
+        eligible = and_(
+            eligible,
+            or_(
+                attribute.c.id.not_in(list(scale_sources)),
+                *(
+                    and_(attribute.c.id == key, _scale_source_is_current(row))
+                    for key, row in scale_sources.items()
+                ),
+            ),
+        )
     rows = store().query_write(
         update(attribute)
         .where(
-            attribute.c.id.in_(list(descriptions)),
+            eligible,
             func.trim(func.coalesce(attribute.c.description, "")) == "",
         )
         .values(
