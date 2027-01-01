@@ -291,6 +291,105 @@ def test_describing_nothing_at_all_raises_instead_of_emptying_the_catalog() -> N
         db.get_tables()
 
 
+def _stub_with_failing_show_tables(
+    db: KyuubiDatabase,
+    schemas: list[str],
+    failing: set[str],
+    tables_by_schema: dict[str, list[str]] | None = None,
+) -> None:
+    """Stub execute() so SHOW TABLES raises for the named schemas."""
+    tables_by_schema = tables_by_schema or {}
+
+    def fake_execute(sql: str, parameters=None) -> pd.DataFrame:
+        if "SHOW DATABASES" in sql:
+            return pd.DataFrame({"namespace": schemas})
+        if "SHOW TABLES" in sql:
+            for schema in failing:
+                if f"`{schema}`" in sql:
+                    raise RuntimeError("NessieForbiddenException: Forbidden (HTTP/403)")
+            for schema, names in tables_by_schema.items():
+                if f"`{schema}`" in sql:
+                    return pd.DataFrame(
+                        {"namespace": [schema] * len(names), "tableName": names}
+                    )
+            return pd.DataFrame(columns=["namespace", "tableName", "isTemporary"])
+        if sql.startswith("DESCRIBE TABLE"):
+            return DESCRIBED
+        return pd.DataFrame()
+
+    db.execute = fake_execute  # type: ignore[method-assign]
+
+
+def test_listing_failure_in_all_schemas_raises_instead_of_emptying_the_catalog() -> (
+    None
+):
+    """When SHOW TABLES fails across every schema, refuse an empty catalog."""
+    db = _database()
+    _stub_with_failing_show_tables(db, ["kpi", "system"], {"kpi", "system"})
+
+    with pytest.raises(IncompleteCatalogExtractionError) as exc_info:
+        db.get_tables()
+
+    message = str(exc_info.value)
+    assert "could not list tables" in message
+    assert "kpi" in message
+    assert "system" in message
+
+
+def test_listing_failure_beside_empty_schema_raises_instead_of_emptying_the_catalog() -> (
+    None
+):
+    """An empty schema must not hide a listing failure in another schema."""
+    db = _database()
+    _stub_with_failing_show_tables(db, ["kpi", "empty_schema"], {"kpi"})
+
+    with pytest.raises(IncompleteCatalogExtractionError) as exc_info:
+        db.get_tables()
+
+    message = str(exc_info.value)
+    assert "kpi" in message
+    assert "empty_schema" not in message
+
+
+def test_listing_failure_beside_readable_schema_skips_with_warning(caplog) -> None:
+    """One unreadable schema is skipped with a summary warning when others succeed."""
+    db = _database()
+    _stub_with_failing_show_tables(
+        db,
+        ["kpi", "system"],
+        {"system"},
+        tables_by_schema={"kpi": ["events"]},
+    )
+
+    with caplog.at_level(logging.WARNING, logger="auto_ontology.connectors.kyuubi"):
+        tables = db.get_tables()
+        columns = db.get_columns()
+
+    assert set(zip(tables["table_schema"], tables["table_name"])) == {("kpi", "events")}
+    assert set(zip(columns["table_schema"], columns["table_name"])) == {
+        ("kpi", "events")
+    }
+    assert any(
+        record.levelno == logging.WARNING
+        and "Skipped 1 Kyuubi schema(s)" in record.getMessage()
+        and "system" in record.getMessage()
+        for record in caplog.records
+    )
+
+
+def test_confirmed_empty_schemas_return_empty_frames_without_error() -> None:
+    """Schemas whose SHOW TABLES succeed with no rows are legitimately empty."""
+    db = _database()
+    _stub_with_failing_show_tables(db, ["kpi", "system"], set())
+
+    tables = db.get_tables()
+    columns = db.get_columns()
+
+    assert tables.empty
+    assert list(tables.columns) == ["table_schema", "table_name", "table_type"]
+    assert columns.empty
+
+
 def test_every_reported_schema_has_columns() -> None:
     """The invariant nemo's schemas_parser relies on, stated directly."""
     db = _database()
