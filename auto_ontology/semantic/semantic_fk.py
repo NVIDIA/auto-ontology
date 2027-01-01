@@ -62,8 +62,9 @@ import logging
 import numbers
 import re
 import threading
+import time
 from collections.abc import Set
-from concurrent.futures import Future, ThreadPoolExecutor, as_completed
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any, NamedTuple
@@ -137,6 +138,10 @@ from auto_ontology.vdb import get_semantic_vdb
 logger = logging.getLogger(__name__)
 
 _WORKERS = 2
+# Seconds without a column finishing after which the columns still being
+# resolved are logged, with how long each has run.
+_STALL_LOG_INTERVAL_S = 60.0
+_OUTCOME_LABELS = {True: "linked", False: "no edge", None: "deferred"}
 # One later caller may retry an inconclusive duplicate check in the same pass.
 _TARGET_UNIQUENESS_ATTEMPTS = 2
 _SYSTEM_PROMPT = """\
@@ -242,7 +247,17 @@ def resolve_semantic_fks(
         # Limits and timeouts met on the way; a column linked after all is
         # no longer among them.
         deferred_column_ids.update(deferred_fk_column_ids(database_name))
-    select_semantic_fk_join_defaults(database_name)
+        logger.info(
+            "resolve_semantic_fks: %d column(s) left for the next compile",
+            len(deferred_column_ids),
+        )
+    started = time.monotonic()
+    pairs = select_semantic_fk_join_defaults(database_name)
+    logger.info(
+        "Semantic FK join defaults: %d table pair(s) set in %.1fs",
+        pairs,
+        time.monotonic() - started,
+    )
     return created
 
 
@@ -399,8 +414,10 @@ def _resolve_semantic_fks(
 
     families = _Families(fetch_table_families(database_name))
     inferred_written = 0
+    started_at: dict[str, float] = {}
 
     def _resolve_one(index: int, col: dict[str, Any]) -> bool | None:
+        started_at[str(col["id"])] = time.monotonic()
         _log_start(index, col)
         trace = _Trace()
         try:
@@ -461,16 +478,38 @@ def _resolve_semantic_fks(
         return None if trace.unchecked else False
 
     deferred: set[str] = set()
+    settled = 0
     with ThreadPoolExecutor(max_workers=_WORKERS) as pool:
         futures = {
             pool.submit(_resolve_one, index, col): col for index, col in llm_queue
         }
-        for future in as_completed(futures):
-            outcome = future.result()
-            if outcome is True:
-                inferred_written += 1
-            elif outcome is None:
-                deferred.add(str(futures[future]["id"]))
+        pending = set(futures)
+        while pending:
+            done, pending = wait(
+                pending, timeout=_STALL_LOG_INTERVAL_S, return_when=FIRST_COMPLETED
+            )
+            if not done:
+                _log_running_columns(
+                    [futures[future] for future in pending], started_at
+                )
+                continue
+            for future in done:
+                col = futures[future]
+                outcome = future.result()
+                settled += 1
+                if outcome is True:
+                    inferred_written += 1
+                elif outcome is None:
+                    deferred.add(str(col["id"]))
+                logger.info(
+                    "resolve_semantic_fks: finished (%d/%d) %s.%s — %s after %.1fs",
+                    settled,
+                    len(futures),
+                    col.get("table_name"),
+                    col.get("name"),
+                    _OUTCOME_LABELS.get(outcome, str(outcome)),
+                    time.monotonic() - started_at.get(str(col["id"]), time.monotonic()),
+                )
     if deferred_column_ids is not None:
         deferred_column_ids.update(deferred)
     if deferred:
@@ -488,6 +527,32 @@ def _resolve_semantic_fks(
         total,
     )
     return total
+
+
+def _log_running_columns(
+    pending: list[dict[str, Any]], started_at: dict[str, float]
+) -> None:
+    """Log the columns still being resolved, and how many wait for a worker."""
+    now = time.monotonic()
+    running = sorted(
+        (
+            (now - started_at[str(col["id"])], col)
+            for col in pending
+            if str(col["id"]) in started_at
+        ),
+        key=lambda item: -item[0],
+    )
+    logger.info(
+        "resolve_semantic_fks: no column finished in %.0fs; still resolving %s; "
+        "%d column(s) not started",
+        _STALL_LOG_INTERVAL_S,
+        ", ".join(
+            f"{col.get('table_name')}.{col.get('name')} ({elapsed:.0f}s)"
+            for elapsed, col in running
+        )
+        or "none",
+        len(pending) - len(running),
+    )
 
 
 def _is_code_column(col: dict[str, Any]) -> bool:
@@ -583,12 +648,19 @@ def select_semantic_fk_join_defaults(database_name: str) -> int:
     A declared FK beats any inferred one between the same two tables: the
     database asserts it, while an inferred FK only matched values.
     """
+    logger.info("Semantic FK join defaults: reading the joined table pairs…")
     rows = fetch_semantic_fk_join_groups(database_name)
     grouped = _join_default_groups(rows)
 
     ambiguous = [
         group for group in grouped.values() if len(_join_default_pool(group)) > 1
     ]
+    logger.info(
+        "Semantic FK join defaults: %d table pair(s), %d joined by several "
+        "relationships and chosen by the LLM",
+        len(grouped),
+        len(ambiguous),
+    )
     llm = None
     if ambiguous:
         try:
@@ -613,6 +685,11 @@ def select_semantic_fk_join_defaults(database_name: str) -> int:
         pool = _join_default_pool(group)
         selected = pool[0]
         if len(pool) > 1:
+            logger.info(
+                "Semantic FK join default for %s: choosing among %d relationships",
+                _pair_label(group),
+                len(pool),
+            )
             llm_selected = _select_join_default_with_llm(pool, llm)
             if llm_selected is None:
                 selected = _deterministic_join_default(pool)

@@ -1889,6 +1889,42 @@ def test_resolution_logs_candidate_progress(caplog: pytest.LogCaptureFixture) ->
     assert (
         "Resolving semantic FK edges… (2/2): order_items.product_id" in caplog.messages
     )
+    finished = sorted(
+        message.split(" after ")[0]
+        for message in caplog.messages
+        if message.startswith("resolve_semantic_fks: finished")
+    )
+    assert finished == [
+        "resolve_semantic_fks: finished (1/2) order_items.product_id — no edge",
+        "resolve_semantic_fks: finished (2/2) orders.customer_id — no edge",
+    ] or finished == [
+        "resolve_semantic_fks: finished (1/2) orders.customer_id — no edge",
+        "resolve_semantic_fks: finished (2/2) order_items.product_id — no edge",
+    ]
+    assert (
+        "Semantic FK join defaults: 0 table pair(s), 0 joined by several relationships and chosen by the LLM"
+        in caplog.messages
+    )
+
+
+def test_running_columns_are_logged_longest_first(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.INFO, logger=semantic_fk.__name__)
+    pending = [
+        {"id": "col-1", "name": "customer_id", "table_name": "orders"},
+        {"id": "col-2", "name": "product_id", "table_name": "order_items"},
+        {"id": "col-3", "name": "store_id", "table_name": "orders"},
+    ]
+
+    with patch.object(semantic_fk.time, "monotonic", return_value=100.0):
+        semantic_fk._log_running_columns(pending, {"col-1": 90.0, "col-2": 40.0})
+
+    assert caplog.messages == [
+        "resolve_semantic_fks: no column finished in 60s; still resolving "
+        "order_items.product_id (60s), orders.customer_id (10s); "
+        "1 column(s) not started"
+    ]
 
 
 def _join_group_row(column_id: str, column_name: str) -> dict:
