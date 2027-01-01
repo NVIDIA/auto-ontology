@@ -12,7 +12,6 @@ import threading
 import time
 import weakref
 from typing import Iterator, Type, TypeVar
-from urllib.parse import urlsplit
 
 import requests as _requests
 from langchain_core.language_models import BaseChatModel
@@ -242,24 +241,9 @@ _NON_REASONING_MODEL_NAME = resolve("NON_REASONING", "MODEL")
 _NON_REASONING_API_KEY = resolve("NON_REASONING", "API_KEY")
 
 
-#: Hosts that speak only the OpenAI chat API, whatever the model is named.
-_OPENAI_COMPATIBLE_HOSTS = ("openrouter.ai",)
-
-
 def _chat_base_url(endpoint: str) -> str:
     """*endpoint* without a trailing ``/chat/completions``, which both clients append."""
     return endpoint.rstrip("/").removesuffix("/chat/completions")
-
-
-def _is_openai_compatible_host(base_url: str) -> bool:
-    try:
-        host = urlsplit(base_url).hostname or ""
-    except ValueError:
-        return False
-    return any(
-        host == known or host.endswith(f".{known}")
-        for known in _OPENAI_COMPATIBLE_HOSTS
-    )
 
 
 def _build_client(
@@ -272,15 +256,12 @@ def _build_client(
 ) -> BaseChatModel:
     """Build a chat client for the given model/endpoint.
 
-    OpenAI-family models (``openai/``, ``azure/``, ``aws/`` prefixes) and any
-    model on an OpenAI-compatible host such as OpenRouter go through
+    OpenAI-family models (``openai/``, ``azure/``, ``aws/`` prefixes) go through
     ``ChatOpenAI``, which supports structured output. Everything else uses
     ``ChatNVIDIA``.
     """
     base_url = _chat_base_url(base_url)
-    if model.startswith(("openai/", "azure/", "aws/")) or _is_openai_compatible_host(
-        base_url
-    ):
+    if model.startswith(("openai/", "azure/", "aws/")):
         from langchain_openai import ChatOpenAI
 
         return ChatOpenAI(
