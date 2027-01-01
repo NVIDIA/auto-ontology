@@ -896,8 +896,15 @@ def _distinct_values_if_low_cardinality(
     values (in their native types) when the column has at most *cap* distinct
     non-null values; returns ``None`` for high-cardinality columns (more than *cap*
     distinct values) or on any error, so the caller falls back to the
-    most-common-values behaviour. The limit bounds the output. A column with
-    few distinct values can still require a full scan.
+    most-common-values behaviour. The ``LIMIT`` bounds returned rows and may
+    allow early termination on high-cardinality columns depending on the
+    execution plan (for example, a hash-aggregate plan can still consume the
+    full input). Because callers invoke this helper on non-unique text columns
+    with at most ``_LOW_CARDINALITY_MAX`` distinct values in the 1,000-row
+    sample, genuinely low-cardinality columns never reach *cap* + 1 and scan
+    the column to the end (bounded by ``_PROFILING_QUERY_TIMEOUT_SECONDS``,
+    ``_MAX_PROBE_TIMEOUTS`` consecutive timeouts for ``"distinct"``, the shared
+    ``_MAX_PROBE_SECONDS`` probe time budget, and ``_sampling_breaker``).
 
     A connector that cuts results at *cap* + 1 rows or fewer could hand back a
     shortened list that reads as complete, so it is not probed.
