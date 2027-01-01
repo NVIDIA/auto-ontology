@@ -228,8 +228,8 @@ class ToolContext:
     ``cutoff_admits_nothing`` is the error for a cutoff that leaves no turn of
     the memory, empty otherwise: such a cutoff is kept, searches without a
     date repeat the error, and only while it is set may a restated date
-    replace the cutoff. ``cutoff_refused``
-    holds the citations ``submit`` refused once for naming turns outside it.
+    replace the cutoff. ``cutoff_refused`` holds the most recent set of
+    citations refused for falling outside the limit.
     ``note_within_cutoff`` is whether a note was shown while the cutoff held:
     one shown before it was stated may carry later turns, and ``note`` names
     no turn the check could place.

@@ -655,10 +655,9 @@ def citations(ctx: ToolContext, cited: Sequence[str] | str | None) -> Citations:
 def cutoff_refusal(ctx: ToolContext) -> str | None:
     """Why ``submit`` refuses citations outside the cutoff; ``None`` to accept.
 
-    Once, and not on the last answer attempt, as :func:`unread_refusal` is: a
-    model that cites the turn again has been told, and a refusal it cannot
-    answer would cost the answer. Not behind a flag, unlike that one -- the
-    limit is the user's, not a measurement's.
+    Unlike a preview that the model can read on a retry, a later turn cannot
+    become eligible by resubmitting it. Check every attempt, including the
+    last one.
 
     This catches what the search could not: a turn shown by a search made
     before the limit was stated, and cited from that. The note likewise, when
@@ -666,12 +665,7 @@ def cutoff_refusal(ctx: ToolContext) -> str | None:
     and stays citable.
     """
     record = ctx.citations
-    if (
-        ctx.recorded_cutoff is None
-        or record is None
-        or ctx.cutoff_refused
-        or ctx.last_answer_attempt
-    ):
+    if ctx.recorded_cutoff is None or record is None:
         return None
     outside: list[str] = []
     reasons: list[str] = []
@@ -697,11 +691,13 @@ def cutoff_refusal(ctx: ToolContext) -> str | None:
     if not outside:
         return None
     ctx.cutoff_refused = tuple(outside)
-    return (
-        f"Not accepted. This question is limited to evidence "
-        f"{ctx.recorded_cutoff.phrase()}, and {'; '.join(reasons)}. Answer "
-        "without them, take them out of cited, then submit again."
+    message = (
+        "Not accepted. This question is limited to evidence "
+        f"{ctx.recorded_cutoff.phrase()}, and {'; '.join(reasons)}."
     )
+    if not ctx.last_answer_attempt:
+        message += " Answer without them, take them out of cited, then submit again."
+    return message
 
 
 def unread_refusal(ctx: ToolContext) -> str | None:
