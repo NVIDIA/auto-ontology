@@ -171,6 +171,48 @@ def test_rejects_an_unsupported_http_scheme() -> None:
         _parse_connection_string(f"clickhouse://{HOST}:8123/analytics?http_scheme=tcp")
 
 
+@pytest.mark.parametrize("value", ["ture", "required", "enabled", "%20", "%2566alse"])
+def test_rejects_an_unrecognised_verify_ssl(value: str) -> None:
+    """A typo must not silently turn TLS verification off."""
+    with pytest.raises(ValueError, match="verify_ssl"):
+        _parse_connection_string(
+            f"clickhouse://{HOST}:8443/analytics?verify_ssl={value}"
+        )
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("true", True),
+        ("yes", True),
+        ("1", True),
+        ("TRUE", True),
+        ("false", False),
+        ("off", False),
+        ("0", False),
+    ],
+)
+def test_verify_ssl_accepts_explicit_booleans(value: str, expected: bool) -> None:
+    url = f"clickhouse://{HOST}:8443/analytics?verify_ssl={value}"
+    assert _parse_connection_string(url)["verify_ssl"] is expected
+
+
+def test_query_values_are_decoded_only_once() -> None:
+    """parse_qs decodes once; a second decode would accept %2568ttps."""
+    with pytest.raises(ValueError, match="http_scheme"):
+        _parse_connection_string(
+            f"clickhouse://{HOST}:8443/analytics?http_scheme=%2568ttps"
+        )
+    with pytest.raises(ValueError, match="positive integer"):
+        _parse_connection_string(f"clickhouse://{HOST}:8443/analytics?max_rows=%2535")
+
+
+def test_verify_ssl_defaults_to_true_when_absent_or_empty() -> None:
+    for suffix in ("", "?verify_ssl="):
+        url = f"clickhouse://{HOST}:8443/analytics{suffix}"
+        assert _parse_connection_string(url)["verify_ssl"] is True
+
+
 def test_rejects_a_url_without_a_database() -> None:
     with pytest.raises(ValueError, match="requires a database"):
         _parse_connection_string(f"clickhouse://default@{HOST}:8123/")
