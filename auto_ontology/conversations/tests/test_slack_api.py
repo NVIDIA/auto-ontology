@@ -324,6 +324,7 @@ def test_the_window_is_sent_as_epoch_seconds() -> None:
     history = next(p for name, p in fake.calls if name == "conversations_history")
     assert history["oldest"] == "1765000000.000000"
     assert history["latest"] == "1765100000.000000"
+    assert history.get("inclusive", False) is True
 
 
 @pytest.mark.parametrize("code", ["not_in_channel", "channel_not_found"])

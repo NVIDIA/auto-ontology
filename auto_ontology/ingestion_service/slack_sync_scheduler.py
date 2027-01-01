@@ -195,7 +195,13 @@ def fetch_channel(
         )
     ]
     # In the cache, inside the window and gone from Slack: deleted there.
-    gone = [ts for ts in known if (_epoch(ts) or 0.0) >= oldest and ts not in seen]
+    gone = [
+        ts
+        for ts in known
+        if ts not in seen
+        and (posted := _epoch(ts)) is not None
+        and oldest <= posted <= started
+    ]
     slack_dal.delete_threads(sync_id, gone, now=now)
     slack_dal.store_threads(sync_id, fetched, oldest_ts=f"{started:.6f}", now=now)
     return len(fetched) + len(gone)
