@@ -1108,6 +1108,21 @@ def test_a_conversation_answer_needs_a_conversation_search_first(
     assert submission is not None and submission.sql == ""
 
 
+@pytest.mark.parametrize("limit", [12, 402, 900])
+def test_only_note_text_can_support_a_handoff(
+    conversation_ctx: ToolContext, monkeypatch: pytest.MonkeyPatch, limit: int
+) -> None:
+    from auto_ontology.conversations.semantic import digest
+
+    note = digest.Digest("a", 0, 1, 2, None, "[1] Trial paused.", level=1)
+    monkeypatch.setattr(digest, "fetch_digests", lambda *_, **__: [note])
+    monkeypatch.setattr(config, "max_whole_notes_chars", lambda: limit)
+    listing = loop._notes(conversation_ctx)
+    assert len(listing) <= limit
+    assert ("Trial paused" in listing) == (limit == 900)
+    assert conversation_ctx.conversation_retrieved is (limit == 900)
+
+
 @pytest.mark.parametrize("query", ["", "   "])
 def test_a_refused_conversation_search_is_not_evidence(
     ctx: ToolContext, query: str
