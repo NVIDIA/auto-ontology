@@ -56,7 +56,7 @@ const QueryResultsSection = ({
 			<span className="text-base font-semibold leading-6 text-heading">
 				{title || 'Query results'}
 			</span>
-			{parsedTable && (
+			{parsedTable && parsedTable.rows.length > 0 && (
 				<Hint text="Download the Query Results as CSV">
 					<Button
 						theme={ButtonTheme.SecondaryClear}

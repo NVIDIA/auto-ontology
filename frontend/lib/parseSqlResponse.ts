@@ -31,7 +31,10 @@ const parseJsonTable = (text: string): ParsedTable | null => {
 		return parseJsonTable(value[0]);
 	}
 
-	if (!Array.isArray(value) || value.length === 0) return null;
+	if (!Array.isArray(value)) return null;
+	// A query that ran and matched nothing arrives as an empty list. It is a table
+	// with no rows, which the caller shows as its empty state.
+	if (value.length === 0) return { columns: [], rows: [] };
 	if (!value.every((row) => row && typeof row === 'object' && !Array.isArray(row))) {
 		return null;
 	}
