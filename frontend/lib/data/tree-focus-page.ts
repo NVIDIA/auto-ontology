@@ -22,6 +22,8 @@ import { entityOwnerSection } from '@/lib/owners';
 import { entityTagsSection } from '@/lib/tags';
 import { OwnerPermission, type Owner } from '@/types/owners';
 import { sampleValuesEditable, sampleValuesReadOnlyHint } from '@/lib/column-types';
+import { supplementNotesSections } from '@/lib/supplement-sections';
+import type { SupplementNote } from '@/types/terms';
 
 export type TreeResolved =
 	| { type: TreeFocusState.NONE }
@@ -115,12 +117,17 @@ function baseCardsForEntity(
  * *tagOptions* is every tag that exists, which the picker on a table's or a
  * column's page offers; the other kinds carry no tags, so an empty list is the
  * right answer for a caller that knows the focus is one of those.
+ *
+ * *supplementNotes* are the Supplements' notes on the focused table or column,
+ * which *removeNote*, when given, removes one of.
  */
 export function buildTreeFocusPageFormat(
 	focusId: string | null,
 	databases: Database[],
 	tagOptions: TagChip[] = [],
 	owners: Owner[] = [],
+	supplementNotes: SupplementNote[] = [],
+	removeNote?: (noteId: string) => Promise<string | null>,
 ): SinglePageFormat {
 	const resolvedFocus = resolveTreeNode(focusId, databases);
 
@@ -283,6 +290,7 @@ export function buildTreeFocusPageFormat(
 						entity: { label: 'Table', icon: IconName.Table },
 					},
 				),
+				...supplementNotesSections(supplementNotes, removeNote),
 			);
 			sections.push({
 				type: ComposerSectionKind.DATA_TABLE,
@@ -354,6 +362,7 @@ export function buildTreeFocusPageFormat(
 						entity: { label: 'Column', icon: IconName.Column },
 					},
 				},
+				...supplementNotesSections(supplementNotes, removeNote),
 				{
 					type: ComposerSectionKind.TAG_LIST,
 					id: 'sample_values',

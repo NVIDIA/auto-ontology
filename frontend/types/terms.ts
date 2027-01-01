@@ -56,13 +56,34 @@ export type TermTable = {
 	db_id: string;
 };
 
-/** The detail read adds the tables and related terms the list card does not. */
+/**
+ * A note the semantic compile derived from a Supplement and put on a table or
+ * a column. `supplement_name` is null once the Supplement is deleted, until the
+ * next compile removes its notes. `table_name` is set on a Term's notes, which
+ * are on its tables.
+ */
+export type SupplementNote = {
+	/** What removing the note names. */
+	id: string;
+	supplement_id: string;
+	supplement_name: string | null;
+	table_name?: string | null;
+	/** Set on a table page's notes that are on one of its columns. */
+	column_name?: string | null;
+	text: string;
+};
+
+/**
+ * The detail read adds the tables and related terms the list card does not,
+ * and the Supplements' notes on those tables.
+ */
 export type TermDetail = Term &
 	GlossaryActivity & {
 		table_count: number;
 		tables: TermTable[];
 		related_terms: RelatedTerm[];
 		tags: TagChip[];
+		supplement_notes?: SupplementNote[];
 	};
 
 export type AttributeColumnRef = {
@@ -91,6 +112,8 @@ export type ColumnAttribute = {
 	primary_column: AttributeColumnRef | null;
 	/** Columns elsewhere that point at this attribute via `SEMANTIC_FK`. */
 	referenced_columns: AttributeColumnRef[];
+	/** The Supplements' notes on the primary column. Absent from the patch response. */
+	supplement_notes?: SupplementNote[];
 	certified: boolean;
 	review_status?: 'pending' | 'untracked' | 'current' | 'incompatible' | null;
 } & GlossaryActivity;
@@ -110,6 +133,11 @@ export type SqlAttribute = {
 	review_status?: 'pending' | 'untracked' | 'current' | 'incompatible' | null;
 	/** A user id or a group id. Null when the attribute is unassigned. */
 	owner_id?: string | null;
+	/**
+	 * The Supplement whose digest drafted the attribute, on the single read;
+	 * none once a person certifies or edits it. `name` is null once it is deleted.
+	 */
+	supplement?: { id: string; name: string | null } | null;
 } & GlossaryActivity;
 
 export type RelatedTerm = {

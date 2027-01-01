@@ -4,8 +4,9 @@
 
 """Digest Supplements into the semantic layer — the last stage of a compile.
 
-A Supplement is a statement a data owner wrote on the Semantic Input page
-(``frontend.prompts``). The chat agent reads every Supplement verbatim; the
+A Supplement is a name and a definition a data owner wrote in the Supplements
+list of the Semantic Input page (``frontend.acronyms``), read as the statement
+``name: description``. The chat agent reads every Supplement verbatim; the
 digest turns the ones not yet digested into what the layer stores:
 
 - **SQL attributes** — a value the statement defines (a measure or a ratio
@@ -75,11 +76,13 @@ from auto_ontology.dal.supplements import (
     fetch_supplement_sql_attributes,
     fetch_table_terms,
     fetch_undigested_supplements,
+    hide_supplement_note,
     link_supplement_sql_attribute,
     lock_uncurated_sql_attribute,
     mark_supplement_digested,
     mark_supplement_failed,
     replace_supplement_notes,
+    term_reembed_lock,
     unlink_curated_supplement_sql_attributes,
 )
 from auto_ontology.dal.terms import fetch_term_and_column_attributes_for_embedding
@@ -397,8 +400,8 @@ class _Pending:
 
     A Supplement resumed from a failed digest carries what that digest
     finished: whether its notes were checked against the curated descriptions
-    and its SQL attributes defined, and the entry of each item it wrote or
-    refused (``None`` for one to redo). A fresh one does everything.
+    and stored, its SQL attributes defined, and the entry of each item it
+    wrote or refused (``None`` for one to redo). A fresh one does everything.
     """
 
     prompt_id: str
@@ -409,6 +412,9 @@ class _Pending:
     dropped: list[str]
     sql_done: list[dict[str, Any] | None] = field(default_factory=list)
     checked: bool = False
+    #: Stored notes are left as they are: rewriting them would bring a note
+    #: back on the pages a person removed it from.
+    notes_stored: bool = False
     defined: bool = False
     #: Tables the Supplement names that the catalog lacks, as it names them.
     missing_tables: list[str] = field(default_factory=list)
@@ -444,13 +450,32 @@ def remove_stale_supplements(database_name: str) -> None:
     touched: set[str] = set()
     for prompt_id in stale:
         touched |= replace_supplement_notes(prompt_id, tables, [])
-    _reembed_tables(touched)
+    reembed_tables(touched)
     logger.info(
         "Supplements: cleared the notes of %d edited Supplement(s) in %r until "
         "their digest",
         len(stale),
         database_name,
     )
+
+
+def remove_supplement_note(note_id: str, page_id: str) -> dict[str, Any] | None:
+    """Remove a note a person rejected from one page; ``None`` when there is no such note.
+
+    Returns ``table_id`` and ``deleted``: removed from the last of its pages,
+    the note is deleted, and the Terms of its table, which embed its notes,
+    need :func:`reembed_tables`. Raises ``ValueError`` when the note does not
+    show on that page.
+    """
+    removed = hide_supplement_note(note_id, page_id)
+    if removed is not None:
+        logger.info(
+            "Supplements: removed note %s from page %s%s",
+            note_id,
+            page_id,
+            ", its last; deleted it" if removed["deleted"] else "",
+        )
+    return removed
 
 
 def remove_deleted_supplements() -> None:
@@ -469,7 +494,7 @@ def remove_deleted_supplements() -> None:
         logger.info(
             "Supplements: removed %d note(s) of deleted Supplements", len(removed)
         )
-        _reembed_tables(removed)
+        reembed_tables(removed)
     orphans = fetch_orphan_supplement_sql_attributes()
     if removed := len(orphans) - len(_delete_sql_attributes(orphans)):
         logger.info(
@@ -557,7 +582,7 @@ def digest_supplements(database_name: str) -> SupplementDigestCounts:
                 "Supplements: checking the notes of %s failed", pending.prompt_id
             )
             # The notes of an earlier text must not stay shown meanwhile.
-            _reembed_tables(
+            reembed_tables(
                 replace_supplement_notes(
                     pending.prompt_id, catalog.tables, [], pending.content
                 )
@@ -574,10 +599,12 @@ def digest_supplements(database_name: str) -> SupplementDigestCounts:
     pendings = [p for p in _map(classify, supplements) if p is not None]
     touched: set[str] = set()
     for pending in pendings:
-        touched |= replace_supplement_notes(
-            pending.prompt_id, catalog.tables, pending.notes, pending.content
-        )
-    _reembed_tables(touched)
+        if not pending.notes_stored:
+            touched |= replace_supplement_notes(
+                pending.prompt_id, catalog.tables, pending.notes, pending.content
+            )
+    reembed_tables(touched)
+    pendings = [dataclasses.replace(p, notes_stored=True) for p in pendings]
     if not pendings or is_cancelled():
         return counts
 
@@ -781,6 +808,7 @@ def _pending_state(
             for attr, entry in zip(pending.sql_attributes, sql_entries)
         ],
         "checked": pending.checked,
+        "notes_stored": pending.notes_stored,
         "defined": pending.defined,
         "missing_tables": pending.missing_tables,
     }
@@ -815,6 +843,7 @@ def _resume(
         dropped,
         sql_done=[s.get("entry") for s in sql],
         checked=state.get("checked", True),
+        notes_stored=state.get("notes_stored", False),
         defined=state.get("defined", True),
         missing_tables=list(state.get("missing_tables", [])),
     )
@@ -1122,7 +1151,7 @@ def _drop_contradictions(pending: _Pending, catalog: _Catalog) -> _Pending:
     return dataclasses.replace(pending, notes=notes, dropped=dropped, checked=True)
 
 
-def _reembed_tables(table_ids: Iterable[str]) -> None:
+def reembed_tables(table_ids: Iterable[str]) -> None:
     """Re-embed the Terms of *table_ids* with their attributes: their text shows the tables' notes.
 
     The new rows are written before the old ones go, and only the old copies
@@ -1135,34 +1164,35 @@ def _reembed_tables(table_ids: Iterable[str]) -> None:
     stored: dict[str, dict[str, list[tuple[str, str | None, str]]]] = {}
     for term_id in term_ids:
         try:
-            term, attrs = fetch_term_and_column_attributes_for_embedding(term_id)
-            if term is None:
-                continue
-            database = term.get("database_name") or ""
-            if database not in embedders:
-                embedders[database] = build_semantic_embedder(database)
-            if (embedder := embedders[database]) is None:
-                continue
-            if database not in stored:
-                stored[database] = embedder.vdb.fetch_rows_for_diff(
-                    database, [LABEL_TERM, LABEL_COLUMN_ATTRIBUTE]
-                )
-            rows = embedder.embed_term_rows(term, attrs)
-            records = to_vdb_records(rows)
-            if not records:
-                continue
-            embedder.vdb.run(records, upsert=True)
-            written = {
-                str(r["metadata"]["id"]) for r in rows if r["metadata"].get("id")
-            }
-            embedder.vdb.delete_superseded(
-                {
-                    node_id: [
-                        row_id for *_, row_id in stored[database].get(node_id, [])
-                    ]
-                    for node_id in written
+            with term_reembed_lock(term_id):
+                term, attrs = fetch_term_and_column_attributes_for_embedding(term_id)
+                if term is None:
+                    continue
+                database = term.get("database_name") or ""
+                if database not in embedders:
+                    embedders[database] = build_semantic_embedder(database)
+                if (embedder := embedders[database]) is None:
+                    continue
+                if database not in stored:
+                    stored[database] = embedder.vdb.fetch_rows_for_diff(
+                        database, [LABEL_TERM, LABEL_COLUMN_ATTRIBUTE]
+                    )
+                rows = embedder.embed_term_rows(term, attrs)
+                records = to_vdb_records(rows)
+                if not records:
+                    continue
+                embedder.vdb.run(records, upsert=True)
+                written = {
+                    str(r["metadata"]["id"]) for r in rows if r["metadata"].get("id")
                 }
-            )
+                embedder.vdb.delete_superseded(
+                    {
+                        node_id: [
+                            row_id for *_, row_id in stored[database].get(node_id, [])
+                        ]
+                        for node_id in written
+                    }
+                )
         except Exception:
             logger.exception("Supplements: re-embedding Term %s failed", term_id)
     if term_ids:

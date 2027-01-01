@@ -23,11 +23,28 @@ export type ComposerCertification = {
 	}[];
 };
 
+/** One labelled paragraph of a read-only text card. */
+export type TextCardItem = {
+	/** Keys the item's row, so a removal prompt left open stays with its item when the list reloads. */
+	id?: string;
+	label: string;
+	text: string;
+	/** Makes `text` a link to this page. */
+	href?: string;
+	/**
+	 * Offers to remove the item. Resolves to an error message, or null once
+	 * removed; the caller reloads the page, which drops the item.
+	 */
+	onRemove?: () => Promise<string | null>;
+};
+
 export type ComposerTextCardSection = {
 	type: ComposerSectionKind.TEXT_CARD;
 	id: string;
 	title: string;
 	body: string;
+	/** Shown in place of `body` as one labelled paragraph each, on a card that is not editable. */
+	items?: TextCardItem[];
 	editable?: boolean;
 	suggestable?: boolean;
 	/** When set, renders a certification badge (view) / dropdown (edit) on the card. */

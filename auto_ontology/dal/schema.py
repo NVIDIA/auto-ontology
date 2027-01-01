@@ -1418,7 +1418,7 @@ term__term_family = Table(
 # A definition a Supplement gives for a table, or for one of its columns when
 # `column_id` is set. Written by the semantic compile's digest and read into
 # the prompts that describe the table's Terms and the column's attributes.
-# `prompt_id` is the Supplement's id in Prisma's ``frontend.prompts``, which
+# `prompt_id` is the Supplement's id in Prisma's ``frontend.acronyms``, which
 # this schema does not own, so it carries no foreign key; a digest of the same
 # Supplement replaces its notes.
 supplement_note = Table(
@@ -1439,6 +1439,22 @@ supplement_note = Table(
         nullable=True,
     ),
     Column("text", Text, nullable=False),
+)
+
+# The pages a person removed a note from, by the id of the node the page shows:
+# its table, a Term of the table for a table note, and its column or a
+# ColumnAttribute of it for a column note. A note removed from all of its
+# pages is deleted instead.
+supplement_note_hidden = Table(
+    "supplement_note_hidden",
+    METADATA,
+    Column(
+        "note_id",
+        Text,
+        ForeignKey(supplement_note.c.id, ondelete="CASCADE"),
+        primary_key=True,
+    ),
+    Column("page_id", Text, primary_key=True),
 )
 
 column_attribute = Table(
