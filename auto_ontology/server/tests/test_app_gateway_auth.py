@@ -36,6 +36,16 @@ def test_owner_directory_is_refused(client: TestClient) -> None:
     assert client.get("/api/owners").status_code == 401
 
 
+def test_gateway_token_alone_does_not_admit_the_owner_directory(
+    client: TestClient,
+) -> None:
+    # The token proves the gateway, not a user. The directory names admin
+    # ids, so the route itself must still refuse without an identity header.
+    response = client.get("/api/owners", headers=gateway_headers())
+    assert response.status_code == 401
+    assert response.json()["detail"] == "Authenticated user required"
+
+
 def test_openapi_document_needs_the_token(client: TestClient) -> None:
     assert client.get("/openapi.json").status_code == 401
 
