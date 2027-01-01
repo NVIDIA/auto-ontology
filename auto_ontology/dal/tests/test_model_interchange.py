@@ -2438,3 +2438,72 @@ def test_import_embedding_metadata_uses_selected_database_name(world: World) -> 
         f"{prefix}-target"
     }
     assert column_meta[f"{prefix}-col"].database_name == f"{prefix}-target"
+
+
+def test_import_embedding_metadata_uses_stored_names_for_matched_rows(
+    world: World,
+) -> None:
+    """A database, schema and table matched by id keep their stored names,
+    so embedding rows for a new column must use those names, not the
+    document's renamed ones."""
+    from collections import Counter
+
+    from auto_ontology.server.model_interchange.embed import ImportEmbedBuffer
+    from auto_ontology.server.model_interchange.schemas import (
+        AutoOntologyModelDocument,
+        ModelColumn,
+        ModelDataLayer,
+        ModelDatabase,
+        ModelSchema,
+        ModelTable,
+    )
+
+    prefix = f"{world.prefix}-matched"
+    document = AutoOntologyModelDocument(
+        data_layer=ModelDataLayer(
+            databases=[
+                ModelDatabase(
+                    id=world.database,
+                    name=f"{prefix}-renamed-db",
+                    schemas=[
+                        ModelSchema(
+                            id=world.schema,
+                            name=f"{prefix}-renamed-schema",
+                            database_name=f"{prefix}-renamed-db",
+                            tables=[
+                                ModelTable(
+                                    id=world.orders,
+                                    name=f"{prefix}-renamed-table",
+                                    columns=[
+                                        ModelColumn(id=f"{prefix}-col", name="total"),
+                                        ModelColumn(
+                                            id=world.order_id,
+                                            name=f"{prefix}-renamed-column",
+                                        ),
+                                    ],
+                                )
+                            ],
+                        )
+                    ],
+                )
+            ]
+        )
+    )
+    buffer = ImportEmbedBuffer()
+    column_meta: dict[str, Any] = {}
+    with write_transaction():
+        mi._import_catalog(document, {}, Counter(), Counter(), buffer, column_meta)
+    assert buffer.data_rows
+    assert {row["metadata"]["database_name"] for row in buffer.data_rows} == {
+        world.prefix
+    }
+    assert {row["metadata"]["schema_name"] for row in buffer.data_rows} == {"public"}
+    assert all("renamed" not in row["text"] for row in buffer.data_rows)
+    assert any("orders" in row["text"] for row in buffer.data_rows)
+    assert column_meta[world.order_id].name == "id"
+    meta = column_meta[f"{prefix}-col"]
+    assert (meta.database_name, meta.schema_name, meta.table_name) == (
+        world.prefix,
+        "public",
+        "orders",
+    )

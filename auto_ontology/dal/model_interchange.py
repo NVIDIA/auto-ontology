@@ -20,6 +20,7 @@ from __future__ import annotations
 import logging
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator
+from dataclasses import replace as dataclass_replace
 from typing import Any
 
 from sqlalchemy import Table, and_, any_, case, func, literal, select, tuple_, update
@@ -1665,13 +1666,40 @@ def _import_catalog(
         live_db_ids.append(live_db_id)
         (created if was_created else skipped)["databases"] += 1
 
+    def stored_names(
+        table: Table, results: dict[str, tuple[str, bool]]
+    ) -> dict[str, str]:
+        """The name each resolved row actually kept, by document id.
+
+        A row matched by id keeps its stored name; the document's name for
+        it is never applied. Embedding metadata built from the document
+        would name a database, schema, table or column the catalog lacks,
+        so every name below comes from the stored row, created or matched.
+        """
+        if not results:
+            return {}
+        by_live_id = {
+            row["id"]: row["name"]
+            for row in store().query_read(
+                select(table.c.id, table.c.name).where(
+                    table.c.id.in_([live_id for live_id, _ in results.values()])
+                )
+            )
+        }
+        return {
+            yaml_id: by_live_id[live_id]
+            for yaml_id, (live_id, _) in results.items()
+            if live_id in by_live_id
+        }
+
+    stored_db_names = stored_names(s.catalog_database, db_results)
     schema_db_names: dict[str, str] = {}
     schema_items: list[tuple[str, dict[str, Any]]] = []
     for db in databases:
         for schema in db.schemas:
-            # Embedding metadata must name the database the catalog row
-            # got, so the selected name wins over schema.database_name.
-            schema_db_names[schema.id] = db_names[db.id] or schema.database_name
+            schema_db_names[schema.id] = stored_db_names.get(
+                db.id, db_names[db.id] or schema.database_name
+            )
             schema_items.append(
                 (schema.id, {"name": schema.name, "database_id": id_map[db.id]})
             )
@@ -1679,6 +1707,7 @@ def _import_catalog(
     for schema_id, (live_id, was_created) in schema_results.items():
         id_map[schema_id] = live_id
         (created if was_created else skipped)["schemas"] += 1
+    stored_schema_names = stored_names(s.catalog_schema, schema_results)
 
     table_items: list[tuple[str, dict[str, Any]]] = []
     for db in databases:
@@ -1700,6 +1729,7 @@ def _import_catalog(
     for table_id, (live_id, was_created) in table_results.items():
         id_map[table_id] = live_id
         (created if was_created else skipped)["tables"] += 1
+    stored_table_names = stored_names(s.catalog_table, table_results)
 
     column_items: list[tuple[str, dict[str, Any]]] = []
     for db in databases:
@@ -1714,8 +1744,8 @@ def _import_catalog(
                         sample_values=column.sample_values,
                         is_unique=column.is_unique,
                         table_yaml_id=table.id,
-                        table_name=table.name,
-                        schema_name=schema.name,
+                        table_name=stored_table_names.get(table.id, table.name),
+                        schema_name=stored_schema_names.get(schema.id, schema.name),
                         database_name=schema_db_name,
                     )
                     column_items.append(
@@ -1742,6 +1772,16 @@ def _import_catalog(
     for column_id, (live_id, was_created) in column_results.items():
         id_map[column_id] = live_id
         (created if was_created else skipped)["columns"] += 1
+    # column_meta was built from the document before columns resolved; a
+    # matched column keeps its stored name, and attribute source_column
+    # copies column_meta.name, so patch it to the stored name.
+    for column_id, stored_name in stored_names(
+        s.catalog_column, column_results
+    ).items():
+        if column_id in column_meta:
+            column_meta[column_id] = dataclass_replace(
+                column_meta[column_id], name=stored_name
+            )
 
     if embed_buffer is not None:
         for db in databases:
@@ -1760,8 +1800,12 @@ def _import_catalog(
                                     column_description=column.description,
                                     data_type=column.type,
                                     sample_values=column.sample_values,
-                                    table_name=table.name,
-                                    schema_name=schema.name,
+                                    table_name=stored_table_names.get(
+                                        table.id, table.name
+                                    ),
+                                    schema_name=stored_schema_names.get(
+                                        schema.id, schema.name
+                                    ),
                                     database_name=schema_db_name,
                                 ),
                             )
@@ -1778,9 +1822,11 @@ def _import_catalog(
                         embed_buffer.data_rows.append(
                             build_table_data_row(
                                 live_id=live_table_id,
-                                table_name=table.name,
+                                table_name=stored_table_names.get(table.id, table.name),
                                 table_description=table.description,
-                                schema_name=schema.name,
+                                schema_name=stored_schema_names.get(
+                                    schema.id, schema.name
+                                ),
                                 database_name=schema_db_name,
                                 columns=specs,
                             ),
