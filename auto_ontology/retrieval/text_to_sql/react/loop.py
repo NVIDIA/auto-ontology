@@ -65,6 +65,7 @@ from auto_ontology.retrieval.text_to_sql.react.conversation import (
     unread_refusal,
 )
 from auto_ontology.retrieval.text_to_sql.react.empty_result import (
+    can_probe_count,
     empty_result_rejection,
     held_back_result,
 )
@@ -78,6 +79,8 @@ from auto_ontology.retrieval.text_to_sql.react.requirements import (
 )
 from auto_ontology.utils.llm_invoke import invoke_with_retry
 from auto_ontology.retrieval.text_to_sql.react.run_sql import (
+    count_witness,
+    run_count_check,
     check_query,
     connector_for,
     join_fanouts,
@@ -214,9 +217,29 @@ def submit(
     check = check_query(ctx, connector, sql)
     if check.problems:
         return "Not accepted. Fix these first:\n- " + "\n- ".join(check.problems), None
-    fanouts = join_fanouts(ctx, connector, check.statement)
-    if refusal := fanout.submit_refusal(ctx, fanouts, sql, resubmit):
-        return refusal, None
+    diagnostic_key = (id(connector), sql)
+    prior_error = ctx.count_errors.get(diagnostic_key)
+    if prior_error:
+        # Only a fresh verification can supersede a measured mismatch. Never
+        # hand it to a grader or rerun a still-current result on resubmission.
+        last = ctx.last_run
+        if (
+            not ctx.last_answer_attempt
+            or ctx.submit_sql is not None
+            or ctx.cost_status is not None
+            or ctx.can_run_queries is not None
+            or (last and last.sql == sql and last.connector is connector)
+        ):
+            # An exploratory count can be wrong at both the entity and filter
+            # levels. Report both without rerunning SQL or clearing the hold.
+            if missing := requirements_rejection(ctx, check.statement, resubmit):
+                return f"{prior_error}\n{missing}", None
+            return prior_error, None
+    fanouts = join_fanouts(ctx, connector, check.statement, sql)
+    # Persistent count holds must not starve independent repair feedback.
+    fanout_refusal = fanout.submit_refusal(ctx, fanouts, sql, resubmit)
+    if fanout_refusal and not any(f.entity_count for f in fanouts):
+        return fanout_refusal, None
     if refusal := requirements_rejection(ctx, check.statement, resubmit):
         return refusal, None
     if refusal := evidence_conflict.conflict_rejection(ctx, check.statement, resubmit):
@@ -229,7 +252,32 @@ def submit(
         and (refusal := precision.submit_refusal(ctx, check.statement))
     ):
         return refusal, None
-    db_response = held_back_result(ctx, connector, check.statement)
+    witness = count_witness(
+        sql, getattr(connector, "dialect", ""), check.statement, fanouts
+    )
+    if fanout_refusal:
+        # Keep filter feedback separate from the persistent grain refusal.
+        # One retry after an execution error, never after successful execution.
+        attempts = ctx.count_diagnostics.get(diagnostic_key)
+        can_verify = (
+            witness is not None
+            and ctx.calculation_answers
+            and ctx.submit_sql is None
+            and ctx.cost_status is None
+            and ctx.can_run_queries is None
+            and getattr(connector, "supports_statement_timeout", False) is True
+        )
+        if attempts == 2 or not (
+            can_verify
+            or can_probe_count(
+                ctx, connector, check.statement, retry=attempts is not None
+            )
+        ):
+            ctx.count_diagnostics.setdefault(diagnostic_key, 0)
+            return fanout_refusal, None
+    db_response = (
+        None if prior_error else held_back_result(ctx, connector, check.statement)
+    )
     if db_response is None:
         db_response = _last_run_response(ctx, sql, connector)
         if db_response is None:
@@ -258,21 +306,63 @@ def submit(
                     "Accepted without running it: no budget left for a query.",
                     submission,
                 )
-            db_response = _run_sql(sql, connector)
+            if witness:
+                try:
+                    measured = run_count_check(connector, sql, witness)
+                    ctx.last_run = measured
+                    if measured.count_error:
+                        ctx.count_errors[diagnostic_key] = measured.count_error
+                        return measured.count_error, None
+                    if measured.count_error is not None:
+                        ctx.count_errors.pop(diagnostic_key, None)
+                        fanout_refusal = None
+                    elif prior_error:
+                        return prior_error, None
+                    db_response = response_for_frame(sql, connector, measured.frame)
+                except Exception as exc:  # noqa: BLE001 — preserve the ordinary SQL error path
+                    logger.warning("ReAct count verification failed", exc_info=True)
+                    if (
+                        isinstance(exc, TimeoutError)
+                        or getattr(exc, "sqlstate", None) == "57014"
+                    ):
+                        if fanout_refusal:
+                            ctx.count_diagnostics[diagnostic_key] = (attempts or 0) + 1
+                        return (
+                            "Not accepted. Count unverified: the query timed out or was canceled. No count was confirmed.",
+                            None,
+                        )
+                    db_response = QueryResponse(
+                        result=None, sliced=False, error=str(exc)
+                    )
+            elif prior_error:
+                return prior_error, None
+            else:
+                db_response = _run_sql(sql, connector)
         if db_response.error:
+            if fanout_refusal:
+                ctx.count_diagnostics[diagnostic_key] = (attempts or 0) + 1
             return (
                 f"Not accepted. The database returned an error: {db_response.error}",
                 None,
             )
+    if fanout_refusal:
+        ctx.count_diagnostics[diagnostic_key] = 2
     snapshot = replayable.states_snapshot(ctx, check.statement, db_response)
     if snapshot:
         if rejection := replayable.snapshot_rejection(ctx, check.statement, resubmit):
             ctx.empty_result_checked[check.statement.sql()] = (connector, db_response)
             return rejection, None
     elif rejection := empty_result_rejection(
-        ctx, connector, check.statement, db_response, resubmit
+        ctx,
+        connector,
+        check.statement,
+        db_response,
+        resubmit,
+        pending_refusal=fanout_refusal,
     ):
         return rejection, None
+    if fanout_refusal:
+        return fanout_refusal, None
     response = (response or "").strip()
     ctx.evidence_conflicts_applied = evidence_conflict.applied_conflicts(
         ctx, check.statement
@@ -565,6 +655,8 @@ def _start_follow_up(ctx: ToolContext, question: str) -> None:
     ctx.evidence_conflicts_mixed.clear()
     ctx.empty_result_checked.clear()
     ctx.fanout_refused.clear()
+    ctx.count_diagnostics.clear()
+    ctx.count_errors.clear()
     ctx.snapshot_checked.clear()
     ctx.saw_empty_source_probe = False
     ctx.last_run = None

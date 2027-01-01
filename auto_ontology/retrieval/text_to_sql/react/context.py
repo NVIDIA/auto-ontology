@@ -36,6 +36,8 @@ class SqlRun:
     sql: str
     connector: SQLDatabase
     frame: Any
+    # None: not measured. Empty string: the count matched in every returned group.
+    count_error: str | None = None
 
 
 class SubmitStatus:
@@ -309,6 +311,10 @@ class ToolContext:
     empty_result_checked: dict[str, Any] = field(default_factory=dict)
     last_answer_attempt: bool = False
     fanout_refused: set[str] = field(default_factory=set)
+    # Successful filter diagnoses stop immediately; execution errors get one retry.
+    count_diagnostics: dict[tuple[int, str], int] = field(default_factory=dict)
+    # A later unrelated read must not erase a measured count error.
+    count_errors: dict[tuple[int, str], str] = field(default_factory=dict)
     last_run: SqlRun | None = None
     requirements: list[Any] | None = None
     requirements_checked: set[str] = field(default_factory=set)

@@ -291,6 +291,31 @@ def test_a_zero_count_whose_filters_each_match_rows_is_accepted(
     assert not ctx.empty_result_checked
 
 
+def test_cached_empty_rows_still_warn_before_grading_without_probes(
+    ctx: ToolContext,
+) -> None:
+    run_sql_module.run_sql(ctx, TYPE_MISMATCH)
+    ctx.submit_sql = lambda _: pytest.fail("unexpected grading")
+    ctx.can_run_queries = lambda: False
+    note, answer = loop.submit(ctx, TYPE_MISMATCH)
+    assert answer is None and "0 rows" in note
+    assert loop.submit(ctx, TYPE_MISMATCH)[1] is not None
+    assert len(_executed(ctx)) == 1
+
+
+@pytest.mark.parametrize("expr", ["COUNT(*)", "SUM(amount)"])
+def test_cached_aggregate_warns_once_before_grading_without_probing(
+    ctx: ToolContext, expr: str
+) -> None:
+    sql = TYPE_MISMATCH.replace("order_id", expr + " AS n")
+    run_sql_module.run_sql(ctx, sql)
+    ctx.submit_sql = lambda _: pytest.fail("unexpected grading")
+    note, answer = loop.submit(ctx, sql)
+    assert answer is None and "zero count" in note
+    assert loop.submit(ctx, sql)[1] is not None
+    assert len(_executed(ctx)) == 1
+
+
 def test_a_zero_count_is_accepted_where_queries_are_charged(
     ctx: ToolContext,
 ) -> None:

@@ -150,12 +150,46 @@ def held_back_result(
     return held[1]
 
 
+def _checks_enabled(ctx: ToolContext) -> bool:
+    return ctx.calculation_answers and config.empty_result_check_enabled()
+
+
+def can_probe_count(
+    ctx: ToolContext,
+    connector: SQLDatabase,
+    statement: exp.Expression | None,
+    *,
+    retry: bool,
+) -> bool:
+    """Check COUNT(*) immediately and other supported counts on resubmission."""
+    return (
+        _checks_enabled(ctx)
+        and ctx.submit_sql is None
+        and ctx.cost_status is None
+        and ctx.can_run_queries is None
+        and getattr(connector, "supports_statement_timeout", False) is True
+        and isinstance(statement, exp.Select)
+        and statement.args.get("where") is not None
+        and any(
+            isinstance(count := output.unalias(), exp.Count)
+            and (retry or isinstance(count.this, exp.Star))
+            for output in statement.expressions
+        )
+        and any(
+            f.table is not None
+            for f in literal_filters(statement, catalog_for(ctx, connector))
+        )
+    )
+
+
 def empty_result_rejection(
     ctx: ToolContext,
     connector: SQLDatabase,
     statement: exp.Expression | None,
     db_response: QueryResponse,
     resubmit: str = "submit this version",
+    *,
+    pending_refusal: str | None = None,
 ) -> str | None:
     """Why an empty result from a filtered query is not accepted yet, or ``None``.
 
@@ -163,7 +197,7 @@ def empty_result_rejection(
     WHERE or HAVING, and a query this already rejected once. An aggregate over
     no rows counts as an empty result when the query has a WHERE.
     """
-    if not config.empty_result_check_enabled() or ctx.last_answer_attempt:
+    if not _checks_enabled(ctx) or ctx.last_answer_attempt:
         return None
     if statement is None:
         return None
@@ -178,7 +212,9 @@ def empty_result_rejection(
     query = statement.sql()
     if query in ctx.empty_result_checked:
         return None
-    rejection = _rejection(ctx, connector, statement, aggregate, resubmit)
+    rejection = _rejection(
+        ctx, connector, statement, aggregate, resubmit, pending_refusal
+    )
     if rejection is not None:
         ctx.empty_result_checked[query] = (connector, db_response)
     return rejection
@@ -190,6 +226,7 @@ def _rejection(
     statement: exp.Expression,
     aggregate: bool,
     resubmit: str,
+    pending_refusal: str | None,
 ) -> str | None:
     """The rejection of an empty result, or ``None`` for an aggregate accepted.
 
@@ -207,7 +244,16 @@ def _rejection(
         outcome = "The query returned 0 rows"
         again = f"If 0 rows is the right answer, {resubmit} again."
     dialect = getattr(connector, "dialect", None) or None
-    again = _grouped_scalar_note(statement, dialect) + again
+    # Don't invite an unchanged retry when a separate repair is still required.
+    again = _grouped_scalar_note(statement, dialect) + (pending_refusal or again)
+    if ctx.submit_sql is not None:
+        # A cached empty result can still warn without probing for a grader.
+        # A zero aggregate may be valid; allow an unchanged retry.
+        if aggregate and (
+            ctx.cost_status is not None or ctx.can_run_queries is not None
+        ):
+            return None
+        return _unchecked(outcome, "no extra queries were run before grading", again)
     if ctx.cost_status is not None or ctx.can_run_queries is not None:
         if aggregate:
             return None

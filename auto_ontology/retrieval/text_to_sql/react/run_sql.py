@@ -414,15 +414,222 @@ def _stale_reviewed_sql(
     return ctx.reviewed_sql_checks[key]
 
 
+def _requires_parent(statement: exp.Expression, detail_alias: str) -> bool:
+    """Whether every row of this two-table join must have a parent."""
+    for join in statement.args.get("joins") or []:
+        if join.side:
+            detail_on_right = join.this.alias_or_name.lower() == detail_alias.lower()
+            if join.side != ("LEFT" if detail_on_right else "RIGHT"):
+                return False
+    return True
+
+
+@dataclass(frozen=True)
+class CountWitness:
+    query: str
+    index: int
+    alias: str
+    width: int
+    finding: fanout.Fanout
+
+
+def count_witness(
+    sql: str,
+    dialect: str,
+    statement: exp.Expression | None,
+    findings: list[fanout.Fanout],
+) -> CountWitness | None:
+    """Add a same-execution check only to simple, explicitly bound parent counts.
+
+    Keep the submitted expressions, filters and ordering verbatim. Never
+    reserialize the model's SQL or make a second trip to the warehouse.
+    """
+    if (
+        not config.measure_count_enabled()
+        or dialect not in {"postgres", "sqlite"}
+        or not isinstance(statement, exp.Select)
+    ):
+        return None
+    if len(findings) != 1 or not findings[0].entity_count:
+        return None
+    finding = findings[0]
+    if any(
+        statement.args.get(k)
+        for k in (
+            "with_",
+            "distinct",
+            "having",
+            "qualify",
+            "windows",
+            "into",
+        )
+    ):
+        return None
+    if len(list(statement.find_all(exp.Select))) != 1:
+        return None
+    joins = statement.args.get("joins") or []
+    if len(joins) != 1 or not (condition := joins[0].args.get("on")):
+        return None
+    # Only copy an identifier already used in the join. Never interpolate
+    # a name from the question or from a (possibly stale) profile.
+    keys = [
+        c
+        for c in condition.find_all(exp.Column)
+        if c.table
+        and c.table.lower() == finding.parent_alias.lower()
+        and c.name.lower() == finding.parent_key.lower()
+    ]
+    if not keys or any(c != keys[0] for c in keys):
+        return None
+    key = keys[0]
+    if key.db or key.catalog or not isinstance(key.this, exp.Identifier):
+        return None
+    for index, projection in enumerate(statement.expressions):
+        if isinstance(projection.unalias(), exp.Count):
+            break
+    else:
+        return None
+    # Adding a projection must not turn an invalid ORDER BY ordinal into a
+    # reference to the verification column.
+    order = statement.args.get("order")
+    if order and any(
+        not isinstance(term.this, exp.Column)
+        and not (
+            isinstance(term.this, exp.Literal)
+            and term.this.is_int
+            and 1 <= int(term.this.this) <= len(statement.expressions)
+        )
+        for term in order.expressions
+    ):
+        return None
+    # Locate the original FROM, not text inside a comment, quoted name or literal.
+    tokens = [
+        t
+        for t in sqlglot.tokenize(sql, read=dialect)
+        if t.token_type == sqlglot.tokens.TokenType.FROM
+    ]
+    if len(tokens) != 1:
+        return None
+    at = tokens[0].start
+    # Choose a name outside the submitted statement, even for a quoted alias.
+    names = {node.name.lower() for node in statement.find_all(exp.Identifier)}
+    alias = "__ao_entities"
+    suffix = 0
+    while alias in names:
+        suffix += 1
+        alias = f"__ao_entities_{suffix}"
+    # Nullable payloads are not evidence that a qualifying parent is missing.
+    # For a detail count on a parent-preserving join, test the joined key.
+    parent = key.sql(dialect=dialect, comments=False)
+    argument = projection.unalias().this
+    contributing_key = parent
+    if isinstance(argument, exp.Column):
+        if (
+            not isinstance(argument.this, exp.Identifier)
+            or argument.db
+            or argument.catalog
+        ):
+            return None
+        if joins[0].side and _requires_parent(statement, finding.detail_alias):
+            if not argument.table:
+                return None
+            if argument.table.lower() == finding.detail_alias.lower():
+                detail = [
+                    node
+                    for node in condition.find_all(exp.Column)
+                    if node.table.lower() == finding.detail_alias.lower()
+                    and node.name.lower() == finding.key.lower()
+                ]
+                if not detail or any(node != detail[0] for node in detail):
+                    return None
+                value = detail[0].sql(dialect=dialect, comments=False)
+                contributing_key = f"CASE WHEN {value} IS NOT NULL THEN {parent} END"
+    comparison = f"COUNT(DISTINCT {contributing_key})"
+    if dialect == "sqlite":
+        # A declared SQLite PRIMARY KEY can contain NULL. A negative sentinel
+        # marks a group whose identity is unknown, never a count mismatch.
+        comparison = (
+            f"CASE WHEN COUNT(*) = COUNT({parent}) THEN {comparison} ELSE -1 END"
+        )
+    extra = f", {comparison} AS {alias} "
+    return CountWitness(
+        _sanitize_sql_for_dialect(sql[:at] + extra + sql[at:], dialect),
+        index,
+        alias,
+        len(statement.expressions),
+        finding,
+    )
+
+
+def run_count_check(connector: SQLDatabase, sql: str, witness: CountWitness) -> SqlRun:
+    """Compare the two aggregates in one snapshot; expose only submitted columns."""
+    frame = execute_chat_sql(connector, witness.query, kind="ReAct count verification")
+    if len(frame.columns) != witness.width + 1 or frame.columns[-1] != witness.alias:
+        raise ValueError("Missing count verification result")
+    if frame.iloc[:, [witness.index, -1]].isna().any().any():
+        raise ValueError("Incomplete count verification result")
+    reference = frame.iloc[:, -1]
+    known = reference >= 0
+    mismatch = ((frame.iloc[:, witness.index] != reference) & known).any()
+    if not mismatch and not known.all():
+        return SqlRun(sql, connector, frame.iloc[:, :-1])
+    error = (
+        (
+            "Not accepted. The count differs from the distinct parent count in the same result. "
+            + witness.finding.describe()
+        )
+        if mismatch
+        else ""
+    )
+    return SqlRun(sql, connector, frame.iloc[:, :-1], error)
+
+
 def join_fanouts(
-    ctx: ToolContext, connector: SQLDatabase, statement: exp.Expression | None
+    ctx: ToolContext, connector: SQLDatabase, statement: exp.Expression | None, sql: str
 ) -> list[fanout.Fanout]:
     """Aggregates in *statement* that a join repeats (:mod:`.fanout`)."""
     if statement is None:
         return []
     database_name = getattr(connector, "database_name", None)
     catalog = catalog_for(ctx, connector)
-    return fanout.safe_find_fanouts(statement, catalog, ctx, database_name)
+    findings = fanout.safe_find_fanouts(statement, catalog, ctx, database_name)
+    # Only the exact result submit will reuse can rebut a table-wide repeat.
+    # A single joined row can still be an unmatched detail in an outer join.
+    entity = next((f for f in findings if f.entity_count), None)
+    last = ctx.last_run
+    if (
+        last
+        and last.sql == sql
+        and last.connector is connector
+        and last.count_error is not None
+    ):
+        return (
+            findings
+            if last.count_error
+            else [f for f in findings if not f.entity_count]
+        )
+    if (
+        entity is not None
+        and last is not None
+        and last.sql == sql
+        and last.connector is connector
+        and statement.args.get("where")
+        and not any(
+            statement.args.get(k) for k in ("having", "qualify", "limit", "offset")
+        )
+        and not last.frame.empty
+        and len(statement.expressions) == len(last.frame.columns)
+    ):
+        safe = [0, 1] if _requires_parent(statement, entity.detail_alias) else [0]
+        for i, output in enumerate(statement.expressions):
+            count = output.unalias()
+            if (
+                isinstance(count, exp.Count)
+                and isinstance(count.this, exp.Star)
+                and last.frame.iloc[:, i].isin(safe).all()
+            ):
+                return [f for f in findings if not f.entity_count]
+    return findings
 
 
 def connector_for(ctx: ToolContext, sql: str | None = None) -> SQLDatabase | None:
@@ -522,11 +729,25 @@ def run_sql(ctx: ToolContext, sql: str) -> str:
 
     ctx.sql_runs += 1
     try:
-        frame = execute_chat_sql(
-            connector,
-            _sanitize_sql_for_dialect(sql, dialect or ""),
-            kind="ReAct agent SQL",
-        )
+        witness = None
+        if config.measure_count_enabled() and check.statement is not None:
+            candidates = fanout.safe_find_fanouts(
+                check.statement,
+                catalog_for(ctx, connector),
+                ctx,
+                getattr(connector, "database_name", None),
+            )
+            witness = count_witness(sql, dialect or "", check.statement, candidates)
+        if witness:
+            result = run_count_check(connector, sql, witness)
+            frame = result.frame
+        else:
+            frame = execute_chat_sql(
+                connector,
+                _sanitize_sql_for_dialect(sql, dialect or ""),
+                kind="ReAct agent SQL",
+            )
+            result = SqlRun(sql, connector, frame)
     except Exception as error:  # noqa: BLE001 — the model must see the failure
         logger.info("ReAct run_sql failed: %s", error)
         return _clip(f"Error from the database: {' '.join(str(error).split())}")
@@ -536,10 +757,14 @@ def run_sql(ctx: ToolContext, sql: str) -> str:
         and replayable.reads_data(check.statement) is True
     ):
         ctx.saw_empty_source_probe = True
-    ctx.last_run = SqlRun(sql, connector, frame)
+    ctx.last_run = result
+    if result.count_error:
+        ctx.count_errors[id(connector), sql] = result.count_error
+    elif result.count_error is not None:
+        ctx.count_errors.pop((id(connector), sql), None)
     frame = _deduplicate_result_columns(frame)
     hint = fanout.run_sql_hint(
-        join_fanouts(ctx, connector, check.statement),
+        join_fanouts(ctx, connector, check.statement, sql),
         config.max_observation_chars() // 2,
     )
     text = render_rows(frame)
