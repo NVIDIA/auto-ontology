@@ -164,8 +164,10 @@ def infer_date_format(values: Iterable[object]) -> str | None:
         if value is None:
             continue
         text = str(value).strip()
-        if not text or len(text) > _MAX_VALUE_LEN or text in unique:
+        if not text or text in unique:
             continue
+        if len(text) > _MAX_VALUE_LEN:
+            return None
         unique.add(text)
         seen.append(text)
         if len(seen) >= _MAX_VALUES:
