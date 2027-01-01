@@ -2329,3 +2329,181 @@ def test_wrong_parent_committed_after_preflight_is_not_reused(
     )
     assert mi.fetch_export_rows([world.database]) == before
     assert aliases() == before_aliases
+
+
+def test_assemble_databases_keeps_empty_containers() -> None:
+    """Outer-join export rows keep empty database/schema/table in the document."""
+    rows = [
+        {"db_id": "d1", "db_name": "empty_db", "schema_id": None},
+        {
+            "db_id": "d2",
+            "db_name": "db2",
+            "schema_id": "s1",
+            "schema_name": "empty_schema",
+            "table_id": None,
+        },
+        {
+            "db_id": "d3",
+            "db_name": "db3",
+            "schema_id": "s2",
+            "schema_name": "sch",
+            "table_id": "t1",
+            "table_name": "empty_table",
+            "column_id": None,
+        },
+    ]
+    databases = mi._assemble_databases(rows, {})
+    assert [db.id for db in databases] == ["d1", "d2", "d3"]
+    assert databases[0].name == "empty_db"
+    assert databases[0].schemas == []
+    assert [schema.name for schema in databases[1].schemas] == ["empty_schema"]
+    assert databases[1].schemas[0].tables == []
+    assert [table.name for table in databases[2].schemas[0].tables] == ["empty_table"]
+    assert databases[2].schemas[0].tables[0].columns == []
+
+
+def test_export_keeps_empty_database_schema_and_table(world: World) -> None:
+    """The catalog export itself, not just assembly, keeps empty containers."""
+    empty_db = _add(s.catalog_database, name=f"{world.prefix}-empty-db")
+    empty_schema = _add(
+        s.catalog_schema, database_id=world.database, name="empty_schema"
+    )
+    empty_table = _add(s.catalog_table, schema_id=world.schema, name="empty_table")
+    document = mi.assemble_export_document(
+        mi.fetch_export_rows([world.database, empty_db]),
+        dialect_by_db_name={},
+        sql_column_resolver=lambda sql, database_name: [],
+    )
+    databases = {db.id: db for db in document.data_layer.databases}
+    assert databases[empty_db].name == f"{world.prefix}-empty-db"
+    assert databases[empty_db].schemas == []
+    schemas = {
+        schema.id: schema
+        for db in document.data_layer.databases
+        for schema in db.schemas
+    }
+    assert schemas[empty_schema].tables == []
+    tables = {table.id: table for schema in schemas.values() for table in schema.tables}
+    assert tables[empty_table].columns == []
+
+
+def test_import_embedding_metadata_uses_selected_database_name(world: World) -> None:
+    """db.name wins for the catalog row, so embedding rows must use it too,
+    not a differing schema.database_name."""
+    from collections import Counter
+
+    from auto_ontology.server.model_interchange.embed import ImportEmbedBuffer
+    from auto_ontology.server.model_interchange.schemas import (
+        AutoOntologyModelDocument,
+        ModelColumn,
+        ModelDataLayer,
+        ModelDatabase,
+        ModelSchema,
+        ModelTable,
+    )
+
+    prefix = f"{world.prefix}-mismatch"
+    document = AutoOntologyModelDocument(
+        data_layer=ModelDataLayer(
+            databases=[
+                ModelDatabase(
+                    id=f"{prefix}-db",
+                    name=f"{prefix}-target",
+                    schemas=[
+                        ModelSchema(
+                            id=f"{prefix}-schema",
+                            name="public",
+                            database_name=f"{prefix}-source",
+                            tables=[
+                                ModelTable(
+                                    id=f"{prefix}-table",
+                                    name="orders",
+                                    columns=[
+                                        ModelColumn(id=f"{prefix}-col", name="id")
+                                    ],
+                                )
+                            ],
+                        )
+                    ],
+                )
+            ]
+        )
+    )
+    buffer = ImportEmbedBuffer()
+    column_meta: dict[str, Any] = {}
+    with write_transaction():
+        mi._import_catalog(document, {}, Counter(), Counter(), buffer, column_meta)
+    assert buffer.data_rows
+    assert {row["metadata"]["database_name"] for row in buffer.data_rows} == {
+        f"{prefix}-target"
+    }
+    assert column_meta[f"{prefix}-col"].database_name == f"{prefix}-target"
+
+
+def test_import_embedding_metadata_uses_stored_names_for_matched_rows(
+    world: World,
+) -> None:
+    """A database, schema and table matched by id keep their stored names,
+    so embedding rows for a new column must use those names, not the
+    document's renamed ones."""
+    from collections import Counter
+
+    from auto_ontology.server.model_interchange.embed import ImportEmbedBuffer
+    from auto_ontology.server.model_interchange.schemas import (
+        AutoOntologyModelDocument,
+        ModelColumn,
+        ModelDataLayer,
+        ModelDatabase,
+        ModelSchema,
+        ModelTable,
+    )
+
+    prefix = f"{world.prefix}-matched"
+    document = AutoOntologyModelDocument(
+        data_layer=ModelDataLayer(
+            databases=[
+                ModelDatabase(
+                    id=world.database,
+                    name=f"{prefix}-renamed-db",
+                    schemas=[
+                        ModelSchema(
+                            id=world.schema,
+                            name=f"{prefix}-renamed-schema",
+                            database_name=f"{prefix}-renamed-db",
+                            tables=[
+                                ModelTable(
+                                    id=world.orders,
+                                    name=f"{prefix}-renamed-table",
+                                    columns=[
+                                        ModelColumn(id=f"{prefix}-col", name="total"),
+                                        ModelColumn(
+                                            id=world.order_id,
+                                            name=f"{prefix}-renamed-column",
+                                        ),
+                                    ],
+                                )
+                            ],
+                        )
+                    ],
+                )
+            ]
+        )
+    )
+    buffer = ImportEmbedBuffer()
+    column_meta: dict[str, Any] = {}
+    with write_transaction():
+        mi._import_catalog(document, {}, Counter(), Counter(), buffer, column_meta)
+    assert buffer.data_rows
+    assert {row["metadata"]["database_name"] for row in buffer.data_rows} == {
+        world.prefix
+    }
+    assert {row["metadata"]["schema_name"] for row in buffer.data_rows} == {"public"}
+    assert all("renamed" not in row["text"] for row in buffer.data_rows)
+    assert any("orders" in row["text"] for row in buffer.data_rows)
+    assert column_meta[world.order_id].name == "id"
+    meta = column_meta[f"{prefix}-col"]
+    assert (meta.database_name, meta.schema_name, meta.table_name) == (
+        world.prefix,
+        "public",
+        "orders",
+    )
