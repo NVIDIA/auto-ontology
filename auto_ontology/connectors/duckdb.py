@@ -33,6 +33,7 @@ import duckdb
 import pandas as pd
 from typing import Optional
 
+from auto_ontology.catalog.constants import TableTypes
 from auto_ontology.connectors.base import SQLDatabase, StatementTimeout
 
 logger = logging.getLogger(__name__)
@@ -154,16 +155,24 @@ class DuckDBDatabase(SQLDatabase):
     # ------------------------------------------------------------------
 
     def get_tables(self) -> pd.DataFrame:
-        """Return all tables from information_schema as a DataFrame.
+        """Return all tables and views from information_schema as a DataFrame.
+
+        ``table_type`` is mapped to the canonical values, as every other
+        connector does: left out, normalization fills in ``base table`` and
+        every view is catalogued as a table.
 
         ``description`` is the table's ``COMMENT ON TABLE`` text, or NULL.
         Views carry their ``COMMENT ON VIEW`` text the same way.
         """
         return self.execute(
-            """
+            f"""
             SELECT
                 t.table_schema,
                 t.table_name,
+                CASE t.table_type
+                    WHEN 'VIEW' THEN '{TableTypes.VIEW}'
+                    ELSE '{TableTypes.BASE_TABLE}'
+                END AS table_type,
                 NULLIF(COALESCE(dt.comment, dv.comment), '') AS description
             FROM information_schema.tables t
             LEFT JOIN duckdb_tables() dt
