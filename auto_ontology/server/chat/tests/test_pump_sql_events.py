@@ -12,6 +12,7 @@ remembers the last one so the failure paths — which produce an answer with no
 import threading
 import uuid
 from typing import Any, Iterator
+from unittest.mock import patch
 
 import pytest
 
@@ -35,14 +36,12 @@ def persisted_fixture(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     return calls
 
 
-def _run_pump(events: list[dict[str, Any]]) -> router._Slot:
-    """Drain ``events`` through ``_pump`` and return the slot it filled."""
-
+def _make_slot(events: list[dict[str, Any]]) -> router._Slot:
     class _FakeWorker:
         def events(self) -> Iterator[dict[str, Any]]:
             return iter(events)
 
-    slot = router._Slot(
+    return router._Slot(
         key="user:conv",
         worker=_FakeWorker(),  # type: ignore[arg-type]
         user_id="user",
@@ -53,8 +52,44 @@ def _run_pump(events: list[dict[str, Any]]) -> router._Slot:
         cancelled=threading.Event(),
         released=threading.Event(),
     )
+
+
+def _run_pump(events: list[dict[str, Any]]) -> router._Slot:
+    """Drain ``events`` through ``_pump`` and return the slot it filled."""
+    slot = _make_slot(events)
     router._pump(slot)
     return slot
+
+
+@pytest.mark.usefixtures("persisted")
+@pytest.mark.parametrize(
+    "event",
+    [
+        {"type": "result", "answer": {"response": "ok"}},
+        {"type": "error", "message": "boom"},
+        {"type": "charts", "content": "chart"},
+    ],
+    ids=["result", "error", "charts"],
+)
+def test_stream_delivers_event_buffered_just_after_empty_read(
+    event: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    slot = _make_slot([event])
+    lock = slot.buffer_lock
+    monkeypatch.setattr(router, "_BUFFER_POLL_S", 0)
+
+    def finish_after_read(*_args: object) -> None:
+        # Finish the run just after the reader drops the lock on an empty
+        # buffer, without relying on thread scheduling.
+        slot.buffer_lock = lock
+        router._pump(slot)
+
+    with patch.object(slot, "buffer_lock") as first_read:
+        first_read.__exit__.side_effect = finish_after_read
+        frames = [f for f in router._stream_slot(slot) if f.startswith("data:")]
+
+    assert frames == [router._sse(event), "data: [DONE]\n\n"]
 
 
 def test_sql_event_reaches_the_client_buffer(
