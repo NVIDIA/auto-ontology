@@ -60,6 +60,7 @@ from auto_ontology.catalog.constants import Labels
 from auto_ontology.dal.attributes import (
     fetch_attr_column_contexts,
     find_join_path,
+    find_join_paths,
     semantic_fk_is_data_backed,
 )
 from auto_ontology.dal.candidates import expand_info
@@ -1064,7 +1065,30 @@ def _tables_in_view(sql: str | None) -> set[tuple[str | None, str | None]]:
 class _JoinRoute(NamedTuple):
     pair: frozenset[str]
     line: str
+    first_line: str
+    #: The first route, the one recorded for ``predict``.
     hops: list[dict]
+    #: The hops of every route the line shows, so each table on them is in view.
+    shown: list[dict]
+
+
+#: Starts each equally short route listed under a pair's first one.
+_OTHER_ROUTE = "  or, as short but through other tables (it can mean something else): "
+
+
+def _join_routes(anchor: str | None, dest: str | None) -> list[list[dict]]:
+    """The routes ``retrieve`` shows for one pair, best supported first.
+
+    One route unless ``TEXT_TO_SQL_REACT_JOIN_ROUTES`` asks for more
+    (:func:`config.join_routes`).
+    """
+    if not anchor or not dest:
+        return []
+    limit = config.join_routes()
+    if limit > 1:
+        return find_join_paths(anchor, dest, limit)
+    hops = find_join_path(anchor, dest)
+    return [hops] if hops else []
 
 
 def _join_lines(
@@ -1088,16 +1112,26 @@ def _join_lines(
         table, other = candidates[pair]
         anchor = _anchor_column_id(table)
         dest = _anchor_column_id(other)
-        hops = find_join_path(anchor, dest) if anchor and dest else []
-        if not hops:
+        routes = _join_routes(anchor, dest)
+        if not routes:
             ctx.joined_pairs.add(pair)
             ctx.deferred_join_pairs.pop(pair, None)
             continue
+        hops = routes[0]
         dialect = _dialect(ctx, table.get("database_name") or ctx.database_name)
-        line = f"JOIN {_qualified(table)} ↔ {_qualified(other)}: " + " → ".join(
+        first_line = f"JOIN {_qualified(table)} ↔ {_qualified(other)}: " + " → ".join(
             _hop_text(h, dialect) for h in hops
         )
-        lines.append(_JoinRoute(pair, line, hops))
+        line = first_line
+        for alternative in routes[1:]:
+            line += f"\n{_OTHER_ROUTE}" + " → ".join(
+                _hop_text(h, dialect) for h in alternative
+            )
+        lines.append(
+            _JoinRoute(
+                pair, line, first_line, hops, [hop for route in routes for hop in route]
+            )
+        )
     return lines
 
 
@@ -1107,6 +1141,7 @@ def _cap(
     names: dict[str, str] | None = None,
     also_found: list[str] | None = None,
     quiet: set[str] | None = None,
+    reducible: set[str] | None = None,
 ) -> tuple[str, dict[str, str]]:
     """Join *blocks* in order within the observation limit, dropping repeats.
 
@@ -1123,12 +1158,14 @@ def _cap(
     block in *quiet* is left out without a mention. The last line counts
     against the limit: blocks are dropped from the end to make room for it, and
     when it alone is longer than the limit it is cut to fit, so the result
-    never exceeds the limit.
+    never exceeds the limit. A block in *reducible* gives way to its *shorter*
+    form there, when that fits, before it is dropped.
     """
     limit = config.max_observation_chars()
     shorter = shorter or {}
     names = names or {}
     quiet = quiet or set()
+    reducible = reducible or set()
     out: list[tuple[str, str]] = []
     seen: set[str] = set()
     used = 0
@@ -1159,7 +1196,13 @@ def _cap(
     while out and used + len(_missed_line(missed, unnamed)) > limit:
         shown, block = out.pop()
         used -= len(shown) + 2
-        miss(block)
+        short = shorter.get(block, "") if block in reducible else ""
+        room = limit - used - len(_missed_line(missed, unnamed))
+        if short and len(short) < len(shown) and len(short) + 2 <= room:
+            out.append((short, block))
+            used += len(short) + 2
+        else:
+            miss(block)
     note = _truncate_note(_missed_line(missed, unnamed), limit)
     text = "\n\n".join([shown for shown, _ in out] + ([note] if note else []))
     return text, {block: shown for shown, block in out}
@@ -1270,7 +1313,7 @@ def retrieve(ctx: ToolContext, query: str, kinds: list[str] | None = None) -> st
     named: list[tuple[str, set[tuple[str | None, str | None]]]] = list(certified)
     named += [(new_blocks[str(t["id"])], own(t)) for t in new_tables]
     join_routes = _join_lines(ctx, new_tables, table_ids)
-    named += [(route.line, _hop_tables(route.hops)) for route in join_routes]
+    named += [(route.line, _hop_tables(route.shown)) for route in join_routes]
     sibling_warnings = (
         sibling_lines(
             ctx,
@@ -1313,12 +1356,19 @@ def retrieve(ctx: ToolContext, query: str, kinds: list[str] | None = None) -> st
         )
         for t in new_tables
     }
+    first_routes = {
+        route.line: route.first_line
+        for route in join_routes
+        if route.line != route.first_line
+    }
+    short_blocks.update(first_routes)
     result, kept = _cap(
         [block for block, _ in named],
         short_blocks,
         block_names,
         past_limit,
         quiet={block for block, _ in earlier},
+        reducible=set(first_routes),
     )
     # Only a table shown in full counts as seen; one the limit cut or shortened
     # must come back in full when a later search finds it again.
@@ -1348,8 +1398,13 @@ def retrieve(ctx: ToolContext, query: str, kinds: list[str] | None = None) -> st
                 "name": hit.get("name") or hit.get("text") or "",
                 "sql": hit.get("sql") or "",
             }
+    first_route_tables = {
+        route.line: _hop_tables(route.hops)
+        for route in join_routes
+        if kept.get(route.line) == route.first_line
+    }
     for block, tables in named:
         if block in kept:
-            for schema, name in tables:
+            for schema, name in first_route_tables.get(block, tables):
                 ctx.show_table(schema, name)
     return result

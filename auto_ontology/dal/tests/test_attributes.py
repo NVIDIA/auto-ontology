@@ -31,6 +31,7 @@ from auto_ontology.dal.session import store  # noqa: E402
 from auto_ontology.dal.tags import PII_TAG_NAME, get_or_create_tag  # noqa: E402
 from auto_ontology.retrieval.text_to_sql.react import catalog as react_catalog  # noqa: E402
 from auto_ontology.retrieval.text_to_sql.react.context import ToolContext  # noqa: E402
+from auto_ontology.semantic import semantic_fk  # noqa: E402
 from auto_ontology.semantic.constants import SEMANTIC_SOURCE  # noqa: E402
 
 
@@ -1091,6 +1092,206 @@ def test_routes_sharing_their_weakest_edge_keep_the_better_supported_start(
     )
 
     assert [hop["target_table"] for hop in hops] == [confirmed, "hub", "regions"]
+
+
+def _orders_reach_regions_two_ways(world: World) -> None:
+    """``orders`` reaches ``regions`` through ``left`` (confirmed) or ``right`` (guessed)."""
+    world.table("regions", pk=["id"])
+    world.column("regions", "id")
+    world.attribute("region-id", owner="regions.id")
+    world.table("orders")
+    for via in ("left", "right"):
+        world.table(via, pk=["id"])
+        world.column(via, "id", 1)
+        world.column(via, "region_id", 2)
+        world.attribute(f"{via}-id", owner=f"{via}.id")
+        world.column("orders", f"{via}_id")
+        world.references(f"orders.{via}_id", f"{via}-id", method="declared")
+    world.references(
+        "left.region_id",
+        "region-id",
+        method="value_confirmed",
+        containment=1.0,
+        join_verified=True,
+    )
+    world.references("right.region_id", "region-id", method="llm_pick")
+
+
+def test_equally_short_routes_are_listed_best_supported_first(world: World) -> None:
+    _orders_reach_regions_two_ways(world)
+    anchor, dest = world.columns["orders.left_id"], world.columns["regions.id"]
+
+    routes = a.find_join_paths(anchor, dest, 3)
+
+    assert [
+        [(hop["target_table"], hop["method"]) for hop in route] for route in routes
+    ] == [
+        [("left", "declared"), ("regions", "value_confirmed")],
+        [("right", "declared"), ("regions", "llm_pick")],
+    ]
+    assert routes[0] == a.find_join_path(anchor, dest)
+
+
+def test_one_route_is_find_join_paths_at_a_limit_of_one(world: World) -> None:
+    _orders_reach_regions_two_ways(world)
+    anchor, dest = world.columns["orders.left_id"], world.columns["regions.id"]
+
+    assert a.find_join_paths(anchor, dest, 1) == [a.find_join_path(anchor, dest)]
+
+
+def test_parallel_edges_between_two_tables_are_not_alternatives(world: World) -> None:
+    world.table("customers", pk=["id"])
+    world.column("customers", "id")
+    world.attribute("customer-id", owner="customers.id")
+    world.table("orders")
+    world.column("orders", "billing_id", 1)
+    world.column("orders", "shipping_id", 2)
+    world.references("orders.billing_id", "customer-id", method="value_match")
+    world.references("orders.shipping_id", "customer-id", method="declared")
+    anchor, dest = world.columns["orders.billing_id"], world.columns["customers.id"]
+
+    routes = a.find_join_paths(anchor, dest, 5)
+
+    assert [[hop["source_column"] for hop in route] for route in routes] == [
+        ["shipping_id"]
+    ]
+    assert routes == [a.find_join_path(anchor, dest)]
+
+
+def test_alternatives_survive_the_join_default_selection(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def no_llm() -> None:
+        raise EnvironmentError("no LLM configured")
+
+    monkeypatch.setattr(semantic_fk, "get_llm_client", no_llm)
+    _orders_reach_regions_two_ways(world)
+    world.column("orders", "backup_left_id")
+    world.references("orders.backup_left_id", "left-id", method="value_match")
+
+    semantic_fk.select_semantic_fk_join_defaults(f"{world.prefix}-shopdb")
+    routes = a.find_join_paths(
+        world.columns["orders.left_id"], world.columns["regions.id"], 5
+    )
+
+    assert sorted(route[0]["target_table"] for route in routes) == ["left", "right"]
+
+
+def test_the_columns_of_a_composite_key_are_one_route(world: World) -> None:
+    _superstore_keys(world)
+    world.attribute("product-region", owner="product.region")
+    world.references("orders.region", "product-region")
+
+    routes = a.find_join_paths(
+        world.columns["orders.product_id"], world.columns["product.product_id"], 5
+    )
+
+    assert len(routes) == 1
+    assert len(routes[0][0]["also"]) == 1
+
+
+def test_a_longer_route_is_never_an_alternative(world: World) -> None:
+    """``orders`` reaches ``regions`` in two hops through ``left``; the three-hop
+    route through ``far`` and ``farther`` is not listed."""
+    world.table("regions", pk=["id"])
+    world.column("regions", "id")
+    world.attribute("region-id", owner="regions.id")
+    world.table("orders")
+    world.table("left", pk=["id"])
+    world.column("left", "id", 1)
+    world.column("left", "region_id", 2)
+    world.attribute("left-id", owner="left.id")
+    world.column("orders", "left_id")
+    world.references("orders.left_id", "left-id", method="declared")
+    world.references("left.region_id", "region-id", method="declared")
+    world.table("far", pk=["id"])
+    world.column("far", "id", 1)
+    world.column("far", "farther_id", 2)
+    world.attribute("far-id", owner="far.id")
+    world.table("farther", pk=["id"])
+    world.column("farther", "id", 1)
+    world.column("farther", "region_id", 2)
+    world.attribute("farther-id", owner="farther.id")
+    world.column("orders", "far_id")
+    world.references("orders.far_id", "far-id", method="declared")
+    world.references("far.farther_id", "farther-id", method="declared")
+    world.references("farther.region_id", "region-id", method="declared")
+
+    routes = a.find_join_paths(
+        world.columns["orders.left_id"], world.columns["regions.id"], 5
+    )
+
+    assert [[hop["target_table"] for hop in route] for route in routes] == [
+        ["left", "regions"]
+    ]
+
+
+def test_alternatives_stop_at_the_limit(world: World) -> None:
+    world.table("regions", pk=["id"])
+    world.column("regions", "id")
+    world.attribute("region-id", owner="regions.id")
+    world.table("orders")
+    for i in range(6):
+        world.table(f"mid{i}", pk=["id"])
+        world.column(f"mid{i}", "id", 1)
+        world.column(f"mid{i}", "region_id", 2)
+        world.attribute(f"mid{i}-id", owner=f"mid{i}.id")
+        world.column("orders", f"mid{i}_id", i + 1)
+        world.references(f"orders.mid{i}_id", f"mid{i}-id", method="value_match")
+        world.references(f"mid{i}.region_id", "region-id", method="value_match")
+
+    routes = a.find_join_paths(
+        world.columns["orders.mid0_id"], world.columns["regions.id"], 3
+    )
+
+    assert len(routes) == 3
+    assert len({route[0]["target_table"] for route in routes}) == 3
+
+
+def test_find_join_paths_queries_the_edges_once(world: World) -> None:
+    _orders_reach_regions_two_ways(world)
+    calls = 0
+    original = a.store
+
+    def counting_store() -> Any:
+        nonlocal calls
+        calls += 1
+        return original()
+
+    a.store = counting_store
+    try:
+        routes = a._find_table_join_routes(
+            world.tables["orders"],
+            world.tables["regions"],
+            world.databases["shopdb"],
+            5,
+        )
+    finally:
+        a.store = original
+
+    assert calls == 1
+    assert len(routes) == 2
+
+
+def test_one_hop_reached_through_several_attributes_is_one_route(
+    world: World,
+) -> None:
+    """Two attributes owned by ``customers.id``, both referenced by
+    ``orders.customer_id``: one hop, so one route, not two."""
+    world.table("customers", pk=["id"])
+    world.column("customers", "id")
+    world.attribute("customer-id", owner="customers.id")
+    world.attribute("buyer-id", owner="customers.id")
+    world.table("orders")
+    world.column("orders", "customer_id")
+    world.references("orders.customer_id", "customer-id", method="declared")
+    world.references("orders.customer_id", "buyer-id", method="llm_pick")
+
+    routes = a.find_join_paths(
+        world.columns["orders.customer_id"], world.columns["customers.id"], 5
+    )
+
+    assert [[hop["method"] for hop in route] for route in routes] == [["declared"]]
 
 
 def test_find_table_join_hops_queries_once_regardless_of_fan_out(world) -> None:
