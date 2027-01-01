@@ -9,8 +9,11 @@ from __future__ import annotations
 from typing import Any
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from auto_ontology.semantic.term_families import (
     detect_term_families,
+    name_prefix,
     resolve_term_families,
 )
 
@@ -81,6 +84,14 @@ def test_columns_below_the_bar_are_not_twins() -> None:
     rows.append(_table("NEW_STAFF", ["STAFF_ID", "EMAIL", "PHONE", "TEAM", "LEVEL"]))
 
     assert detect_term_families(rows, []) == []
+
+
+@pytest.mark.parametrize(
+    ("name", "prefix"),
+    [("old_rooms", "OLD"), ("OLD-ROOMS_ID", "OLD"), ("rooms", None), ("", None)],
+)
+def test_name_prefix_is_the_leading_word(name: str, prefix: str | None) -> None:
+    assert name_prefix(name) == prefix
 
 
 def test_prefixed_column_names_match_after_stripping() -> None:

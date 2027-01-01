@@ -1122,7 +1122,12 @@ def test_value_only_search_skips_ambiguous_columns(name: str, values: list) -> N
 def _families(*members: tuple[str, str, str]) -> semantic_fk._Families:
     return semantic_fk._Families(
         [
-            {"table_id": table, "family_id": family, "base_name": base}
+            {
+                "table_id": table,
+                "family_id": family,
+                "base_name": base,
+                "prefix": family.upper(),
+            }
             for table, family, base in members
         ]
     )
@@ -1168,6 +1173,31 @@ def test_a_target_sharing_any_family_is_not_crossing() -> None:
     assert not families.crosses("table-1", "table-2")
 
 
+@pytest.mark.parametrize(
+    ("source", "column", "target", "crosses"),
+    [
+        ("standalone", "old_hotel_key", "table-2", True),
+        ("standalone", "old_hotel_key", "table-3", False),
+        ("standalone", "spare_hotel_key", "table-2", False),
+        ("standalone", "hotel", "table-2", False),
+        ("table-1", "new_hotel_key", "table-2", False),
+        ("standalone", "OLD_HOTEL_KEY", "table-2", True),
+    ],
+    ids=[
+        "named-family-has-a-copy",
+        "named-family",
+        "prefix-of-no-family",
+        "single-word-name",
+        "table-family-and-named-family",
+        "upper-case-name",
+    ],
+)
+def test_family_named_by_the_column(
+    source: str, column: str, target: str, crosses: bool
+) -> None:
+    assert _FAMILIES.crosses(source, target, column) is crosses
+
+
 @patch("auto_ontology.semantic.semantic_fk._llm_pick_hit", return_value="same-family")
 def test_vector_hits_from_another_family_are_never_offered(
     mock_llm_pick: MagicMock,
@@ -1202,6 +1232,50 @@ def test_value_only_search_skips_keys_from_another_family() -> None:
         )
 
     assert [h["metadata"]["id"] for h in pick.call_args.args[1]] == ["same-family"]
+
+
+def _named_family_column(values: list | None) -> dict:
+    return {**_fk_column(values, name="old_hotel_key"), "table_id": "standalone"}
+
+
+@patch("auto_ontology.semantic.semantic_fk._llm_pick_hit", return_value="named-family")
+def test_vector_hits_follow_the_family_the_column_is_named_after(
+    mock_llm_pick: MagicMock,
+) -> None:
+    retriever = _retriever(
+        _hit("other-family", "table-2", score=0.1),
+        _hit("named-family", "table-3", score=0.5),
+    )
+
+    selected = semantic_fk._resolve_via_vdb(
+        _named_family_column(None), retriever, "database", families=_FAMILIES
+    )
+
+    assert selected == "named-family"
+    assert [h["metadata"]["id"] for h in mock_llm_pick.call_args.args[1]] == [
+        "named-family"
+    ]
+
+
+def test_value_only_search_follows_the_family_the_column_is_named_after() -> None:
+    keys = _keys(
+        [
+            _key_row("other-family", "table-2", [1000, 1001]),
+            _key_row("named-family", "table-3", [1000, 1001]),
+        ]
+    )
+    with patch(
+        "auto_ontology.semantic.semantic_fk._llm_pick_hit", return_value="named-family"
+    ) as pick:
+        semantic_fk._resolve_via_vdb(
+            _named_family_column([1000, 1001]),
+            _retriever(),
+            "database",
+            keys,
+            _FAMILIES,
+        )
+
+    assert [h["metadata"]["id"] for h in pick.call_args.args[1]] == ["named-family"]
 
 
 def test_key_index_probes_missing_values_once_and_stores_them() -> None:

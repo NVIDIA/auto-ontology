@@ -89,6 +89,12 @@ def _tokens(name: str) -> list[str]:
     return [t for t in re.split(r"[^A-Za-z0-9]+", name.upper()) if t]
 
 
+def name_prefix(name: str) -> str | None:
+    """The leading word a family would key *name* by; ``None`` for a single word."""
+    tokens = _tokens(name)
+    return tokens[0] if len(tokens) >= 2 else None
+
+
 def _strip_prefix(name: str, prefix: str) -> str:
     """*name* upper-cased, without a leading ``<prefix>_``."""
     upper = name.upper()
@@ -106,10 +112,10 @@ def _index_tables(rows: list[dict[str, Any]]) -> dict[str, _Table]:
     for row in rows:
         table = tables.get(row["table_id"])
         if table is None:
-            tokens = _tokens(row["table_name"])
-            if len(tokens) < 2:
+            prefix = name_prefix(row["table_name"])
+            if prefix is None:
                 continue
-            prefix = tokens[0]
+            tokens = _tokens(row["table_name"])
             table = tables[row["table_id"]] = _Table(
                 id=row["table_id"],
                 schema_id=row["schema_id"],

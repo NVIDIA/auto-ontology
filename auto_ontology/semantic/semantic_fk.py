@@ -34,8 +34,10 @@ Algorithm
       never as text. When no hit is confirmed, every key column
       whose stored values hold the FK's is shortlisted and the LLM picks from
       that list instead. Neither path offers another term family's copy of a
-      table the column's own family has. A key on the column's own table is
-      offered marked as a self-reference, and only the LLM's explicit pick of
+      table the column's own family has, where the column's families are its
+      table's and the one whose prefix its name starts with. A key on the
+      column's own table is offered marked as a self-reference, and only the
+      LLM's explicit pick of
       it is accepted — the distance-order fallback never lands there, since a
       table's own dense ``id`` holds nearly any integer FK's values. For the
       same reason the fallback is skipped altogether for a column whose values
@@ -105,6 +107,7 @@ from auto_ontology.semantic.models import (
     FkMeaningJudgement,
     SemanticFkJoinDefaultSelection,
 )
+from auto_ontology.semantic.term_families import name_prefix
 from auto_ontology.semantic.visit_enter import (
     KEY_DISTINCT_VALUES_LIMIT,
     FkCheckBudgetExhausted,
@@ -1037,30 +1040,50 @@ class _KeyIndex:
 
 
 class _Families:
-    """The term families of one database, by table and by base name."""
+    """The term families of one database, by table, by base name and by prefix."""
 
     def __init__(self, rows: list[dict[str, Any]]) -> None:
         self._members: dict[str, set[tuple[str, str]]] = {}
         self._bases: dict[str, set[str]] = {}
+        self._by_prefix: dict[str, set[str]] = {}
         for row in rows:
             self._members.setdefault(row["table_id"], set()).add(
                 (row["family_id"], row["base_name"])
             )
             self._bases.setdefault(row["family_id"], set()).add(row["base_name"])
+            if row.get("prefix"):
+                self._by_prefix.setdefault(str(row["prefix"]).upper(), set()).add(
+                    row["family_id"]
+                )
 
-    def crosses(self, source_table_id: str | None, target_table_id: str | None) -> bool:
+    def crosses(
+        self,
+        source_table_id: str | None,
+        target_table_id: str | None,
+        column_name: str | None = None,
+    ) -> bool:
         """Whether the target is another family's copy of a table the source's has.
 
         ``OLD_ROOMS.hotel_id`` refers to ``OLD_HOTELS``, never ``NEW_HOTELS``.
         Only that is refused: when the source's family has no ``HOTELS`` of
         its own, ``NEW_HOTELS`` is the only one there is, and a table outside
         every family — a shared dimension — is open to all of them.
+
+        The source's families are its table's and, given *column_name*, the
+        family whose prefix the column's name starts with: a column named after
+        one family's key refers to that family's copy, even from a table that
+        belongs to no family.
         """
-        source = self._members.get(source_table_id or "")
         target = self._members.get(target_table_id or "")
-        if not source or not target:
+        if not target:
             return False
-        source_families = {family for family, _ in source}
+        source_families = {
+            family for family, _ in self._members.get(source_table_id or "", ())
+        }
+        if column_name and (prefix := name_prefix(column_name)):
+            source_families |= self._by_prefix.get(prefix, set())
+        if not source_families:
+            return False
         if any(family in source_families for family, _ in target):
             return False
         return any(
@@ -1150,7 +1173,9 @@ def _resolve_via_vdb(
         hit
         for hit in _vector_hits(col, retriever, database_name)
         if not families.crosses(
-            col.get("table_id"), (hit.get("metadata") or {}).get("table_id")
+            col.get("table_id"),
+            (hit.get("metadata") or {}).get("table_id"),
+            col.get("name"),
         )
     ]
     selected = _llm_pick_hit(col, hits, trace=trace) if hits else None
@@ -1374,7 +1399,7 @@ def _match_by_values_only(
         if (
             row["column_id"] == col.get("id")
             or row["attribute_id"] in rejected
-            or families.crosses(col.get("table_id"), row["table_id"])
+            or families.crosses(col.get("table_id"), row["table_id"], col.get("name"))
         ):
             continue
         share = containment(fk_values, values, limit=KEY_DISTINCT_VALUES_LIMIT)
