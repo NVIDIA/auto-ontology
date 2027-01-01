@@ -298,6 +298,34 @@ def _jks_to_pem(jks_path: str, password: str | None) -> str:
     return handle.name
 
 
+# pyhive reports each column's type as its TTypeId name, e.g. ``BIGINT_TYPE``,
+# and returns these four as Python ints.
+_INTEGER_TYPES = frozenset({"tinyint", "smallint", "int", "bigint"})
+
+
+def _is_integer_type(type_code: Any) -> bool:
+    name = str(type_code).lower()
+    return name.removesuffix("_type") in _INTEGER_TYPES
+
+
+def _keep_integers_exact(
+    frame: pd.DataFrame, description: Any, rows: list
+) -> pd.DataFrame:
+    """Rebuild integer columns that pandas turned into float64 as object.
+
+    pandas reads an integer column that holds a NULL as float64, which rounds
+    ids above 2**53 and shows the NULL as NaN.
+    """
+    dtypes = frame.dtypes
+    for position, desc in enumerate(description):
+        if dtypes.iloc[position] != "float64":
+            continue
+        if _is_integer_type(desc[1]):
+            values = [row[position] for row in rows]
+            frame.isetitem(position, pd.Series(values, dtype=object))
+    return frame
+
+
 class KyuubiDatabase(SQLDatabase):
     """Concrete :class:`SQLDatabase` backed by Apache Kyuubi over HiveServer2.
 
@@ -710,7 +738,9 @@ class KyuubiDatabase(SQLDatabase):
                 len(rows),
                 label,
             )
-            return pd.DataFrame(rows, columns=columns)
+            return _keep_integers_exact(
+                pd.DataFrame(rows, columns=columns), cursor.description, rows
+            )
 
     def execute(
         self,
