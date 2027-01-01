@@ -96,3 +96,59 @@ def test_query_does_not_retry_a_client_error(
     with pytest.raises(openai.AuthenticationError):
         retriever.query("orders")
     assert slept == []
+
+
+@pytest.fixture(autouse=True)
+def _fresh_query_cache() -> Any:
+    retriever_mod._embed_query_cached.cache_clear()
+    yield
+    retriever_mod._embed_query_cached.cache_clear()
+
+
+def test_one_question_is_embedded_once_across_label_queries(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """search_semantic_index queries once per label with the same text."""
+    retriever = _retriever(monkeypatch, [[1.0, 0.0]])
+
+    for _ in range(3):
+        retriever.query("orders")
+
+    # A second embed would pop from the now-empty outcomes and fail.
+    other = retriever_mod.Retriever(_Store(), EmbedParams("other", "http://embed"))
+    with pytest.raises(IndexError):
+        other.query("orders")
+
+
+def test_a_failed_embedding_is_not_cached(
+    monkeypatch: pytest.MonkeyPatch, slept: list[float]
+) -> None:
+    outcomes = [_status(openai.AuthenticationError, 401), [1.0, 0.0]]
+    retriever = _retriever(monkeypatch, outcomes)
+
+    with pytest.raises(openai.AuthenticationError):
+        retriever.query("orders")
+    assert [hit["metadata"]["id"] for hit in retriever.query("orders")] == ["t1"]
+
+
+def test_a_cached_vector_expires_with_its_window(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A model swapped behind the same config is picked up once the TTL passes."""
+    window = [0]
+    monkeypatch.setattr(retriever_mod, "_ttl_window", lambda: window[0])
+    embedded: list[str] = []
+
+    def _embed(texts: list[str], params: Any, input_type: str, **kw: Any) -> list:
+        embedded.extend(texts)
+        return [[1.0, 0.0]]
+
+    monkeypatch.setattr(retriever_mod, "embed_texts", _embed)
+    params = EmbedParams("m", "http://embed")
+
+    retriever_mod.embed_query("orders", params)
+    retriever_mod.embed_query("orders", params)
+    window[0] = 1
+    retriever_mod.embed_query("orders", params)
+
+    assert embedded == ["orders", "orders"]
