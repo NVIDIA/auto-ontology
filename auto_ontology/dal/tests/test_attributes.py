@@ -586,6 +586,43 @@ def test_setting_join_default_disables_every_other_group_member(world) -> None:
     }
 
 
+@pytest.mark.parametrize("removed", ["selected", "alternate"])
+def test_missing_join_winner_preserves_the_previous_default(
+    world, removed: str
+) -> None:
+    from auto_ontology.dal.session import write_transaction
+
+    world.table("customers", pk=["id"])
+    world.column("customers", "id")
+    target = world.attribute("customer-id", owner="customers.id")
+    world.table("orders")
+    buyer = world.column("orders", "buyer", 1)
+    billing = world.column("orders", "billing", 2)
+    world.references("orders.buyer", "customer-id", use_in_join_paths=False)
+    world.references("orders.billing", "customer-id")
+    edges = [(buyer, target), (billing, target)]
+    fk = s.column__semantic_fk
+    with write_transaction():
+        # Another edit removed the winner or the runner-up after nomination.
+        missing = buyer if removed == "selected" else billing
+        store().query_write(fk.delete().where(fk.c.column_id == missing))
+        assert a.set_semantic_fk_join_defaults(edges, {edges[0]}) is (
+            removed == "alternate"
+        )
+    # A failed election leaves the surviving default and the outer edit intact.
+    rows = store().query_read(
+        select(fk.c.column_id, fk.c.use_in_join_paths).where(
+            fk.c.attribute_id == target
+        )
+    )
+    assert rows == [
+        {
+            "column_id": billing if removed == "selected" else buyer,
+            "use_in_join_paths": True,
+        }
+    ]
+
+
 def test_join_groups_mark_the_semantic_fks_the_database_declares(world) -> None:
     world.table("cards", pk=["id"])
     world.column("cards", "id", 1)
