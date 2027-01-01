@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import datetime, timezone
 from typing import Any
 
@@ -197,6 +197,10 @@ class _Store:
     def install(self, monkeypatch: pytest.MonkeyPatch) -> None:
         dal = service.uploads_dal
         monkeypatch.setattr(dal, "start_upload", self.start)
+        monkeypatch.setattr(service, "write_transaction", nullcontext)
+        monkeypatch.setattr(
+            dal, "lock_ingest_attempt", lambda u: self.calls.append(("lock", u["id"]))
+        )
         monkeypatch.setattr(dal, "transcript_owners", self.owners_of)
         monkeypatch.setattr(dal, "uploader_files", self.files_of)
         monkeypatch.setattr(dal, "finish_ingest", self.finish)
@@ -317,7 +321,7 @@ def test_an_upload_is_recorded_ingested_and_marked_done(
     ingested: list[tuple[Any, str]] = []
     held_while_ingesting: list[str] = []
 
-    def ingest(conversation: Any, *, database_name: str) -> int:
+    def ingest(conversation: Any, *, database_name: str, **_kwargs: Any) -> int:
         ingested.append((conversation, database_name))
         held_while_ingesting.extend(shared)
         return len(conversation.turns)
@@ -555,13 +559,14 @@ def test_replacing_drops_the_old_graph_before_the_turns_are_renumbered(
 
     assert store.names() == [
         "start",
+        "lock",
         "drop_graph",
         "forget",
         "ingest",
         "finish",
         "trigger_build",
     ]
-    assert store.calls[2][1] == (
+    assert store.calls[3][1] == (
         UPLOADS_SCOPE,
         "launch_plan",
         {"include_turns": False},

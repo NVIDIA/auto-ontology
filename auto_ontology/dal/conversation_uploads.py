@@ -69,6 +69,7 @@ __all__ = [
     "LockWaitExceeded",
     "BuildSupersededError",
     "DeletedUpload",
+    "LostIngestAttempt",
     "NotBuildableError",
     "StartedUpload",
     "UploadConflictError",
@@ -90,6 +91,7 @@ __all__ = [
     "holds_build",
     "in_progress",
     "list_uploads",
+    "lock_ingest_attempt",
     "request_rebuild",
     "scope_in_vault",
     "start_upload",
@@ -564,6 +566,25 @@ def _set_status(upload: Mapping[str, Any], **values: Any) -> dict[str, Any] | No
             )
             return None
         return get_upload(str(upload["id"]))
+
+
+class LostIngestAttempt(Exception):
+    """The transcript no longer belongs to this ingest attempt."""
+
+
+def lock_ingest_attempt(upload: Mapping[str, Any]) -> None:
+    """Keep this ingest attempt current for the caller’s write transaction."""
+    if not in_write_transaction():
+        raise RuntimeError("lock_ingest_attempt requires a write_transaction()")
+    wait_for_reset(upload["database_name"])
+    current = _lock_upload_by_id(str(upload["id"]))
+    if (
+        current is None
+        or current["status"] != ConversationUploadStatus.INGESTING.value
+        or current["uploaded_at"] != upload["uploaded_at"]
+        or current["uploaded_by"] != upload["uploaded_by"]
+    ):
+        raise LostIngestAttempt
 
 
 def finish_ingest(upload: Mapping[str, Any], *, turns: int) -> dict[str, Any] | None:
