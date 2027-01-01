@@ -46,7 +46,7 @@ _AUTO_ONTOLOGY_ROOT_KEYS = frozenset(AutoOntologyModelDocument.model_fields)
 # The files of an Ossie export with its ontology. The mapping references the
 # other two by these names, relative to itself.
 OSSIE_EXPORT_FILES = ("semantic_model.yaml", "ontology.yaml", "mapping.yaml")
-_IMPORT_ADVISORY_LOCK = 0x414F494D  # AOIM: Auto-Ontology import model.
+_IMPORT_ADVISORY_LOCK = dal.MODEL_IMPORT_ADVISORY_LOCK
 _IMPORT_PROCESS_LOCK = threading.Lock()
 
 

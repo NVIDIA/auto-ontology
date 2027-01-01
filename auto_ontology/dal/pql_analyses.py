@@ -262,7 +262,10 @@ def delete_pql_analysis_node(analysis_id: str) -> bool:
 # ---------------------------------------------------------------------------
 
 
-def _pql_analysis_docs(analysis_id: str | None) -> list[dict[str, Any]]:
+def _pql_analysis_docs(
+    analysis_id: str | None = None,
+    analysis_ids: list[str] | None = None,
+) -> list[dict[str, Any]]:
     """Embedding-ready docs — **the question text only**.
 
     The PQL body is deliberately not embedded. Retrieval here is
@@ -270,11 +273,15 @@ def _pql_analysis_docs(analysis_id: str | None) -> list[dict[str, Any]]:
     match is found. Embedding it would push the vector toward query syntax and
     away from the question a user actually asks.
     """
+    if analysis_ids is not None and not analysis_ids:
+        return []
     statement = select(
         s.pql_analysis.c.id, s.pql_analysis.c.name, s.pql_analysis.c.description
     )
     if analysis_id is not None:
         statement = statement.where(s.pql_analysis.c.id == analysis_id)
+    if analysis_ids is not None:
+        statement = statement.where(s.pql_analysis.c.id.in_(list(analysis_ids)))
 
     docs: list[dict[str, Any]] = []
     for row in store().query_read(statement.order_by(s.pql_analysis.c.id)):
@@ -293,7 +300,7 @@ def embed_pql_analyses(
     database_name: str | None = None,
 ) -> None:
     """Embed PqlAnalysis docs and append them to *vdb*."""
-    from auto_ontology.utils.embedding import embed_rows_into_vdb
+    from auto_ontology.utils.embedding import docs_to_embed_rows, embed_rows_into_vdb
 
     docs = _pql_analysis_docs(analysis_id)
     if not docs:
@@ -303,33 +310,19 @@ def embed_pql_analyses(
         )
         return
 
-    rows = []
-    for item in docs:
-        node_id = item.get("id")
-        # An opaque provenance key. Nothing matches on it -- deletes go
-        # through `metadata["id"]` -- but changing it leaves rows already
-        # written carrying the old value.
-        path = (
-            f"auto_ontology:{node_id}"
-            if node_id is not None
-            else "auto_ontology:unknown"
-        )
-        tabular_fields = {
-            "id": node_id,
-            "label": _LABEL,
-            "name": item.get("name", ""),
-            "source_path": path,
-            "database_name": database_name,
-        }
-        rows.append(
-            {
-                "text": (item.get("text") or "").strip(),
-                "path": path,
-                "page_number": -1,
-                "metadata": {
-                    **tabular_fields,
-                    "content_metadata": dict(tabular_fields),
-                },
-            }
-        )
+    rows = docs_to_embed_rows(docs, database_name, default_label=_LABEL)
     embed_rows_into_vdb(rows, embed_params, vdb, what="PqlAnalysis")
+
+
+def fetch_all_pql_analysis_embed_rows(
+    analysis_ids: list[str] | None = None,
+) -> list[dict[str, Any]]:
+    """Committed ``PqlAnalysis`` rows shaped for the semantic VDB."""
+    from auto_ontology.utils.embedding import docs_to_embed_rows
+
+    if analysis_ids is not None and not analysis_ids:
+        return []
+    docs = _pql_analysis_docs(analysis_ids=analysis_ids)
+    if not docs:
+        return []
+    return docs_to_embed_rows(docs, database_name=None, default_label=_LABEL)

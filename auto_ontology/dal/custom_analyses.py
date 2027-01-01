@@ -516,7 +516,10 @@ def delete_custom_analysis_node(analysis_id: str) -> None:
 # ---------------------------------------------------------------------------
 
 
-def _custom_analysis_docs(analysis_id: str | None) -> list[dict[str, Any]]:
+def _custom_analysis_docs(
+    analysis_id: str | None = None,
+    analysis_ids: list[str] | None = None,
+) -> list[dict[str, Any]]:
     """Embedding-ready docs.
 
     The text format is what gets embedded, so a changed separator silently
@@ -524,6 +527,8 @@ def _custom_analysis_docs(analysis_id: str | None) -> list[dict[str, Any]]:
     fails — retrieval just quietly degrades. Reproduced literally, including a
     blank description being omitted rather than rendered as an empty clause.
     """
+    if analysis_ids is not None and not analysis_ids:
+        return []
     statement = (
         select(
             s.custom_analysis.c.id,
@@ -536,6 +541,8 @@ def _custom_analysis_docs(analysis_id: str | None) -> list[dict[str, Any]]:
     )
     if analysis_id is not None:
         statement = statement.where(s.custom_analysis.c.id == analysis_id)
+    if analysis_ids is not None:
+        statement = statement.where(s.custom_analysis.c.id.in_(list(analysis_ids)))
 
     docs: list[dict[str, Any]] = []
     for row in store().query_read(statement):
@@ -563,7 +570,7 @@ def embed_custom_analyses(
     database_name: str | None = None,
 ) -> None:
     """Embed CustomAnalysis docs and append them to *vdb*."""
-    from auto_ontology.utils.embedding import embed_rows_into_vdb
+    from auto_ontology.utils.embedding import docs_to_embed_rows, embed_rows_into_vdb
 
     docs = _custom_analysis_docs(analysis_id)
     if not docs:
@@ -573,35 +580,56 @@ def embed_custom_analyses(
         )
         return
 
-    rows = []
-    for item in docs:
-        node_id = item.get("id")
-        # A stored row key, not a reference to the store -- see the note in
-        # pg/pql_analyses.py.
-        path = (
-            f"auto_ontology:{node_id}"
-            if node_id is not None
-            else "auto_ontology:unknown"
-        )
-        tabular_fields = {
-            "id": node_id,
-            "label": item.get("label", ""),
-            "name": item.get("name", ""),
-            "source_path": path,
-            "database_name": database_name,
-        }
-        rows.append(
-            {
-                "text": (item.get("text") or "").strip(),
-                "path": path,
-                "page_number": -1,
-                "metadata": {
-                    **tabular_fields,
-                    "content_metadata": dict(tabular_fields),
-                },
-            }
-        )
+    rows = docs_to_embed_rows(docs, database_name)
     embed_rows_into_vdb(rows, embed_params, vdb, what="CustomAnalysis")
+
+
+def fetch_all_custom_analysis_embed_rows(
+    analysis_ids: list[str] | None = None,
+) -> list[dict[str, Any]]:
+    """Committed ``CustomAnalysis`` rows shaped for the semantic VDB, batched."""
+    from auto_ontology.utils.embedding import docs_to_embed_rows
+
+    if analysis_ids is not None and not analysis_ids:
+        return []
+    docs = _custom_analysis_docs(analysis_ids=analysis_ids)
+    if not docs:
+        return []
+
+    stmt = (
+        select(
+            s.custom_analysis__sql.c.analysis_id,
+            func.min(s.catalog_database.c.name).label("database_name"),
+        )
+        .select_from(
+            s.custom_analysis__sql.join(
+                s.sql_query__table,
+                s.sql_query__table.c.sql_query_id
+                == s.custom_analysis__sql.c.sql_query_id,
+            )
+            .join(
+                s.catalog_table,
+                s.catalog_table.c.id == s.sql_query__table.c.table_id,
+            )
+            .join(
+                s.catalog_schema,
+                s.catalog_schema.c.id == s.catalog_table.c.schema_id,
+            )
+            .join(
+                s.catalog_database,
+                s.catalog_database.c.id == s.catalog_schema.c.database_id,
+            )
+        )
+        .group_by(s.custom_analysis__sql.c.analysis_id)
+    )
+    if analysis_ids is not None:
+        stmt = stmt.where(s.custom_analysis__sql.c.analysis_id.in_(list(analysis_ids)))
+    db_rows = store().query_read(stmt)
+    db_by_id = {row["analysis_id"]: str(row["database_name"]) for row in db_rows}
+    rows: list[dict[str, Any]] = []
+    for doc in docs:
+        rows.extend(docs_to_embed_rows([doc], db_by_id.get(doc["id"])))
+    return rows
 
 
 def fetch_database_name_for_analysis(analysis_id: str) -> str | None:
