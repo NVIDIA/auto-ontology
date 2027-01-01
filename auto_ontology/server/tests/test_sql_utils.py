@@ -79,3 +79,31 @@ def test_sql_naming_a_column_its_table_lacks_is_rejected() -> None:
             sql_utils.validate_sql(sql, ["postgres"], schemas)
         valid = sql.replace("order_line__quantity", "quantity")
         assert sql_utils.validate_sql(valid, ["postgres"], schemas) is parsed
+
+
+def test_get_schemas_returns_empty_for_named_database_with_no_schemas() -> None:
+    with (
+        patch.object(
+            sql_utils, "fetch_schema_ids_for_database", return_value=[]
+        ) as fetch_scoped,
+        patch.object(sql_utils, "get_schemas_by_ids") as load_schemas,
+    ):
+        assert sql_utils.get_schemas("empty_db") == {}
+
+    fetch_scoped.assert_called_once_with("empty_db")
+    load_schemas.assert_not_called()
+
+
+def test_get_schemas_loads_scoped_ids_when_present() -> None:
+    expected = {"sales": object()}
+    with (
+        patch.object(
+            sql_utils, "fetch_schema_ids_for_database", return_value=["schema-1"]
+        ),
+        patch.object(
+            sql_utils, "get_schemas_by_ids", return_value=expected
+        ) as load_schemas,
+    ):
+        assert sql_utils.get_schemas("shop") is expected
+
+    load_schemas.assert_called_once_with(["schema-1"])

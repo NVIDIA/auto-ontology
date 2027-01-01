@@ -63,7 +63,8 @@ def get_schemas(database_name: str | None = None) -> dict:
         return get_schemas_by_ids(schemas_ids)
 
     scoped_ids = fetch_schema_ids_for_database(database_name)
-    return get_schemas_by_ids(scoped_ids)
+    # An empty ID list means all schemas to the loader. A named empty scope has none.
+    return get_schemas_by_ids(scoped_ids) if scoped_ids else {}
 
 
 def validate_sql(sql: str, dialects: list[str], schemas: dict) -> Any:
