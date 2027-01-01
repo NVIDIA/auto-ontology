@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import re
 from typing import Any
 
@@ -31,9 +32,16 @@ def clean_and_convert(value: Any) -> Any:
             if "." not in normalized:
                 return int(normalized)
             number = float(normalized)
-            return int(number) if number == int(number) else number
+            # A several-hundred-digit decimal overflows float to infinity,
+            # which has no int form; keep it as the float it became.
+            return (
+                int(number) if math.isfinite(number) and number.is_integer() else number
+            )
         return cleaned
     if isinstance(value, (int, float)) and pd.notnull(value):
+        # Infinity is a value a float column can hold; int() on it raises.
+        if isinstance(value, float) and not math.isfinite(value):
+            return value
         return int(value) if value == int(value) else float(value)
     return value
 
