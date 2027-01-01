@@ -27,6 +27,7 @@ and still sends callers to the public one to sign in.
 
 from __future__ import annotations
 
+import ipaddress
 import os
 from dataclasses import dataclass
 from pathlib import Path
@@ -117,6 +118,13 @@ def _public_url(host: str, port: int) -> str:
     # 0.0.0.0 means "every interface", which is a fine thing to bind to and a
     # useless thing to send a browser to.
     hostname = "localhost" if host in {"", "0.0.0.0", "::"} else host
+    try:
+        address = ipaddress.ip_address(hostname)
+    except ValueError:
+        address = None
+    if address is not None and address.version == 6 and not address.scope_id:
+        # A URL needs brackets around an IPv6 address: http://[::1]:3003.
+        hostname = f"[{hostname}]"
     return f"http://{hostname}:{port}"
 
 
