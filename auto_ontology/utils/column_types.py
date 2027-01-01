@@ -62,7 +62,11 @@ def _type_tokens(data_type: str) -> set[str]:
     lowered = data_type.strip().lower()
     # An array or composite column holds no single string a text box could
     # stand for, whatever its element type is.
-    if lowered.endswith("[]") or lowered.startswith(("_", "array<", "struct<", "map<")):
+    if (
+        lowered.endswith("[]")
+        or lowered.startswith("_")
+        or re.match(r"(?:array|struct|map|list)\s*<", lowered)
+    ):
         return set()
     base, _, _params = lowered.partition("(")
     return set(_TYPE_TOKEN.findall(base))
