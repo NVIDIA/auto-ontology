@@ -11,7 +11,12 @@ from dataclasses import replace
 import pytest
 
 from auto_ontology.server.chat import starters
-from auto_ontology.server.chat.starters import _Attr, _measure_score, build_starters
+from auto_ontology.server.chat.starters import (
+    _Attr,
+    _family,
+    _measure_score,
+    build_starters,
+)
 
 
 def _attr(term: str, name: str, datatype: str, table: str) -> _Attr:
@@ -76,6 +81,44 @@ def test_mysql_catalog_types_produce_the_same_questions(
     attrs = [replace(a, datatype=aliases[a.datatype]) for a in _ATTRS]
 
     assert build_starters(attrs, _GRAPH) == build_starters(_ATTRS, _GRAPH)
+
+
+@pytest.mark.parametrize(
+    ("number_type", "date_type", "text_type", "id_type"),
+    [
+        # BigQuery, Snowflake, Databricks, ClickHouse, Oracle, Fabric,
+        # Athena/Trino and HeavyDB spellings, as their connectors report them. Matching
+        # only the Postgres/MySQL names left these catalogs with few starters
+        # or none.
+        ("float64", "timestamp", "string", "int64"),
+        ("number(12,2)", "timestamp_ntz", "text", "number(38,0)"),
+        ("decimal(18,2)", "timestamp", "string", "bigint"),
+        ("nullable(decimal(18,2))", "datetime", "lowcardinality(string)", "int64"),
+        ("number", "timestamp(6)", "varchar2", "number"),
+        ("decimal(18,2)", "datetime2", "nvarchar", "bigint"),
+        ("decimal(10,2)", "timestamp(3)", "varchar(255)", "bigint"),
+        ("decimal", "timestamp", "str", "bigint"),
+    ],
+)
+def test_other_catalog_types_produce_the_same_questions(
+    number_type: str, date_type: str, text_type: str, id_type: str
+) -> None:
+    aliases = {
+        "numeric": number_type,
+        "integer": id_type,
+        "date": date_type,
+        "character varying": text_type,
+    }
+    attrs = [replace(a, datatype=aliases[a.datatype]) for a in _ATTRS]
+
+    assert build_starters(attrs, _GRAPH) == build_starters(_ATTRS, _GRAPH)
+
+
+def test_array_types_are_not_measures_or_labels() -> None:
+    for datatype in ("numeric[]", "decimal(18,2)[]", "array<decimal(18,2)>"):
+        assert _measure_score(_attr("Stock", "Quantity", datatype, "t")) == 0
+    for datatype in ("string[]", "array<string>", "str[]"):
+        assert _family(datatype) is None
 
 
 @pytest.mark.parametrize(
