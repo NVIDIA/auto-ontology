@@ -1056,6 +1056,42 @@ def test_a_citation_that_names_nothing_is_counted_with_the_unseen(
     assert record.read == () and record.unread == ()
 
 
+def test_clipped_search_needs_the_qualification_from_the_named_read(
+    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    answer = "The change passed. " + "details " * 110 + "Except on the older driver."
+    _found(monkeypatch, FakeHits(turns=[FakeTurn(1, "q1", answer)]))
+    _stored(monkeypatch, [_row("c1", 1, answer)])
+    assert "older driver" not in conversation(ctx, "change")
+    ctx.citations = citations(ctx, ["c1#1"])
+    assert ctx.citations == Citations(("c1#1",), unread=("c1#1",))
+    monkeypatch.setattr(config, "citations_read_first", lambda: True)
+    assert "read_turn" in (conv_module.unread_refusal(ctx) or "")
+    assert "older driver" in read_turn(ctx, "c1", 1)
+    conversation(ctx, "change")  # A shorter preview cannot undo a complete read.
+    assert citations(ctx, ["c1#1"]).read == ("c1#1",)
+
+
+def test_search_distinguishes_clipping_from_a_literal_ellipsis(
+    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    limit = conv_module._TURN_CHARS
+    _found(
+        monkeypatch,
+        FakeHits(
+            turns=[
+                FakeTurn(1, "a" * (limit + 1), "yes"),
+                FakeTurn(2, "a" * (limit - 1) + "…", "yes"),
+                FakeTurn(3, "a" + " " * limit + "b", "yes"),
+            ]
+        ),
+    )
+    conversation(ctx, "check")
+    assert citations(ctx, ["c1#1", "c1#2", "c1#3"]) == Citations(
+        ("c1#1", "c1#2", "c1#3"), read=("c1#2", "c1#3"), unread=("c1#1",)
+    )
+
+
 def test_a_turn_read_by_name_can_be_cited(
     ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
 ) -> None:

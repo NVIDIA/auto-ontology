@@ -94,11 +94,10 @@ class Citations:
     The four groups are disjoint and cover *cited*. A citation is *read*
     when the words behind it reached the model, *noted* when they did not but
     a summary the model did read stated what that source said and named it,
-    *unread* when the source was named to the model but nothing it said was
-    -- a turn shown by its question alone -- and *unseen* when this episode
-    never mentioned it, which is also where an entry that means nothing at all
-    lands. The first two are support; the third is the failure this record
-    exists to count.
+    *unread* when only a heading or a clipped turn reached the model,
+    and *unseen* when this episode never mentioned it or the entry could
+    not be parsed. The first two are support; the third is the failure this
+    record exists to count.
     """
 
     cited: tuple[str, ...] = ()
