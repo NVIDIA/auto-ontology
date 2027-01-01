@@ -95,6 +95,30 @@ def _connect_with_timeout(
     return result["conn"]
 
 
+# The column types pyheavydb returns as Python ints.
+_INTEGER_TYPES = frozenset(
+    {TDatumType.TINYINT, TDatumType.SMALLINT, TDatumType.INT, TDatumType.BIGINT}
+)
+
+
+def _keep_integers_exact(
+    frame: pd.DataFrame, description: Any, rows: list
+) -> pd.DataFrame:
+    """Rebuild integer columns that pandas turned into float64 as object.
+
+    pandas reads an integer column that holds a NULL as float64, which rounds
+    ids above 2**53 and shows the NULL as NaN.
+    """
+    dtypes = frame.dtypes
+    for position, desc in enumerate(description):
+        if dtypes.iloc[position] != "float64":
+            continue
+        if desc[1] in _INTEGER_TYPES:
+            values = [row[position] for row in rows]
+            frame.isetitem(position, pd.Series(values, dtype=object))
+    return frame
+
+
 def _fetch_frame(
     conn: "Connection", sql: str, parameters: Optional[list]
 ) -> pd.DataFrame:
@@ -102,8 +126,12 @@ def _fetch_frame(
         cur.execute(sql, parameters)
         if cur.description is None:
             return pd.DataFrame()
-        columns = [desc[0] for desc in cur.description]
-        return pd.DataFrame(cur.fetchall(), columns=columns)
+        description = cur.description
+        columns = [desc[0] for desc in description]
+        rows = cur.fetchall()
+        return _keep_integers_exact(
+            pd.DataFrame(rows, columns=columns), description, rows
+        )
 
 
 _COLUMN_SCHEMA = [
