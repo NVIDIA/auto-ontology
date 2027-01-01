@@ -3409,7 +3409,7 @@
         "operationId": "get_api_custom_prompts",
         "responses": {
           "200": {
-            "description": "Every custom prompt, in no particular order.",
+            "description": "Every custom prompt, oldest first, in the order the agent reads them. Prompts with the same `created_at` are ordered by `id`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -3423,9 +3423,13 @@
                       },
                       "content": {
                         "type": "string"
+                      },
+                      "created_at": {
+                        "type": "string",
+                        "format": "date-time"
                       }
                     },
-                    "required": ["id", "content"],
+                    "required": ["id", "content", "created_at"],
                     "additionalProperties": false
                   }
                 }
@@ -3485,9 +3489,13 @@
                     },
                     "content": {
                       "type": "string"
+                    },
+                    "created_at": {
+                      "type": "string",
+                      "format": "date-time"
                     }
                   },
-                  "required": ["id", "content"],
+                  "required": ["id", "content", "created_at"],
                   "additionalProperties": false
                 }
               }
@@ -3581,9 +3589,13 @@
                     },
                     "content": {
                       "type": "string"
+                    },
+                    "created_at": {
+                      "type": "string",
+                      "format": "date-time"
                     }
                   },
-                  "required": ["id", "content"],
+                  "required": ["id", "content", "created_at"],
                   "additionalProperties": false
                 }
               }
@@ -3670,9 +3682,13 @@
                     },
                     "content": {
                       "type": "string"
+                    },
+                    "created_at": {
+                      "type": "string",
+                      "format": "date-time"
                     }
                   },
-                  "required": ["id", "content"],
+                  "required": ["id", "content", "created_at"],
                   "additionalProperties": false
                 }
               }

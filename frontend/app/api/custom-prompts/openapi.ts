@@ -10,7 +10,9 @@ export const openapi: OpenApiRoute = {
 	get: {
 		responses: {
 			200: {
-				description: 'Every custom prompt, in no particular order.',
+				description:
+					'Every custom prompt, oldest first, in the order the agent reads them. ' +
+					'Prompts with the same `created_at` are ordered by `id`.',
 				schema: z.array(promptSchema),
 			},
 		},

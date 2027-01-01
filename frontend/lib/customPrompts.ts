@@ -8,7 +8,7 @@ import type { Prompt } from '@/api/settings';
  * The prompt fields the API returns. `digests` stays out: it names the
  * catalog tables and columns the compile derived from the text.
  */
-export const PROMPT_FIELDS = { id: true, content: true } as const;
+export const PROMPT_FIELDS = { id: true, content: true, created_at: true } as const;
 
 /**
  * The list to adopt after a create failed, or `null` to keep the current one.

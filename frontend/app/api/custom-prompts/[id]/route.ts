@@ -52,7 +52,7 @@ export const PATCH = withPermission<Ctx>({ prompt: ['update'] })(async (req, { p
 				: { content: body.content },
 		});
 		if (count === 1) {
-			return NextResponse.json({ id, content: body.content });
+			return NextResponse.json({ ...current, content: body.content });
 		}
 	}
 	return NextResponse.json(

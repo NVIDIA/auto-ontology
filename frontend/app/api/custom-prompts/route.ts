@@ -10,7 +10,11 @@ import { PROMPT_FIELDS } from '@/lib/customPrompts';
 // List every custom prompt: the instance-wide prompt overrides the agent uses.
 export const GET = withPermission({ prompt: ['read'] })(async () => {
 	const prisma = getPrisma();
-	const prompts = await prisma.prompt.findMany({ select: PROMPT_FIELDS });
+	// The order the agent reads them in (`fetch_custom_prompts` in settings_dal.py).
+	const prompts = await prisma.prompt.findMany({
+		orderBy: [{ created_at: 'asc' }, { id: 'asc' }],
+		select: PROMPT_FIELDS,
+	});
 	return NextResponse.json(prompts);
 });
 
