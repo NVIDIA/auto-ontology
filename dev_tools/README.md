@@ -17,6 +17,7 @@ Local development helpers: environment setup, database seeding, and ingest.
 | `generate_backend_openapi.py` | Dumps the FastAPI OpenAPI specs to `docs/openapi/`. Run by `ci-openapi.yml`. |
 | `release_helm_chart.py` | Packages the chart and publishes it to the NGC Helm registry. Run by `release-helm.yml`. |
 | `_add_spdx_headers.py` | One-off OSRB helper; kept so the header insertion is reproducible. |
+| [`check_review_split.py`](#checking-a-review-panel) | Checks for task-family overlap before holdout scoring. |
 | `fixtures/` | The test fixtures. **CI depends on these** — see below. |
 
 Everything under `fixtures/` builds the databases that `auto_ontology/dal/tests/test_golden.py`
@@ -74,6 +75,33 @@ Open **http://localhost:3000**.
 ### Optional
 
 - Override the API URL: set **`PYTHON_API_URL`** (used by Next rewrites and server-side API calls).
+
+## Checking a review panel
+
+Keep tasks that informed an edit in regression. Give paraphrases and other
+variants of the same task one stable family ID. Assign the whole family to
+one split. Before scoring, check the complete panel for one project in a
+single call from the repository root.
+
+```bash
+python -m dev_tools.check_review_split --project books <<'CSV'
+project,task_ref,family_ref,split
+books,q1,recent-revenue,regression
+books,q2,recent-revenue,regression
+books,q3,inventory,holdout
+CSV
+```
+
+This prints aggregate task and family counts. Moving only `q2` to `holdout`
+fails because its family also contains `q1`. A repeated task ID, a different
+project, a malformed row or an empty split also fails the check. On failure
+the command exits with status 2 and writes no counts.
+
+Use opaque, case-sensitive IDs of up to 128 characters. Start with an ASCII
+letter or digit and use only ASCII letters, digits, dots, underscores, colons
+and hyphens. Keep questions, answers and traces out of the CSV. Reviewers
+assign the families and verify coverage. The check cannot detect missing
+tasks, related tasks given different family IDs or overlap across runs.
 
 ## `setup_env.sh`
 
