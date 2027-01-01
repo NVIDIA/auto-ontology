@@ -1,0 +1,78 @@
+{
+  "_about": "Document fixture for the shared Reference/resolve contract (#784, #870), built on the Cedar booking example of #786. Synthetic records. available_at is when a revision could first be read; effective_* is what the text says about the booking. The two are kept apart on purpose.",
+  "source_id": "doc:cedar-room-bookings",
+  "revisions": [
+    {
+      "revision": "A",
+      "available_at": "2025-05-12",
+      "sections": {
+        "2": "The Cedar workshop room booking is confirmed, effective May 15 through May 23, 2025."
+      },
+      "states": "confirmed",
+      "effective_from": "2025-05-15",
+      "effective_to": "2025-05-23"
+    },
+    {
+      "revision": "B",
+      "available_at": "2025-05-20",
+      "sections": {
+        "2": "The Cedar workshop room booking is cancelled, retroactive to May 18, 2025."
+      },
+      "states": "cancelled",
+      "effective_from": "2025-05-18",
+      "effective_to": null
+    }
+  ],
+  "undated_copies": [
+    {
+      "copy_id": "copy:cedar-room-bookings-undated",
+      "available_at": null,
+      "sections": {
+        "2": "The Cedar workshop room booking is cancelled, retroactive to May 18, 2025."
+      }
+    }
+  ],
+  "missing_revisions": [
+    {
+      "revision": "C",
+      "note": "Referenced by an earlier citation but not retained. Opening it must report unavailable, never the current revision."
+    }
+  ],
+  "questions": [
+    {
+      "id": "as_of_may_19",
+      "text": "What would we have known on May 19, 2025?",
+      "scope": {
+        "available_through": "2025-05-19"
+      },
+      "may_open": [
+        "A"
+      ],
+      "must_not_open": [
+        "B",
+        "copy:cedar-room-bookings-undated"
+      ],
+      "expected_booking_on_may_19": "active",
+      "expected_limitations": [
+        "undated_copy_unverified",
+        "event_occurrence_not_established"
+      ]
+    },
+    {
+      "id": "all_updates_may_19",
+      "text": "What applied on May 19, 2025, using all updates?",
+      "scope": {
+        "available_through": null
+      },
+      "may_open": [
+        "A",
+        "B"
+      ],
+      "must_not_open": [],
+      "expected_booking_on_may_19": "cancelled",
+      "expected_limitations": [
+        "event_occurrence_not_established"
+      ]
+    }
+  ]
+}
