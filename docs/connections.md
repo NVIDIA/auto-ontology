@@ -168,8 +168,13 @@ is **not** required to roll back application code.
      ingestion runtime configurations.
    - *(Only if you intentionally want to drop the SQL Server catalog, semantic
      layer, and uploaded conversations, back up any uploaded transcripts first
-     and then call `DELETE /api/connections/{database_name}` while the
-     ingestion service is running.)*
+     and call `DELETE /api/connections/{database_name}` while the ingestion
+     service is running **instead of** the Vault-deletion and `UPDATE` steps
+     above — calling `DELETE` after those steps already cleared the connection
+     returns `404` and skips the reset. An HTTP `200` response confirms only
+     that the Vault secret and connection record were removed; the
+     ingested-data reset runs best-effort and asynchronously in the ingestion
+     service, so `200` does not confirm the reset completed.)*
 3. **Run the pre-downgrade verification checkpoint** before deploying older
    images:
    - Confirm `GET /api/connections` contains no `mssql` or `sqlserver` entries.
@@ -184,6 +189,14 @@ is **not** required to roll back application code.
      ```
    - If Vault is configured, confirm no Vault secrets remain under the
      withdrawn SQL Server `database_name` keys.
+   - If you chose the optional drop path in Step 2, confirm the ingested
+     catalog, semantic layer, and uploaded conversations were actually removed
+     before Step 4: verify each dropped SQL Server database no longer has a
+     row in `catalog_database` (its cascade sweeps child catalog and uploaded
+     conversation rows together with the semantic rows in one transaction) and
+     check the ingestion-service logs for reset completion without errors (if
+     rows remain, invoke `POST /ingest/delete` on the ingestion service with
+     `database_name` as a query parameter and re-verify).
 4. **Roll back application images** and verify that unrelated saved sources
    still load in `GET /api/connections`, chat, and scheduled ingestion.
 5. After upgrading, restore the connection settings for the original database
