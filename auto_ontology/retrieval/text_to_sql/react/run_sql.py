@@ -37,7 +37,11 @@ from auto_ontology.retrieval.text_to_sql.agents.sql_execution import (
     _deduplicate_result_columns,
     _sanitize_sql_for_dialect,
 )
-from auto_ontology.retrieval.text_to_sql.chat_sql import execute_chat_sql
+from auto_ontology.retrieval.text_to_sql.chat_sql import (
+    ReadOnlyViolation,
+    execute_chat_sql,
+    parse_read_only_sql,
+)
 from auto_ontology.retrieval.text_to_sql.connector_routing import (
     databases_for_sql,
     resolve_connector_for_sql,
@@ -50,20 +54,6 @@ logger = logging.getLogger(__name__)
 
 _MAX_PROBLEMS = 10
 _MAX_CELL_CHARS = 120
-
-# Nodes that write or lock even under a SELECT root: Postgres runs DML inside a
-# CTE, ``SELECT ... INTO`` creates a table, ``FOR UPDATE``/``FOR SHARE`` lock rows.
-_WRITING_NODES: tuple[type[exp.Expression], ...] = (
-    exp.Insert,
-    exp.Update,
-    exp.Delete,
-    exp.Merge,
-    exp.Create,
-    exp.Drop,
-    exp.Command,
-    exp.Into,
-    exp.Lock,
-)
 
 # A read-only transaction does not stop these: session advisory locks outlive
 # the transaction and return to the pool, backend signalling and server file
@@ -248,17 +238,8 @@ def _is_forbidden_function(name: str) -> bool:
 
 
 def find_side_effects(statement: exp.Expression) -> list[str]:
-    """Writes, locks and side-effecting calls anywhere in *statement*.
-
-    A SELECT root is not enough to make a query read-only, so the whole tree is
-    walked. This is the first line only: the database also runs agent SQL in a
-    read-only transaction where it can (see ``execute_chat_sql``).
-    """
+    """Reject side-effecting functions after the shared read-only checks."""
     problems = [
-        f"Not allowed in a read query: {type(node).__name__.upper()}"
-        for node in statement.find_all(*_WRITING_NODES)
-    ]
-    problems += [
         f"Not allowed in a read query: function {name}()"
         for func in statement.find_all(exp.Func)
         if _is_forbidden_function(name := _function_name(func))
@@ -272,12 +253,11 @@ def check_read_query(sql: str, dialect: str | None) -> CheckResult:
     The gate for every model-written statement, wherever it is run from.
     """
     try:
-        statements = [s for s in sqlglot.parse(sql, read=dialect or None) if s]
-    except sqlglot.errors.ParseError as error:
+        statement = parse_read_only_sql(sql, dialect)
+    except ReadOnlyViolation as error:
+        return CheckResult([str(error)])
+    except sqlglot.errors.SqlglotError as error:
         return CheckResult([f"SQL does not parse: {str(error).splitlines()[0]}"])
-    if len(statements) != 1:
-        return CheckResult(["Send exactly one SQL statement."])
-    statement = statements[0]
     if not isinstance(statement, exp.Query):
         return CheckResult(["Only read queries (SELECT or WITH … SELECT) can run."])
     return CheckResult(find_side_effects(statement), statement)
@@ -380,11 +360,13 @@ def foreign_catalogs(statement: exp.Expression, catalog: str) -> list[str]:
 
 
 def check_query(ctx: ToolContext, connector: SQLDatabase, sql: str) -> CheckResult:
-    """:func:`check_sql` against *connector*'s catalog, then against what is in view."""
-    catalog = catalog_for(ctx, connector)
-    check = check_sql(sql, getattr(connector, "dialect", None), catalog)
+    """Check the read before loading the catalog and checking visibility."""
+    check = check_read_query(sql, getattr(connector, "dialect", None))
     if check.problems or check.statement is None:
         return check
+    catalog = catalog_for(ctx, connector)
+    if problems := find_unknown_names(check.statement, catalog):
+        return CheckResult(problems, check.statement)
     if bound := bound_catalog(connector):
         if problems := foreign_catalogs(check.statement, bound):
             return CheckResult(problems, check.statement)

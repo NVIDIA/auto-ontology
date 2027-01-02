@@ -157,16 +157,8 @@ def assert_read_only_sql(sql: str, dialect: str | None = None) -> None:
     see what a called function does, so the database account should be
     read-only as well.
     """
-    if not sql or not sql.strip().strip(";").strip():
-        raise ReadOnlyViolation("Empty SQL statement.")
-    if ("/*!" in sql or "/*M!" in sql) and (
-        dialect is None or dialect in _EXECUTABLE_COMMENT_DIALECTS
-    ):
-        raise ReadOnlyViolation(
-            "MySQL/MariaDB executable comments (/*! ... */) are refused."
-        )
     try:
-        trees = [t for t in sqlglot.parse(sql, read=dialect or None) if t is not None]
+        parse_read_only_sql(sql, dialect)
     except SqlglotError:
         stripped = _COMMENTS_AND_LITERALS.sub(" ", sql).strip().rstrip(";").strip()
         if (
@@ -177,13 +169,33 @@ def assert_read_only_sql(sql: str, dialect: str | None = None) -> None:
             raise ReadOnlyViolation(
                 "Only a single read-only SELECT statement is allowed."
             ) from None
-        return
+
+
+def parse_read_only_sql(sql: str, dialect: str | None) -> exp.Expression:
+    """Apply the common chat and ReAct read rules and return the checked tree.
+
+    Reject executable comments, multiple statements, non-query roots, writes
+    and locks. Leave parse errors to the caller: chat can use its conservative
+    text fallback, but ReAct needs the tree for function and catalog checks.
+    """
+    if not sql or not sql.strip().strip(";").strip():
+        raise ReadOnlyViolation("Empty SQL statement.")
+    if ("/*!" in sql or "/*M!" in sql) and (
+        dialect is None or dialect in _EXECUTABLE_COMMENT_DIALECTS
+    ):
+        raise ReadOnlyViolation(
+            "MySQL/MariaDB executable comments (/*! ... */) are refused."
+        )
+    trees = [t for t in sqlglot.parse(sql, read=dialect or None) if t is not None]
     if len(trees) != 1:
-        raise ReadOnlyViolation("Only a single SQL statement is allowed.")
+        raise ReadOnlyViolation("Send exactly one SQL statement.")
     tree = trees[0]
     if not isinstance(tree, _ROOTS):
+        raise ReadOnlyViolation("Only read queries (SELECT or WITH … SELECT) can run.")
+    bad = tree.find(*_WRITE_NODES)
+    if bad is not None:
         raise ReadOnlyViolation(
-            f"Only read-only SELECT statements are allowed, got {type(tree).__name__}."
+            f"Not allowed in a read query: {type(bad).__name__.upper()}"
         )
     try:
         keyword = _find_write_token(sql, dialect)
@@ -193,11 +205,7 @@ def assert_read_only_sql(sql: str, dialect: str | None = None) -> None:
         raise ReadOnlyViolation(
             f"Read-only SELECT statements only; found {keyword} keyword."
         )
-    bad = tree.find(*_WRITE_NODES)
-    if bad is not None:
-        raise ReadOnlyViolation(
-            f"Read-only SELECT statements only; found {type(bad).__name__}."
-        )
+    return tree
 
 
 def truncate_sql(sql: str) -> str:
