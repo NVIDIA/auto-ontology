@@ -26,6 +26,7 @@ from sqlalchemy import (
     ColumnElement,
     Text,
     and_,
+    any_,
     case,
     column,
     distinct,
@@ -48,6 +49,7 @@ from auto_ontology.dal.sql_fragments import (
 )
 from auto_ontology.dal.supplements import fetch_notes_for_tables
 from auto_ontology.dal.tags import (
+    PII_TAG_NAME,
     TARGET_COLUMN,
     TARGET_SCHEMA,
     TARGET_TABLE,
@@ -69,6 +71,14 @@ _NODE_TABLES = {
     "Schema": s.catalog_schema,
     "Table": s.catalog_table,
     "Column": s.catalog_column,
+}
+
+# Refresh ownership is internal to profiling. A catalog edit cannot replace it.
+_NODE_PROPERTIES = {
+    label: tuple(
+        c for c in table.c if c is not s.catalog_table.c.profiled_key_refresh_id
+    )
+    for label, table in _NODE_TABLES.items()
 }
 
 
@@ -620,14 +630,23 @@ def clear_column_values(table_id: str, column_names: Sequence[str]) -> None:
     names = list(column_names)
     if not names:
         return
-    store().query_write(
-        update(s.catalog_column)
-        .where(
-            s.catalog_column.c.table_id == table_id,
-            s.catalog_column.c.name.in_(names),
+    with write_transaction():
+        store().query_write(
+            update(s.catalog_table)
+            .where(
+                s.catalog_table.c.id == table_id,
+                s.catalog_table.c.profiled_key.op("&&")(names),
+            )
+            .values(profiled_key=None)
         )
-        .values(dict.fromkeys(VALUE_PROFILE_COLUMNS))
-    )
+        store().query_write(
+            update(s.catalog_column)
+            .where(
+                s.catalog_column.c.table_id == table_id,
+                s.catalog_column.c.name.in_(names),
+            )
+            .values(dict.fromkeys(VALUE_PROFILE_COLUMNS))
+        )
 
 
 def replace_column_descriptions(
@@ -656,6 +675,51 @@ def replace_column_descriptions(
         )
         names.extend(row["name"] for row in rows)
     return names
+
+
+def begin_profiled_key_refresh(table_id: str) -> str | None:
+    """Claim this table's key refresh before reading the source, if it still exists."""
+    table = s.catalog_table
+    rows = store().query_write(
+        update(table)
+        .where(table.c.id == table_id)
+        .values(profiled_key_refresh_id=func.gen_random_uuid().cast(Text))
+        .returning(table.c.profiled_key_refresh_id)
+    )
+    return rows[0]["profiled_key_refresh_id"] if rows else None
+
+
+def store_profiled_key(
+    table_id: str, names: list[str] | None, *, refresh_id: str
+) -> None:
+    """Publish or clear a key only if no newer refresh has claimed this table."""
+    from auto_ontology.dal.pii import pii_tagged_column_ids
+
+    current = and_(
+        s.catalog_table.c.id == table_id,
+        s.catalog_table.c.profiled_key_refresh_id == refresh_id,
+    )
+    with write_transaction():
+        if names:
+            # Serialize with PII cleanup, then recheck eligibility in a fresh
+            # statement. A tag may have been applied while the probe ran.
+            members = store().query_read(
+                select(s.catalog_column.c.id)
+                .join(
+                    s.catalog_table, s.catalog_column.c.table_id == s.catalog_table.c.id
+                )
+                .where(current, s.catalog_column.c.name.in_(names))
+                .with_for_update(of=s.catalog_table, key_share=True)
+            )
+            if len(members) != len(names) or pii_tagged_column_ids(
+                [str(row["id"]) for row in members]
+            ):
+                names = None
+        statement = update(s.catalog_table).where(current)
+        if not names:
+            # A profile without a key is common. Don't rewrite an empty row.
+            statement = statement.where(s.catalog_table.c.profiled_key.is_not(None))
+        store().query_write(statement.values(profiled_key=names))
 
 
 def store_column_uniqueness(table_id: str, uniqueness: dict[str, bool]) -> None:
@@ -943,7 +1007,7 @@ def patch_catalog_node(
     that becomes NULL — clearing the samples is what an empty patch means.
     """
     for label, table in _NODE_TABLES.items():
-        columns = {c.name for c in table.columns}
+        columns = {c.name for c in _NODE_PROPERTIES[label]}
         values = {k: v for k, v in properties.items() if k in columns and k != "id"}
         if isinstance(values.get("sample_values"), list):
             values["sample_values"] = dump_sample_values(values["sample_values"])
@@ -954,7 +1018,11 @@ def patch_catalog_node(
             store().query_write(
                 update(table).where(table.c.id == node_id).values(**values)
             )
-        props = dict(store().query_read(select(table).where(table.c.id == node_id))[0])
+        props = dict(
+            store().query_read(
+                select(*_NODE_PROPERTIES[label]).where(table.c.id == node_id)
+            )[0]
+        )
         return {"id": node_id, "label": label, "props": props}
     return None
 
@@ -975,7 +1043,9 @@ def fetch_node_properties_by_id(id: str, label: str | list[str]) -> dict | None:
 
     for candidate in labels:
         table = _NODE_TABLES[candidate]
-        rows = store().query_read(select(table).where(table.c.id == id))
+        rows = store().query_read(
+            select(*_NODE_PROPERTIES[candidate]).where(table.c.id == id)
+        )
         if rows:
             props = dict(rows[0])
             props["label"] = candidate
@@ -1132,6 +1202,7 @@ def fetch_all_tables_without_term(
             s.catalog_table.c.name,
             s.catalog_table.c.description,
             s.catalog_table.c.pk,
+            s.catalog_table.c.profiled_key,
             s.catalog_schema.c.name.label("schema_name"),
         )
         .select_from(_table_join())
@@ -1356,6 +1427,24 @@ def fetch_tables_by_ids(table_ids: list[str]) -> list[dict[str, Any]]:
     if not table_ids:
         return []
     semantic_fk_target = _semantic_fk_target_expr()
+    # A PII label commits before cleanup. Withhold a matching hint even if
+    # cleanup has not run yet or failed, in the same snapshot as the columns.
+    key = s.catalog_table.c.profiled_key
+    member = s.catalog_column.alias("key_member")
+    tagged_member = (
+        select(literal(1))
+        .select_from(
+            member.join(s.tag_target, s.tag_target.c.column_id == member.c.id).join(
+                s.tag, s.tag.c.id == s.tag_target.c.tag_id
+            )
+        )
+        .where(
+            member.c.table_id == s.catalog_table.c.id,
+            member.c.name == any_(key),
+            func.lower(func.trim(s.tag.c.name)) == PII_TAG_NAME.lower(),
+        )
+        .exists()
+    )
     try:
         rows = store().query_read(
             select(
@@ -1365,6 +1454,9 @@ def fetch_tables_by_ids(table_ids: list[str]) -> list[dict[str, Any]]:
                 table_description_certified_expr().label("description_certified"),
                 s.catalog_table.c.pk,
                 s.catalog_table.c.partition_columns,
+                case((key.is_(None), None), (tagged_member, None), else_=key).label(
+                    "profiled_key"
+                ),
                 s.catalog_database.c.name.label("database_name"),
                 s.catalog_schema.c.name.label("schema_name"),
                 s.catalog_column.c.id.label("column_id"),
@@ -1416,6 +1508,7 @@ def fetch_tables_by_ids(table_ids: list[str]) -> list[dict[str, Any]]:
                 # which costs it every edge and makes it unusable in
                 # `FOR EACH`. It has to survive every path to relevant_tables.
                 "pk": row.get("pk") or [],
+                "profiled_key": row.get("profiled_key"),
                 # NULL is "not settled" and stays None; an empty list is
                 # "settled, not partitioned". Readers render neither.
                 "partition_columns": row.get("partition_columns"),

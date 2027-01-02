@@ -14,6 +14,7 @@ from sqlalchemy import (
     ColumnElement,
     Select,
     Text,
+    any_,
     exists,
     func,
     literal,
@@ -165,15 +166,40 @@ def clear_values_of_pii_columns(column_ids: list[str] | None = None) -> int:
 
     cleared = 0
     for chunk in chunks:
-        conditions = [tagged, holding]
+        conditions = [tagged]
         if chunk is not None:
             conditions.append(s.catalog_column.c.id.in_(chunk))
-        rows = store().query_write(
-            s.catalog_column.update()
-            .where(*conditions)
-            .values(dict.fromkeys(VALUE_PROFILE_COLUMNS))
-            .returning(s.catalog_column.c.id)
-        )
+        with write_transaction():
+            # A key may still be in flight. Lock even tables with no visible
+            # key before checking membership against the committed profile.
+            store().query_read(
+                select(s.catalog_table.c.id)
+                .where(
+                    exists().where(
+                        *conditions,
+                        s.catalog_column.c.table_id == s.catalog_table.c.id,
+                    )
+                )
+                .order_by(s.catalog_table.c.id)
+                .with_for_update(key_share=True)
+            )
+            store().query_write(
+                s.catalog_table.update()
+                .where(
+                    exists().where(
+                        *conditions,
+                        s.catalog_column.c.table_id == s.catalog_table.c.id,
+                        s.catalog_column.c.name == any_(s.catalog_table.c.profiled_key),
+                    )
+                )
+                .values(profiled_key=None)
+            )
+            rows = store().query_write(
+                s.catalog_column.update()
+                .where(*conditions, holding)
+                .values(dict.fromkeys(VALUE_PROFILE_COLUMNS))
+                .returning(s.catalog_column.c.id)
+            )
         cleared += len(rows)
         _clear_notes_quoting(chunk)
     return cleared
