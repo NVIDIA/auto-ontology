@@ -9,7 +9,9 @@ import type { ApiError, ApiResponse, ResponseWithCount } from './types';
 
 type CreateResponse = ApiError | { data: Connection };
 // A successful test also returns the connection's schemas (for the picker).
-type TestResponse = ApiError | { success: true; schemas: string[] };
+type TestResponse =
+	| ApiError
+	| { success: true; schemas: string[]; schema_matches?: Record<string, string[]> };
 
 const err = (message: string): ApiError => ({ error: true, message });
 
@@ -27,10 +29,11 @@ export const connectionsApi = {
 		requests.post<{ data: Connection }>('connections', { connection: input }),
 
 	test: async (input: ConnectionInput, replacing?: string): Promise<TestResponse> => {
-		const res = await requests.post<{ success: boolean; schemas?: string[] }>(
-			'connections/test',
-			{ connection: input, ...(replacing == null ? {} : { replacing }) },
-		);
+		const res = await requests.post<{
+			success: boolean;
+			schemas?: string[];
+			schema_matches?: Record<string, string[]>;
+		}>('connections/test', { connection: input, ...(replacing == null ? {} : { replacing }) });
 
 		if (res.error || res.success !== true) {
 			return err(res.message ?? 'Connection test failed.');
@@ -38,7 +41,7 @@ export const connectionsApi = {
 
 		// The test also reports the connection's schemas (empty for connectors
 		// that don't enumerate them) so the UI can offer a schema picker.
-		return { success: true, schemas: res.schemas ?? [] };
+		return { success: true, schemas: res.schemas ?? [], schema_matches: res.schema_matches };
 	},
 
 	// Rewrites every setting except the connection's identity: `database` (which

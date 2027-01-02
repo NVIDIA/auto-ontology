@@ -344,3 +344,99 @@ def test_mariadb_executable_comments_are_refused() -> None:
 def test_replace_named_columns_and_tables_pass() -> None:
     assert_read_only_sql("SELECT replace FROM t", "postgres")
     assert_read_only_sql("SELECT a FROM replace", "postgres")
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT NEXT VALUE FOR dbo.seq",
+        "SELECT NEXT VALUE FOR OtherDb.dbo.seq",
+        "SELECT NEXT VALUE FOR dbo.seq OVER (ORDER BY id) FROM dbo.t",
+    ],
+)
+def test_execute_chat_sql_rejects_next_value_for_before_execution(sql: str) -> None:
+    calls: list[str] = []
+    connector = SimpleNamespace(
+        database_name="Shop",
+        dialect="tsql",
+        execute=lambda q, **_: calls.append(q),
+    )
+    with pytest.raises(ReadOnlyViolation, match="NextValueFor"):
+        execute_chat_sql(connector, sql)
+    assert calls == []
+
+
+def test_execute_chat_sql_allows_ordinary_tsql_select() -> None:
+    calls: list[str] = []
+    connector = SimpleNamespace(
+        database_name="Shop",
+        dialect="tsql",
+        execute=lambda q, **_: calls.append(q),
+    )
+    execute_chat_sql(connector, "SELECT id FROM dbo.t")
+    assert calls == ["SELECT id FROM dbo.t"]
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT $. DELETE FROM dbo.orders",
+        "SELECT $. EXEC('DELETE FROM otherdb.dbo.t')",
+        "SELECT $1. DELETE FROM dbo.orders",
+        "SELECT $0. EXEC('drop table t')",
+        "SELECT £. DELETE FROM dbo.orders",
+        "SELECT €. DELETE FROM dbo.orders",
+        "SELECT ¥1. DELETE FROM dbo.orders",
+        "SELECT $.5 DELETE FROM dbo.orders",
+        "SELECT 1 SHUTDOWN",
+        "SELECT 1 checkpoint",
+        "SELECT 1 RECONFIGURE",
+        "SELECT 1 REVERT",
+        "SELECT 1 COMMIT",
+        "SELECT 1 KILL 55",
+        "SELECT 1 SETUSER",
+        "SELECT 1 DBCC CHECKDB",
+        "SELECT 1 WAITFOR DELAY '00:00:01'",
+        "SELECT 1 DENY SELECT ON dbo.orders TO public",
+        "SELECT 1 BACKUP DATABASE sales TO DISK = 'x'",
+        "SELECT 1 USE master",
+        "SELECT 1 USE PLAN",
+        "SELECT 1\x01DELETE FROM dbo.orders",
+        "SELECT 1\x01DROP TABLE dbo.orders",
+        "SELECT 1\x01EXEC xp_cmdshell 'whoami'",
+        "SELECT 1\x01SHUTDOWN",
+        "SELECT 1\x00DELETE FROM dbo.orders",
+        "SELECT 1\x0bDELETE FROM dbo.orders",
+        "SELECT 1\x0cDELETE FROM dbo.orders",
+        "SELECT 1\x1fEXEC xp_cmdshell 'whoami'",
+        "SELECT 1\x7fDROP TABLE dbo.orders",
+        "SELECT 1\x80DELETE FROM dbo.orders",
+    ],
+)
+def test_tsql_ambiguous_batches_are_rejected_at_both_gates(sql: str) -> None:
+    from auto_ontology.retrieval.text_to_sql.react.run_sql import check_read_query
+
+    with pytest.raises(ReadOnlyViolation):
+        assert_read_only_sql(sql, "tsql")
+    assert check_read_query(sql, "tsql").problems
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT $.5 AS m",
+        "SELECT $1.50 AS m",
+        "SELECT £.5 AS m",
+        "SELECT €.99 AS m",
+        "SELECT 1\r\n\tFROM dbo.orders",
+        "SELECT $1 AS m",
+        "SELECT 1 AS [commit], 2 AS revert, t.revert FROM dbo.t",
+        "SELECT '$. DELETE' AS [shutdown], [checkpoint] FROM dbo.t /* reconfigure */",
+        "SELECT 1 FROM dbo.t OPTION (USE PLAN N'<ShowPlanXML/>')",
+    ],
+)
+def test_tsql_money_literals_and_safe_names_stay_readable(sql: str) -> None:
+    from auto_ontology.retrieval.text_to_sql.react.run_sql import check_read_query
+
+    assert_read_only_sql(sql, "tsql")
+    assert check_read_query(sql, "tsql").problems == []

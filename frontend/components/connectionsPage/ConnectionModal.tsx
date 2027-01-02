@@ -8,6 +8,11 @@ import { useCallback, useMemo, useRef, useState } from 'react';
 import { connectionsApi } from '@/api/connections';
 import { ModalWithSteps, type StepperFooterAction } from '@/common/modal';
 import { ConnectionConnectStep } from '@/components/connectionsPage/steps/ConnectionConnectStep';
+import {
+	normalizeConnectionType,
+	preservesFieldWhitespace,
+	resolvePickerNames,
+} from './steps/selectableDatabases';
 import { ConnectionSelectDataStep } from '@/components/connectionsPage/steps/ConnectionSelectDataStep';
 import { ConnectionTypeStep } from '@/components/connectionsPage/steps/ConnectionTypeStep';
 import {
@@ -30,6 +35,7 @@ const SCHEMA_STEP = 'Select Schemas';
  * and ingest everything the credentials can see.
  */
 const SCHEMA_SELECTION_TYPES: ReadonlySet<ConnectionType> = new Set([
+	ConnectionType.MSSQL,
 	ConnectionType.DATABRICKS,
 	ConnectionType.POSTGRESQL,
 	ConnectionType.REDSHIFT,
@@ -90,8 +96,9 @@ const KEEPS_STORED_CREDENTIAL: ReadonlySet<string> = new Set([
 
 const toFieldValues = (params: ConnectionParams): FieldValues => {
 	const stored = params as Record<string, unknown>;
+	const type = normalizeConnectionType(params.type);
 	const normalized =
-		params.type === ConnectionType.BIGQUERY
+		type === ConnectionType.BIGQUERY
 			? {
 					...stored,
 					project: stored.project ?? stored.database,
@@ -99,7 +106,7 @@ const toFieldValues = (params: ConnectionParams): FieldValues => {
 				}
 			: stored;
 	return Object.fromEntries(
-		connectionFieldsFor(params.type)
+		connectionFieldsFor(type)
 			.filter((field) => normalized[field.key] != null || field.defaultValue != null)
 			.map((field) => [
 				field.key,
@@ -114,10 +121,7 @@ const toFieldValues = (params: ConnectionParams): FieldValues => {
 
 export type ConnectionModalProps = {
 	open: boolean;
-	/**
-	 * Editing when set. The connector type and database name are the connection's
-	 * identity on the backend, so both are fixed for the life of the record.
-	 */
+	/** The connector type and database name are fixed when editing. */
 	connection?: Connection | null;
 	onConfirm: () => void;
 	onCancel: () => void;
@@ -137,8 +141,10 @@ export const ConnectionModal = ({
 	const [isConnectionTested, setIsConnectionTested] = useState(false);
 	const [testSuccessMessage, setTestSuccessMessage] = useState<string | null>(null);
 	const [activeStep, setActiveStep] = useState(0);
-	const [connectionType, setConnectionType] = useState<ConnectionType>(
-		connection?.connection.type ?? ConnectionType.POSTGRESQL,
+	const [connectionType, setConnectionType] = useState<ConnectionType>(() =>
+		connection == null
+			? ConnectionType.POSTGRESQL
+			: normalizeConnectionType(connection.connection.type),
 	);
 	const [values, setValues] = useState<FieldValues>(() =>
 		connection == null
@@ -156,6 +162,7 @@ export const ConnectionModal = ({
 
 	// `availableSchemas` is populated from the connection-test response, so
 	// there's no separate fetch.
+	const [schemaMatches, setSchemaMatches] = useState<Record<string, string[]>>({});
 	const [availableSchemas, setAvailableSchemas] = useState<string[]>([]);
 	const [selectedSchemas, setSelectedSchemas] = useState<string[]>(initialSchemas);
 
@@ -168,31 +175,22 @@ export const ConnectionModal = ({
 	 */
 	const keepCurrentKeys = useMemo<ReadonlySet<ConnectionFieldKey>>(() => {
 		if (connection == null) return new Set();
+		const storedType = normalizeConnectionType(connection.connection.type);
 		const initial = toFieldValues(connection.connection);
-		const serverSettingsChanged = connectionFieldsFor(connection.connection.type).some(
+		const serverSettingsChanged = connectionFieldsFor(storedType).some(
 			(field) =>
 				field.secret !== true &&
 				!KEEPS_STORED_CREDENTIAL.has(field.key) &&
-				effectiveSetting(
-					connection.connection.type,
-					field.key,
-					values[field.key],
-					values.host,
-				) !==
-					effectiveSetting(
-						connection.connection.type,
-						field.key,
-						initial[field.key],
-						initial.host,
-					),
+				effectiveSetting(storedType, field.key, values[field.key], values.host) !==
+					effectiveSetting(storedType, field.key, initial[field.key], initial.host),
 		);
 		if (serverSettingsChanged) return new Set();
 		const stored = connection.connection as Record<string, unknown>;
 		const bigQueryUsesAdc =
-			connection.connection.type === ConnectionType.BIGQUERY &&
+			storedType === ConnectionType.BIGQUERY &&
 			(stored.auth_mode ?? 'service_account') === 'adc';
 		return new Set(
-			connectionFieldsFor(connection.connection.type)
+			connectionFieldsFor(storedType)
 				.filter(
 					(field) =>
 						field.secret === true &&
@@ -227,21 +225,41 @@ export const ConnectionModal = ({
 			const fields = connectionFieldsFor(connectionType).filter(
 				(field) => forTest || !field.testOnly,
 			);
-			const entries = fields.map((field) => [
-				field.key,
-				// Checkbox fields go over the wire as real booleans; the form
-				// stores them as 'true'/'' like every other value.
-				field.boolean
-					? values[field.key] === 'true'
-					: (values[field.key] ?? field.defaultValue ?? '').trim(),
-			]);
+			const entries = fields.map((field) => {
+				const raw = values[field.key] ?? field.defaultValue ?? '';
+				return [
+					field.key,
+					// Checkbox fields go over the wire as real booleans; the form
+					// stores them as 'true'/'' like every other value.
+					field.boolean
+						? values[field.key] === 'true'
+						: preservesFieldWhitespace(connectionType, field.key)
+							? raw
+							: raw.trim(),
+				];
+			});
 			const base = { type: connectionType, ...Object.fromEntries(entries) };
 			if (supportsSchemaSelection) {
 				// A named schema is the allowlist; otherwise use whatever was picked.
 				if (explicitSchema) {
 					return { ...base, schemas: [explicitSchema] } as ConnectionInput;
 				}
-				if (selectedSchemas.length > 0) {
+				// Retesting after a toggle still needs matches for the saved
+				// spellings. Only the actual selection is sent on save.
+				if (forTest && editing && connectionType === ConnectionType.MSSQL) {
+					return {
+						...base,
+						schemas: [...new Set([...initialSchemas, ...selectedSchemas])],
+					} as ConnectionInput;
+				}
+				// On SQL Server edits omission preserves the previous list. An
+				// explicit empty array clears it when the last box is unchecked.
+				if (
+					selectedSchemas.length > 0 ||
+					(editing &&
+						connectionType === ConnectionType.MSSQL &&
+						initialSchemas.length > 0)
+				) {
 					return { ...base, schemas: selectedSchemas } as ConnectionInput;
 				}
 			}
@@ -254,17 +272,31 @@ export const ConnectionModal = ({
 			}
 			return base as ConnectionInput;
 		},
-		[connectionType, values, supportsSchemaSelection, selectedSchemas, explicitSchema],
+		[
+			connectionType,
+			values,
+			supportsSchemaSelection,
+			selectedSchemas,
+			explicitSchema,
+			editing,
+			initialSchemas,
+		],
 	);
 
 	const fieldsComplete = useMemo(() => {
-		const allRequiredPresent = connectionFieldsFor(connectionType).every(
-			(field) =>
+		const allRequiredPresent = connectionFieldsFor(connectionType).every((field) => {
+			if (
 				!connectionFieldIsVisible(connectionType, field, values) ||
 				field.optional ||
-				keepCurrentKeys.has(field.key) ||
-				(values[field.key] ?? field.defaultValue ?? '').trim().length > 0,
-		);
+				keepCurrentKeys.has(field.key)
+			) {
+				return true;
+			}
+			const raw = values[field.key] ?? field.defaultValue ?? '';
+			return preservesFieldWhitespace(connectionType, field.key)
+				? raw.length > 0
+				: raw.trim().length > 0;
+		});
 		// Alternative credentials are each optional on their own, so the "every
 		// required field" check above cannot see that one of them is still needed.
 		const alternatives = CONNECTION_EITHER_FIELDS[connectionType];
@@ -292,6 +324,7 @@ export const ConnectionModal = ({
 
 	const resetSchemaState = useCallback((): void => {
 		setAvailableSchemas([]);
+		setSchemaMatches({});
 		setSelectedSchemas(initialSchemas);
 	}, [initialSchemas]);
 
@@ -350,6 +383,7 @@ export const ConnectionModal = ({
 		setTestSuccessMessage('Connection successful.');
 		// The test response carries the connection's schemas — feed the picker.
 		setAvailableSchemas(res.schemas);
+		setSchemaMatches(res.schema_matches ?? {});
 		setAlert(null);
 	}, [buildConnection, connection]);
 
@@ -396,7 +430,8 @@ export const ConnectionModal = ({
 						testingConnection={testingConnection}
 					/>
 				);
-			case SCHEMA_STEP:
+			case SCHEMA_STEP: {
+				const isSqlServer = connectionType === ConnectionType.MSSQL;
 				return (
 					<div className="flex flex-col gap-2">
 						<p className="px-2 text-xs text-secondary">
@@ -406,11 +441,22 @@ export const ConnectionModal = ({
 						</p>
 						<ConnectionSelectDataStep
 							availableDatabases={availableSchemas}
-							selectedDatabases={selectedSchemas}
+							selectedDatabases={
+								isSqlServer
+									? resolvePickerNames(selectedSchemas, schemaMatches)
+									: selectedSchemas
+							}
+							savedDatabases={
+								isSqlServer
+									? resolvePickerNames(initialSchemas, schemaMatches)
+									: undefined
+							}
+							showUnavailable={isSqlServer}
 							onSelectionChange={handleSchemaSelectionChange}
 						/>
 					</div>
 				);
+			}
 			default:
 				return null;
 		}

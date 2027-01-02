@@ -21,6 +21,7 @@ DEFAULT_POSTGRES_PORT = "5432"
 DEFAULT_REDSHIFT_PORT = "5439"
 DEFAULT_REDSHIFT_SSL_MODE = "require"
 DEFAULT_MYSQL_PORT = "3306"
+DEFAULT_MSSQL_PORT = "1433"
 DEFAULT_ORACLE_PORT = "1521"
 DEFAULT_HEAVYDB_PORT = "6274"
 DEFAULT_KYUUBI_PORT = "10000"
@@ -217,6 +218,48 @@ def build_connection_string(connection: Mapping[str, Any]) -> str:
         database = _require(connection, "database")
         port = str(connection.get("port") or "").strip() or DEFAULT_MYSQL_PORT
         return f"mysql://{_enc(user)}:{_enc(password)}@{host}:{port}/{_enc(database)}"
+
+    if conn_type in ("mssql", "sqlserver"):
+        host = _require(connection, "host").rstrip("/")
+        user = _require(connection, "user")
+        raw_password = connection.get("password")
+        if raw_password is None or str(raw_password) == "":
+            raise ValueError("Connection is missing required field: 'password'")
+        password = str(raw_password)
+        database = _require(connection, "database")
+        # A port of ``0`` is a value, not a missing one, so do not use ``or``
+        # before stripping/validating: it would swap ``0`` for the default.
+        raw_port = connection.get("port")
+        port = str("" if raw_port is None else raw_port).strip() or DEFAULT_MSSQL_PORT
+        if not (port.isascii() and port.isdigit()):
+            raise ValueError("SQL Server port must be a number")
+        if not 0 < int(port) < 65536:
+            raise ValueError("SQL Server port must be between 1 and 65535")
+        if any(
+            char in "/?#@\\" or char.isspace() or ord(char) < 32 or ord(char) == 127
+            for char in host
+        ):
+            raise ValueError(
+                "SQL Server host must be a host name or IP address, "
+                "with no '/', '?', '#', '@', '\\', spaces, or control characters"
+            )
+        if host.startswith("[") or host.endswith("]"):
+            if not (host.startswith("[") and host.endswith("]")):
+                raise ValueError("SQL Server host must be a host name or IP address")
+            try:
+                host = f"[{ipaddress.IPv6Address(host[1:-1])}]"
+            except ValueError:
+                raise ValueError(
+                    "SQL Server host must be a host name or IP address"
+                ) from None
+        elif ":" in host:
+            try:
+                host = f"[{ipaddress.IPv6Address(host)}]"
+            except ValueError:
+                raise ValueError(
+                    "SQL Server host must be a host name or IP address"
+                ) from None
+        return f"mssql://{_enc(user)}:{_enc(password)}@{host}:{port}/{_enc(database)}"
 
     if conn_type == "oracle":
         host = _require(connection, "host").rstrip("/")

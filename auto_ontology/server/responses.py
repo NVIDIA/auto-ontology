@@ -268,6 +268,7 @@ class ConnectionTestResponse(_Payload):
 
     success: bool
     schemas: list[str]
+    schema_matches: dict[str, list[str]] | None = None
 
 
 class ModelImportResponse(_Payload):

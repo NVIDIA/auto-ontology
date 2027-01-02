@@ -4,6 +4,7 @@
 
 import json
 from unittest.mock import MagicMock, patch
+from urllib.parse import unquote, urlsplit
 
 import pytest
 
@@ -1737,3 +1738,276 @@ def test_the_session_token_is_withheld_from_the_connection_list() -> None:
     serialized = _serialize_connection(_athena_connection())
 
     assert "session_token" not in serialized["connection"]
+
+
+def _mssql_connection(**extra: object) -> dict[str, object]:
+    return {
+        "type": "mssql",
+        "host": "sql.example.test",
+        "user": "service-account",
+        "password": "stored-password",
+        "database": "main",
+        **extra,
+    }
+
+
+def test_test_connection_reuses_sql_server_password_at_same_effective_destination() -> (
+    None
+):
+    stored = _mssql_connection(port="1433")
+    with (
+        patch.object(service, "_stored_connection", return_value=stored),
+        patch.object(
+            service, "create_connector", return_value=_StubConnector(["sales"])
+        ) as create_connector,
+    ):
+        service.test_connection(
+            _mssql_connection(port="", password="", schemas=["sales"]), replacing="main"
+        )
+
+    url = urlsplit(create_connector.call_args.args[0])
+    assert url.port == 1433
+    assert url.password == "stored-password"
+
+
+@pytest.mark.parametrize("kind", ["mssql", "sqlserver"])
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"host": "other.example.test"},
+        {"host": "SQL.example.test"},
+        {"port": "11433"},
+        {"port": "01433"},
+        {"user": "other"},
+    ],
+)
+def test_sql_server_destination_edit_requires_fresh_password(
+    kind: str,
+    changes: dict[str, str],
+) -> None:
+    from fastapi import HTTPException
+    from auto_ontology.server.connections import router
+
+    stored = _mssql_connection(type=kind)
+    edited = {**stored, **changes, "password": ""}
+    with (
+        patch.object(router, "require_admin"),
+        patch.object(service, "_stored_connection", return_value=stored),
+        patch.object(
+            service, "create_connector", return_value=_StubConnector([])
+        ) as connect,
+        patch.object(service, "is_vault_configured", return_value=False),
+        patch.object(service, "insert_connection") as write,
+        patch.object(service, "_refresh_connection_caches"),
+        patch.object(service, "trigger_ingest"),
+    ):
+        with pytest.raises(HTTPException) as test_error:
+            router.test_connection(
+                router.ConnectionTestBody(connection=edited, replacing="main"), None
+            )
+        with pytest.raises(HTTPException) as save_error:
+            router.update_connection(
+                router.ConnectionBody(connection=edited), None, "main"
+            )
+        for error in (test_error, save_error):
+            assert error.value.status_code == 422
+            assert "password is not reused" in error.value.detail
+        connect.assert_not_called()
+        write.assert_not_called()
+
+        edited["password"] = "fresh"
+        service.test_connection(edited, replacing="main")
+        assert urlsplit(connect.call_args.args[0]).password == "fresh"
+        service.update_connection(database_name="main", connection=edited)
+        saved = json.loads(write.call_args.kwargs["connection"])
+        assert saved["password"] == "fresh"
+        assert changes.items() <= saved.items()
+
+
+def test_update_sql_server_rotates_password_and_preserves_omitted_schemas() -> None:
+    stored = _mssql_connection(port="1433", schemas=["sales"])
+    with (
+        patch.object(service, "_stored_connection", return_value=stored),
+        patch.object(service, "is_vault_configured", return_value=False),
+        patch.object(service, "insert_connection") as insert_connection,
+        patch.object(service, "_refresh_connection_caches") as refresh_caches,
+        patch.object(service, "trigger_ingest") as trigger_ingest,
+    ):
+        service.update_connection(
+            database_name="main",
+            connection=_mssql_connection(password="fresh-password", port=""),
+        )
+
+    saved = json.loads(insert_connection.call_args.kwargs["connection"])
+    assert saved["password"] == "fresh-password"
+    assert saved["schemas"] == ["sales"]
+    refresh_caches.assert_called_once_with()
+    trigger_ingest.assert_not_called()
+
+
+@pytest.mark.parametrize("schemas", [[], ["billing"]], ids=["clear", "replace"])
+def test_update_sql_server_can_change_a_saved_schema_allowlist(
+    schemas: list[str],
+) -> None:
+    stored = _mssql_connection(schemas=["sales"])
+    with (
+        patch.object(service, "_stored_connection", return_value=stored),
+        patch.object(service, "is_vault_configured", return_value=False),
+        patch.object(service, "insert_connection") as insert_connection,
+        patch.object(service, "_refresh_connection_caches"),
+        patch.object(service, "trigger_ingest") as trigger_ingest,
+    ):
+        service.update_connection(
+            database_name="main",
+            connection=_mssql_connection(password="fresh-password", schemas=schemas),
+        )
+
+    saved = json.loads(insert_connection.call_args.kwargs["connection"])
+    assert saved["schemas"] == schemas
+    trigger_ingest.assert_called_once()
+
+
+def test_update_sql_server_reports_missing_host_instead_of_endpoint_change() -> None:
+    stored = _mssql_connection()
+    incomplete = {key: value for key, value in stored.items() if key != "host"}
+    with (
+        patch.object(service, "_stored_connection", return_value=stored),
+        patch.object(service, "insert_connection") as insert_connection,
+        pytest.raises(ValueError, match=r"(?i)host") as exc_info,
+    ):
+        service.update_connection(database_name="main", connection=incomplete)
+
+    assert "cannot be changed" not in str(exc_info.value)
+    insert_connection.assert_not_called()
+
+
+@pytest.mark.parametrize("vault", [False, True], ids=["catalog", "vault"])
+def test_create_sql_server_connection_trims_database_and_type(vault: bool) -> None:
+    with (
+        patch.object(service, "list_connections", return_value=[]),
+        patch.object(service, "is_vault_configured", return_value=vault),
+        patch.object(service, "write_secret") as write_secret,
+        patch.object(service, "insert_connection") as insert_connection,
+        patch.object(service, "_refresh_connection_caches"),
+        patch.object(service, "trigger_ingest"),
+    ):
+        created = service.create_connection(
+            connection=_mssql_connection(type=" mssql ", database=" Shop ")
+        )
+
+    assert created["database"] == "Shop"
+    assert created["type"] == "mssql"
+    assert insert_connection.call_args.kwargs["database_name"] == "Shop"
+    if vault:
+        write_secret.assert_called_once()
+        secret_name, secret_payload = write_secret.call_args.args
+        assert secret_name == "Shop"
+        assert secret_payload["database"] == "Shop"
+        assert secret_payload["type"] == "mssql"
+    else:
+        saved = json.loads(insert_connection.call_args.kwargs["connection"])
+        assert saved["database"] == "Shop"
+        assert saved["type"] == "mssql"
+
+
+@pytest.mark.parametrize("database", [None, "", "   "])
+def test_create_sql_server_connection_rejects_missing_or_blank_database(
+    database: str | None,
+) -> None:
+    with (
+        patch.object(service, "insert_connection") as insert_connection,
+        pytest.raises(ValueError, match="Database name is required"),
+    ):
+        service.create_connection(connection=_mssql_connection(database=database))
+
+    insert_connection.assert_not_called()
+
+
+def test_create_sql_server_padded_or_casefold_colliding_database_is_rejected() -> None:
+    with (
+        patch.object(
+            service,
+            "list_connections",
+            return_value=[_mssql_connection(database="straße")],
+        ),
+        patch.object(service, "create_connector") as create_connector,
+        patch.object(service, "insert_connection") as insert_connection,
+    ):
+        with pytest.raises(ValueError, match="already exists"):
+            service.test_connection(_mssql_connection(database=" STRASSE "))
+        with pytest.raises(ValueError, match="already exists"):
+            service.create_connection(
+                connection=_mssql_connection(database=" STRASSE ")
+            )
+
+    create_connector.assert_not_called()
+    insert_connection.assert_not_called()
+
+
+@pytest.mark.parametrize("raw_type", ["sqlserver", "SQLSERVER", " mssql "])
+def test_sql_server_type_alias_is_canonicalized_for_storage_and_ui_editing(
+    raw_type: str,
+) -> None:
+    stored = _mssql_connection(type=raw_type)
+    assert _serialize_connection(stored)["connection"]["type"] == "mssql"
+
+    with (
+        patch.object(service, "_database_already_connected", return_value=False),
+        patch.object(service, "is_vault_configured", return_value=False),
+        patch.object(service, "insert_connection") as insert_connection,
+        patch.object(service, "_refresh_connection_caches"),
+        patch.object(service, "trigger_ingest"),
+    ):
+        created = service.create_connection(connection=_mssql_connection(type=raw_type))
+    assert created["type"] == "mssql"
+    assert (
+        json.loads(insert_connection.call_args.kwargs["connection"])["type"] == "mssql"
+    )
+
+    with (
+        patch.object(service, "_stored_connection", return_value=stored),
+        patch.object(service, "create_connector", return_value=_StubConnector(["dbo"])),
+        patch.object(service, "is_vault_configured", return_value=False),
+        patch.object(service, "insert_connection") as update_insert,
+        patch.object(service, "_refresh_connection_caches"),
+        patch.object(service, "trigger_ingest"),
+    ):
+        assert service.test_connection(
+            _mssql_connection(type="mssql", password=""), replacing="main"
+        ) == ["dbo"]
+        updated = service.update_connection(
+            database_name="main",
+            connection=_mssql_connection(type="mssql", password=""),
+        )
+    assert updated["type"] == "mssql"
+    assert json.loads(update_insert.call_args.kwargs["connection"])["type"] == "mssql"
+
+
+@pytest.mark.parametrize("password", ["  secret  ", "   "])
+def test_sql_server_preserves_whitespace_passwords_across_test_and_update(
+    password: str,
+) -> None:
+    stored = _mssql_connection(password="old-password")
+    with (
+        patch.object(service, "_stored_connection", return_value=stored),
+        patch.object(
+            service, "create_connector", return_value=_StubConnector(["dbo"])
+        ) as create_connector,
+        patch.object(service, "is_vault_configured", return_value=False),
+        patch.object(service, "insert_connection") as insert_connection,
+        patch.object(service, "_refresh_connection_caches"),
+        patch.object(service, "trigger_ingest"),
+    ):
+        edited = _mssql_connection(host="other.example.test", password=password)
+        service.test_connection(edited, replacing="main")
+        assert (
+            unquote(urlsplit(create_connector.call_args.args[0]).password or "")
+            == password
+        )
+
+        updated = service.update_connection(database_name="main", connection=edited)
+        assert updated["password"] == password
+        assert (
+            json.loads(insert_connection.call_args.kwargs["connection"])["password"]
+            == password
+        )

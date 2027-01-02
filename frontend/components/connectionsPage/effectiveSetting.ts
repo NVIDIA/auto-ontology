@@ -12,6 +12,7 @@ const DEFAULT_PORTS: Partial<Record<ConnectionType, string>> = {
 	[ConnectionType.POSTGRESQL]: '5432',
 	[ConnectionType.REDSHIFT]: '5439',
 	[ConnectionType.MYSQL]: '3306',
+	[ConnectionType.MSSQL]: '1433',
 	[ConnectionType.ORACLE]: '1521',
 	[ConnectionType.HEAVYDB]: '6274',
 	[ConnectionType.KYUUBI]: '10000',

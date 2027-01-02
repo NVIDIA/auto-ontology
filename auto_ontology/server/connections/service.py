@@ -19,6 +19,7 @@ from auto_ontology.connectors.connection_string_factory import (
     DEFAULT_HEAVYDB_PORT,
     DEFAULT_HEAVYDB_PROTOCOL,
     DEFAULT_KYUUBI_PORT,
+    DEFAULT_MSSQL_PORT,
     DEFAULT_MYSQL_PORT,
     DEFAULT_ORACLE_PORT,
     DEFAULT_POSTGRES_PORT,
@@ -28,6 +29,7 @@ from auto_ontology.connectors.connection_string_factory import (
     build_connection_string,
     parse_presto_endpoint,
 )
+from auto_ontology.connectors.mssql import resolve_schema_allowlist
 from auto_ontology.connectors.oracle import validate_oracle_schemas
 from auto_ontology.catalog.table_filter import FILTER_KEYS, from_connection
 from auto_ontology.connectors.registry import (
@@ -51,6 +53,8 @@ from auto_ontology.dal.connections import (
 )
 
 logger = logging.getLogger(__name__)
+
+_SQL_SERVER_TYPES = frozenset({"mssql", "sqlserver"})
 
 
 def is_env_source() -> bool:
@@ -104,8 +108,9 @@ KEY_PAIR_TYPES = frozenset({"athena"})
 
 def _database_already_connected(database_name: str) -> bool:
     """True if a UI-managed connection already exists for this database."""
+    target = database_name.strip().casefold()
     return any(
-        str(conn.get("database") or "").strip().lower() == database_name.lower()
+        str(conn.get("database") or "").strip().casefold() == target
         for conn in list_connections()
     )
 
@@ -152,6 +157,8 @@ _DEFAULT_PORTS = {
     "postgresql": DEFAULT_POSTGRES_PORT,
     "redshift": DEFAULT_REDSHIFT_PORT,
     "mysql": DEFAULT_MYSQL_PORT,
+    "mssql": DEFAULT_MSSQL_PORT,
+    "sqlserver": DEFAULT_MSSQL_PORT,
     "oracle": DEFAULT_ORACLE_PORT,
     "heavydb": DEFAULT_HEAVYDB_PORT,
     "kyuubi": DEFAULT_KYUUBI_PORT,
@@ -268,6 +275,39 @@ def _changed_destination(
     return _changed_settings(connection, stored)
 
 
+def _is_sql_server(connection: Mapping[str, Any]) -> bool:
+    return str(connection.get("type") or "").strip().lower() in _SQL_SERVER_TYPES
+
+
+def _same_connection_type(stored_type: str, incoming_type: str) -> bool:
+    if _is_sql_server({"type": stored_type}) and _is_sql_server(
+        {"type": incoming_type}
+    ):
+        return True
+    return incoming_type.lower() == stored_type.lower()
+
+
+def _is_blank_secret(connection: Mapping[str, Any], field: str) -> bool:
+    raw = connection.get(field)
+    if _is_sql_server(connection) and field == "password":
+        return raw is None or str(raw) == ""
+    return not str(raw or "").strip()
+
+
+def sql_server_schema_matches(
+    connection: Mapping[str, Any], schemas: list[str]
+) -> dict[str, list[str]] | None:
+    """Resolve saved SQL Server allowlist spellings against discovered schemas."""
+    if not _is_sql_server(connection):
+        return None
+    return {
+        name: sorted(matches)
+        for name in schema_filter(connection) or []
+        if name not in schemas
+        and (matches := resolve_schema_allowlist([name], schemas))
+    }
+
+
 def _with_stored_secrets(
     connection: dict[str, Any], stored: dict[str, Any]
 ) -> dict[str, Any]:
@@ -321,7 +361,7 @@ def _with_stored_secrets(
         blank = sorted(
             field
             for field in reusable
-            if stored.get(field) and not str(merged.get(field) or "").strip()
+            if not _is_blank_secret(stored, field) and _is_blank_secret(merged, field)
         )
         if blank:
             raise ValueError(
@@ -330,7 +370,7 @@ def _with_stored_secrets(
             )
         return merged
     for field in reusable:
-        if not str(merged.get(field) or "").strip() and stored.get(field):
+        if _is_blank_secret(merged, field) and not _is_blank_secret(stored, field):
             merged[field] = stored[field]
     return merged
 
@@ -474,11 +514,14 @@ def test_connection(
         if (
             incoming_type
             and stored_type
-            and incoming_type.lower() != stored_type.lower()
+            and not _same_connection_type(stored_type, incoming_type)
         ):
             raise ValueError("A connection's type cannot be changed")
+        effective_type = stored_type or incoming_type
+        if _is_sql_server({"type": effective_type}):
+            effective_type = "mssql"
         connection = _with_stored_secrets(
-            {**connection, "type": stored_type or incoming_type}, stored
+            {**connection, "type": effective_type}, stored
         )
 
     requested_schema = str(connection.get("schema") or "").strip()
@@ -515,7 +558,7 @@ def test_connection(
 def _validate_required_fields(connection: dict[str, Any]) -> None:
     """Reject invalid connection settings before testing or persisting."""
     conn_type = str(connection.get("type") or "").strip().lower()
-    if conn_type == "fabric":
+    if conn_type == "fabric" or conn_type in _SQL_SERVER_TYPES:
         build_connection_string(connection)
     elif conn_type in KEY_PAIR_TYPES:
         # Saving does not go through ``test_connection``, so a record the
@@ -550,9 +593,15 @@ def create_connection(
     # truth for what gets ingested, so drop it.
     connection = {key: value for key, value in connection.items() if key != "schema"}
 
-    database_name = str(connection.get("database"))
+    database_name = str(connection.get("database") or "").strip()
     if not database_name:
         raise ValueError("Database name is required")
+    connection["database"] = database_name
+    if connection.get("type") is not None:
+        cleaned_type = str(connection["type"]).strip()
+        connection["type"] = (
+            "mssql" if cleaned_type.lower() in _SQL_SERVER_TYPES else cleaned_type
+        )
     if slack_token.is_reserved_name(database_name):
         raise ValueError(
             f"{database_name!r} is reserved for Slack: name the database another way"
@@ -617,17 +666,29 @@ def update_connection(
 
     stored_type = str(stored.get("type") or "").strip()
     incoming_type = str(connection.get("type") or "").strip()
-    if incoming_type and stored_type and incoming_type.lower() != stored_type.lower():
+    if (
+        incoming_type
+        and stored_type
+        and not _same_connection_type(stored_type, incoming_type)
+    ):
         raise ValueError("A connection's type cannot be changed")
+
+    effective_type = stored_type or incoming_type
+    if _is_sql_server({"type": effective_type}):
+        effective_type = "mssql"
 
     updated = _with_stored_secrets(
         {
             **connection,
-            "type": stored_type or incoming_type,
+            "type": effective_type,
             "database": database_name,
         },
         stored,
     )
+    if _is_sql_server(updated) and "schemas" not in connection and "schemas" in stored:
+        # Preserve the allowlist for partial API edits. The schema picker
+        # sends an explicit empty list when the last selection is cleared.
+        updated["schemas"] = stored["schemas"]
     _validate_required_fields(updated)
     _check_odbc_connects(updated)
 

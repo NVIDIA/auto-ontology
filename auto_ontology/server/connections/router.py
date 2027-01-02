@@ -48,6 +48,8 @@ def _serialize_connection(connection: dict[str, Any]) -> PublicConnection:
         for key, value in connection.items()
         if key not in service.SECRET_FIELDS
     }
+    if service._is_sql_server(public_connection):
+        public_connection["type"] = "mssql"
     return {
         "database_name": str(connection.get("database") or ""),
         "connection": public_connection,
@@ -86,14 +88,18 @@ def list_connections() -> dict:
     return {"data": rows, "count": len(rows)}
 
 
-@router.post("/connections/test", response_model=ConnectionTestResponse)
+@router.post(
+    "/connections/test",
+    response_model=ConnectionTestResponse,
+    response_model_exclude_none=True,
+)
 def test_connection(body: ConnectionTestBody, request: Request) -> dict:
     """Validate a connection and return its schemas (for the schema picker).
 
     Set ``replacing`` to the ``database_name`` of the connection an edit is
-    about to overwrite. Without it the test rejects the connection for already
-    existing, and blank credentials stay blank instead of being taken from the
-    stored connection the way ``PUT /connections/{database_name}`` would.
+    about to overwrite. Blank credentials reuse stored values only while
+    the server settings and user stay unchanged. Without ``replacing``, the
+    test rejects an existing connection name.
     """
     require_admin(request)
     try:
@@ -107,7 +113,11 @@ def test_connection(body: ConnectionTestBody, request: Request) -> dict:
             status_code=422,
             detail=f"Connection test failed: {exc}",
         ) from exc
-    return {"success": True, "schemas": schemas}
+    result: dict[str, Any] = {"success": True, "schemas": schemas}
+    schema_matches = service.sql_server_schema_matches(body.connection, schemas)
+    if schema_matches is not None:
+        result["schema_matches"] = schema_matches
+    return result
 
 
 @router.post("/connections", status_code=201, response_model=ConnectionResponse)
@@ -149,7 +159,8 @@ def update_connection(
     sending different ones is a 422. A credential left blank keeps its stored
     value, since the UI is never given it to send back, but only while the
     server settings and user are unchanged; otherwise it has to be entered
-    again. A new Athena key pair drops the stored session token.
+    again. A new Athena key pair drops the stored session token. For SQL Server,
+    omitting ``schemas`` preserves the saved list and sending ``[]`` clears it.
 
     Re-ingest is triggered only when what is ingested changed: the ``schemas``
     allowlist, a table filter, the Athena region, the ODBC catalog, or the

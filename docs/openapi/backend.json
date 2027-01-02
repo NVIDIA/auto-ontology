@@ -1025,6 +1025,23 @@
         "additionalProperties": true,
         "description": "``schemas`` is empty for connectors that cannot enumerate schemas.",
         "properties": {
+          "schema_matches": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Schema Matches"
+          },
           "schemas": {
             "items": {
               "type": "string"
@@ -8703,7 +8720,7 @@
     },
     "/api/connections/test": {
       "post": {
-        "description": "Validate a connection and return its schemas (for the schema picker).\n\nSet ``replacing`` to the ``database_name`` of the connection an edit is\nabout to overwrite. Without it the test rejects the connection for already\nexisting, and blank credentials stay blank instead of being taken from the\nstored connection the way ``PUT /connections/{database_name}`` would.",
+        "description": "Validate a connection and return its schemas (for the schema picker).\n\nSet ``replacing`` to the ``database_name`` of the connection an edit is\nabout to overwrite. Blank credentials reuse stored values only while\nthe server settings and user stay unchanged. Without ``replacing``, the\ntest rejects an existing connection name.",
         "operationId": "test_connection_api_connections_test_post",
         "requestBody": {
           "content": {
@@ -8788,7 +8805,7 @@
         ]
       },
       "put": {
-        "description": "Rewrite a connection's settings and return it credential-free.\n\n``database`` and ``type`` are the connection's identity and cannot change \u2014\nsending different ones is a 422. A credential left blank keeps its stored\nvalue, since the UI is never given it to send back, but only while the\nserver settings and user are unchanged; otherwise it has to be entered\nagain. A new Athena key pair drops the stored session token.\n\nRe-ingest is triggered only when what is ingested changed: the ``schemas``\nallowlist, a table filter, the Athena region, the ODBC catalog, or the\nOracle user when there is no allowlist.\n\n404 when no connection carries that ``database_name``.",
+        "description": "Rewrite a connection's settings and return it credential-free.\n\n``database`` and ``type`` are the connection's identity and cannot change \u2014\nsending different ones is a 422. A credential left blank keeps its stored\nvalue, since the UI is never given it to send back, but only while the\nserver settings and user are unchanged; otherwise it has to be entered\nagain. A new Athena key pair drops the stored session token. For SQL Server,\nomitting ``schemas`` preserves the saved list and sending ``[]`` clears it.\n\nRe-ingest is triggered only when what is ingested changed: the ``schemas``\nallowlist, a table filter, the Athena region, the ODBC catalog, or the\nOracle user when there is no allowlist.\n\n404 when no connection carries that ``database_name``.",
         "operationId": "update_connection_api_connections__database_name__put",
         "parameters": [
           {

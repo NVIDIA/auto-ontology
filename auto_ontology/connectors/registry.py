@@ -26,6 +26,7 @@ from auto_ontology.connectors.fabric import FabricDatabase
 from auto_ontology.connectors.heavydb import HeavyDBDatabase
 from auto_ontology.connectors.kyuubi import KyuubiDatabase
 from auto_ontology.connectors.mysql import MySQLDatabase
+from auto_ontology.connectors.mssql import MSSQLDatabase
 from auto_ontology.connectors.odbc import ODBCDatabase
 from auto_ontology.connectors.oracle import OracleDatabase
 from auto_ontology.connectors.postgres import PostgresDatabase
@@ -55,6 +56,8 @@ CONNECTOR_REGISTRY: dict[str, type[SQLDatabase]] = {
     "postgresql": PostgresDatabase,
     "redshift": RedshiftDatabase,
     "mysql": MySQLDatabase,
+    "mssql": MSSQLDatabase,
+    "sqlserver": MSSQLDatabase,
     "oracle": OracleDatabase,
     "databricks": DatabricksDatabase,
     "duckdb": DuckDBDatabase,
@@ -287,7 +290,7 @@ def create_connector(
     *schemas* is an optional ingestion allowlist. It is only honoured by
     connectors that support schema filtering (currently Databricks, Snowflake,
     Kyuubi, Trino, PrestoDB, BigQuery, Athena, PostgreSQL, Redshift, Fabric, Oracle,
-    and ODBC); for others it is ignored so their behaviour is unchanged.
+    ODBC, and SQL Server); for others it is ignored so their behaviour is unchanged.
 
     *table_filter* is the connection's regex allow/deny pair. Unlike *schemas*
     it applies to every connector, because it is enforced centrally in
@@ -326,6 +329,7 @@ def create_connector(
             RedshiftDatabase,
             FabricDatabase,
             OracleDatabase,
+            MSSQLDatabase,
             ODBCDatabase,
         ):
             connector = connector_class(connection_string, schemas=schemas)
