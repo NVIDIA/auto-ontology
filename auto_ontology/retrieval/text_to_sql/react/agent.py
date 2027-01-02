@@ -130,6 +130,7 @@ class ReactSQLAgent(BaseAgent):
             memory_owner=state.get("memory_owner"),
             slack_memory=sources["conversation"]
             and is_flag_enabled(SLACK_CONVERSATION_ENABLED_KEY),
+            uploaded_memory=sources["conversation"],
             calculation_answers=sources["calculation"],
             information_answers=sources["information"],
             conversation_answers=sources["conversation"],

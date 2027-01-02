@@ -6,25 +6,21 @@
 
 import { useEffect, useRef, useState, type ChangeEvent, type DragEvent } from 'react';
 import { Button } from '@/common/Button';
-import { InfoHint } from '@/common/InfoHint';
 import { Icon, IconName } from '@/common/icons';
 import { Modal } from '@/common/modal';
 import { Spinner } from '@/common/Spinner';
 import { Text } from '@/common/Text';
 import { ButtonTheme, Size } from '@/enums/button';
 import { TextVariant } from '@/enums/text';
+import { formatsNote, isAccepted, pickerFilter, rejectedMessage } from './uploads';
 
 const MAX_FILES = 10;
 const NOTICE_MS = 4000;
 const DUPLICATE_MESSAGE = 'File already added';
-const failedMessage = (count: number): string =>
-	`${count} File upload failed. Make sure file type is in the correct format.`;
 const uploadFailedMessage = (failed: number, total: number): string =>
 	failed < total
-		? `${failed} of ${total} files could not be uploaded due to a problem. Please try again.`
-		: `The ${total === 1 ? 'file' : 'files'} could not be uploaded due to a problem. Please try again.`;
-const SUPPORTED_EXTENSIONS = ['json'];
-const ACCEPT = SUPPORTED_EXTENSIONS.map((extension) => `.${extension}`).join(',');
+		? `${failed} of ${total} files could not be uploaded.`
+		: `The ${total === 1 ? 'file' : 'files'} could not be uploaded.`;
 
 type FileStatus = 'pending' | 'uploading' | 'success' | 'error';
 
@@ -34,27 +30,22 @@ type QueuedFile = {
 	status: FileStatus;
 	/** Why the last attempt failed, as the server put it. */
 	message?: string;
-	/** The conversation is already uploaded: only Replace sends it again. */
+	/** The file is already uploaded: only Replace sends it again. */
 	conflict?: boolean;
 };
 
 /** How one upload went. A conflict is a refusal the file can be replaced past. */
 export type UploadOutcome = { ok: true } | { ok: false; message: string; conflict: boolean };
 
-const hasSupportedExtension = (file: File): boolean => {
-	// A dot has to come before the suffix: a file named just "json" has no extension.
-	const dot = file.name.lastIndexOf('.');
-	if (dot < 0) return false;
-	return SUPPORTED_EXTENSIONS.includes(file.name.slice(dot + 1).toLowerCase());
-};
-
 export type FileUploadModalProps = {
 	open: boolean;
 	onClose: () => void;
-	/** Sends one file, replacing the conversation already uploaded when asked to. */
+	/** Sends one file, replacing the one already uploaded when asked to. */
 	onUpload: (file: File, replace: boolean) => Promise<UploadOutcome>;
 	/** Called when a round of uploads ends with every file through, with how many were sent. */
 	onResult?: (result: { total: number; failed: number }) => void;
+	/** Upper-case file types the backend cannot read as it is set up now. */
+	unavailableTypes?: string[];
 };
 
 const StatusMark = ({ status }: { status: FileStatus }) => {
@@ -68,7 +59,13 @@ const StatusMark = ({ status }: { status: FileStatus }) => {
 	return null;
 };
 
-export const FileUploadModal = ({ open, onClose, onUpload, onResult }: FileUploadModalProps) => {
+export const FileUploadModal = ({
+	open,
+	onClose,
+	onUpload,
+	onResult,
+	unavailableTypes = [],
+}: FileUploadModalProps) => {
 	const [files, setFiles] = useState<QueuedFile[]>([]);
 	/** Footer message for the last action that went wrong; it dismisses itself. */
 	const [notice, setNotice] = useState<string | null>(null);
@@ -82,17 +79,10 @@ export const FileUploadModal = ({ open, onClose, onUpload, onResult }: FileUploa
 		item.status === 'pending' || (item.status === 'error' && !item.conflict);
 	const hasPending = files.some(isUploadable);
 
-	// Failed files are summarised in the footer; why each failed is in the "i" tooltip.
-	const failedFiles = files.filter((item) => item.status === 'error');
-	const failureDetails = failedFiles.flatMap((item) =>
-		item.message != null
-			? [failedFiles.length > 1 ? `${item.file.name}: ${item.message}` : item.message]
-			: [],
-	);
+	// The footer counts the failed files; why each failed is told under its name.
+	const failedCount = files.filter((item) => item.status === 'error').length;
 	const footerMessage =
-		notice ??
-		(failedFiles.length > 0 ? uploadFailedMessage(failedFiles.length, files.length) : null);
-	const footerDetails = notice == null ? failureDetails : [];
+		notice ?? (failedCount > 0 ? uploadFailedMessage(failedCount, files.length) : null);
 
 	const reset = () => {
 		setFiles([]);
@@ -116,7 +106,7 @@ export const FileUploadModal = ({ open, onClose, onUpload, onResult }: FileUploa
 	const addFiles = (incoming: File[]) => {
 		if (uploading) return;
 		const seen = new Set(files.map((item) => item.file.name));
-		const supported = incoming.filter(hasSupportedExtension);
+		const supported = incoming.filter((file) => isAccepted(file.name, unavailableTypes));
 		const fresh = supported.filter((file) => {
 			if (seen.has(file.name)) return false;
 			seen.add(file.name);
@@ -124,13 +114,17 @@ export const FileUploadModal = ({ open, onClose, onUpload, onResult }: FileUploa
 		});
 		const room = Math.max(0, MAX_FILES - files.length);
 		const accepted = fresh.slice(0, room);
-		const rejected = incoming.length - supported.length + (fresh.length - accepted.length);
 		const problem =
 			supported.length > fresh.length
 				? DUPLICATE_MESSAGE
-				: rejected > 0
-					? failedMessage(rejected)
-					: null;
+				: rejectedMessage(
+						incoming
+							.filter((file) => !supported.includes(file))
+							.map((file) => file.name),
+						fresh.length - accepted.length,
+						MAX_FILES,
+						unavailableTypes,
+					);
 		setNotice(problem);
 		setFiles((held) => [
 			...held,
@@ -274,7 +268,7 @@ export const FileUploadModal = ({ open, onClose, onUpload, onResult }: FileUploa
 							<Text
 								as="p"
 								variant={TextVariant.Note}
-								text={`JSON file type format Only (Max. ${MAX_FILES} files)`}
+								text={formatsNote(unavailableTypes, MAX_FILES)}
 							/>
 						</div>
 					</div>
@@ -330,6 +324,11 @@ export const FileUploadModal = ({ open, onClose, onUpload, onResult }: FileUploa
 											</Button>
 										</div>
 									</div>
+									{item.status === 'error' && item.message != null && (
+										<p className="break-words pr-2 pl-7 text-xs text-error-text">
+											{item.message}
+										</p>
+									)}
 								</li>
 							))}
 						</ul>
@@ -339,7 +338,7 @@ export const FileUploadModal = ({ open, onClose, onUpload, onResult }: FileUploa
 					ref={inputRef}
 					type="file"
 					multiple
-					accept={ACCEPT}
+					accept={pickerFilter(unavailableTypes)}
 					onChange={handleInputChange}
 					className="hidden"
 				/>
@@ -354,7 +353,6 @@ export const FileUploadModal = ({ open, onClose, onUpload, onResult }: FileUploa
 							aria-hidden
 						/>
 						<Text variant={TextVariant.Body} text={footerMessage} />
-						{footerDetails.length > 0 && <InfoHint hint={footerDetails} />}
 					</div>
 				) : (
 					<span />

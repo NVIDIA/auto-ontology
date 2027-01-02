@@ -241,6 +241,11 @@ _NON_REASONING_MODEL_NAME = resolve("NON_REASONING", "MODEL")
 _NON_REASONING_API_KEY = resolve("NON_REASONING", "API_KEY")
 
 
+def _chat_base_url(endpoint: str) -> str:
+    """*endpoint* without a trailing ``/chat/completions``, which both clients append."""
+    return endpoint.rstrip("/").removesuffix("/chat/completions")
+
+
 def _build_client(
     *,
     model: str,
@@ -255,6 +260,7 @@ def _build_client(
     ``ChatOpenAI``, which supports structured output. Everything else uses
     ``ChatNVIDIA``.
     """
+    base_url = _chat_base_url(base_url)
     if model.startswith(("openai/", "azure/", "aws/")):
         from langchain_openai import ChatOpenAI
 

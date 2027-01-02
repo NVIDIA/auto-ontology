@@ -60,12 +60,14 @@
   "conversation_uploads": {
     "BuildSupersededError": "class(Exception)",
     "DeletedUpload": "class(object)",
+    "LockWaitExceeded": "class(Exception)",
     "NotBuildableError": "class(Exception)",
     "StartedUpload": "class(object)",
     "UploadConflictError": "class(Exception)",
+    "bounded_lock_waits": "(wait: 'timedelta | None' = None) -> 'Iterator[None]'",
     "claim_next_build": "() -> 'dict[str, Any] | None'",
-    "count_uploads": "(*, search: 'str | None' = None, file_types: 'Sequence[str]' = (), states: 'Sequence[str]' = ()) -> 'int'",
     "delete_conversation_graph": "(database_name: 'str', conversation_id: 'str') -> 'int'",
+    "delete_scope_if_empty": "(database_id: 'str') -> 'bool'",
     "delete_upload": "(held: 'Mapping[str, Any]') -> 'DeletedUpload | None'",
     "fail_build": "(upload: 'Mapping[str, Any]', *, error: 'str') -> 'dict[str, Any] | None'",
     "fail_delete": "(held: 'Mapping[str, Any]', *, error: 'str') -> 'dict[str, Any] | None'",
@@ -80,11 +82,10 @@
     "holds_build": "(upload: 'Mapping[str, Any]') -> 'bool'",
     "in_progress": "(upload: 'Mapping[str, Any]') -> 'bool'",
     "list_uploads": "() -> 'list[dict[str, Any]]'",
-    "page_uploads": "(*, search: 'str | None' = None, file_types: 'Sequence[str]' = (), states: 'Sequence[str]' = (), sort_by: 'str' = 'uploaded_at', descending: 'bool' = True, skip: 'int' = 0, limit: 'int | None' = None) -> 'list[dict[str, Any]]'",
     "request_rebuild": "(upload_id: 'str') -> 'dict[str, Any] | None'",
+    "scope_in_vault": "(database_name: 'str') -> 'bool'",
     "start_upload": "(*, database_name: 'str', conversation_id: 'str', file_name: 'str', size_bytes: 'int', uploaded_by: 'str | None', replace: 'bool', origin: 'str' = 'upload', source_version: 'datetime | None' = None) -> 'StartedUpload'",
     "transcript_owners": "(database_name: 'str', conversation_ids: 'Sequence[str]') -> 'dict[str, str | None]'",
-    "upload_summary": "() -> 'dict[str, Any]'",
     "uploader_files": "(owner: 'str', conversation_ids: 'Sequence[str]', *, database_name: 'str | None' = None) -> 'list[dict[str, str]]'"
   },
   "custom_analyses": {
@@ -152,6 +153,33 @@
     "store_column_value_notes": "(table_id: 'str', notes: 'dict[str, str | None]') -> 'None'",
     "store_empty_column_marks": "(table_id: 'str', empty: 'Sequence[str]', unproven: 'Sequence[str]') -> 'None'",
     "store_profiled_key": "(table_id: 'str', names: 'list[str] | None', *, refresh_id: 'str') -> 'None'"
+  },
+  "documents": {
+    "DeletedDocument": "class(object)",
+    "DocumentExistsError": "class(_DocumentConflictError)",
+    "DocumentInProgressError": "class(_DocumentConflictError)",
+    "FailedDocument": "class(object)",
+    "FinishedDocument": "class(object)",
+    "claim_next_document": "(*, stale_after_seconds: 'float', file_types: 'Collection[str] | None' = None) -> 'dict[str, Any] | None'",
+    "create_document": "(*, document_id: 'str', database_name: 'str', name: 'str', file_name: 'str', file_type: 'str', size_bytes: 'int', sha256: 'str', uploaded_by: 'str | None', replace: 'bool') -> 'dict[str, Any]'",
+    "delete_document": "(held: 'Mapping[str, Any]') -> 'DeletedDocument | None'",
+    "fail_delete": "(held: 'Mapping[str, Any]', *, error: 'str') -> 'dict[str, Any] | None'",
+    "fail_document": "(document: 'Mapping[str, Any]', *, error: 'str') -> 'FailedDocument | None'",
+    "find_chunk": "(document_id: 'str', content_hash: 'str') -> 'dict[str, Any] | None'",
+    "finish_document": "(document: 'Mapping[str, Any]', *, embedding_model: 'str', chunk_count: 'int', chunks_reused: 'int') -> 'FinishedDocument | None'",
+    "get_chunk_at": "(document_id: 'str', ordinal: 'int') -> 'dict[str, Any] | None'",
+    "get_chunks": "(document_id: 'str') -> 'list[dict[str, Any]]'",
+    "get_chunks_by_ids": "(ids: 'Sequence[str]') -> 'list[dict[str, Any]]'",
+    "get_current_by_key": "(document_key: 'str') -> 'dict[str, Any] | None'",
+    "get_document": "(document_id: 'str') -> 'dict[str, Any] | None'",
+    "has_update": "() -> 'ColumnElement[bool]'",
+    "heartbeat_document": "(document: 'Mapping[str, Any]') -> 'bool'",
+    "hold_for_delete": "(document_id: 'str') -> 'dict[str, Any] | None'",
+    "holds_document": "(document: 'Mapping[str, Any]') -> 'bool'",
+    "list_documents": "() -> 'list[dict[str, Any]]'",
+    "processing_document_ids": "() -> 'set[str]'",
+    "set_embedding": "(document: 'Mapping[str, Any]', *, parser: 'str', parser_version: 'str', page_count: 'int | None', picture_count: 'int', pictures_read: 'int', pictures_skipped: 'int') -> 'dict[str, Any] | None'",
+    "store_chunks": "(document: 'Mapping[str, Any]', chunks: 'Sequence[tuple[str, Chunk]]') -> 'bool'"
   },
   "exploration": {
     "fetch_column_attribute_exploration_details": "(attr_id: 'str', zone_ids: 'list[str] | None' = None, *, skip: 'int' = 0, limit: 'int | None' = None) -> 'dict[str, Any]'",
@@ -244,6 +272,7 @@
   "schema": {
     "ConversationOrigin": "class(StrEnum)",
     "ConversationUploadStatus": "class(StrEnum)",
+    "DocumentStatus": "class(StrEnum)",
     "GroupRole": "class(StrEnum)"
   },
   "schema_version": {
@@ -380,6 +409,7 @@
     "clear_supplement_digest": "(prompt_id: 'str', database_name: 'str') -> 'bool'",
     "clear_supplement_digests": "(database_name: 'str | None' = None) -> 'int'",
     "delete_orphan_supplement_notes": "() -> 'list[str]'",
+    "delete_supplement_note": "(note_id: 'str') -> 'str | None'",
     "fetch_attribute_terms": "(attribute_ids: 'Iterable[str]') -> 'dict[str, str]'",
     "fetch_curated_attributes_of_columns": "(column_ids: 'Iterable[str]') -> 'list[dict[str, Any]]'",
     "fetch_digested_supplements_with_missing_tables": "(database_name: 'str') -> 'list[dict[str, Any]]'",
@@ -388,14 +418,22 @@
     "fetch_notes_for_terms": "(term_ids: 'Iterable[str]') -> 'dict[str, list[dict[str, Any]]]'",
     "fetch_orphan_supplement_sql_attributes": "() -> 'list[str]'",
     "fetch_supplement_catalog": "(database_name: 'str') -> 'list[dict[str, Any]]'",
+    "fetch_supplement_enrichments": "() -> 'list[dict[str, Any]]'",
+    "fetch_supplement_notes_of_attributes": "(attribute_columns: 'dict[str, str | None]') -> 'dict[str, list[dict[str, Any]]]'",
+    "fetch_supplement_notes_of_column": "(column_id: 'str') -> 'list[dict[str, Any]]'",
+    "fetch_supplement_notes_of_table": "(table_id: 'str') -> 'list[dict[str, Any]]'",
+    "fetch_supplement_notes_of_term": "(term_id: 'str') -> 'list[dict[str, Any]]'",
+    "fetch_supplement_of_sql_attribute": "(attribute_id: 'str') -> 'dict[str, Any] | None'",
     "fetch_supplement_sql_attributes": "(prompt_id: 'str', database_name: 'str') -> 'list[str]'",
     "fetch_table_terms": "(table_ids: 'Iterable[str]') -> 'list[dict[str, Any]]'",
     "fetch_undigested_supplements": "(database_name: 'str') -> 'list[dict[str, Any]]'",
+    "hide_supplement_note": "(note_id: 'str', page_id: 'str') -> 'dict[str, Any] | None'",
     "link_supplement_sql_attribute": "(prompt_id: 'str', database_name: 'str', attribute_id: 'str') -> 'None'",
     "lock_uncurated_sql_attribute": "(attribute_id: 'str') -> 'bool'",
     "mark_supplement_digested": "(prompt_id: 'str', database_name: 'str', content: 'str', result: 'dict[str, Any]') -> 'bool'",
     "mark_supplement_failed": "(prompt_id: 'str', database_name: 'str', content: 'str', error: 'str', pending: 'dict[str, Any] | None' = None) -> 'bool'",
     "replace_supplement_notes": "(prompt_id: 'str', table_ids: 'Iterable[str]', notes: 'list[dict[str, Any]]', content: 'str | None' = None) -> 'set[str]'",
+    "term_reembed_lock": "(term_id: 'str') -> 'Iterator[None]'",
     "unlink_curated_supplement_sql_attributes": "() -> 'int'"
   },
   "tags": {
@@ -460,6 +498,13 @@
     "term_is_in_scope": "(term_id: 'str', zone_ids: 'list[str] | None' = None, data_ids_by_zone: 'dict[str, set[str]] | None' = None) -> 'bool'",
     "update_term": "(term_id: 'str', *, name: 'str | None' = None, description: 'str | None' = None, name_certified: 'bool | None' = None, description_certified: 'bool | None' = None, owner_id: 'str | None' = None, set_owner: 'bool' = False, modified_by: 'str | None' = None, touch: 'bool' = False) -> 'dict[str, Any] | None'",
     "upsert_table_term": "(name: 'str', description: 'str', table_id: 'str', synonyms: 'list[str] | None' = None, fallback_reason: 'str | None' = None) -> 'tuple[str, str] | None'"
+  },
+  "uploaded_files": {
+    "count_files": "(*, search: 'str | None' = None, kinds: 'Sequence[str]' = (), file_types: 'Sequence[str]' = (), states: 'Sequence[str]' = ()) -> 'int'",
+    "file_extension": "(file_name: 'str') -> 'str'",
+    "files_summary": "() -> 'dict[str, Any]'",
+    "page_files": "(*, search: 'str | None' = None, kinds: 'Sequence[str]' = (), file_types: 'Sequence[str]' = (), states: 'Sequence[str]' = (), sort_by: 'str' = 'uploaded_at', descending: 'bool' = True, skip: 'int' = 0, limit: 'int | None' = None) -> 'list[dict[str, Any]]'",
+    "shown_error": "(kind: 'str', file_id: 'str') -> 'str | None'"
   },
   "users": {
     "get_accessible_catalog_ids_for_zones": "(zone_ids: 'list[str]') -> 'dict[str, set[str]]'",

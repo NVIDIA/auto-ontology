@@ -104,3 +104,14 @@ export type Conversation = {
 	messages: ChatMessage[];
 	createdAt: number;
 };
+
+export type StarterQuestion = {
+	/** The visual the question is shaped to produce. */
+	kind: 'trend' | 'ranking' | 'comparison' | 'kpi';
+	text: string;
+};
+
+export type StarterQuestionsProps = {
+	/** Asks the question; resolves false when it was refused. */
+	onAsk: (text: string) => Promise<boolean>;
+};

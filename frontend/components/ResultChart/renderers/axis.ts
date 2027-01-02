@@ -62,6 +62,25 @@ export function formatCategories(texts: string[], short = false): string[] {
 	});
 }
 
+/**
+ * The span an ordered date axis covers, in words: "Jan 2013 – May 2016". Reads the first and
+ * last category, so pass them in axis order. Returns undefined unless both are ISO dates, so a
+ * chart over names or numbers gets no range. One date alone, or the same date twice, reads as
+ * that date.
+ */
+export function dateRange(categories: string[]): string | undefined {
+	if (categories.length === 0) return undefined;
+	const first = categories[0];
+	const last = categories[categories.length - 1];
+	// Read as the whole axis is, so the range uses the format its labels do.
+	const words = formatCategories(categories);
+	const from = words[0];
+	const to = words[words.length - 1];
+	// Non-dates come back unchanged, padding included, so a changed string means a date.
+	if (from === first || to === last) return undefined;
+	return from === to ? from : `${from} – ${to}`;
+}
+
 /** Truncate a label to `max` characters with an ellipsis. */
 export function truncate(text: string, max: number): string {
 	return text.length > max ? `${text.slice(0, max - 1)}…` : text;

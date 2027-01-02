@@ -44,6 +44,7 @@ from auto_ontology.vdb import (
     get_conversation_semantic_vdb,
     get_conversation_vdb,
     get_data_vdb,
+    get_document_vdb,
     get_one_hop_path_vdb,
     get_semantic_vdb,
 )
@@ -390,10 +391,10 @@ def _delete_data_vectors(database_name: str | None) -> int:
     """The non-transactional half — see :func:`_delete_semantic_vectors`.
 
     Covers every data-tier collection: the catalog's, the conversation turns',
-    and the conversation graph's nodes and paths. Their rows are swept by the
-    cascade off ``catalog_database``, but vectors are not foreign keys and
-    nothing removes them implicitly -- a collection left out here would keep
-    answering searches for rows that are gone.
+    the conversation graph's nodes and paths, and the document chunks'. Their
+    rows are swept by the cascade off ``catalog_database``, but vectors are not
+    foreign keys and nothing removes them implicitly -- a collection left out
+    here would keep answering searches for rows that are gone.
     """
     data_deleted = 0
     for vdb in (
@@ -401,6 +402,7 @@ def _delete_data_vectors(database_name: str | None) -> int:
         get_conversation_vdb(),
         get_conversation_semantic_vdb(),
         get_one_hop_path_vdb(),
+        get_document_vdb(),
     ):
         if database_name is None:
             data_deleted += vdb.delete_all()

@@ -66,7 +66,7 @@ flowchart LR
 | MCP server (3003) | Web app (3000) | Calls the public API as the signed-in user (`AUTO_ONTOLOGY_API_URL`) |
 | Web app | Backend (3001) | Proxies `/api/...` and forwards the user identity (`PYTHON_API_URL`) |
 | Web app | Postgres | Users, sessions, settings (Prisma, `frontend` schema) |
-| Backend | Ingestion service (3002) | Triggers ingest, delete, reset, and compile (`INGESTION_SERVICE_URL`) |
+| Backend | Ingestion service (3002) | Triggers ingest, delete, reset, and compile; takes uploaded documents (`INGESTION_SERVICE_URL`) |
 | Backend, ingestion service | Postgres + pgvector | Catalog, ontology, embeddings (`public` schema) |
 | Backend, ingestion service | Source databases | Answer queries; extract schemas and sample values |
 | Backend, ingestion service | Model endpoints | Every model call below |
@@ -176,7 +176,7 @@ when that is set lower.
 | Suggest SQL attributes from up to 10 expressions per term in query history. Usage ranking isn't active yet, so these are the first 10 found, not the most used | Parse (rules) + LLM | On | `sql_attributes_from_history_enabled` flag; `semantic/sql_attribute_suggester.py` |
 | Write SQL attributes for bridge tables; the reranker picks the term that owns each | LLM + `RERANK` | On | `semantic/bridge_tables.py` |
 | Describe each column attribute in one sentence from its term, column, samples, format, the foreign keys at either end, and its family | LLM | When the `description_generation_enabled` flag is on | `semantic/attribute_descriptions.py` (`describe_column_attributes`) |
-| Digest the Supplements (`frontend.prompts`) this database hasn't digested: notes on tables and columns, and SQL attributes. Notes never rewrite a description: they are shown after it wherever it is embedded or shown to the SQL agent, and the Terms of noted tables are re-embedded. A note that contradicts a certified or person-edited Term or attribute description is not stored. A failure is logged and doesn't fail the compile | `EMBED` + LLM | Off; `supplement_digest_enabled` flag (env `SUPPLEMENT_DIGEST_ENABLED`). Flag or not, the compile starts by removing the notes and SQL attributes of deleted Supplements and the notes of edited ones (`remove_stale_supplements`) | `semantic/supplements.py` (`digest_supplements`) |
+| Digest the Supplements (`frontend.acronyms`, read as `name: description`) this database hasn't digested: notes on tables and columns, and SQL attributes. Notes never rewrite a description: they are shown after it wherever it is embedded or shown to the SQL agent, and the Terms of noted tables are re-embedded. The Term, Column Attribute and catalog table and column pages show them under "Notes from Supplements" (a table's page also its columns'), where a person may remove one from that page, leaving it on the others, until the Supplement's text changes; removed from a Term's page, it also leaves that Term's embedded text, and removed from all its pages, it is deleted; a SQL attribute's page names the Supplement that drafted it until it is curated; and each Supplement on **Settings → Semantic Input** links to the pages it enriched. A note that contradicts a certified or person-edited Term or attribute description is not stored. A failure is logged and doesn't fail the compile | `EMBED` + LLM | Off; `supplement_digest_enabled` flag (env `SUPPLEMENT_DIGEST_ENABLED`). Flag or not, the compile starts by removing the notes and SQL attributes of deleted Supplements and the notes of edited ones (`remove_stale_supplements`) | `semantic/supplements.py` (`digest_supplements`) |
 | Replay tagging rules over the catalog and ontology | Rules | On when rules exist | `ingestion_service/semantic_scheduler.py` |
 
 `RERANK` is used only in the bridge-table step. Answering doesn't call it.
@@ -352,6 +352,73 @@ directly. `retrieve` covers what the term and table tools expose, and an MCP
 client reaches the ReAct agent through `ask_question`, which calls
 `POST /api/chat/completions`.
 
+## Uploaded files
+
+**Settings → File Management** and `POST /api/documents` take one kind of
+request for every file. The server applies the same checks to both.
+
+| File | Becomes | Who can find it |
+| --- | --- | --- |
+| json, txt or md holding a chat transcript as JSON | A conversation, stored before the request returns (`201`) | Its uploader |
+| json, txt or md holding a transcript with a broken message, or a ChatGPT, Claude, Gemini API or ShareGPT chat | Nothing; refused with `422` | No one |
+| docx, pptx, html, pdf, any other txt, md or json | A document, queued for the ingestion service (`202`) | Upload managers. It is shared, not private to its uploader |
+
+A file counts as a chat only if a speaker in it has a known role name: user,
+human, customer, assistant, ai, bot, model or agent. A chat with only other role
+names, in a format not listed above, or saved as plain text, is not recognised
+and becomes a shared document.
+
+A document moves through `queued`, `parsing` and `embedding` to `ready`, or to
+`failed` with the reason. An API caller polls `GET /api/documents/{file_id}`
+until it is one of the last two. The file itself is deleted at that point: only
+its text, split into chunks, and their embeddings are kept.
+
+- **Reading:** docx, pptx and html are read locally with Docling, and txt, md and
+  json by built-in readers. Pdf pages, and the pictures inside docx and pptx
+  files, are sent as images to the `PARSE` model, Nemotron Parse. No link in a
+  file is followed.
+  When that model does not answer, a pdf's own stored text is used: table layout,
+  headings and text inside pictures are lost, and a scanned page fails the
+  document. Upload the file again with `replace=true` to read it in full later.
+  A single page on which the model finds nothing also gets its stored text, if it
+  has any.
+  The document's `parser` says how it was read: `docling` (docx, pptx, html),
+  `text` (txt, md), `json`, and for a pdf `nemotron-parse` or
+  `pdf-stored-text` when any page came from the stored text.
+- **Replacing:** `replace=true` uploads a new version. The current one stays
+  searchable until the new one is ready, and text that did not change keeps its
+  embedding.
+- **Finding:** `GET /api/documents/search` returns the closest chunks. Each has
+  its page, slide, section or JSON path. The answering agent does not search
+  documents yet.
+- **Not read:** hidden slides, reviewer comments, files with macros, and files
+  that need a password.
+- **Personal data:** PII detection covers table columns only. Text in uploaded
+  documents is indexed without being checked.
+
+The ingestion service keeps waiting files on its own disk, so it runs as a
+single replica.
+
+### Page reader
+
+The `PARSE` model reads pdf pages and the pictures inside docx and pptx files.
+
+- **Key:** `PARSE_API_KEY`, or else the shared `DEFAULT_MODELS_API_KEY` or
+  `NVIDIA_API_KEY`. The endpoint and model follow from its prefix (`nvapi-` or
+  `sk-`). The shared endpoint and model are never used, because a chat model may
+  not be able to read a page.
+- **No usable key:** pdf uploads are refused and pictures are skipped. This
+  includes a shared `sk-` key when `DEFAULT_MODELS_ENDPOINT` is another
+  provider's: that key is not sent to NVIDIA. Set `PARSE_API_KEY` or your own
+  `PARSE_ENDPOINT`.
+- **Your own server:** it must serve Nemotron Parse, since no other model is
+  supported. Set `PARSE_ENDPOINT` to its OpenAI-compatible base URL,
+  such as `https://parse.internal:8000/v1`, and `PARSE_MODEL` to the model's name
+  there. An endpoint that ends in `/parse` is taken for NVIDIA's hosted API.
+
+Restart the backend and the ingestion service after a change. Files that were
+already read stay as they are until you upload them again with `replace=true`.
+
 ## Settings
 
 | Where | Setting | Affects |
@@ -359,10 +426,11 @@ client reaches the ReAct agent through `ask_question`, which calls
 | **Settings → Connections** or `CONNECTION_STRINGS` | Source databases and connection tests | Ingest, answering |
 | **Settings → Management** | Every feature flag (catalog ingest, PII detection, semantic layer stages, Semantic Compilation, agent features), Reset Semantic Layer, SQL query timeout | Ingest, generate, answering |
 | **Settings → Tags**, **Rules** | Tagging rules replayed after each pass | Catalog and ontology labels |
-| **Settings → Semantic Input** | Glossary definitions and custom prompts | Answering |
+| **Settings → Semantic Input** | Supplements (glossary definitions) and custom prompts | Answering; Supplements also the semantic layer, when their digest is on |
 | **Settings → Import / Export** | Ossie YAML import and export, Regenerate Embeddings | Ontology |
 | **Settings → Single Sign-On** | SSO | Access |
-| Environment (`.env`, Helm values) | `REASONING_*`, `NON_REASONING_*`, `EMBED_*`, `RERANK_*`, `DEFAULT_MODELS_*` | Every model call |
+| Environment (`.env`, Helm values) | `REASONING_*`, `NON_REASONING_*`, `EMBED_*`, `RERANK_*`, `PARSE_*`, `DEFAULT_MODELS_*` | Every model call |
+| Environment | `DOCUMENTS_PROCESSING_DIR` | Where [uploaded files](#uploaded-files) are kept while processed |
 | Environment | `KUMO_RFM_API_URL`, `KUMO_RFM_API_KEY`, `KUMO_PREDICTION_ENABLED`, `KUMO_MAX_*` | Predictions |
 | Environment | `TEXT_TO_SQL_REACT_*` | ReAct limits (see [Limits](#limits)) and the optional `submit` checks |
 | Environment | `SEMANTIC_PROBE_BUDGET_SECONDS`, `SEMANTIC_PROBE_MAX_TIMEOUTS`, `SEMANTIC_FK_CHECK_BUDGET_SECONDS` | How long one compile may spend on value probes and on foreign key checks per source |

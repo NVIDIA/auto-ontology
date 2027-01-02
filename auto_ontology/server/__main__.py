@@ -37,10 +37,8 @@ from auto_ontology.server.chat.router import router as chat_router  # noqa: E402
 from auto_ontology.server.chat.worker import get_pool, shutdown_pool  # noqa: E402
 from auto_ontology.server.connections.router import router as connections_router  # noqa: E402
 from auto_ontology.server.slack.router import router as slack_router  # noqa: E402
-from auto_ontology.server.conversation_uploads.router import (  # noqa: E402
-    router as conversation_uploads_router,
-)
 from auto_ontology.server.datasources.router import router as datasources_router  # noqa: E402
+from auto_ontology.server.documents.router import router as documents_router  # noqa: E402
 from auto_ontology.server.exploration.router import router as exploration_router  # noqa: E402
 from auto_ontology.server.health.router import router as health_router  # noqa: E402
 from auto_ontology.server.rules.router import router as rules_router  # noqa: E402
@@ -48,6 +46,7 @@ from auto_ontology.server.semantic_compilation.router import (  # noqa: E402
     router as semantic_compilation_router,
 )
 from auto_ontology.server.sql_attributes.router import router as sql_attributes_router  # noqa: E402
+from auto_ontology.server.supplements.router import router as supplements_router  # noqa: E402
 from auto_ontology.server.users.router import router as users_router  # noqa: E402
 from auto_ontology.server.zones.router import router as zones_router  # noqa: E402
 from auto_ontology.server.tags.router import router as tags_router  # noqa: E402
@@ -127,13 +126,12 @@ def create_app() -> FastAPI:
     app.include_router(tags_router, prefix="/api", tags=["tags"])
     app.include_router(rules_router, prefix="/api", tags=["rules"])
     app.include_router(terms_router, prefix="/api", tags=["terms"])
+    app.include_router(supplements_router, prefix="/api", tags=["supplements"])
     app.include_router(
         model_interchange_router, prefix="/api", tags=["model-interchange"]
     )
     app.include_router(search_router, prefix="/api", tags=["search"])
-    app.include_router(
-        conversation_uploads_router, prefix="/api", tags=["conversation-uploads"]
-    )
+    app.include_router(documents_router, prefix="/api", tags=["documents"])
     app.include_router(slack_router, prefix="/api", tags=["slack"])
 
     return app
