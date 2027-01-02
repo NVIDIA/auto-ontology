@@ -605,6 +605,49 @@ def test_composite_keys_pair_columns_positionally() -> None:
     assert list(fks["referenced_column"]) == ["x", "y"]
 
 
+@pytest.mark.parametrize(
+    ("column_list", "expected"),
+    [
+        ("`customer_id`, `ts` TIMESERIES", ["customer_id", "ts"]),
+        ("`ts` TIMESERIES, `customer_id`", ["ts", "customer_id"]),
+        ("`ts` TIMESERIES", ["ts"]),
+        ("customer_id, ts TIMESERIES", ["customer_id", "ts"]),
+        ("`ts TIMESERIES`", ["ts TIMESERIES"]),
+        ("`last, first`, `id`", ["last, first", "id"]),
+        ("`amount (usd)`, `id`", ["amount (usd)", "id"]),
+        ("`odd``name`, `id`", ["odd`name", "id"]),
+    ],
+)
+def test_primary_key_columns_keep_their_exact_names(
+    column_list: str, expected: list[str]
+) -> None:
+    """A name is what the backticks hold; ``TIMESERIES`` after it is not part of it."""
+    db, _issued = _describing_db([("pk_orders", f"PRIMARY KEY ({column_list})")])
+
+    pks = db.get_pks()
+
+    assert list(pks["column_name"]) == expected
+    assert list(pks["ordinal_position"]) == list(range(1, len(expected) + 1))
+
+
+def test_foreign_key_columns_keep_their_exact_names() -> None:
+    db, _issued = _describing_db(
+        [
+            (
+                "fk_y",
+                "FOREIGN KEY (`last, first`, `amount (usd)`) "
+                "REFERENCES `main`.`s`.`t` (`x, y`, `z (usd)`)",
+            )
+        ]
+    )
+
+    fks = db.get_fks()
+
+    assert list(fks["column_name"]) == ["last, first", "amount (usd)"]
+    assert list(fks["referenced_table"]) == ["t", "t"]
+    assert list(fks["referenced_column"]) == ["x, y", "z (usd)"]
+
+
 def test_a_table_without_constraints_yields_empty_key_frames() -> None:
     """Unity Catalog constraints are informational and often simply absent."""
     db, _issued = _describing_db([])

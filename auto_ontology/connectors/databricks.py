@@ -46,12 +46,17 @@ def _quoted_identifier(name: str) -> str:
 
 # Constraint definitions as DESCRIBE TABLE EXTENDED reports them, e.g.
 #   PRIMARY KEY (`order_id`)
+#   PRIMARY KEY (`customer_id`, `ts` TIMESERIES)
 #   FOREIGN KEY (`customer_id`) REFERENCES `cat`.`sch`.`customers` (`id`)
-_PRIMARY_KEY_RE = re.compile(r"PRIMARY\s+KEY\s*\(([^)]*)\)", re.IGNORECASE)
+# A quoted name may itself hold a comma or a parenthesis.
+_COLUMN_LIST = r"\(((?:`[^`]*`|[^`)])*)\)"
+_PRIMARY_KEY_RE = re.compile(rf"PRIMARY\s+KEY\s*{_COLUMN_LIST}", re.IGNORECASE)
 _FOREIGN_KEY_RE = re.compile(
-    r"FOREIGN\s+KEY\s*\(([^)]*)\)\s*REFERENCES\s+([^\s(]+)\s*\(([^)]*)\)",
+    rf"FOREIGN\s+KEY\s*{_COLUMN_LIST}\s*REFERENCES\s+([^\s(]+)\s*{_COLUMN_LIST}",
     re.IGNORECASE,
 )
+# One entry of a column list: a quoted or bare name, then any keyword after it.
+_LISTED_COLUMN_RE = re.compile(r"(?:`((?:[^`]|``)+)`|([^\s,`]+))[^,]*")
 _SCOPE_PERMISSION_ERROR_RE = re.compile(
     r"(?:PERMISSION_DENIED|INSUFFICIENT_PERMISSIONS).*?"
     r"(?:USE\s+CATALOG|USE\s+SCHEMA|does\s+not\s+have\s+USE)",
@@ -83,8 +88,14 @@ def _is_statement_timeout(error: BaseException) -> bool:
 
 
 def _identifier_list(raw: str) -> list[str]:
-    """Split a parenthesised identifier list, stripping backticks and spaces."""
-    return [part.strip().strip("`").strip() for part in raw.split(",") if part.strip()]
+    """The column names in a constraint's column list, unquoted.
+
+    A keyword after a name, such as ``TIMESERIES``, is not part of it.
+    """
+    return [
+        quoted.replace("``", "`") if quoted else bare
+        for quoted, bare in _LISTED_COLUMN_RE.findall(raw)
+    ]
 
 
 def _split_qualified(reference: str) -> tuple[str, str]:
