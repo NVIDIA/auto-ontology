@@ -279,6 +279,21 @@ def _is_sql_server(connection: Mapping[str, Any]) -> bool:
     return str(connection.get("type") or "").strip().lower() in _SQL_SERVER_TYPES
 
 
+def _same_connection_type(stored_type: str, incoming_type: str) -> bool:
+    if _is_sql_server({"type": stored_type}) and _is_sql_server(
+        {"type": incoming_type}
+    ):
+        return True
+    return incoming_type.lower() == stored_type.lower()
+
+
+def _is_blank_secret(connection: Mapping[str, Any], field: str) -> bool:
+    raw = connection.get(field)
+    if _is_sql_server(connection) and field == "password":
+        return raw is None or str(raw) == ""
+    return not str(raw or "").strip()
+
+
 def sql_server_schema_matches(
     connection: Mapping[str, Any], schemas: list[str]
 ) -> dict[str, list[str]] | None:
@@ -346,7 +361,7 @@ def _with_stored_secrets(
         blank = sorted(
             field
             for field in reusable
-            if stored.get(field) and not str(merged.get(field) or "").strip()
+            if not _is_blank_secret(stored, field) and _is_blank_secret(merged, field)
         )
         if blank:
             raise ValueError(
@@ -355,7 +370,7 @@ def _with_stored_secrets(
             )
         return merged
     for field in reusable:
-        if not str(merged.get(field) or "").strip() and stored.get(field):
+        if _is_blank_secret(merged, field) and not _is_blank_secret(stored, field):
             merged[field] = stored[field]
     return merged
 
@@ -499,11 +514,14 @@ def test_connection(
         if (
             incoming_type
             and stored_type
-            and incoming_type.lower() != stored_type.lower()
+            and not _same_connection_type(stored_type, incoming_type)
         ):
             raise ValueError("A connection's type cannot be changed")
+        effective_type = stored_type or incoming_type
+        if _is_sql_server({"type": effective_type}):
+            effective_type = "mssql"
         connection = _with_stored_secrets(
-            {**connection, "type": stored_type or incoming_type}, stored
+            {**connection, "type": effective_type}, stored
         )
 
     requested_schema = str(connection.get("schema") or "").strip()
@@ -580,7 +598,10 @@ def create_connection(
         raise ValueError("Database name is required")
     connection["database"] = database_name
     if connection.get("type") is not None:
-        connection["type"] = str(connection["type"]).strip()
+        cleaned_type = str(connection["type"]).strip()
+        connection["type"] = (
+            "mssql" if cleaned_type.lower() in _SQL_SERVER_TYPES else cleaned_type
+        )
     if slack_token.is_reserved_name(database_name):
         raise ValueError(
             f"{database_name!r} is reserved for Slack: name the database another way"
@@ -645,13 +666,21 @@ def update_connection(
 
     stored_type = str(stored.get("type") or "").strip()
     incoming_type = str(connection.get("type") or "").strip()
-    if incoming_type and stored_type and incoming_type.lower() != stored_type.lower():
+    if (
+        incoming_type
+        and stored_type
+        and not _same_connection_type(stored_type, incoming_type)
+    ):
         raise ValueError("A connection's type cannot be changed")
+
+    effective_type = stored_type or incoming_type
+    if _is_sql_server({"type": effective_type}):
+        effective_type = "mssql"
 
     updated = _with_stored_secrets(
         {
             **connection,
-            "type": stored_type or incoming_type,
+            "type": effective_type,
             "database": database_name,
         },
         stored,

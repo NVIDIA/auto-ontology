@@ -168,6 +168,18 @@ def _is_tsql_currency_prefix(text: str) -> bool:
     )
 
 
+def _has_tsql_control_char(sql: str) -> bool:
+    """True when *sql* holds a control character other than tab or newline.
+
+    SQL Server treats ASCII control bytes (such as ``\\x01``) as whitespace,
+    whereas sqlglot glues them onto the following keyword as an identifier
+    (e.g. ``SELECT 1\\x01DELETE FROM t`` -> ``VAR('\\x01DELETE')``).
+    """
+    return any(
+        unicodedata.category(ch) == "Cc" and ch not in ("\t", "\n", "\r") for ch in sql
+    )
+
+
 def _find_write_token(sql: str, dialect: str | None) -> str | None:
     """Return the first write keyword in *sql*'s token stream, if any."""
     tokens = sqlglot.tokenize(sql, read=dialect or None)
@@ -255,6 +267,10 @@ def _find_write_token(sql: str, dialect: str | None) -> str | None:
 
 def check_read_tokens(sql: str, dialect: str | None) -> None:
     """Reject write tokens even when the parser folds them into a SELECT."""
+    if dialect == "tsql" and _has_tsql_control_char(sql):
+        raise ReadOnlyViolation(
+            "T-SQL queries cannot contain control characters other than tab or newline."
+        )
     try:
         keyword = _find_write_token(sql, dialect)
     except SqlglotError:
@@ -282,6 +298,10 @@ def assert_read_only_sql(sql: str, dialect: str | None = None) -> None:
     """
     if not sql or not sql.strip().strip(";").strip():
         raise ReadOnlyViolation("Empty SQL statement.")
+    if dialect == "tsql" and _has_tsql_control_char(sql):
+        raise ReadOnlyViolation(
+            "T-SQL queries cannot contain control characters other than tab or newline."
+        )
     if ("/*!" in sql or "/*M!" in sql) and (
         dialect is None or dialect in _EXECUTABLE_COMMENT_DIALECTS
     ):

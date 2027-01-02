@@ -48,6 +48,8 @@ def _serialize_connection(connection: dict[str, Any]) -> PublicConnection:
         for key, value in connection.items()
         if key not in service.SECRET_FIELDS
     }
+    if service._is_sql_server(public_connection):
+        public_connection["type"] = "mssql"
     return {
         "database_name": str(connection.get("database") or ""),
         "connection": public_connection,

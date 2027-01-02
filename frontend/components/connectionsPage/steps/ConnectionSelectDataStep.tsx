@@ -19,6 +19,8 @@ export type ConnectionSelectDataStepProps = {
 	 * visible (unchecked) until the form is saved.
 	 */
 	savedDatabases?: string[];
+	/** Render saved/selected entries absent from discovery as `(unavailable)`. */
+	showUnavailable?: boolean;
 	onSelectionChange: (databases: string[]) => void;
 };
 
@@ -26,12 +28,14 @@ export const ConnectionSelectDataStep = ({
 	availableDatabases,
 	selectedDatabases,
 	savedDatabases = [],
+	showUnavailable = false,
 	onSelectionChange,
 }: ConnectionSelectDataStepProps) => {
 	const items = buildSelectableDatabaseItems(
 		availableDatabases,
 		selectedDatabases,
 		savedDatabases,
+		showUnavailable,
 	);
 
 	if (items.length === 0) {

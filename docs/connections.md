@@ -167,9 +167,9 @@ is **not** required to roll back application code.
    - Remove every SQL Server URL from `CONNECTION_STRINGS` in both the API and
      ingestion runtime configurations.
    - *(Only if you intentionally want to drop the SQL Server catalog, semantic
-     layer, and uploaded conversations, call `DELETE /api/connections/{database_name}`
-     while the ingestion service is running, after backing up any uploaded
-     transcripts as warned above.)*
+     layer, and uploaded conversations, back up any uploaded transcripts first
+     and then call `DELETE /api/connections/{database_name}` while the
+     ingestion service is running.)*
 3. **Run the pre-downgrade verification checkpoint** before deploying older
    images:
    - Confirm `GET /api/connections` contains no `mssql` or `sqlserver` entries.

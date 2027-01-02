@@ -906,3 +906,50 @@ def test_get_schemas_excludes_fixed_database_role_and_guest_schemas(
     assert len(queries) == 1
     assert "'guest'" in queries[0]
     assert "schema_id NOT BETWEEN 16384 AND 16399" in queries[0]
+
+
+@pytest.mark.parametrize(
+    ("url", "secret_fragments"),
+    [
+        (
+            "mssql://sa:p@sswordSecret@db.example.com:1433/sales",
+            ("sswordSecret", "p@sswordSecret"),
+        ),
+        (
+            "mssql://sa:p@ssSecret/tail@db.example.com:1433/sales",
+            ("ssSecret", "tail"),
+        ),
+        (
+            "mssql://sa:p@ssSecret?q=1@db.example.com:1433/sales",
+            ("ssSecret", "q=1"),
+        ),
+        (
+            "mssql://sa:p@ssSecret#frag@db.example.com:1433/sales",
+            ("ssSecret", "frag"),
+        ),
+        (
+            "mssql://sa:p@ss:secretPort/sales",
+            ("secretPort",),
+        ),
+        (
+            "mssql://sa:p[secretBracket]@db.example.com:1433/sales",
+            ("secretBracket",),
+        ),
+    ],
+)
+def test_unencoded_reserved_chars_in_env_url_are_rejected_without_leaking_password(
+    url: str,
+    secret_fragments: tuple[str, ...],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    with pytest.raises(ValueError) as exc_info:
+        _parse_connection_string(url)
+    assert exc_info.value.__cause__ is None
+    for fragment in secret_fragments:
+        assert fragment not in str(exc_info.value)
+
+    caplog.clear()
+    with caplog.at_level("ERROR"), pytest.raises(ValueError):
+        create_connector(url)
+    for fragment in secret_fragments:
+        assert fragment not in caplog.text

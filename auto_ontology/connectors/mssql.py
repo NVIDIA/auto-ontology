@@ -145,7 +145,14 @@ def _odbc_connection_string(settings: dict[str, Any]) -> str:
 
 def _parse_connection_string(connection_string: str) -> dict[str, Any]:
     """Read the SQL authentication and destination fields from a SQL Server URL."""
-    parsed = urlparse(connection_string)
+    try:
+        parsed = urlparse(connection_string)
+    except ValueError:
+        # urlparse error text can quote userinfo, including the password.
+        raise ValueError(
+            "Invalid SQL Server connection string; percent-encode reserved "
+            "characters in credentials and database names"
+        ) from None
     if parsed.scheme not in {
         "mssql",
         "sqlserver",
@@ -155,16 +162,40 @@ def _parse_connection_string(connection_string: str) -> dict[str, Any]:
         "sqlserver+pymssql",
     }:
         raise ValueError("Invalid SQL Server connection string scheme")
+    if (
+        parsed.netloc.count("@") > 1
+        or parsed.params
+        or parsed.query
+        or parsed.fragment
+        or "@" in parsed.path
+        or "/" in parsed.path.lstrip("/")
+    ):
+        raise ValueError(
+            "SQL Server connection string has unencoded reserved characters; "
+            "percent-encode '@', '/', ';', '?', and '#' in credentials and "
+            "database names"
+        )
     if not parsed.hostname:
         raise ValueError("SQL Server connection string is missing a host")
+    server = unquote(parsed.hostname)
+    if any(
+        char in "/?#@\\" or char.isspace() or ord(char) < 32 or ord(char) == 127
+        for char in server
+    ):
+        raise ValueError(
+            "SQL Server connection string has an invalid host; percent-encode "
+            "reserved characters in credentials"
+        )
 
     database = unquote(parsed.path.lstrip("/"))
     if not database:
         raise ValueError("SQL Server connection string is missing a database")
     try:
         parsed_port = parsed.port
-    except ValueError as exc:
-        raise ValueError("SQL Server connection string has an invalid port") from exc
+    except ValueError:
+        # parsed.port's error text quotes the raw port, which can be part of a
+        # password when credentials contain unencoded delimiters.
+        raise ValueError("SQL Server connection string has an invalid port") from None
     if parsed_port is None:
         port = 1433
     elif parsed_port == 0:
@@ -173,7 +204,7 @@ def _parse_connection_string(connection_string: str) -> dict[str, Any]:
         port = parsed_port
 
     return {
-        "server": unquote(parsed.hostname),
+        "server": server,
         "port": port,
         "user": unquote(parsed.username or ""),
         "password": unquote(parsed.password or ""),

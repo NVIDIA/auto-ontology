@@ -4,7 +4,7 @@
 
 import json
 from unittest.mock import MagicMock, patch
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 import pytest
 
@@ -1942,3 +1942,72 @@ def test_create_sql_server_padded_or_casefold_colliding_database_is_rejected() -
 
     create_connector.assert_not_called()
     insert_connection.assert_not_called()
+
+
+@pytest.mark.parametrize("raw_type", ["sqlserver", "SQLSERVER", " mssql "])
+def test_sql_server_type_alias_is_canonicalized_for_storage_and_ui_editing(
+    raw_type: str,
+) -> None:
+    stored = _mssql_connection(type=raw_type)
+    assert _serialize_connection(stored)["connection"]["type"] == "mssql"
+
+    with (
+        patch.object(service, "_database_already_connected", return_value=False),
+        patch.object(service, "is_vault_configured", return_value=False),
+        patch.object(service, "insert_connection") as insert_connection,
+        patch.object(service, "_refresh_connection_caches"),
+        patch.object(service, "trigger_ingest"),
+    ):
+        created = service.create_connection(connection=_mssql_connection(type=raw_type))
+    assert created["type"] == "mssql"
+    assert (
+        json.loads(insert_connection.call_args.kwargs["connection"])["type"] == "mssql"
+    )
+
+    with (
+        patch.object(service, "_stored_connection", return_value=stored),
+        patch.object(service, "create_connector", return_value=_StubConnector(["dbo"])),
+        patch.object(service, "is_vault_configured", return_value=False),
+        patch.object(service, "insert_connection") as update_insert,
+        patch.object(service, "_refresh_connection_caches"),
+        patch.object(service, "trigger_ingest"),
+    ):
+        assert service.test_connection(
+            _mssql_connection(type="mssql", password=""), replacing="main"
+        ) == ["dbo"]
+        updated = service.update_connection(
+            database_name="main",
+            connection=_mssql_connection(type="mssql", password=""),
+        )
+    assert updated["type"] == "mssql"
+    assert json.loads(update_insert.call_args.kwargs["connection"])["type"] == "mssql"
+
+
+@pytest.mark.parametrize("password", ["  secret  ", "   "])
+def test_sql_server_preserves_whitespace_passwords_across_test_and_update(
+    password: str,
+) -> None:
+    stored = _mssql_connection(password="old-password")
+    with (
+        patch.object(service, "_stored_connection", return_value=stored),
+        patch.object(
+            service, "create_connector", return_value=_StubConnector(["dbo"])
+        ) as create_connector,
+        patch.object(service, "is_vault_configured", return_value=False),
+        patch.object(service, "insert_connection") as insert_connection,
+        patch.object(service, "_refresh_connection_caches"),
+        patch.object(service, "trigger_ingest"),
+    ):
+        edited = _mssql_connection(host="other.example.test", password=password)
+        service.test_connection(edited, replacing="main")
+        assert (
+            unquote(urlsplit(create_connector.call_args.args[0]).password or "")
+            == password
+        )
+
+        updated = service.update_connection(database_name="main", connection=edited)
+        assert updated["password"] == password
+        assert (
+            json.loads(insert_connection.call_args.kwargs["connection"])["password"]
+            == password
+        )
