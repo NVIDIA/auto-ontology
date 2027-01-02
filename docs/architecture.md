@@ -308,7 +308,8 @@ system prompt, led by the rules that best match the question. And up to
 whose rows a strict majority returned is used, or the first one when none agree.
 Both read only the request and the database. Voting costs up to that many times
 the model calls, and does little at temperature 0, where episodes repeat each
-other. Say that it was on when reporting a benchmark score. The mode also turns
+other. Say that it was on when reporting a benchmark score. On SQLite the mode
+also tells the model to return numeric metrics as numbers, not text. It turns
 off the check for conflicts between the question and the evidence, unless
 `TEXT_TO_SQL_REACT_EVIDENCE_CONFLICT_CHECK=true` is set.
 

@@ -127,6 +127,20 @@ def test_the_flag_decides_whether_the_prompt_has_the_block(
     assert ("GOVERNED RULES" in model.seen[0][0].content) is (flag == "true")
 
 
+@pytest.mark.parametrize("dialect", ["sqlite", "mysql", "postgres"])
+@pytest.mark.parametrize("flag", [None, "false", "true"])
+def test_only_sqlite_in_tiger_mode_gets_the_result_type_rules(
+    monkeypatch: pytest.MonkeyPatch, flag: str | None, dialect: str
+) -> None:
+    if flag is not None:
+        monkeypatch.setenv("TEXT_TO_SQL_TIGER_MODE", flag)
+    model = ScriptedModel([])
+    loop.run_episode(model, ToolContext(connectors=[]), "q", dialect=dialect)
+    assert ("SQLite result types" in model.seen[0][0].content) is (
+        flag == "true" and dialect == "sqlite"
+    )
+
+
 def _submission(rows: list[dict] | None, sql: str = "SELECT 1") -> Submission:
     result = [] if rows is None else [json.dumps(rows)]
     return Submission(sql, "", "", QueryResponse(result=result, sliced=False))

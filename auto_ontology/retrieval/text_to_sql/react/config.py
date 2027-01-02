@@ -319,7 +319,8 @@ def tiger_mode_enabled() -> bool:
     metrics and terminology of the evidence in the system prompt
     (:mod:`.governed_rules`) and answers with the query most of
     :func:`tiger_vote_attempts` independent episodes agree on (:mod:`.voting`),
-    which multiplies the model calls of a question by up to that number.
+    which multiplies the model calls of a question by up to that number. On
+    SQLite it also asks for numeric metrics as numbers, not text.
     """
     return _bool_env("TEXT_TO_SQL_TIGER_MODE", False)
 

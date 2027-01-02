@@ -4,6 +4,8 @@
 
 """Prompt text shared outside the ReAct agent's own prompts."""
 
+from auto_ontology.retrieval.text_to_sql.react.config import tiger_mode_enabled
+
 # Functions the LLM reaches for (Postgres / Snowflake / BigQuery / PostGIS
 # habits) that are absent from the stdlib SQLite build used at execution time.
 # Math builtins (sin/cos/acos/radians/sqrt/pi/pow/ln/log/exp/mod/…) ARE
@@ -26,6 +28,10 @@ _SQLITE_DIALECT_RULES = (
     "arrays. Do NOT use json_extract on non-JSON text — inspect the value shape "
     "and parse with substr()/instr()/CAST as needed.\n"
     "- Prefer built-in aggregate/math functions and window functions only.\n\n"
+)
+
+# Added to the SQLite rules only in TIGER mode, so other workloads keep theirs.
+_SQLITE_RESULT_TYPE_RULES = (
     "**SQLite result types**\n"
     "- Return numeric metrics as numbers, not quoted strings. For a metric "
     "requested to N decimal places, use ROUND(value, N) if rounding is needed, "
@@ -222,6 +228,8 @@ def format_dialect_rules(dialect: str | None) -> str:
     """
     normalized = (dialect or "").strip().lower()
     if normalized == "sqlite":
+        if tiger_mode_enabled():
+            return _SQLITE_DIALECT_RULES + _SQLITE_RESULT_TYPE_RULES
         return _SQLITE_DIALECT_RULES
     if normalized == "snowflake":
         return _SNOWFLAKE_DIALECT_RULES
