@@ -50,6 +50,7 @@ import re
 import struct
 import threading
 import time
+from collections.abc import Sequence
 from typing import Any, Iterable, Optional
 from urllib.parse import parse_qs, unquote, urlparse
 
@@ -425,6 +426,13 @@ class FabricDatabase(SQLDatabase):
     """
 
     supports_statement_timeout = True
+
+    @classmethod
+    def match_saved_schema(cls, requested: str, available: Sequence[str]) -> list[str]:
+        if requested in available:
+            return [requested]
+        folded = requested.casefold()
+        return [name for name in available if name.casefold() == folded]
 
     def __init__(
         self,

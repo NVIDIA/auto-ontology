@@ -58,7 +58,7 @@ import re
 import threading
 import time
 import uuid
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from datetime import date, datetime, timedelta, timezone
 from datetime import time as time_of_day
@@ -927,6 +927,11 @@ class AthenaDatabase(SQLDatabase):
         except ValueError:
             pass
         return [f"region={region}"]
+
+    @classmethod
+    def match_saved_schema(cls, requested: str, available: Sequence[str]) -> list[str]:
+        folded = requested.casefold()
+        return [name for name in available if name.casefold() == folded]
 
     def __init__(
         self,

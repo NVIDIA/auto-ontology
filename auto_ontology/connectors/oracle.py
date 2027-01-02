@@ -24,7 +24,7 @@ import ssl
 import threading
 import time
 import weakref
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from typing import Any, Mapping, Optional
 from urllib.parse import parse_qs, unquote, urlparse
 
@@ -306,6 +306,59 @@ class OracleDatabase(SQLDatabase):
     """
 
     supports_statement_timeout = True
+
+    @classmethod
+    def match_saved_schema(cls, requested: str, available: Sequence[str]) -> list[str]:
+        # Without ALL_USERS we cannot tell whether a bare name like ``hr`` has
+        # its own exact Oracle user alongside ``HR``, so only exact matches
+        # (quoted or bare) are safe without a live connection. Live connection
+        # tests call :meth:`match_saved_schemas`, which queries ALL_USERS for
+        # the uppercase fallback just like :meth:`_resolved_schema_names`.
+        if len(requested) > 2 and requested.startswith('"') and requested.endswith('"'):
+            unquoted = requested[1:-1]
+            return [unquoted] if unquoted in available else []
+        return [requested] if requested in available else []
+
+    def match_saved_schemas(
+        self, requested: Sequence[str], available: Sequence[str]
+    ) -> dict[str, list[str]]:
+        """Map saved Oracle allowlist entries onto *available* schemas.
+
+        Mirrors :meth:`_resolved_schema_names`: quoted names match exact only,
+        and a bare name falls back to its upper-cased spelling only when no
+        exact user with that spelling exists in ``ALL_USERS``. A user with no
+        visible objects is omitted from ``get_schemas()``, yet ingestion still
+        keeps the exact name when that user exists, so the picker must not
+        rewrite ``hr`` to ``HR`` in that case.
+        """
+        available_set = set(available)
+        matches: dict[str, list[str]] = {}
+        bare_upper_candidates: list[str] = []
+
+        for name in dict.fromkeys(requested):
+            if name in available_set:
+                continue
+            if len(name) > 2 and name.startswith('"') and name.endswith('"'):
+                unquoted = name[1:-1]
+                if unquoted in available_set:
+                    matches[name] = [unquoted]
+                continue
+            upper = name.upper()
+            if upper != name and upper in available_set:
+                bare_upper_candidates.append(name)
+
+        if bare_upper_candidates:
+            frame = self.execute(
+                f"SELECT USERNAME FROM ALL_USERS WHERE {_in_list('USERNAME', sorted(bare_upper_candidates))}"
+            )
+            existing_exact = (
+                set() if frame.empty else {str(n) for n in frame.iloc[:, 0]}
+            )
+            for name in bare_upper_candidates:
+                if name not in existing_exact:
+                    matches[name] = [name.upper()]
+
+        return matches
 
     # ``TEXT`` is ``CLOB`` in Oracle, and a CLOB cannot be compared with ``=``
     # (ORA-22849 on 23ai, ORA-00932 on 19c), so the semantic FK join check's

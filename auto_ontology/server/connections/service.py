@@ -13,6 +13,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from auto_ontology.conversations import slack_token
+from auto_ontology.connectors.base import SQLDatabase
 from auto_ontology.connectors.connection_string_factory import (
     DEFAULT_CLICKHOUSE_PORT,
     DEFAULT_FABRIC_PORT,
@@ -268,6 +269,57 @@ def _changed_destination(
     return _changed_settings(connection, stored)
 
 
+def schema_matches_for_connection(
+    connection: Mapping[str, Any],
+    schemas: list[str],
+    *,
+    replacing: str | None = None,
+    stored: Mapping[str, Any] | None = None,
+    connector: Any | None = None,
+) -> dict[str, list[str]] | None:
+    """Resolve saved allowlist entries against discovered schemas for *connection*.
+
+    Delegates to a live *connector*'s :meth:`SQLDatabase.match_saved_schemas`
+    when available (so connectors like Oracle can consult server metadata such
+    as ``ALL_USERS`` before folding case), and otherwise falls back to the
+    connector class's :meth:`SQLDatabase.match_saved_schema`. When *replacing*
+    (or *stored*) is set, also includes the previously stored allowlist so
+    re-testing after unchecking a schema keeps its discovered match.
+    """
+    if stored is None and replacing:
+        stored = _stored_connection(replacing)
+    requested = list(
+        dict.fromkeys(
+            [
+                *(schema_filter(connection) or []),
+                *(schema_filter(stored) or [] if stored is not None else []),
+            ]
+        )
+    )
+    if not requested:
+        return None
+    if isinstance(connector, SQLDatabase):
+        matches = connector.match_saved_schemas(requested, schemas)
+        return matches or None
+    conn_type = str(connection.get("type") or "").strip().lower()
+    if not conn_type and stored is not None:
+        conn_type = str(stored.get("type") or "").strip().lower()
+    connector_class = CONNECTOR_REGISTRY.get(conn_type)
+    if connector_class is None:
+        return None
+    available = set(schemas)
+    matches = {}
+    for name in requested:
+        if name in available:
+            continue
+        resolved = list(
+            dict.fromkeys(connector_class.match_saved_schema(name, schemas))
+        )
+        if resolved:
+            matches[name] = sorted(resolved)
+    return matches or None
+
+
 def _with_stored_secrets(
     connection: dict[str, Any], stored: dict[str, Any]
 ) -> dict[str, Any]:
@@ -431,31 +483,17 @@ def _refresh_connection_caches() -> None:
             logger.exception("Failed to refresh the %s cache", name)
 
 
-def test_connection(
-    connection: dict[str, Any], *, replacing: str | None = None
-) -> list[str]:
-    """Validate credentials for the settings UI test action.
-
-    Returns the connection's schemas when the connector supports enumerating
-    them; enumerating doubles as the connectivity check. Connectors without
-    schema enumeration just ``ping()`` and return ``[]``.
-
-    When the form names a specific ``schema``, the test also confirms that schema
-    exists — the UI then skips schema selection, so a typo would otherwise only
-    surface much later as an ingest that silently finds nothing.
-
-    ``replacing`` names the connection an edit is about to overwrite: the
-    "already connected" guard would otherwise reject a connection for being
-    itself, and blank credentials are filled from the stored ones so the test
-    exercises exactly what the update would save. As in the update, that holds
-    only while the server settings are unchanged (see ``_with_stored_secrets``):
-    testing a different host needs the credential typed again, so a test cannot
-    be used to send a stored credential to a server of the caller's choosing.
-    """
+def _test_connection(
+    connection: dict[str, Any],
+    *,
+    replacing: str | None = None,
+    include_matches: bool = False,
+) -> tuple[list[str], dict[str, list[str]] | None]:
     database_name = str(connection.get("database") or "").strip()
     if not database_name:
         raise ValueError("Database name is required")
 
+    stored: dict[str, Any] | None = None
     if replacing is None:
         if _database_already_connected(database_name):
             raise ValueError(
@@ -497,7 +535,7 @@ def test_connection(
         get_schemas = getattr(connector, "get_schemas", None)
         if get_schemas is None:
             connector.ping()
-            return []
+            return [], None
 
         schemas = list(get_schemas())
         if requested_schema and not any(
@@ -507,9 +545,55 @@ def test_connection(
             raise ValueError(
                 f"Schema {requested_schema!r} was not found in {database_name!r}."
             )
-        return schemas
+        matches = (
+            schema_matches_for_connection(
+                connection,
+                schemas,
+                replacing=replacing,
+                stored=stored,
+                connector=connector,
+            )
+            if include_matches
+            else None
+        )
+        return schemas, matches
     finally:
         connector.close()
+
+
+def test_connection(
+    connection: dict[str, Any], *, replacing: str | None = None
+) -> list[str]:
+    """Validate credentials for the settings UI test action.
+
+    Returns the connection's schemas when the connector supports enumerating
+    them; enumerating doubles as the connectivity check. Connectors without
+    schema enumeration just ``ping()`` and return ``[]``.
+
+    When the form names a specific ``schema``, the test also confirms that schema
+    exists — the UI then skips schema selection, so a typo would otherwise only
+    surface much later as an ingest that silently finds nothing.
+
+    ``replacing`` names the connection an edit is about to overwrite: the
+    "already connected" guard would otherwise reject a connection for being
+    itself, and blank credentials are filled from the stored ones so the test
+    exercises exactly what the update would save. As in the update, that holds
+    only while the server settings are unchanged (see ``_with_stored_secrets``):
+    testing a different host needs the credential typed again, so a test cannot
+    be used to send a stored credential to a server of the caller's choosing.
+    """
+    return _test_connection(connection, replacing=replacing, include_matches=False)[0]
+
+
+def test_connection_with_matches(
+    connection: dict[str, Any], *, replacing: str | None = None
+) -> tuple[list[str], dict[str, list[str]] | None]:
+    """Validate credentials, list schemas, and resolve saved allowlist matches.
+
+    Resolves matches on the live connector before closing it so connectors like
+    Oracle can consult server metadata (``ALL_USERS``) before folding case.
+    """
+    return _test_connection(connection, replacing=replacing, include_matches=True)
 
 
 def _validate_required_fields(connection: dict[str, Any]) -> None:

@@ -11,6 +11,7 @@ import math
 import re
 import time
 from contextlib import contextmanager
+from collections.abc import Sequence
 from typing import Any, Iterator, Optional
 from urllib.parse import parse_qs, unquote, urlparse
 
@@ -429,6 +430,11 @@ class DatabricksDatabase(SQLDatabase):
     # Advertises that ``execute`` honours ``timeout_s``; callers that want a cap
     # check this rather than assuming every connector supports one.
     supports_statement_timeout = True
+
+    @classmethod
+    def match_saved_schema(cls, requested: str, available: Sequence[str]) -> list[str]:
+        folded = requested.casefold()
+        return [name for name in available if name.casefold() == folded]
 
     def __init__(
         self,

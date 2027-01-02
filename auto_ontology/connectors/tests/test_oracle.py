@@ -1200,3 +1200,54 @@ def test_a_failed_first_ping_closes_the_pool(
         OracleDatabase(_CONNECTION_STRING)
 
     assert driver.pools[0].closed
+
+
+def test_match_saved_schemas_keeps_exact_user_absent_from_get_schemas(
+    driver: SimpleNamespace,
+) -> None:
+    database = OracleDatabase(_CONNECTION_STRING)
+    driver.results.append((["USERNAME"], [("hr",)]))
+
+    # Both users "hr" (no visible objects) and "HR" (visible objects) exist:
+    # ingestion resolves bare "hr" to "hr", so the picker must not rewrite it
+    # to "HR".
+    assert database.match_saved_schemas(["hr"], ["HR", "SALES"]) == {}
+
+    executed = [stmt for conn in driver.connections for stmt, _ in conn.executed]
+    assert len(executed) == 1
+    assert "ALL_USERS" in executed[0]
+    assert "'hr'" in executed[0]
+
+
+def test_match_saved_schemas_folds_bare_name_when_no_exact_user_exists(
+    driver: SimpleNamespace,
+) -> None:
+    database = OracleDatabase(_CONNECTION_STRING)
+    driver.results.append((["USERNAME"], []))
+
+    assert database.match_saved_schemas(
+        ["hr", '"mixed"', '"missing"'], ["HR", "mixed", "MIXED"]
+    ) == {
+        '"mixed"': ["mixed"],
+        "hr": ["HR"],
+    }
+
+
+def test_match_saved_schemas_skips_all_users_when_no_uppercase_fallback_is_possible(
+    driver: SimpleNamespace,
+) -> None:
+    database = OracleDatabase(_CONNECTION_STRING)
+
+    matches = database.match_saved_schemas(
+        ["HR", '"mixed"', '"hr"', "missing"], ["HR", "mixed", "MIXED"]
+    )
+
+    assert matches == {'"mixed"': ["mixed"]}
+    executed = [stmt for conn in driver.connections for stmt, _ in conn.executed]
+    assert executed == []
+
+
+def test_match_saved_schema_classmethod_stays_fail_closed_without_all_users() -> None:
+    assert OracleDatabase.match_saved_schema("hr", ["HR"]) == []
+    assert OracleDatabase.match_saved_schema('"mixed"', ["mixed", "MIXED"]) == ["mixed"]
+    assert OracleDatabase.match_saved_schema("HR", ["HR"]) == ["HR"]

@@ -1025,6 +1025,23 @@
         "additionalProperties": true,
         "description": "``schemas`` is empty for connectors that cannot enumerate schemas.",
         "properties": {
+          "schema_matches": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Schema Matches"
+          },
           "schemas": {
             "items": {
               "type": "string"
