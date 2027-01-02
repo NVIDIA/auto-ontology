@@ -591,11 +591,45 @@ def test_foreign_key_is_read_from_the_describe_constraints_section() -> None:
     ]
 
 
+def test_a_foreign_key_into_another_catalog_is_skipped() -> None:
+    """The catalog names tables by schema alone, so the key would land on this
+    catalog's ``s.customers``, which is a different table."""
+    db, _issued = _describing_db(
+        [
+            (
+                "fk_other",
+                "FOREIGN KEY (`customer_id`) REFERENCES `other`.`s`.`customers` (`id`)",
+            ),
+            (
+                "fk_same",
+                "FOREIGN KEY (`order_id`) REFERENCES `main`.`s`.`order_ids` (`id`)",
+            ),
+        ]
+    )
+
+    assert list(db.get_fks()["constraint_name"]) == ["fk_same"]
+
+
+@pytest.mark.parametrize(
+    "reference", ["`MAIN`.`s`.`customers`", "`s`.`customers`", "`customers`"]
+)
+def test_a_foreign_key_within_the_connected_catalog_is_kept(reference: str) -> None:
+    """Catalog names ignore case, and a name without a catalog means this one."""
+    db, _issued = _describing_db(
+        [("fk_customer", f"FOREIGN KEY (`customer_id`) REFERENCES {reference} (`id`)")]
+    )
+
+    fks = db.get_fks()
+
+    assert list(fks["referenced_schema"]) == ["s"]
+    assert list(fks["referenced_table"]) == ["customers"]
+
+
 def test_composite_keys_pair_columns_positionally() -> None:
     db, _issued = _describing_db(
         [
             ("pk_x", "PRIMARY KEY (`a`, `b`)"),
-            ("fk_y", "FOREIGN KEY (`a`, `b`) REFERENCES `c`.`s`.`t` (`x`, `y`)"),
+            ("fk_y", "FOREIGN KEY (`a`, `b`) REFERENCES `main`.`s`.`t` (`x`, `y`)"),
         ]
     )
 
