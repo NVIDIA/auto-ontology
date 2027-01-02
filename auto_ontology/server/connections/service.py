@@ -268,6 +268,50 @@ def _changed_destination(
     return _changed_settings(connection, stored)
 
 
+def schema_matches_for_connection(
+    connection: Mapping[str, Any],
+    schemas: list[str],
+    *,
+    replacing: str | None = None,
+) -> dict[str, list[str]] | None:
+    """Resolve saved allowlist entries against discovered schemas for *connection*.
+
+    Delegates to each connector's :meth:`SQLDatabase.match_saved_schema` so the
+    UI schema picker maps saved spellings onto discovered spellings the same way
+    ingestion does (e.g. Databricks ``sales`` -> ``Sales``, Oracle ``hr`` -> ``HR``).
+    When *replacing* is set, also includes the previously stored allowlist so
+    re-testing after unchecking a schema keeps its discovered match.
+    """
+    conn_type = str(connection.get("type") or "").strip().lower()
+    stored = _stored_connection(replacing) if replacing else None
+    if not conn_type and stored is not None:
+        conn_type = str(stored.get("type") or "").strip().lower()
+    connector_class = CONNECTOR_REGISTRY.get(conn_type)
+    if connector_class is None:
+        return None
+    requested = list(
+        dict.fromkeys(
+            [
+                *(schema_filter(connection) or []),
+                *(schema_filter(stored) or [] if stored is not None else []),
+            ]
+        )
+    )
+    if not requested:
+        return None
+    available = set(schemas)
+    matches: dict[str, list[str]] = {}
+    for name in requested:
+        if name in available:
+            continue
+        resolved = list(
+            dict.fromkeys(connector_class.match_saved_schema(name, schemas))
+        )
+        if resolved:
+            matches[name] = sorted(resolved)
+    return matches or None
+
+
 def _with_stored_secrets(
     connection: dict[str, Any], stored: dict[str, Any]
 ) -> dict[str, Any]:

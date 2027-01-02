@@ -53,6 +53,7 @@ import threading
 import time
 import urllib.request
 from contextlib import contextmanager
+from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any, Iterator, Optional
 from urllib.parse import parse_qs, unquote, urlparse
 
@@ -313,6 +314,11 @@ class KyuubiDatabase(SQLDatabase):
     # The cap is enforced by polling the statement already in flight, so it
     # costs nothing to ask for one -- no extra session, no extra round trip.
     supports_statement_timeout = True
+
+    @classmethod
+    def match_saved_schema(cls, requested: str, available: Sequence[str]) -> list[str]:
+        target = requested.lower()
+        return [name for name in available if name.lower() == target]
 
     def __init__(
         self,

@@ -10,6 +10,7 @@ import base64
 import binascii
 import logging
 import time
+from collections.abc import Sequence
 from typing import Any, Optional
 from urllib.parse import parse_qs, unquote, urlparse
 
@@ -197,6 +198,11 @@ class SnowflakeDatabase(SQLDatabase):
     """
 
     supports_statement_timeout = True
+
+    @classmethod
+    def match_saved_schema(cls, requested: str, available: Sequence[str]) -> list[str]:
+        target = requested.upper()
+        return [name for name in available if name.upper() == target]
 
     def __init__(
         self,

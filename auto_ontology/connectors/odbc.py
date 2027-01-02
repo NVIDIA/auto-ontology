@@ -76,6 +76,7 @@ import os
 import re
 import threading
 import time
+from collections.abc import Sequence
 from typing import Any, Mapping, Optional
 from urllib.parse import parse_qsl, unquote, urlparse
 
@@ -701,6 +702,11 @@ class ODBCDatabase(SQLDatabase):
             "BLOB",
         }
     )
+
+    @classmethod
+    def match_saved_schema(cls, requested: str, available: Sequence[str]) -> list[str]:
+        folded = requested.casefold()
+        return [name for name in available if name.casefold() == folded]
 
     def __init__(
         self, connection_string: str, schemas: list[str] | None = None

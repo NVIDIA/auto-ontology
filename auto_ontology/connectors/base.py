@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import time
 from abc import ABC, abstractmethod
+from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any, Mapping, Optional
 
 import pandas as pd
@@ -175,6 +176,18 @@ class SQLDatabase(ABC):
             Extra scope terms; none by default.
         """
         return []
+
+    @classmethod
+    def match_saved_schema(cls, requested: str, available: Sequence[str]) -> list[str]:
+        """Return discovered schema names from *available* that *requested* selects.
+
+        The default is exact equality (used by PostgreSQL, Redshift, and Trino).
+        Connectors whose ingestion allowlist folds case or applies engine
+        identifier rules override this so the connection UI schema picker maps
+        saved allowlist entries onto discovered spellings consistently with
+        ingestion.
+        """
+        return [requested] if requested in available else []
 
     # ------------------------------------------------------------------
     # Execution

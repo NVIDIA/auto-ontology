@@ -86,7 +86,11 @@ def list_connections() -> dict:
     return {"data": rows, "count": len(rows)}
 
 
-@router.post("/connections/test", response_model=ConnectionTestResponse)
+@router.post(
+    "/connections/test",
+    response_model=ConnectionTestResponse,
+    response_model_exclude_none=True,
+)
 def test_connection(body: ConnectionTestBody, request: Request) -> dict:
     """Validate a connection and return its schemas (for the schema picker).
 
@@ -107,7 +111,13 @@ def test_connection(body: ConnectionTestBody, request: Request) -> dict:
             status_code=422,
             detail=f"Connection test failed: {exc}",
         ) from exc
-    return {"success": True, "schemas": schemas}
+    result: dict[str, Any] = {"success": True, "schemas": schemas}
+    schema_matches = service.schema_matches_for_connection(
+        body.connection, schemas, replacing=body.replacing
+    )
+    if schema_matches is not None:
+        result["schema_matches"] = schema_matches
+    return result
 
 
 @router.post("/connections", status_code=201, response_model=ConnectionResponse)

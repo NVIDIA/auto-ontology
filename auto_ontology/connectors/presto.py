@@ -10,7 +10,7 @@ import math
 import ssl
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any
 from urllib.parse import parse_qs, urlparse
@@ -69,6 +69,11 @@ class PrestoDatabase(PrestoFamilyDatabase):
 
     _engine_name = "PrestoDB"
     supports_statement_timeout = True
+
+    @classmethod
+    def match_saved_schema(cls, requested: str, available: Sequence[str]) -> list[str]:
+        folded = requested.casefold()
+        return [name for name in available if name.casefold() == folded]
 
     def __init__(
         self, connection_string: str, schemas: list[str] | None = None

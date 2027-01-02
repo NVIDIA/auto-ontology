@@ -82,3 +82,103 @@ def test_an_admin_may_delete(
         "/connections/Sales", headers={INTERNAL_USER_HEADER: "admin-1"}
     )
     assert response.status_code == 200
+
+
+@pytest.mark.parametrize(
+    ("conn_type", "requested", "discovered", "expected_matches"),
+    [
+        # Databricks folds case: saved "sales" matches discovered "Sales".
+        ("databricks", ["sales"], ["Sales", "Billing"], {"sales": ["Sales"]}),
+        # Snowflake folds to upper case.
+        ("snowflake", ["public"], ["PUBLIC", "ANALYTICS"], {"public": ["PUBLIC"]}),
+        # Kyuubi folds to lower case.
+        ("kyuubi", ["SALES"], ["sales"], {"SALES": ["sales"]}),
+        # Presto resolves case-insensitively before pushing metadata predicates.
+        ("presto", ["Analytics"], ["analytics"], {"Analytics": ["analytics"]}),
+        # Athena and ODBC match case-insensitively.
+        ("athena", ["Sales"], ["sales"], {"Sales": ["sales"]}),
+        ("odbc", ["Sales"], ["sales"], {"Sales": ["sales"]}),
+        # Fabric prefers an exact match when present and falls back to casefold.
+        (
+            "fabric",
+            ["Sales", "ops"],
+            ["Sales", "sales", "OPS"],
+            {"ops": ["OPS"]},
+        ),
+        # Oracle keeps quoted names exact and upper-cases bare names when needed.
+        (
+            "oracle",
+            ["hr", '"mixed"', '"missing"'],
+            ["HR", "mixed", "MIXED"],
+            {"hr": ["HR"], '"mixed"': ["mixed"]},
+        ),
+        # PostgreSQL, Redshift, and Trino match exact schema spellings only.
+        ("postgresql", ["Public"], ["public"], None),
+        ("redshift", ["Public"], ["public"], None),
+        ("trino", ["Sales"], ["sales"], None),
+    ],
+)
+def test_connection_test_returns_connector_specific_schema_matches(
+    client: TestClient,
+    role: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+    conn_type: str,
+    requested: list[str],
+    discovered: list[str],
+    expected_matches: dict[str, list[str]] | None,
+) -> None:
+    monkeypatch.setattr(
+        connections_router.service,
+        "test_connection",
+        lambda *_a, **_kw: discovered,
+    )
+    response = client.post(
+        "/connections/test",
+        headers={INTERNAL_USER_HEADER: "admin-1"},
+        json={
+            "connection": {
+                "database": "main",
+                "type": conn_type,
+                "schemas": requested,
+            }
+        },
+    )
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["schemas"] == discovered
+    assert payload.get("schema_matches") == expected_matches
+
+
+def test_connection_test_resolves_stored_schemas_when_replacing_even_if_unchecked(
+    client: TestClient,
+    role: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        connections_router.service,
+        "test_connection",
+        lambda *_a, **_kw: ["Sales", "Billing"],
+    )
+    monkeypatch.setattr(
+        connections_router.service,
+        "_stored_connection",
+        lambda name: (
+            {"database": "main", "type": "databricks", "schemas": ["sales"]}
+            if name == "main"
+            else None
+        ),
+    )
+    response = client.post(
+        "/connections/test",
+        headers={INTERNAL_USER_HEADER: "admin-1"},
+        json={
+            "connection": {"database": "main", "type": "databricks"},
+            "replacing": "main",
+        },
+    )
+    assert response.status_code == 200
+    assert response.json() == {
+        "success": True,
+        "schemas": ["Sales", "Billing"],
+        "schema_matches": {"sales": ["Sales"]},
+    }

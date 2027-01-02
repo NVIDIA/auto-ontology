@@ -24,7 +24,7 @@ import ssl
 import threading
 import time
 import weakref
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from typing import Any, Mapping, Optional
 from urllib.parse import parse_qs, unquote, urlparse
 
@@ -306,6 +306,18 @@ class OracleDatabase(SQLDatabase):
     """
 
     supports_statement_timeout = True
+
+    @classmethod
+    def match_saved_schema(cls, requested: str, available: Sequence[str]) -> list[str]:
+        # Mirrors _resolved_schema_names: quoted identifiers match exact,
+        # while bare identifiers match exact first and otherwise upper-cased.
+        if len(requested) > 2 and requested.startswith('"') and requested.endswith('"'):
+            unquoted = requested[1:-1]
+            return [unquoted] if unquoted in available else []
+        if requested in available:
+            return [requested]
+        upper = requested.upper()
+        return [upper] if upper in available else []
 
     # ``TEXT`` is ``CLOB`` in Oracle, and a CLOB cannot be compared with ``=``
     # (ORA-22849 on 23ai, ORA-00932 on 19c), so the semantic FK join check's
