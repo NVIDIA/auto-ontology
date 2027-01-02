@@ -189,6 +189,26 @@ class SQLDatabase(ABC):
         """
         return [requested] if requested in available else []
 
+    def match_saved_schemas(
+        self, requested: Sequence[str], available: Sequence[str]
+    ) -> dict[str, list[str]]:
+        """Map non-exact saved allowlist entries in *requested* to *available* spellings.
+
+        The default applies :meth:`match_saved_schema` to each entry not already
+        present verbatim in *available*. Connectors that must consult live
+        server metadata to confirm how ingestion resolves a saved spelling
+        (such as Oracle checking ``ALL_USERS``) override this method.
+        """
+        available_set = set(available)
+        matches: dict[str, list[str]] = {}
+        for name in dict.fromkeys(requested):
+            if name in available_set:
+                continue
+            resolved = list(dict.fromkeys(self.match_saved_schema(name, available)))
+            if resolved:
+                matches[name] = sorted(resolved)
+        return matches
+
     # ------------------------------------------------------------------
     # Execution
     # ------------------------------------------------------------------

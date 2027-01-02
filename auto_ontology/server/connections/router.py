@@ -101,7 +101,9 @@ def test_connection(body: ConnectionTestBody, request: Request) -> dict:
     """
     require_admin(request)
     try:
-        schemas = service.test_connection(body.connection, replacing=body.replacing)
+        schemas, schema_matches = service.test_connection_with_matches(
+            body.connection, replacing=body.replacing
+        )
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:
@@ -112,9 +114,6 @@ def test_connection(body: ConnectionTestBody, request: Request) -> dict:
             detail=f"Connection test failed: {exc}",
         ) from exc
     result: dict[str, Any] = {"success": True, "schemas": schemas}
-    schema_matches = service.schema_matches_for_connection(
-        body.connection, schemas, replacing=body.replacing
-    )
     if schema_matches is not None:
         result["schema_matches"] = schema_matches
     return result

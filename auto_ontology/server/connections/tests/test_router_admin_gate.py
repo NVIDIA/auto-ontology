@@ -41,6 +41,7 @@ def client(monkeypatch: pytest.MonkeyPatch) -> TestClient:
 
     for name in (
         "test_connection",
+        "test_connection_with_matches",
         "create_connection",
         "update_connection",
         "set_sso_federation",
@@ -105,12 +106,14 @@ def test_an_admin_may_delete(
             ["Sales", "sales", "OPS"],
             {"ops": ["OPS"]},
         ),
-        # Oracle keeps quoted names exact and upper-cases bare names when needed.
+        # Oracle keeps quoted names exact without ALL_USERS; bare uppercase
+        # fallback requires the live connector's ALL_USERS check (covered in
+        # test_oracle.py and test_service.py).
         (
             "oracle",
             ["hr", '"mixed"', '"missing"'],
             ["HR", "mixed", "MIXED"],
-            {"hr": ["HR"], '"mixed"': ["mixed"]},
+            {'"mixed"': ["mixed"]},
         ),
         # PostgreSQL, Redshift, and Trino match exact schema spellings only.
         ("postgresql", ["Public"], ["public"], None),
@@ -129,8 +132,13 @@ def test_connection_test_returns_connector_specific_schema_matches(
 ) -> None:
     monkeypatch.setattr(
         connections_router.service,
-        "test_connection",
-        lambda *_a, **_kw: discovered,
+        "test_connection_with_matches",
+        lambda connection, replacing=None: (
+            discovered,
+            connections_router.service.schema_matches_for_connection(
+                connection, discovered, replacing=replacing
+            ),
+        ),
     )
     response = client.post(
         "/connections/test",
@@ -156,8 +164,13 @@ def test_connection_test_resolves_stored_schemas_when_replacing_even_if_unchecke
 ) -> None:
     monkeypatch.setattr(
         connections_router.service,
-        "test_connection",
-        lambda *_a, **_kw: ["Sales", "Billing"],
+        "test_connection_with_matches",
+        lambda connection, replacing=None: (
+            ["Sales", "Billing"],
+            connections_router.service.schema_matches_for_connection(
+                connection, ["Sales", "Billing"], replacing=replacing
+            ),
+        ),
     )
     monkeypatch.setattr(
         connections_router.service,

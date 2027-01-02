@@ -1737,3 +1737,60 @@ def test_the_session_token_is_withheld_from_the_connection_list() -> None:
     serialized = _serialize_connection(_athena_connection())
 
     assert "session_token" not in serialized["connection"]
+
+
+def test_test_connection_with_matches_consults_live_oracle_all_users() -> None:
+    import pandas as pd
+    from auto_ontology.connectors.oracle import OracleDatabase
+
+    class _FakeOracleConnector(OracleDatabase):
+        def __init__(self, schemas: list[str], exact_users: set[str]) -> None:
+            self._schemas = schemas
+            self._exact_users = exact_users
+            self.closed = False
+            self.queries: list[str] = []
+
+        def get_schemas(self) -> list[str]:
+            return list(self._schemas)
+
+        def execute(
+            self, sql: str, parameters: list[object] | None = None
+        ) -> pd.DataFrame:
+            self.queries.append(sql)
+            matched = [user for user in sorted(self._exact_users) if f"'{user}'" in sql]
+            return pd.DataFrame({"USERNAME": matched})
+
+        def close(self) -> None:
+            self.closed = True
+
+    stored = _oracle_connection(schemas=["hr"])
+    incoming = _oracle_connection(password="", schemas=[])
+
+    # When Oracle has an exact "hr" user (with no visible objects) alongside "HR",
+    # bare "hr" must NOT match "HR" even though only "HR" is discovered.
+    exact_connector = _FakeOracleConnector(["HR", "SALES"], exact_users={"hr"})
+    with (
+        patch.object(service, "_stored_connection", return_value=stored),
+        patch.object(service, "create_connector", return_value=exact_connector),
+    ):
+        schemas, matches = service.test_connection_with_matches(
+            incoming, replacing="database"
+        )
+    assert schemas == ["HR", "SALES"]
+    assert matches is None
+    assert exact_connector.closed
+    assert any("ALL_USERS" in query for query in exact_connector.queries)
+
+    # When Oracle has no exact "hr" user, bare "hr" resolves to "HR" just like
+    # ingestion does.
+    upper_connector = _FakeOracleConnector(["HR", "SALES"], exact_users=set())
+    with (
+        patch.object(service, "_stored_connection", return_value=stored),
+        patch.object(service, "create_connector", return_value=upper_connector),
+    ):
+        schemas, matches = service.test_connection_with_matches(
+            incoming, replacing="database"
+        )
+    assert schemas == ["HR", "SALES"]
+    assert matches == {"hr": ["HR"]}
+    assert upper_connector.closed
