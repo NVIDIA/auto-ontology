@@ -3418,6 +3418,46 @@ def test_no_composite_probe_without_an_eligible_pair(
     store_key.assert_not_called()
 
 
+@pytest.mark.parametrize(
+    ("data_type", "checks", "expect_pair"),
+    [
+        ("jsonb", [], True),
+        ("decimal", [TimeoutError("statement timed out")], True),
+        ("decimal", [pd.DataFrame([[5, 5, 5]])], False),
+    ],
+    ids=["not-countable", "timeout", "confirmed-single"],
+)
+@patch("auto_ontology.semantic.visit_enter.store_profiled_key")
+@patch("auto_ontology.semantic.visit_enter.store_column_uniqueness")
+def test_only_a_verified_single_key_suppresses_pairs_on_a_partial_sample(
+    _unique: MagicMock,
+    store_key: MagicMock,
+    data_type: str,
+    checks: list[Any],
+    expect_pair: bool,
+) -> None:
+    sample = pd.DataFrame(
+        {"item": [1, 1, 2, 2], "site": [1, 2, 1, 2], "value": [1.5, 2.5, 3.5, 4.5]}
+    )
+    connector = _mock_connector()
+    connector.result_row_cap = len(sample)
+    connector.execute.side_effect = [sample, *checks, pd.DataFrame([[5, 5]])]
+    result = _profile(
+        STOCK,
+        _typed("item", "site") + _typed("value", data_type=data_type),
+        connector,
+        pii_columns=set(),
+        capture_sample_values=False,
+        detect_date_formats=False,
+    )
+    assert result["value"]["is_unique"] is True
+    if expect_pair:
+        store_key.assert_called_once_with("t1", ["item", "site"], refresh_id="refresh")
+    else:
+        store_key.assert_not_called()
+        assert connector.execute.call_count == 2
+
+
 @patch("auto_ontology.semantic.visit_enter.store_profiled_key")
 @patch("auto_ontology.semantic.visit_enter.store_column_uniqueness")
 def test_three_columns_are_needed_to_identify_a_row(

@@ -2091,9 +2091,12 @@ def _profile_columns(
                 for name, unique in uniqueness.items()
                 if unique and _is_distinct_countable(type_by_column.get(name))
             ]
-            for name, (ratio, present) in _table_distinct_ratios(
+            measured = _table_distinct_ratios(
                 connector, table_name, qualified, candidates
-            ).items():
+            )
+            # A sample-only ratio cannot establish a single-column key.
+            non_null_columns.intersection_update(measured)
+            for name, (ratio, present) in measured.items():
                 # Uniqueness is measured among non-NULL values. A key, unlike
                 # that ratio, has to cover every row.
                 if not present:
