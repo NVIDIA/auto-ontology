@@ -87,14 +87,15 @@ def _identifier_list(raw: str) -> list[str]:
     return [part.strip().strip("`").strip() for part in raw.split(",") if part.strip()]
 
 
-def _split_qualified(reference: str) -> tuple[str, str]:
-    """Split ``catalog.schema.table`` (any qualification) into ``(schema, table)``."""
+def _split_qualified(reference: str) -> tuple[str, str, str]:
+    """Split ``catalog.schema.table``; the parts *reference* leaves out are empty."""
     parts = [part.strip().strip("`") for part in reference.split(".") if part.strip()]
     if not parts:
-        return "", ""
+        return "", "", ""
     table = parts[-1]
     schema = parts[-2] if len(parts) > 1 else ""
-    return schema, table
+    catalog = parts[-3] if len(parts) > 2 else ""
+    return catalog, schema, table
 
 
 #: The wording of a failure that says a column does not exist: the error class
@@ -998,6 +999,7 @@ class DatabricksDatabase(SQLDatabase):
                 for name, definition in self._describe_constraints(described):
                     self._collect_constraint(
                         definition,
+                        self._database_name,
                         row_schema,
                         table_name,
                         pk_rows,
@@ -1048,6 +1050,7 @@ class DatabricksDatabase(SQLDatabase):
     @staticmethod
     def _collect_constraint(
         definition: str,
+        catalog: str,
         schema: str,
         table_name: str,
         pk_rows: list[dict[str, Any]],
@@ -1072,7 +1075,13 @@ class DatabricksDatabase(SQLDatabase):
         if not foreign:
             return
         local_columns = _identifier_list(foreign.group(1))
-        referenced_schema, referenced_table = _split_qualified(foreign.group(2))
+        referenced_catalog, referenced_schema, referenced_table = _split_qualified(
+            foreign.group(2)
+        )
+        # Tables are recorded by schema alone, so a key into another catalog
+        # would land on this catalog's namesake.
+        if referenced_catalog and referenced_catalog.lower() != catalog.lower():
+            return
         referenced_columns = _identifier_list(foreign.group(3))
         for position, column in enumerate(local_columns):
             # Composite keys pair positionally with the referenced columns.
