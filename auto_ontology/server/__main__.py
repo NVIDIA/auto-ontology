@@ -76,10 +76,20 @@ async def lifespan(_app: FastAPI):
         yield
     finally:
         # Tear down warm subprocesses before exiting so we don't leak them.
-        shutdown_pool()
-        close_store()
-        # Off the event loop: disposal waits on the engine's own loop thread.
-        await asyncio.to_thread(dispose_engine)
+        try:
+            # Off the event loop: shutdown waits on subprocess joins and retries.
+            remaining = await asyncio.to_thread(shutdown_pool)
+            if remaining:
+                logger.error(
+                    "Chat worker pool teardown ended with %d surviving child(ren)",
+                    remaining,
+                )
+        finally:
+            try:
+                close_store()
+            finally:
+                # Off the event loop: disposal waits on the engine's own loop thread.
+                await asyncio.to_thread(dispose_engine)
 
 
 # Probes carry no credentials and return only a status. Everything else under

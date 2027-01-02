@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass
 
 import psycopg
@@ -28,6 +29,10 @@ class ConversationAccessError(Exception):
     """Raised when a conversation exists but belongs to another user."""
 
 
+class ConversationTurnCancelledError(Exception):
+    """Raised when a chat turn is cancelled before committing its user message."""
+
+
 @dataclass(frozen=True)
 class ConversationTurn:
     """One completed user/assistant exchange suitable for LLM context."""
@@ -43,6 +48,26 @@ class PreparedConversation:
 
     history: list[ConversationTurn]
     analytics_id: str
+    user_message_id: str | None = None
+
+
+def _next_message_created_at_sql() -> str:
+    """Return a SQL expression yielding a strictly monotonic per-conversation timestamp.
+
+    Must be evaluated while holding ``FOR UPDATE`` on the parent conversation row
+    so message ordering matches commit order even for back-to-back writes within
+    the same microsecond.
+    """
+    return (
+        "COALESCE("
+        "GREATEST("
+        "clock_timestamp(), "
+        f"(SELECT MAX(created_at) + INTERVAL '1 microsecond' "
+        f"FROM {FRONTEND_SCHEMA}.messages WHERE conversation_id = %s)"
+        "), "
+        "clock_timestamp()"
+        ")"
+    )
 
 
 def _is_context_assistant(row: dict) -> bool:
@@ -96,11 +121,23 @@ def prepare_conversation(
     user_id: str,
     question: str,
     source: str,
+    is_cancelled: Callable[[], bool] | None = None,
 ) -> PreparedConversation:
-    """Verify/create a conversation, load prior turns, then persist the user turn."""
+    """Verify/create a conversation, load prior turns, then persist the user turn.
+
+    When *is_cancelled* is supplied, it is checked both before connecting and
+    again after acquiring the conversation's ``FOR UPDATE`` row lock. That
+    fences late setup threads from inserting a cancelled question after a
+    successor turn has already locked and written its own question.
+    """
 
     conversation_str = str(conversation_id)
+    if is_cancelled is not None and is_cancelled():
+        raise ConversationTurnCancelledError(conversation_str)
+
     analytics_id = str(uuid.uuid4())
+    user_message_id = str(uuid.uuid4())
+    created_at_sql = _next_message_created_at_sql()
     with psycopg.connect(get_postgres_connection_string(), connect_timeout=3) as conn:
         with conn.cursor(row_factory=dict_row) as cur:
             cur.execute(
@@ -122,6 +159,9 @@ def prepare_conversation(
             if owner is None or owner["user_id"] != user_id:
                 raise ConversationAccessError(conversation_str)
 
+            if is_cancelled is not None and is_cancelled():
+                raise ConversationTurnCancelledError(conversation_str)
+
             cur.execute(
                 f"""
                 SELECT role, content, sql_code, sql_response
@@ -137,9 +177,9 @@ def prepare_conversation(
                 f"""
                 INSERT INTO {FRONTEND_SCHEMA}.messages
                     (id, conversation_id, role, content, created_at)
-                VALUES (%s, %s, 'user', %s, NOW())
+                VALUES (%s, %s, 'user', %s, {created_at_sql})
                 """,
-                (str(uuid.uuid4()), conversation_str, question),
+                (user_message_id, conversation_str, question, conversation_str),
             )
             cur.execute(
                 f"""
@@ -154,7 +194,11 @@ def prepare_conversation(
                 (conversation_str,),
             )
 
-    return PreparedConversation(history=history, analytics_id=analytics_id)
+    return PreparedConversation(
+        history=history,
+        analytics_id=analytics_id,
+        user_message_id=user_message_id,
+    )
 
 
 def persist_assistant_result(
@@ -165,30 +209,70 @@ def persist_assistant_result(
     response: str,
     sql_code: str | None,
     target_db: str | None = None,
-) -> None:
+    turn_id: str | None = None,
+    is_cancelled: Callable[[], bool] | None = None,
+) -> bool:
     """Persist one final assistant turn and complete its analytics row.
 
     *target_db* is the catalog database the answer was produced against. It is
     left ``None`` for a run that failed, so a stored database means the turn
     holds an answer rather than an error message.
+
+    When *turn_id* is provided, the write locks the conversation row and
+    verifies that *turn_id* is still the latest message (and a ``user`` turn)
+    before inserting. Combined with *is_cancelled* checked after locking, a
+    stale or cancelled run cannot persist its answer after a newer question.
+    Returns ``True`` if persisted, or ``False`` if skipped as cancelled/stale.
     """
 
+    if is_cancelled is not None and is_cancelled():
+        return False
+
     conversation_str = str(conversation_id)
+    created_at_sql = _next_message_created_at_sql()
     with psycopg.connect(get_postgres_connection_string(), connect_timeout=3) as conn:
-        with conn.cursor() as cur:
+        with conn.cursor(row_factory=dict_row) as cur:
             cur.execute(
-                f"SELECT 1 FROM {FRONTEND_SCHEMA}.conversations WHERE id = %s AND user_id = %s",
+                f"SELECT 1 FROM {FRONTEND_SCHEMA}.conversations "
+                "WHERE id = %s AND user_id = %s FOR UPDATE",
                 (conversation_str, user_id),
             )
             if cur.fetchone() is None:
                 raise ConversationAccessError(conversation_str)
+            if is_cancelled is not None and is_cancelled():
+                return False
+            if turn_id is not None:
+                cur.execute(
+                    f"""
+                    SELECT id, role
+                    FROM {FRONTEND_SCHEMA}.messages
+                    WHERE conversation_id = %s
+                    ORDER BY created_at DESC, id DESC
+                    LIMIT 1
+                    """,
+                    (conversation_str,),
+                )
+                latest = cur.fetchone()
+                if (
+                    latest is None
+                    or latest["role"] != "user"
+                    or str(latest["id"]) != turn_id
+                ):
+                    return False
             cur.execute(
                 f"""
                 INSERT INTO {FRONTEND_SCHEMA}.messages
                     (id, conversation_id, role, content, sql_code, target_db, created_at)
-                VALUES (%s, %s, 'assistant', %s, %s, %s, NOW())
+                VALUES (%s, %s, 'assistant', %s, %s, %s, {created_at_sql})
                 """,
-                (str(uuid.uuid4()), conversation_str, response, sql_code, target_db),
+                (
+                    str(uuid.uuid4()),
+                    conversation_str,
+                    response,
+                    sql_code,
+                    target_db,
+                    conversation_str,
+                ),
             )
             cur.execute(
                 f"""
@@ -202,6 +286,7 @@ def persist_assistant_result(
                 f"UPDATE {FRONTEND_SCHEMA}.conversations SET updated_at = NOW() WHERE id = %s",
                 (conversation_str,),
             )
+    return True
 
 
 def persist_result_message(
@@ -210,38 +295,69 @@ def persist_result_message(
     user_id: str,
     content: str,
     sql_response: str | None,
-) -> None:
+    turn_id: str | None = None,
+    is_cancelled: Callable[[], bool] | None = None,
+) -> bool:
     """Persist the chart/table bubble ("Message 2") for a completed turn.
 
     Called unconditionally from ``_pump`` so this bubble is guaranteed to
     exist — same guarantee ``persist_assistant_result`` already gives the
     SQL answer — instead of depending on a browser tab staying around to
-    ask for it.
+    ask for it. When *turn_id* is provided, verifies that *turn_id* is still
+    the conversation's latest user turn under ``FOR UPDATE`` so a cancelled or
+    superseded turn cannot attach a chart bubble to a newer question.
     """
 
+    if is_cancelled is not None and is_cancelled():
+        return False
+
     conversation_str = str(conversation_id)
+    created_at_sql = _next_message_created_at_sql()
     with psycopg.connect(get_postgres_connection_string(), connect_timeout=3) as conn:
-        with conn.cursor() as cur:
+        with conn.cursor(row_factory=dict_row) as cur:
             cur.execute(
                 f"SELECT 1 FROM {FRONTEND_SCHEMA}.conversations "
-                "WHERE id = %s AND user_id = %s",
+                "WHERE id = %s AND user_id = %s FOR UPDATE",
                 (conversation_str, user_id),
             )
             if cur.fetchone() is None:
                 raise ConversationAccessError(conversation_str)
+            if is_cancelled is not None and is_cancelled():
+                return False
+            if turn_id is not None:
+                cur.execute(
+                    f"""
+                    SELECT id
+                    FROM {FRONTEND_SCHEMA}.messages
+                    WHERE conversation_id = %s AND role = 'user'
+                    ORDER BY created_at DESC, id DESC
+                    LIMIT 1
+                    """,
+                    (conversation_str,),
+                )
+                latest = cur.fetchone()
+                if latest is None or str(latest["id"]) != turn_id:
+                    return False
             cur.execute(
                 f"""
                 INSERT INTO {FRONTEND_SCHEMA}.messages
                     (id, conversation_id, role, content, sql_response, created_at)
-                VALUES (%s, %s, 'assistant', %s, %s, NOW())
+                VALUES (%s, %s, 'assistant', %s, %s, {created_at_sql})
                 """,
-                (str(uuid.uuid4()), conversation_str, content, sql_response),
+                (
+                    str(uuid.uuid4()),
+                    conversation_str,
+                    content,
+                    sql_response,
+                    conversation_str,
+                ),
             )
             cur.execute(
                 f"UPDATE {FRONTEND_SCHEMA}.conversations "
                 "SET updated_at = NOW() WHERE id = %s",
                 (conversation_str,),
             )
+    return True
 
 
 def create_stateless_analytics(*, user_id: str, question: str, source: str) -> str:
@@ -289,6 +405,7 @@ def persist_analytics_result(
 __all__ = [
     "ConversationAccessError",
     "ConversationTurn",
+    "ConversationTurnCancelledError",
     "PreparedConversation",
     "create_stateless_analytics",
     "persist_analytics_result",
